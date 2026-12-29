@@ -156,21 +156,26 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   private show() {
     const proposal = this.proposal!, { kind, state, target, became } = proposal, text = proposal.text;
     const about = (target && [...this.page!.decisions, ...this.page!.questions].find(item => item.id === target)?.text) ?? '';
-    this.label.setText(`${VERB[kind]}${target ? ` ${name(target)}` : ''}: ${text}`);
+    const verb = state === 'pending' ? VERB[kind] : proposal.noDecision ? 'Closed'
+      : kind === 'challenge' ? (state === 'accepted' ? 'Reopened' : 'Kept') : state === 'accepted' ? 'Accepted' : 'Rejected';
+    this.label.setText(`${verb}${target ? ` ${name(target)}` : ''}: ${text}`);
     fill(this.body, [proposal, about], () => {
       const words = this.body.createDiv({ cls: 'crosscheck-proposal-words' });
       const head = words.createDiv({ cls: 'crosscheck-verb' });
-      if (state === 'pending') head.createSpan({ text: VERB[kind] });
-      else head.createSpan({ text: kind === 'challenge' ? (state === 'accepted' ? 'Reopened' : 'Kept') : state === 'accepted' ? 'Accepted' : 'Rejected' });
+      head.createSpan({ text: verb });
       const link = target ?? became;
-      if (link) button(head, { text: name(link), cls: 'crosscheck-text', label: `Show ${name(link)}`, run: () => this.host.goTo(link) });
+      if (link && proposal.noDecision && !about) head.createSpan({ text: name(link) });
+      else if (link) button(head, { text: name(link), cls: 'crosscheck-text', label: `Show ${name(link)}`, run: () => this.host.goTo(link) });
       if (about && state === 'pending') words.createDiv({ cls: 'crosscheck-about', text: about });
       words.createDiv({ cls: 'crosscheck-proposal-text', text });
       if (state !== 'pending') return;
       if (proposal.restsOn.length) words.createDiv({ cls: 'crosscheck-meta', text: `Rests on ${list(proposal.restsOn.map(name))}` });
       if (proposal.source) source(words, proposal.source);
       const actions = this.body.createDiv({ cls: 'crosscheck-actions' });
-      if (kind === 'challenge') {
+      if (proposal.noDecision) {
+        words.createDiv({ cls: 'crosscheck-meta', text: 'This decision is no longer standing.' });
+        button(actions, { text: 'Dismiss', action: 'dismiss', run: () => { void this.settle({ accept: false }); } });
+      } else if (kind === 'challenge') {
         button(actions, { text: 'Keep', key: 'k', action: 'keep', run: () => { void this.answer('keep'); } });
         button(actions, { text: 'Reopen', key: 'o', action: 'reopen', run: () => { void this.answer('reopen'); } });
       } else {
@@ -221,8 +226,9 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   private settle(choice: { accept: true; text?: string } | { accept: false }) {
     if (!this.editsThis) return this.failed(REPLACED);
     if ('text' in choice && !choice.text) return this.failed('Write something first, or cancel.');
-    const { id, text } = this.editing ?? this.proposal!;
-    return this.act(() => this.host.store.settle(this.host.path, id, choice, text), choice.accept ? 'Accepted.' : 'Rejected.');
+    const { id, text, noDecision } = this.editing ?? this.proposal!;
+    const said = noDecision ? 'Closed.' : choice.accept ? 'Accepted.' : 'Rejected.';
+    return this.act(() => this.host.store.settle(this.host.path, id, choice, text), said);
   }
 
   private answer(answer: 'keep' | 'reopen') {

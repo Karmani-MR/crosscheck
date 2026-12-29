@@ -12,12 +12,14 @@ export interface Line {
   start: number;
   end: number;
   number: number;
+  continuation?: boolean;
+  misplacedId?: boolean;
 }
 
 type Item = Decision | Question | Next;
 interface Detail { body: string; line: Line }
 interface Row { line: Line; details: Detail[] }
-interface ItemRow extends Row { last: Line; start: number; end: number }
+interface ItemRow extends Row { last: Line; start: number; end: number; misplacedId: boolean }
 interface Suggestion { line: Line; proposal: Proposal; turn: Turn }
 interface Entry { line: Line; turn: Turn; saved?: Saved; receipts: Line[] }
 
@@ -39,6 +41,24 @@ const detail = /^[ \t]+[-*+][ \t]+(.*)$/;
 export const blockId = /(?:^|\s)\^([a-zA-Z0-9-]+)\s*$/;
 export const damagedId = /(?:^|\s)(\^([dqnpt])[ \t]+(\d+))[ \t]*$/i;
 
+function ranges(lines: number[]) {
+  const groups = [];
+  for (let i = 0; i < lines.length; i++) {
+    const first = lines[i]!;
+    while (lines[i + 1] === lines[i]! + 1) i++;
+    groups.push(first === lines[i] ? String(first) : first + '–' + lines[i]);
+  }
+  return groups.join(', ');
+}
+
+// Only the links and outcomes Crosscheck writes count as details.
+function knownDetail(section: string, body: string) {
+  return flag(body) || /^from \[\[#\^[td]\d+\]\]$/.test(body) ||
+    /^rests on \[\[#\^[dqn]\d+\]\](?:, \[\[#\^[dqn]\d+\]\])*$/.test(body) ||
+    (section === 'Decided' && /^reopened as \[\[#\^q\d+\]\]$/.test(body)) ||
+    (section === 'Open' && body.startsWith('answered:'));
+}
+
 function itemLine(doc: Document, section: string, line: Line, rows: Line[]): ItemRow | undefined {
   if (!['Decided', 'Open', 'Next'].includes(section) || !bullet.test(line.text) ||
       /^([-*])(?:[ \t]*\1){2,}[ \t]*$/.test(line.text)) return;
@@ -50,21 +70,29 @@ function itemLine(doc: Document, section: string, line: Line, rows: Line[]): Ite
   let start = line.start + first.length - words[0]!.length;
   let last = line;
   // Obsidian indexes an item at the end of its paragraph, before nested lists.
-  for (let i = line.number + 1; i < rows.length; ++i) {
+  for (let i = line.number + 1; !anchor && i < rows.length; ++i) {
     const next = rows[i]!, value = next.text.trimStart();
     if (!value || value === next.text || bullet.test(value) ||
         /^(?:>|#|<!--|%%|\$\$|---|\*\*\*)/.test(value)) break;
     last = next;
-    if (!anchor) {
-      if (!words[0] && words.length === 1) start = next.end - value.length;
-      words.push(value.replace(blockId, '').trimEnd());
-    }
+    next.continuation = true;
+    if (!words[0] && words.length === 1) start = next.end - value.length;
+    words.push(value.replace(blockId, '').trimEnd());
     if (blockId.test(value) || damagedId.test(value)) break;
   }
   const label = words.join(' ').trim();
-  const id = anchor ?? blockId.exec(last.text)?.[1] ?? null;
-  const end = anchor ? line.start + first.length : last.start + last.text.replace(blockId, '').trimEnd().length;
-  const row = { line, last, start, end, details: [] };
+  const id = blockId.exec(last.text)?.[1] ?? null;
+  const end = last.start + last.text.replace(blockId, '').trimEnd().length;
+  const prefix = section === 'Decided' ? 'd' : section === 'Open' ? 'q' : 'n';
+  let misplacedId = false;
+  for (let i = line.number; i <= last.number; i++) {
+    const part = rows[i]!;
+    if (/(?:^|\s)\^[dqn][ \t]*\d+\b/i.test(part.text.replace(damagedId, '').replace(blockId, '')) ||
+        (part === last && id && /^[dqn]\d+$/i.test(id) && id[0] !== prefix)) {
+      part.misplacedId = misplacedId = true;
+    }
+  }
+  const row = { line, last, start, end, details: [], misplacedId };
   const { page } = doc;
   const base = { text: label, line: line.number, restsOn: [], checkAgain: [] };
   // Preserve foreign anchors on moved items without treating them as typed IDs.
@@ -194,16 +222,18 @@ function resolve(doc: Document, records?: Records) {
     }
     for (const [i, p] of turn.proposals.entries()) {
       const item = items.get(p.became ?? p.target);
-      if (!item) continue;
       if (p.kind === 'challenge') {
-        if (p.state === 'pending' && 'challenges' in item && item.state !== 'reopened') {
+        if (p.state === 'accepted') continue;
+        if (!item || !('challenges' in item) || item.state === 'reopened') {
+          p.noDecision = true;
+        } else if (p.state === 'pending') {
           item.state = 'challenged';
           item.challenges.push({ proposal: p.id, turn: turn.id, by: turn.by, text: p.text,
             ...(p.source ? { source: p.source } : {}) });
         }
         continue;
       }
-      if (p.state !== 'accepted') continue;
+      if (!item || p.state !== 'accepted') continue;
       const wording = entry.saved!.proposals[i]!.accepted ?? p.text;
       if (p.kind === 'close') {
         if ('answer' in item && item.answer === noteLine(wording)) item.answer = wording;
@@ -248,6 +278,7 @@ export function scan(text: string, records?: Records): Document {
   page.sample = props.some(s => /^sample\s*:\s+true\s*(?: #.*)?$/.test(s));
 
   const seen = new Set<string>(), goal: string[] = [];
+  const skipped: number[] = [], misplaced: number[] = [];
   function claim(value: string) {
     const anchor = blockId.exec(value)?.[1];
     if (!anchor) return;
@@ -271,6 +302,7 @@ export function scan(text: string, records?: Records): Document {
       if (listFence && /^\S/.test(value)) return refuse();
       if (value.trim() && section) doc.sections.set(section, line);
       if (section === 'Goal') goal.push(value);
+      else if (section !== 'Thread' && !line.continuation && value.trim()) skipped.push(i + 1);
       if (fenceEnd(listFence ? value.trimStart() : value, fence)) fence = undefined;
       continue;
     }
@@ -283,6 +315,7 @@ export function scan(text: string, records?: Records): Document {
         '", which looks like a damaged ID. Write "' + fixed + '" to repair it.');
     }
     if (/^#(?:[ \t]|$)/.test(value)) {
+      if (page.title) skipped.push(i + 1);
       if (!page.title) page.title = value.slice(1).trim();
       section = '';
       current = entry = undefined;
@@ -293,6 +326,7 @@ export function scan(text: string, records?: Records): Document {
     const heading = /^## (.*)/.exec(value);
     if (heading) {
       section = heading[1]!.trim();
+      if (!known.includes(section)) skipped.push(i + 1);
       if (section === 'Thread') doc.threadStart = line.start;
       if (known.includes(section) && doc.sections.has(section)) doc.problem = 'The ' + section + ' heading appears twice.';
       doc.sections.set(section, line);
@@ -303,6 +337,7 @@ export function scan(text: string, records?: Records): Document {
     if (section === 'Goal') goal.push(value);
     fence = started || undefined;
     if (fence) {
+      if (section !== 'Goal' && section !== 'Thread' && !line.continuation) skipped.push(i + 1);
       opened = i + 1;
       listFence = !!list;
       current = undefined;
@@ -311,6 +346,7 @@ export function scan(text: string, records?: Records): Document {
     const d = detail.exec(value);
     if (d && current) {
       current.details.push({ line, body: d[1]! });
+      if (!knownDetail(section, d[1]!)) skipped.push(i + 1);
       continue;
     }
     if (/^\S/.test(value)) current = undefined;
@@ -330,13 +366,24 @@ export function scan(text: string, records?: Records): Document {
         doc.problem = 'Check the turn or proposal on line ' + (i + 1) + '.';
         return doc;
       }
-    } else {
+    } else if (section !== 'Goal') {
       const item = itemLine(doc, section, line, rows);
       if (item) current = item;
+      else if (value.trim() && !line.continuation) skipped.push(i + 1);
+      if (line.misplacedId) misplaced.push(i + 1);
     }
   }
   if (fence) return refuse();
   if (!doc.sections.has('Thread')) doc.problem = 'The Thread heading is missing.';
+  const missing = known.filter(name => !doc.sections.has(name));
+  const warnings: string[] = [];
+  if (skipped.length) warnings.push('Crosscheck does not read ' +
+    (skipped.length === 1 ? 'line ' : 'these lines: ') + ranges(skipped) + '.');
+  if (missing.length) warnings.push((missing.length === 1 ? 'Missing heading: ' : 'Missing headings: ') +
+    missing.map(name => '## ' + name).join(', ') + '.');
+  if (misplaced.length) warnings.push((misplaced.length === 1 ? 'Check the ID on line ' : 'Check the IDs on lines ') +
+    ranges(misplaced) + '. Put the ID last. Use lowercase d for Decided, q for Open or n for Next. Keep the original number.');
+  if (warnings.length) page.problems = warnings.concat(page.problems ?? []);
   page.goal = goal.join('\n').trim();
   if (!doc.problem) {
     const keys = props.filter(s => /^exact\s*:/.test(s));

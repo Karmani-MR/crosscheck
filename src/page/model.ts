@@ -55,8 +55,10 @@ export interface Proposal {
   text: string;
   source?: string;
   restsOn: ItemId[];
-  /** For a challenge, 'accepted' means reopened and 'rejected' means kept. */
+  /** For a challenge, 'accepted' means reopened and 'rejected' means kept or dismissed. */
   state: 'pending' | 'accepted' | 'rejected';
+  /** The challenged decision is gone or reopened. Derived on each read. */
+  noDecision?: boolean;
   /** What accepting it created or closed. */
   became?: ItemId;
 }
