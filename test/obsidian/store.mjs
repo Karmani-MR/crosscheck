@@ -425,6 +425,20 @@ for (const [reply, proposals, found] of [
   assert.equal(o.read(cut), shorter);
   await until('no longer listed', async () => !(await orphans()).length);
 }
+// The longest question and answer still fit when the decision they speak of is very long too.
+const wordy = shorter.replace('Use a hosted booking calendar', '\u754c'.repeat(300000)), longest = '\u672c'.repeat(520000);
+await put(cut, wordy);
+tool({ mode: 'none', gate, reply: longest, proposals: [
+  { kind: 'challenge', target: 'd1', text: 'Too long to quote', source: null, restsOn: [] },
+  { kind: 'next', target: null, text: 'Shorten it', source: null, restsOn: ['d1'] },
+] });
+await ask(cut, 'Q'.repeat(999000));
+await put(cut, wordy);
+await until('listed', async () => (await orphans()).length === 1);
+writeFileSync(gate, '');
+await until('kept', () => recovered('Challenge to d1 "\u754c'));
+assert.ok(recovered('Challenge to d1 "\u754c').includes(longest));
+assert.match(recovered('Challenge to d1 "\u754c'), /Challenge to d1 "\u754c{300}" \(shortened\): Too long to quote/);
 
 step('a click never settles something the user did not see');
 const unseen = await good('createPage', { title: 'Unseen', goal: 'Look first' });

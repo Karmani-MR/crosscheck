@@ -874,14 +874,15 @@ function unlessChanged<T>(text: string, records: Records, id: ItemId | ProposalI
   return found && (found.text !== seen || (about !== undefined && target !== about)) ? { ok: false, why: 'This changed in the note just now. Look at it again.' } : act();
 }
 
-/** For a note that does not have the items an answer speaks of: what it says about them, in words. */
+/** For a note that does not have the items an answer speaks of: what it says about them, in words. Long quotes are shortened, so they cannot take the room the answer needs. */
 function apart(answer: CheckedReply, page: Page): CheckedReply {
   const items = [...page.decisions, ...page.questions, ...page.next];
-  const called = (id: ItemId) => `${id} "${items.find(item => item.id === id)?.text ?? ''}"`;
+  const quote = (text: string) => text.length > 300 ? `"${text.slice(0, 300)}" (shortened)` : `"${text}"`;
+  const called = (id: ItemId) => `${id} ${quote(items.find(item => item.id === id)?.text ?? '')}`;
   const comments = [...answer.comments];
   for (const { kind, target, text, source, restsOn } of answer.proposals) {
     if (target) comments.push(`${kind === 'challenge' ? 'Challenge to' : 'Answer to'} ${called(target)}: ${text}${source ? ` (source given by the model, not checked: ${source})` : ''}`);
-    if (restsOn.length) comments.push(`"${text}" rests on ${restsOn.map(called).join(', ')}`);
+    if (restsOn.length) comments.push(`${quote(text)} rests on ${restsOn.map(called).join(', ')}`);
   }
   return { ...answer, comments, proposals: answer.proposals.filter(p => !p.target).map(p => ({ ...p, restsOn: [] })) };
 }
