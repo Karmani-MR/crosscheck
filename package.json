@@ -1,0 +1,21 @@
+{
+  "name": "crosscheck",
+  "version": "0.1.0",
+  "private": true,
+  "author": "Marc Rainone",
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc --noEmit && esbuild src/main.ts --bundle --platform=node --external:obsidian --external:electron --format=cjs --target=es2022 --minify --outfile=main.js",
+    "dev": "esbuild src/main.ts --bundle --platform=node --external:obsidian --external:electron --format=cjs --target=es2022 --outfile=main.js --watch",
+    "test": "tsx --test $(find test -name '*.test.ts')",
+    "test:obsidian": "node test/obsidian/smoke.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "esbuild": "0.25.12",
+    "obsidian": "1.10.3",
+    "playwright-core": "1.66.1",
+    "tsx": "4.20.6",
+    "typescript": "5.8.3"
+  }
+}

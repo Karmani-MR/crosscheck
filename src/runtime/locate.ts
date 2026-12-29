@@ -1,0 +1,105 @@
+import { accessSync, constants, readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import type { Provider } from '../providers/types';
+import { exec, posix } from './process';
+
+export type Located =
+  | { found: true; file: string; from: 'setting' | 'PATH' | 'common folder' | 'login shell' }
+  | { found: false; reason: 'missing' | 'bad-setting'; message: string };
+
+export interface Host {
+  env: NodeJS.ProcessEnv;
+  home: string;
+  /** PATH as the user's terminal sees it. Apps opened from the Dock do not inherit it. */
+  shellPath(): Promise<string>;
+}
+
+let cached: Promise<string> | undefined;
+export const host: Host = {
+  env: process.env,
+  home: homedir(),
+  shellPath: () => cached ??= readShellPath(process.env, homedir()),
+};
+export function forgetShellPath() { cached = undefined; }
+
+export async function readShellPath(env: NodeJS.ProcessEnv, home: string): Promise<string> {
+  const shell = env.SHELL;
+  if (!posix || !shell || !path.isAbsolute(shell)) return '';
+  // The script is constant. Markers skip anything the user's startup files print.
+  const { stdout } = await exec(shell, ['-ilc', 'printf "\\n<<PATH:%s:PATH>>\\n" "$PATH"'], childEnv(env, []), home, 5000);
+  return /<<PATH:(.*):PATH>>/.exec(stdout)?.[1] ?? '';
+}
+
+export function childEnv(env: NodeJS.ProcessEnv, folders: string[]): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (!/^(ELECTRON_|CHROME_|NODE_OPTIONS$)/.test(key)) clean[key] = value;
+  }
+  const current = clean.PATH ?? clean.Path ?? '';
+  delete clean.Path;
+  clean.PATH = [...new Set([...folders, ...current.split(path.delimiter)].filter(Boolean))].join(path.delimiter);
+  clean.NO_COLOR = '1';
+  return clean;
+}
+
+export function commonFolders(home: string, env: NodeJS.ProcessEnv): string[] {
+  const at = (...parts: string[]) => path.join(home, ...parts);
+  if (!posix) return [at('.local', 'bin'), path.join(env.LOCALAPPDATA ?? at('AppData', 'Local'), 'Programs')];
+  const versions = (root: string, ...tail: string[]) => {
+    try { return readdirSync(root).sort().reverse().map(name => path.join(root, name, ...tail)); } catch { return []; }
+  };
+  return [
+    at('.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', at('.npm-global', 'bin'), at('.bun', 'bin'),
+    at('.volta', 'bin'), at('.cargo', 'bin'), at('.claude', 'local'), at('Library', 'pnpm'), at('.local', 'share', 'pnpm'),
+    at('.asdf', 'shims'), at('.local', 'share', 'mise', 'shims'), at('bin'),
+    ...versions(at('.nvm', 'versions', 'node'), 'bin'),
+    '/usr/bin', '/bin',
+  ];
+}
+
+export function runnable(file: string): boolean {
+  try {
+    if (!statSync(file).isFile()) return false;
+    if (posix) accessSync(file, constants.X_OK);
+    return true;
+  } catch { return false; }
+}
+
+const search = (folders: string[], names: string[]) => {
+  for (const folder of folders) {
+    if (!path.isAbsolute(folder)) continue;
+    for (const name of names) {
+      const file = path.join(folder, posix ? name : `${name}.exe`);
+      if (runnable(file)) return file;
+    }
+  }
+  return undefined;
+};
+const split = (value = '') => value.split(path.delimiter).filter(Boolean);
+
+export async function locate(provider: Pick<Provider, 'name' | 'binaries'>, setting = '', on: Host = host): Promise<Located> {
+  const chosen = setting.trim().replace(/^~(?=[/\\])/, on.home);
+  if (chosen) {
+    if (path.isAbsolute(chosen) && runnable(chosen) && (posix || /\.exe$/i.test(chosen))) {
+      return { found: true, file: chosen, from: 'setting' };
+    }
+    // Do not fall back silently: the user asked for this exact program.
+    return { found: false, reason: 'bad-setting', message: `The path set for ${provider.name} is not a program that can run: ${chosen}` };
+  }
+  const steps = [
+    ['PATH', () => split(on.env.PATH ?? on.env.Path)],
+    ['common folder', () => commonFolders(on.home, on.env)],
+    ['login shell', async () => split(await on.shellPath())],
+  ] as const;
+  for (const [from, folders] of steps) {
+    const file = search(await folders(), provider.binaries);
+    if (file) return { found: true, file, from };
+  }
+  return { found: false, reason: 'missing', message: `${provider.name} was not found on this computer.` };
+}
+
+/** Script launchers such as `#!/usr/bin/env node` need the terminal's PATH as well. */
+export async function envFor(file: string, on: Host = host): Promise<NodeJS.ProcessEnv> {
+  return childEnv(on.env, [path.dirname(file), ...split(await on.shellPath()), ...commonFolders(on.home, on.env)]);
+}

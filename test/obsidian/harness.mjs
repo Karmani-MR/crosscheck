@@ -1,0 +1,87 @@
+// Starts a real Obsidian on a throwaway copy of the demo vault with the built plugin enabled.
+// Linux only. Needs xvfb. Set OBSIDIAN_APP to an unpacked app's executable to skip the download.
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:net';
+import { build } from 'esbuild';
+import { chromium } from 'playwright-core';
+
+const VERSION = '1.12.7';
+export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+export const manifest = JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+export const fakeCli = path.join(root, 'test/fixtures/fake-cli.mjs');
+export const wait = ms => new Promise(r => setTimeout(r, ms));
+
+function app() {
+  if (process.env.OBSIDIAN_APP) return process.env.OBSIDIAN_APP;
+  const cache = path.join(root, '.cache'), file = path.join(cache, 'squashfs-root/obsidian');
+  if (existsSync(file)) return file;
+  mkdirSync(cache, { recursive: true });
+  const image = path.join(cache, 'Obsidian.AppImage');
+  execFileSync('curl', ['-fsSL', '-o', image, `https://github.com/obsidianmd/obsidian-releases/releases/download/v${VERSION}/Obsidian-${VERSION}.AppImage`]);
+  chmodSync(image, 0o755);
+  execFileSync(image, ['--appimage-extract'], { cwd: cache, stdio: 'ignore' });
+  return file;
+}
+
+const freePort = () => new Promise(resolve => {
+  const server = createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)); });
+});
+
+/** The plugin is built from `entry` into the throwaway vault, so parallel runs do not share main.js.
+ * `env` is added to Obsidian's own environment. `vault` reopens an earlier copy, for restart tests. */
+export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts', size = '1440x900' } = {}) {
+  const port = await freePort();
+  const box = vault ? path.dirname(vault) : mkdtempSync(path.join(tmpdir(), 'obsidian-test-'));
+  const folder = vault ?? path.join(box, 'Demo');
+  if (!vault) cpSync(path.join(root, 'test/obsidian/vault'), folder, { recursive: true });
+  const dir = path.join(folder, '.obsidian/plugins', manifest.id);
+  mkdirSync(dir, { recursive: true });
+  await build({ entryPoints: [path.join(root, entry)], outfile: path.join(dir, 'main.js'), bundle: true, platform: 'node', format: 'cjs', target: 'es2022', external: ['obsidian', 'electron'], logLevel: 'error' });
+  for (const name of ['manifest.json', 'styles.css']) copyFileSync(path.join(root, name), path.join(dir, name));
+  writeFileSync(path.join(folder, '.obsidian/community-plugins.json'), JSON.stringify([manifest.id]));
+  writeFileSync(path.join(folder, '.obsidian/appearance.json'), JSON.stringify({ theme: dark ? 'obsidian' : 'moonstone' }));
+  const config = path.join(box, 'config');
+  mkdirSync(path.join(config, 'obsidian'), { recursive: true });
+  writeFileSync(path.join(config, 'obsidian/obsidian.json'), JSON.stringify({ updateDisabled: true, vaults: { demo: { path: folder, ts: 1, open: true } } }));
+
+  const child = spawn('xvfb-run', ['-a', '-s', `-screen 0 ${size}x24`, app(), '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`],
+    { detached: true, stdio: 'ignore', env: { ...process.env, XDG_CONFIG_HOME: config, ...env } });
+  const url = `http://127.0.0.1:${port}`;
+  let browser;
+  for (let i = 0; i < 60 && !browser; i++) { await wait(500); browser = await chromium.connectOverCDP(url).catch(() => undefined); }
+  if (!browser) throw new Error('Obsidian did not start');
+  let page;
+  for (let i = 0; i < 40 && !page; i++) { page = browser.contexts()[0]?.pages().find(p => p.url().startsWith('app://')); if (!page) await wait(250); }
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  await page.waitForFunction(() => window.app?.workspace?.layoutReady, null, { timeout: 30000 });
+  const trust = page.getByRole('button', { name: /trust author/i });
+  if (await trust.isVisible({ timeout: 3000 }).catch(() => false)) await trust.click();
+  await page.waitForFunction(id => window.app.plugins.plugins[id], manifest.id, { timeout: 15000 });
+  await wait(300);
+  if (await page.locator('.modal-container').count()) await page.keyboard.press('Escape');
+  const [w, h] = size.split('x').map(Number);
+  await page.evaluate(([w, h]) => { window.resizeTo(w, h); window.moveTo(0, 0); }, [w, h]);
+
+  return {
+    page, errors, vault: folder,
+    read: name => readFileSync(path.join(folder, name), 'utf8'),
+    shot: async name => { mkdirSync(path.join(root, 'artifacts'), { recursive: true }); await page.screenshot({ path: path.join(root, 'artifacts', `${name}.png`) }); },
+    openSettings: () => page.evaluate(id => { window.app.setting.open(); window.app.setting.openTabById(id); }, manifest.id),
+    /** `kill` imitates a crash: no cleanup code runs in the app. */
+    close: async ({ kill = false, keep = false } = {}) => {
+      if (!kill) await page.evaluate(() => window.close()).catch(() => {});
+      if (!kill) await wait(1000);
+      await browser.close().catch(() => {});
+      // Only the app's own group. Runs lead their own groups, so a crash test can see what survives.
+      try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+      await wait(500);
+      if (!keep) rmSync(box, { recursive: true, force: true, maxRetries: 3 });
+    },
+  };
+}

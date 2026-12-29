@@ -1,0 +1,15 @@
+.crosscheck-provider .setting-item-description::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+.crosscheck-provider[data-state='answered'] .setting-item-description::before { background: var(--color-green); }
+.crosscheck-provider[data-state='signed-in'] .setting-item-description::before { background: var(--color-blue); }
+.crosscheck-provider:is([data-state='signed-out'], [data-state='needs-you'], [data-state='stopped'])
+  .setting-item-description::before { background: var(--color-orange); }
+.crosscheck-provider:is([data-state='failed'], [data-state='broken'], [data-state='bad-setting'], [data-state='timed-out'])
+  .setting-item-description::before { background: var(--color-red); }
