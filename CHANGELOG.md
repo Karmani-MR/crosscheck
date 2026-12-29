@@ -14,6 +14,7 @@
 - Fixed: after you changed the path of Perplexity, names from the earlier list could still be used.
 - Fixed: a very long, empty or malformed name in Perplexity's list is replaced by the model's ID.
 - Fixed: if you pressed **Send** and typed a name in **Another model…** while the chat was still being saved, the cursor jumped to the question field, and Enter could send the rest of the name as a second question. 0.2.1 has this fault.
+- Fixed: a **Send** that was refused, or a new list of models, could take the cursor away while you typed such a name, and the rest of it was lost.
 
 ## 0.2.1 (2026-12-29)
 
