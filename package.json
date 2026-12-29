@@ -7,7 +7,7 @@
   "scripts": {
     "build": "tsc --noEmit && esbuild src/main.ts --bundle --platform=node --external:obsidian --external:electron --format=cjs --target=es2022 --minify --outfile=main.js",
     "dev": "esbuild src/main.ts --bundle --platform=node --external:obsidian --external:electron --format=cjs --target=es2022 --outfile=main.js --watch",
-    "test": "tsx --test test/*.test.ts test/*/*.test.ts",
+    "test": "tsx --test --test-concurrency=2 test/*.test.ts test/*/*.test.ts",
     "test:codex": "tsx test/codex-tools.mts",
     "test:obsidian": "node test/obsidian/smoke.mjs && node test/obsidian/store.mjs"
   },

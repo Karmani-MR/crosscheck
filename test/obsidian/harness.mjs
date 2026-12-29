@@ -27,6 +27,11 @@ function app() {
   return file;
 }
 
+// A test that throws or is told to stop must not leave its own Obsidian running.
+const started = new Set();
+process.on('exit', () => { for (const pid of started) try { process.kill(-pid, 'SIGKILL'); } catch {} });
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => process.exit(code));
+
 const freePort = () => new Promise(resolve => {
   const server = createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)); });
 });
@@ -50,6 +55,7 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
 
   const child = spawn('xvfb-run', ['-a', '-s', `-screen 0 ${size}x24`, app(), '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`],
     { detached: true, stdio: 'ignore', env: { ...process.env, XDG_CONFIG_HOME: config, ...env } });
+  if (child.pid) started.add(child.pid);
   const url = `http://127.0.0.1:${port}`;
   let browser;
   for (let i = 0; i < 60 && !browser; i++) { await wait(500); browser = await chromium.connectOverCDP(url).catch(() => undefined); }
@@ -80,6 +86,7 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
       await browser.close().catch(() => {});
       // Only the app's own group. Runs lead their own groups, so a crash test can see what survives.
       try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+      started.delete(child.pid);
       await wait(500);
       if (!keep) rmSync(box, { recursive: true, force: true, maxRetries: 3 });
     },
