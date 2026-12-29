@@ -1,7 +1,7 @@
 /** A recorder that does not say it ended is not waited for any longer. */
 const END_MS = 3000;
 /** What speech recognition works with. */
-const RATE = 16000;
+export const RATE = 16000;
 
 export interface Sound { samples: Float32Array; peak: number }
 export interface Recording {

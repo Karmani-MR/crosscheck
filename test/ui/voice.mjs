@@ -49,6 +49,7 @@ async function start(options = {}) {
   await panel();
   await cc('question').waitFor();
 }
+// The fake microphone is silent for its first half second, so nothing here records less than this.
 const talk = async (ms = 900) => { await cc('mic').click(); await line('Listening'); await wait(ms); };
 const finish = (change = {}) => plugin((p, [path, change]) => p.fake.finish(path, change), [PATH, change]);
 
@@ -101,7 +102,7 @@ try {
     await quiet();
     assert.equal(await question(), 'About rain. What should the shop do when it rains?');
     const [file] = await heard();
-    assert.ok(file.there && file.head.startsWith('RIFF') && file.size > 20000, JSON.stringify(file));
+    assert.ok(file.there && file.head.startsWith('RIFF') && file.size > 20000 && Math.abs(file.seconds - (file.size - 44) / 32000) < 0.01, JSON.stringify(file));
     assert.equal(existsSync(file.path), false);
     await wait(400);
     assert.deepEqual(await sent(), []);
@@ -236,7 +237,7 @@ try {
         if (silence) { tone.connect(none).connect(out); tone.start(); }
         return out.stream;
       }; }, silence);
-      await talk(500);
+      await talk();
       await cc('mic').click();
       await line('Nothing was heard');
       assert.deepEqual(await heard(), [], 'silence was sent to yap');
@@ -268,7 +269,7 @@ try {
     await talk();
     await cc('mic').click();
     await line('Trying again to write down what you said');
-    await page.locator('.crosscheck-assistant').getByText('The first try got stuck, so it was stopped.').waitFor();
+    await page.locator('.crosscheck-assistant').getByText('There was no answer yet, so another try was started.').waitFor();
     await o.shot(`voice-again-${look}`);
     await quiet();
     assert.equal(await question(), 'What should the shop do when it rains?');
@@ -463,7 +464,29 @@ try {
     await wait(2000);
     await quiet();
     assert.deepEqual(await both(), ['Left behind', words]);
+
+    // Both are spoken in and closed, one after the other. Both texts and both sets of words are there afterwards.
+    await full('question').fill('Draft B');
+    await cc('question').fill('Draft A');
+    await engine({ wait: 1250, text: 'Spoken A' });
+    await talk();
+    await cc('mic').click();
+    await closePanel();
+    await wait(1900);
+    await engine({ wait: 1250, text: 'Spoken B' });
+    await full('mic').click();
+    await wait(1200);
+    await full('mic').click();
     await closeFull();
+    await wait(1900);
+    await panel();
+    await cc('question').waitFor();
+    assert.equal(await question(), 'Draft A Spoken A\nDraft B Spoken B');
+    await openFull(PATH);
+    await full('question').waitFor();
+    assert.deepEqual(await both(), Array(2).fill('Draft A Spoken A\nDraft B Spoken B'));
+    await closeFull();
+    assert.deepEqual(await sent(), []);
   });
 
   await test('the microphone of another chat does not end this recording', async () => {
@@ -551,7 +574,7 @@ try {
   // It crashes, so nothing can be removed until the next start.
   await start();
   await engine({ wait: 20000 });
-  await talk(500);
+  await talk();
   await cc('mic').click();
   for (let i = 0; i < 30 && !mine().length; i++) await wait(100);
   const { vault } = o;
@@ -564,8 +587,8 @@ try {
   // The plugin is turned off while it listens, and while yap works.
   for (const step of ['Listening', 'Writing down']) {
     await engine({ wait: 20000 });
-    await talk(500);
-    if (step !== 'Listening') { await cc('mic').click(); for (let i = 0; i < 30 && !mine().length; i++) await wait(100); }
+    await talk();
+    if (step !== 'Listening') { await cc('mic').click(); for (let i = 0; i < 150 && !mine().length; i++) await wait(100); assert.equal(mine().length, 1, `yap never began: ${await cc('question').inputValue()} ${await page.locator('.crosscheck-voice').first().innerText()}`); }
     const aborted = await page.evaluate(async () => { const { plugins } = window.app, { engine } = plugins.plugins.crosscheck; await plugins.disablePlugin('crosscheck'); return engine.aborted; });
     assert.equal(aborted, step === 'Listening' ? 0 : 1);
     assert.equal(await microphones(), 0);

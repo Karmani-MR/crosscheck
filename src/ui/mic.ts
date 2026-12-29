@@ -73,13 +73,13 @@ export class Mic extends Component {
       } else {
         mark.addClass('crosscheck-ring');
         words.createDiv({ text: again ? 'Trying again to write down what you said' : step === 'writing' ? 'Writing down what you said' : 'Turning the microphone on' });
-        if (step === 'writing') this.slow = words.createDiv({ cls: 'crosscheck-faint', text: `${again ? 'The first try got stuck, so it was stopped.' : 'The first time,'} macOS may have to download its language model. That can take a few minutes.` });
+        if (step === 'writing') this.slow = words.createDiv({ cls: 'crosscheck-faint', text: `${again ? 'There was no answer yet, so another try was started.' : 'The first time,'} macOS may have to download its language model. That can take a few minutes.` });
         this.slow?.toggle(again);
       }
       button(this.line, { text: 'Cancel', label: 'Cancel. What you said is thrown away.', run: () => { voice.cancel(); this.button.focus(); } }).dataset.cc = 'cancel-voice';
     });
     if (this.mine && step !== 'idle') this.startClock(); else this.stopClock?.();
-    if (this.mine) this.host.say(problem?.message ?? { idle: '', starting: '', listening: 'Listening.', writing: again ? 'It got stuck. Trying again to write down what you said.' : 'Writing down what you said.' }[step]);
+    if (this.mine) this.host.say(problem?.message ?? { idle: '', starting: '', listening: 'Listening.', writing: again ? 'No answer yet. Trying again to write down what you said.' : 'Writing down what you said.' }[step]);
   }
 
   private drawProblem(message: string, command?: string) {

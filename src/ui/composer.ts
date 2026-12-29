@@ -20,8 +20,8 @@ export interface Draft {
   spoken?: boolean;
   /** The view the user spoke in. */
   speaker?: Composer;
-  /** The text of that view if it closed before the words were there. The next one that opens goes on with it. */
-  left?: string;
+  /** The texts of views that closed before the spoken words were there, the last one at the end. The next view that opens goes on with them. */
+  left?: string[];
   /** Where it is on screen: nowhere after its tab closed or moved on, twice if the page is open twice. */
   shownBy?: Set<Composer>;
 }
@@ -102,7 +102,7 @@ export class Composer extends Component {
     if (this.draft.left !== undefined) {
       const { left, question, speaker } = this.draft, others = [...this.draft.shownBy ?? []];
       // Text typed in another view since is kept too, if that view is closed as well.
-      this.draft.question = others.some(it => it.question.value === question) ? left : [left, question].filter(text => text.trim()).join('\n');
+      this.draft.question = [...left, others.some(it => it.question.value === question) ? '' : question].filter(text => text.trim()).join('\n');
       this.draft.left = undefined;
       if (!speaker || !others.includes(speaker)) this.draft.speaker = this;
     }
@@ -133,8 +133,8 @@ export class Composer extends Component {
     this.register(() => {
       on.delete(this);
       if (this.draft.speaker === this && this.mic.busy) {
-        this.draft.left = this.question.value;
-        if (this.draft.question === this.draft.left) this.draft.question = '';
+        (this.draft.left ??= []).push(this.question.value);
+        if (this.draft.question === this.question.value) this.draft.question = '';
       }
       window.clearTimeout(this.pending);
       window.clearTimeout(this.wake);
@@ -196,10 +196,12 @@ export class Composer extends Component {
   /** Spoken words go only to the view they were spoken in, after what is there by now. Another view keeps its own text. */
   private said(words: string) {
     const { draft } = this, at = draft.speaker;
-    const add = (text = '') => [text.trimEnd(), words].filter(Boolean).join(' ');
+    const add = (text: string) => [text.trimEnd(), words].filter(Boolean).join(' ');
     draft.spoken = true;
     if (!at || !draft.shownBy?.has(at)) {
-      draft.left = add(draft.left);
+      // It was the last to close, because only one view is spoken in at a time.
+      const left = draft.left ??= [];
+      left.push(add(left.pop() ?? ''));
       new Notice(`What you said is kept. It is in the question field when you open "${this.file?.basename}" again.`);
       return;
     }

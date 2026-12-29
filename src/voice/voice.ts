@@ -1,5 +1,5 @@
 import type { Problem, SpeechEngine } from './engine';
-import { record, wav, type Recording } from './recorder';
+import { RATE, record, wav, type Recording } from './recorder';
 import { SoundFile, removeLeftovers } from './sound-file';
 import { Speaker } from './speaker';
 
@@ -31,7 +31,7 @@ export class Voice {
   /** The turn each spoken question became, by its note. Its answer is read aloud. */
   readonly asked = new WeakMap<object, string>();
   private recording?: Recording;
-  /** Raised when the first try to write it down got stuck. */
+  /** Raised when there was no answer yet and another try to write it down began. */
   again = false;
   private file?: SoundFile;
   private work?: AbortController;
@@ -88,7 +88,7 @@ export class Voice {
       if (peak < SILENT) result = { text: '' };
       else {
         const file = this.file = new SoundFile(wav(samples));
-        try { result = await this.engine.transcribe(file.path, signal, () => { if (attempt === this.attempt) { this.again = true; this.tell(); } }); } finally { file.remove(); }
+        try { result = await this.engine.transcribe(file.path, samples.length / RATE, signal, () => { if (attempt === this.attempt) { this.again = true; this.tell(); } }); } finally { file.remove(); }
       }
     } catch { result = { problem: { message: 'The recording could not be used. Try again.' } }; }
     if (attempt !== this.attempt) return;
@@ -108,7 +108,7 @@ export class Voice {
     this.recording = undefined;
     this.work?.abort();
     this.work = undefined;
-    this.file?.remove();
+    // finish() removes the file once nothing reads it any more.
     this.file = undefined;
     this.speech = this.problem = undefined;
     this.go('idle');
@@ -117,7 +117,9 @@ export class Voice {
   /** For plugin unload and app quit, where there is no time to wait. */
   close() {
     this.closed = true;
+    const { file } = this;
     this.cancel();
+    file?.remove();
     this.speaker.stop();
   }
 
