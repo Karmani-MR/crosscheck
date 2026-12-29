@@ -35,6 +35,7 @@ if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in'); pro
 if (args[0] === 'computer' && args[1] === 'status') { console.log('Signed in'); process.exit(0); }
 if (args[0] === 'auth' && args[1] === 'status') { print({ loggedIn: true }); process.exit(0); }
 if (args[0] === 'computer' && args[1] === 'models') {
+  if (script.noModels) process.exit(1);
   print({ modes: [{ mode: 'high', label: 'High', description: 'Stand-in Large · Deep thinking. · More usage' }], models: [{ model: 'stand_in_large', label: 'Stand-in Large', speeds: [] }] });
   process.exit(0);
 }

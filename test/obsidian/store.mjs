@@ -155,6 +155,28 @@ assert.deepEqual(await call('models', 'codex'), []);
 tool({ mode: 'none' });
 assert.equal((await call('models', 'codex')).length, 2);
 
+step('a chat uses the current program’s model name even before the menu loads');
+const modelChat = await good('createPage', { title: 'Model names', goal: '' });
+const selected = { path: modelChat, provider: 'perplexity', model: 'stand_in_large', question: 'Is it ready?' };
+const sendSelected = async () => {
+  const { text } = await good('preview', selected);
+  const id = await good('send', { ...selected, packet: text });
+  await until('model answer', () => state(modelChat, id) === 'answered');
+  const { args } = JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1));
+  assert.equal(args[args.indexOf('--model') + 1], selected.model);
+  return turnsOf(modelChat).at(-1).model;
+};
+await call('checkProvider', 'perplexity');
+assert.equal(await sendSelected(), 'Stand-in Large');
+assert.match(o.read(modelChat), /Perplexity \(Stand-in Large\)/);
+const otherTool = path.join(box, 'alternate-tool.mjs');
+copyFileSync(path.join(root, 'test/fixtures/fake-tool.mjs'), otherTool);
+tool({ mode: 'none', noModels: true });
+await call('setProvider', 'perplexity', { file: otherTool });
+assert.equal(await sendSelected(), selected.model);
+assert.match(o.read(modelChat).normalize('NFKC'), /Perplexity \(stand_in_large\)/);
+await useTool();
+
 step('a tool that says a lot about what it is doing does not redraw the page each time');
 const busy = await good('createPage', { title: 'Busy', goal: 'Stay quick' });
 tool({ mode: 'none', activity: 20000 });
