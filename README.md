@@ -149,7 +149,7 @@ Chats and answer files, hidden folders, your template folders, files that instru
 
 - **Stop** before Codex has answered: no note is changed. **Stop** while notes are being changed: the step under way finishes, and nothing after it starts. A stopped move can leave the note in both places. What was changed stays, is shown, and can be undone. Text already sent stays with OpenAI.
 - If Obsidian closes during a run, the run is marked as cut off at the next start. Nothing is resumed or sent again.
-- **Undo** works only while the note is still as the agent left it, and is closed in every tab. Undo puts back the text, not other things a file can carry, such as extended attributes.
+- **Undo** works only while the note is still as the agent left it, and is closed in every tab. Undo puts back the text, not other things a file can carry, such as extended attributes. Undoing a move removes the new copy only if the original is back in its place.
 - A note that an agent deletes, or that Undo removes because the agent made it, goes to your system's trash. If that fails, Obsidian puts it in the vault's `.trash` folder. Undo asks before it removes a note.
 - If you change an agent, or the path of Codex, what still waits in its earlier runs can only be left out. Undo keeps working.
 - While agents are off, you cannot see earlier runs or undo them.
