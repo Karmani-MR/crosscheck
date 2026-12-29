@@ -6,6 +6,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fillModel, plain, type AnyAi } from '../providers/own';
 import { isModelName, type FailureReason, type Model, type Outcome, type Provider, type ProviderEvent, type Session } from '../providers/types';
 import { RUN_FOLDER, type Leftovers } from './leftovers';
+import { NO_CONTACT, type Vault } from './key';
 import { envFor, host, locate, runnable, type Host } from './locate';
 import { exec, signalTree, start } from './process';
 import { askServer, reachServer } from './server';
@@ -26,6 +27,8 @@ export interface RunInput {
   signal?: AbortSignal;
   onEvent?(event: ProviderEvent): void;
   leftovers?: Leftovers;
+  /** Where Obsidian keeps keys, if it does so safely. */
+  vault?: Vault;
   host?: Host;
   /** Pauses between SIGINT, SIGTERM and SIGKILL. */
   graceMs?: number;
@@ -34,15 +37,19 @@ export interface RunInput {
 const MAX_LINE = 8 * 1024 * 1024;
 
 export type Health =
-  | { state: 'missing' | 'bad-setting' | 'signed-out' | 'broken'; message: string; file?: string }
+  | { state: 'missing' | 'bad-setting' | 'signed-out' | 'broken' | 'failed'; message: string; file?: string }
   /** Signed in is not the same as working. Only an answered run proves that. */
-  | { state: 'signed-in' | 'unknown'; message: string; file?: string; version?: string };
+  | { state: 'signed-in' | 'unknown'; message: string; file?: string; version?: string; models?: Model[] };
 
-/** Looks, and never asks anything. An added program is not started, because nobody knows what it would do. */
-export async function check(provider: AnyAi, setting = '', on: Host = host): Promise<Health> {
+/**
+ * Looks, and never asks anything. An added program is not started, because nobody knows what it would do.
+ * A service online is contacted only when the user pressed a button, which is what `online` stands for.
+ */
+export async function check(provider: AnyAi, setting = '', on: Host = host, online?: { vault?: Vault }): Promise<Health> {
   if (provider.kind === 'server') {
-    const { found, message } = await reachServer(provider);
-    return { state: found ? 'unknown' : 'missing', message };
+    if (provider.key && !online) return { state: 'unknown', message: NO_CONTACT };
+    const { found, message, models } = await reachServer(provider, online?.vault);
+    return found ? { state: 'unknown', message, models } : { state: provider.key ? 'failed' : 'missing', message };
   }
   if (provider.kind === 'program') return runnable(provider.file)
     ? { state: 'unknown', message: 'Found. Not tested with a question yet.', file: provider.file } : { state: 'bad-setting', message: noProgram(provider) };
@@ -67,7 +74,8 @@ export async function check(provider: AnyAi, setting = '', on: Host = host): Pro
 
 /** Empty when the tool is missing or cannot list its models. */
 export async function listModels(provider: AnyAi, setting = '', on: Host = host): Promise<readonly Model[]> {
-  if (provider.kind === 'server') return (await reachServer(provider)).models;
+  // A service online is not contacted for this. Its list comes from the last check the user asked for.
+  if (provider.kind === 'server') return provider.key ? [] : (await reachServer(provider)).models;
   if (provider.kind === 'program') return [];
   if (!provider.models) return [];
   if (!('args' in provider.models)) return provider.models;
@@ -90,7 +98,7 @@ export async function run(input: RunInput): Promise<Outcome> {
 
   const problem = modelProblem(provider, input.model);
   if (problem) return early('failed', problem);
-  if (provider.kind === 'server') return askServer(provider, input.prompt, input.model!, input.timeoutSeconds, signal);
+  if (provider.kind === 'server') return askServer(provider, input.prompt, input.model!, input.timeoutSeconds, input.vault, signal);
   let file: string;
   if (provider.kind === 'program') {
     file = provider.file;

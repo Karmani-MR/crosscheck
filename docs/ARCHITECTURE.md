@@ -7,7 +7,7 @@ src/ui  ->  src/app (Store)  ->  src/page (text in, text out)
 
 - **Page** (`src/page/`): pure functions from page text to page text. No Obsidian, no clock. The format is in [PAGE_FORMAT.md](PAGE_FORMAT.md).
 - **Providers** (`src/providers/`): data and parsers for each tool, and in `own.ts` what makes an AI the user added valid. See [ADDING_A_PROVIDER.md](ADDING_A_PROVIDER.md).
-- **Runtime** (`src/runtime/`): finds tools, starts them without a shell, stops them and cleans up after a crash. `server.ts` asks a server on this computer.
+- **Runtime** (`src/runtime/`): finds tools, starts them without a shell, stops them and cleans up after a crash. `server.ts` asks a server on this computer or a service online, with a key that `key.ts` reads for that one request.
 - **App** (`src/app/`): the store. The only code that touches the vault, builds the packet and starts runs.
 - **UI** (`src/ui/`): draws a `Snapshot` and a `PageView` and calls the store. It holds no facts of its own.
 

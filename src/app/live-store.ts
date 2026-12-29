@@ -8,7 +8,8 @@ import { providers } from '../providers';
 import { checkSetup, ownAi, readOwn, type AnyAi, type OwnAi, type OwnSetup } from '../providers/own';
 import type { Outcome } from '../providers/types';
 import { Leftovers } from '../runtime/leftovers';
-import { findProgram, forgetShellPath } from '../runtime/locate';
+import { NO_STORE, type Vault } from '../runtime/key';
+import { findProgram, forgetShell } from '../runtime/locate';
 import { stopAllNow } from '../runtime/process';
 import { check, listModels, modelProblem, run } from '../runtime/run';
 import { stay } from '../notice';
@@ -29,7 +30,7 @@ const CHANGED = 'The note changed at the same moment. Try again.';
 const EMPTY: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
 
 /** `typed` are model names that were not in the tool's own list. */
-interface Prefs { file?: string; model?: string; answeredAt?: number; typed?: string[]; memory?: boolean }
+interface Prefs { file?: string; model?: string; answeredAt?: number; typed?: string[]; memory?: boolean; /** Model names from the last check of a service online. */ listed?: string[] }
 /** `page` is as it was when asked. `waiting` names the file of its question. `lost`: the note is still there, but that question is not. */
 interface Active { file: TFile; mark: RunMark; live: LiveRun; control: AbortController; page: Page; waiting: string; lost: boolean }
 interface Watcher { path: string; turn: number; changed(view: PageView): void }
@@ -135,7 +136,7 @@ export class LiveStore implements Store {
     this.listeners.add(changed);
     if (!this.looked) {
       this.looked = true;
-      for (const provider of this.all) void this.checkProvider(provider.id);
+      for (const provider of this.all) void this.look(provider);
     }
     return () => { this.listeners.delete(changed); };
   }
@@ -277,7 +278,7 @@ export class LiveStore implements Store {
     const { file: tool, memory } = this.prefs(provider);
     const outcome = await run({
       provider, prompt: ask.packet, schema: REPLY_SCHEMA, model: ask.model || undefined, memory, file: tool,
-      timeoutSeconds: RUN_SECONDS, signal: control.signal, leftovers: this.leftovers,
+      timeoutSeconds: RUN_SECONDS, signal: control.signal, leftovers: this.leftovers, vault: this.vault,
       onEvent: event => { if (event.type === 'activity' && live.activity !== event.label) { live.activity = event.label; this.changed(active.file); } },
     }).catch((error): Outcome => ({ status: 'failed', message: `Something went wrong. ${reason(error)}`, partial: '', mayStillBeRunning: false }));
     // The app is closing. Killing the tool looks like a failure, but the next start will call it interrupted.
@@ -382,17 +383,26 @@ export class LiveStore implements Store {
 
   async checkProvider(id: string) {
     const provider = this.provider(id);
-    if (provider && !this.closed && this.views.get(id)?.state !== 'testing') await this.look(provider);
+    if (provider && !this.closed && this.views.get(id)?.state !== 'testing') await this.look(provider, true);
   }
 
-  private async look(provider: AnyAi) {
+  /** Obsidian's key storage, where it exists and says that it encrypts. Otherwise a key would be plain text on disk. */
+  private get vault(): Vault | undefined {
+    const storage = (this.app as { secretStorage?: { isEncryptionAvailable?(): boolean; getSecret(id: string): string | null } }).secretStorage;
+    try { return storage?.isEncryptionAvailable?.() === true ? { get: name => storage.getSecret(name) } : undefined; } catch { return undefined; }
+  }
+  get keysAreSafe() { return !!this.vault; }
+
+  /** `pressed`: the user asked for it, so a service online may be contacted. */
+  private async look(provider: AnyAi, pressed = false) {
     const newest = this.probe(provider);
     // It may have been installed since the login shell was asked.
-    if (['missing', 'broken'].includes(this.views.get(provider.id)?.state ?? '')) forgetShellPath();
+    if (['missing', 'broken'].includes(this.views.get(provider.id)?.state ?? '')) forgetShell();
     this.show(provider, 'checking', 'Looking for it...');
     this.modelLists.delete(provider.id);
-    const health = await check(provider, this.prefs(provider).file);
+    const health = await check(provider, this.prefs(provider).file, undefined, pressed ? { vault: this.vault } : undefined);
     if (!newest() || this.closed) return;
+    if ('models' in health && health.models && provider.kind === 'server' && provider.key) this.savePrefs(provider, { listed: health.models.map(m => m.id).slice(0, 1000) });
     const { answeredAt } = this.prefs(provider);
     if ((health.state === 'signed-in' || (provider.kind !== 'built-in' && health.state === 'unknown')) && answeredAt) this.show(provider, 'answered', `Last answered ${minute(new Date(answeredAt))}.`);
     else this.show(provider, health.state, health.message);
@@ -406,7 +416,7 @@ export class LiveStore implements Store {
     const { file, model, memory } = this.prefs(provider);
     this.learn(provider, file, await run({
       provider, prompt: 'Reply with the single word: ready', model: model || undefined, memory, file,
-      timeoutSeconds: TEST_SECONDS, leftovers: this.leftovers,
+      timeoutSeconds: TEST_SECONDS, leftovers: this.leftovers, vault: this.vault,
     }));
   }
 
@@ -430,14 +440,14 @@ export class LiveStore implements Store {
       this.show(provider, 'answered', `Last answered ${minute(new Date(now))}.`);
     } else if (outcome.status === 'missing' || outcome.status === 'signed-out') this.show(provider, outcome.status, outcome.message);
     else if (outcome.status !== 'stopped') this.show(provider, 'failed', explain(outcome));
-    else void this.checkProvider(provider.id);
+    else void this.look(provider);
   }
 
   models(id: string): Promise<ModelChoice[]> {
     const provider = this.provider(id);
     if (!provider) return Promise.resolve([]);
     let list = this.modelLists.get(id);
-    if (!list) this.modelLists.set(id, list = listModels(provider, this.prefs(provider).file).then(found => [...found], () => []));
+    if (!list) this.modelLists.set(id, list = listModels(provider, this.prefs(provider).file).then(found => [...found, ...(this.prefs(provider).listed ?? []).map(id => ({ id, name: id }))], () => []));
     // Names typed before are offered again.
     return list.then(found => [...found, ...(this.prefs(provider).typed ?? []).filter(id => !found.some(m => m.id === id)).map(id => ({ id, name: id }))]);
   }
@@ -464,10 +474,11 @@ export class LiveStore implements Store {
     const checked = checkSetup(setup, this.own.filter(ai => ai !== before).map(ai => ai.setup.name));
     if (!checked.ok) return checked;
     const now = checked.value;
+    if (now.kind === 'online' && 'secret' in now.key && !this.vault) return no(NO_STORE);
     if (now.kind === 'program') {
       const file = await findProgram(now.file);
       // The next try reads the terminal's PATH again.
-      if (!file) forgetShellPath();
+      if (!file) forgetShell();
       if (!file) return no(now.file.trim() ? 'No program that can run was found there. Type its full path.' : 'Type the path to the program.');
       now.file = file;
     }
@@ -479,7 +490,7 @@ export class LiveStore implements Store {
     if (this.closed || (before && (!this.own.includes(before) || this.busy(before))) || this.own.some(it => it !== before && it.name.toLowerCase() === ai.name.toLowerCase())) return no('Something changed at the same moment. Try again.');
     this.own = before ? this.own.map(it => it === before ? ai : it) : [...this.own, ai];
     this.saveLocal('own-ais', this.own.map(({ id, setup }) => ({ id, setup })));
-    this.savePrefs(ai, { model: name, answeredAt: undefined });
+    this.savePrefs(ai, { model: name, answeredAt: undefined, listed: undefined });
     void this.look(ai);
     return ok(ai.id);
   }

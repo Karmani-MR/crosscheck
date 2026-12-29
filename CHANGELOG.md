@@ -2,7 +2,7 @@
 
 ## 0.2.0 (unreleased)
 
-- Add your own AI in the settings: a server on this computer that speaks the OpenAI chat format, such as Ollama or LM Studio, or a command-line program.
+- Add your own AI in the settings: a server on this computer that speaks the OpenAI chat format, such as Ollama or LM Studio, a command-line program, or a service online with an API key. Crosscheck never stores the key itself.
 - Type the name of a model that is not in a tool's list.
 - A tool's own memory is off, with a switch for Perplexity and Codex. **Changed for Perplexity:** 0.1.0 ran it with memory on. It now runs incognito, so its sessions are deleted after a day.
 - The line under the text of a message says where the AI runs and what the tool adds, such as your global `AGENTS.md` for Codex.

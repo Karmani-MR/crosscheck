@@ -1,11 +1,16 @@
-import { PluginSettingTab, Setting, type App, type ButtonComponent, type Plugin } from 'obsidian';
+import * as obsidian from 'obsidian';
+import { PluginSettingTab, Setting, type App, type BaseComponent, type ButtonComponent, type Plugin } from 'obsidian';
 import type { OwnSetup, ProviderView, Settings, Store } from '../app/store';
 import { starters } from '../providers/own';
 import { SYNC, fill, named, tell } from './dom';
 
+/** Obsidian's own field for choosing a key. It hands over only the key's name, so Crosscheck never has a field with a key in it. Since Obsidian 1.11.4. */
+type KeyField = new (app: App, el: HTMLElement) => BaseComponent & { setValue(name: string): unknown; onChange(done: (name: string) => void): unknown };
+const { SecretComponent } = obsidian as unknown as { SecretComponent?: KeyField };
+
 /** What is typed in the form for an added AI. `args` has one argument per line. */
-interface Draft { id?: string; start: number; kind: OwnSetup['kind']; name: string; url: string; file: string; args: string; model: string }
-type Words = 'name' | 'url' | 'file' | 'args' | 'model';
+interface Draft { id?: string; start: number; kind: OwnSetup['kind']; name: string; url: string; /** The name of a key, never a key. */ secret: string; env: string; file: string; args: string; model: string }
+type Words = 'name' | 'url' | 'env' | 'file' | 'args' | 'model';
 
 /** One row per AI, then the folders. Everything it shows comes from the store. */
 export class CrosscheckSettings extends PluginSettingTab {
@@ -23,7 +28,7 @@ export class CrosscheckSettings extends PluginSettingTab {
     el.empty();
     el.addClass('crosscheck-settings');
     this.rows.clear();
-    new Setting(el).setName('AI tools').setDesc('Crosscheck uses the tools and accounts you already have. It never sees a password or key.').setHeading();
+    new Setting(el).setName('AI tools').setDesc('Crosscheck uses the tools and accounts you already have, and never sees their passwords or keys. A key is used only for an online service you add yourself.').setHeading();
     for (const p of store.get().providers) if (!p.own) this.addRow(p);
     this.added = el.createDiv();
     this.formEl = el.createDiv({ cls: 'crosscheck-own-form' });
@@ -74,7 +79,7 @@ export class CrosscheckSettings extends PluginSettingTab {
     });
     this.action(setting, 'Check', () => { save(); void store.checkProvider(p.id); });
     this.action(setting, 'Send test question', () => { save(); void store.testProvider(p.id); },
-      p.own ? 'Send test question. Asks one short real question.' : 'Send test question. Asks one short real question and uses your plan.');
+      p.own ? p.own.kind === 'online' ? 'Send test question. Asks one short real question, which may cost money.' : 'Send test question. Asks one short real question.' : 'Send test question. Asks one short real question and uses your plan.');
     if (p.own) this.addOwnButtons(setting, p, p.own);
     if (!p.memory?.on) return;
     const memory = new Setting(parent).setName(`Use ${p.name}'s own memory`).addToggle(toggle => {
@@ -114,7 +119,7 @@ export class CrosscheckSettings extends PluginSettingTab {
     const { formEl: el, draft } = this;
     el.empty();
     if (!draft) {
-      new Setting(el).setName('Add an AI').setDesc('A server or a command-line program on this computer.').addButton(b => b.setButtonText('Add an AI').onClick(() => {
+      new Setting(el).setName('Add an AI').setDesc('A server or a command-line program on this computer, or a service online.').addButton(b => b.setButtonText('Add an AI').onClick(() => {
         this.draft = { ...typed(starters[0]!.setup), model: '' };
         this.drawForm(true);
       }));
@@ -146,6 +151,21 @@ export class CrosscheckSettings extends PluginSettingTab {
     if (draft.kind === 'server') {
       field('url', 'Address', 'A server on this computer that uses the OpenAI chat format.', 'http://localhost:11434/v1');
       field('model', 'Model', 'Optional. You can also choose it under each question.');
+    } else if (draft.kind === 'online') {
+      field('url', 'Address', 'A service that uses the OpenAI chat format. It starts with https://. The text of a question goes there each time you press Send.', 'https://api.openai.com/v1');
+      const safe = this.store.keysAreSafe && !!SecretComponent;
+      const key = new Setting(el).setName('API key').setDesc(safe
+        ? "Obsidian keeps it, encrypted, apart from your notes. Crosscheck saves only its name, and reads it when you press a button. Other plugins can read keys kept there too."
+        : 'Obsidian cannot keep a key safely on this computer, so it cannot be entered here. Use an environment variable.');
+      key.settingEl.dataset.own = 'key';
+      if (safe) {
+        const choose = new SecretComponent!(this.app, key.controlEl);
+        choose.setValue(draft.secret);
+        choose.onChange(name => { draft.secret = name; });
+      }
+      field('env', 'Environment variable', `${safe ? 'Instead of a key above, the' : 'The'} name of a variable that holds the key. Type its name here, never the key. Crosscheck looks for it in Obsidian's environment, then in your login shell.`, 'OPENAI_API_KEY');
+      field('model', 'Model', 'Optional. You can also choose it under each question.');
+      el.createDiv({ cls: 'setting-item-description', text: 'The owner of the key pays: each question, test question and challenge may cost money.' });
     } else {
       field('file', 'Program', 'Its full path, or its name if a terminal finds it. The question reaches it on standard input. Never use a shell here, or a language such as Python without a script: it would run the text of the chat as commands.', '/usr/local/bin/tool');
       field('args', 'Arguments', 'One per line, without quotes. An option and its value are two lines. {model} stands for the model. Do not put a key or password here: it would be stored as plain text.');
@@ -155,8 +175,8 @@ export class CrosscheckSettings extends PluginSettingTab {
     const end = new Setting(el), error = end.descEl.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
     end.addButton(b => b.setButtonText('Save').setCta().onClick(async () => {
       b.setDisabled(true);
-      const { kind, name, url, file } = draft;
-      const setup: OwnSetup = kind === 'server' ? { kind, name, url } : { kind, name, file, args: draft.args.split('\n').map(arg => arg.trim()).filter(Boolean) };
+      const { kind, name, url, file, env, secret } = draft;
+      const setup: OwnSetup = kind === 'server' ? { kind, name, url } : kind === 'online' ? { kind, name, url, key: env.trim() ? { env } : { secret } } : { kind, name, file, args: draft.args.split('\n').map(arg => arg.trim()).filter(Boolean) };
       const saved = await this.store.saveOwn(setup, draft.model, draft.id);
       if (saved.ok && this.draft === draft) this.draft = undefined;
       if (!el.isConnected || !b.buttonEl.isConnected) return;
@@ -215,7 +235,9 @@ export class CrosscheckSettings extends PluginSettingTab {
 
 const typed = (setup: OwnSetup): Draft => ({
   start: 0, kind: setup.kind, name: setup.name, model: '',
-  url: setup.kind === 'server' ? setup.url : '',
+  url: setup.kind === 'program' ? '' : setup.url,
+  secret: setup.kind === 'online' && 'secret' in setup.key ? setup.key.secret : '',
+  env: setup.kind === 'online' && 'env' in setup.key ? setup.key.env : '',
   file: setup.kind === 'program' ? setup.file : '',
   args: setup.kind === 'program' ? setup.args.join('\n') : '',
 });

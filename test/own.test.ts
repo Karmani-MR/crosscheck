@@ -61,7 +61,7 @@ test('What local storage holds is checked again, and what does not fit is left o
 });
 
 test('Every starting point is a valid setup once its blanks are filled', () => {
-  for (const { label, setup } of starters) if (setup.name) assert.ok(checkSetup(setup).ok, label);
+  for (const { label, setup } of starters) if (setup.name) assert.ok(checkSetup(setup.kind === 'online' ? { ...setup, key: { secret: 'mine' } } : setup).ok, label);
 });
 
 test('A program gets the question on standard input only, in an empty folder, with its arguments as a list', posixOnly, async () => {

@@ -404,6 +404,26 @@ try {
   await mine.getByRole('button', { name: 'Remove it?' }).click();
   await mine.waitFor({ state: 'detached' });
 
+  step('settings: a service online has no field for a key itself, and says that it may cost money');
+  for (const safe of [false, true]) {
+    await fake((f, safe) => { f.keysAreSafe = safe; }, safe);
+    await form.getByRole('button', { name: 'Add an AI' }).click();
+    await form.locator('select:not(.is-measuring)').selectOption({ label: 'OpenAI (online, needs a key)' });
+    await form.getByText('may cost money').waitFor();
+    const stores = safe && await o.page.evaluate(() => !!window.app.secretStorage);
+    assert.equal(await field('key').getByText('cannot keep a key safely').count(), stores ? 0 : 1);
+    assert.equal(await field('key').locator('.setting-item-control > *').count() > 0, stores);
+    await field('key').evaluate(el => el.scrollIntoView({ block: 'center' }));
+    await o.shot(`ui-add-online-${safe ? 'safe' : 'unsafe'}-${look}`, again);
+    await field('env').fill('FAR_KEY');
+    await form.getByRole('button', { name: 'Save' }).click();
+    await mine.getByText('Online, at api.openai.com').waitFor();
+    assert.deepEqual((await calls('saveOwn')).at(-1)[1], { kind: 'online', name: 'OpenAI', url: 'https://api.openai.com/v1', key: { env: 'FAR_KEY' } });
+    await mine.getByRole('button', { name: 'Remove' }).click();
+    await mine.getByRole('button', { name: 'Remove it?' }).click();
+    await mine.waitFor({ state: 'detached' });
+  }
+
   step("settings: a tool's own memory is off until it is switched on");
   const memory = again.locator('[data-memory="codex"]');
   await memory.getByText('without its own memory').waitFor();

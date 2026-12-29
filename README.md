@@ -57,7 +57,7 @@ Copy `main.js`, `manifest.json` and `styles.css` into `<your vault>/.obsidian/pl
 
 ## What each AI tool needs
 
-Crosscheck has no account, server or API key of its own. For these three it starts a command-line tool that you have installed and signed in to, and the tool uses your plan with that provider.
+Crosscheck has no account, server or API key of its own. For these three it never sees a password or key: it starts a command-line tool that you have installed and signed in to, and the tool uses your plan with that provider.
 
 | Tool | Sign in with | Where it runs | What has been tested with the real tool |
 | --- | --- | --- | --- |
@@ -73,21 +73,25 @@ Under each question you can pick a model from the tool's list, or choose **Anoth
 
 ### Add your own AI
 
-Under **Settings → Crosscheck → Add an AI** you can add two kinds. Both then appear in the same list as the built-in ones, can be switched to in the middle of a chat and can challenge decisions.
+Under **Settings → Crosscheck → Add an AI** you can add three kinds. All of them then appear in the same list as the built-in ones, can be switched to in the middle of a chat and can challenge decisions.
 
 - **A server on this computer** that speaks the OpenAI chat format. The form starts with the addresses of [Ollama](https://docs.ollama.com/api/openai-compatibility) and [LM Studio](https://lmstudio.ai/docs/developer/openai-compat), as their documentation gives them.
+- **A service online** that speaks the same format, with an address that starts with `https://`, a model and an API key. The form can fill in the address of [OpenAI](https://platform.openai.com/docs/api-reference), [Google Gemini](https://ai.google.dev/gemini-api/docs/openai) and [OpenRouter](https://openrouter.ai/docs/api/reference/overview).
 - **A command-line program** that takes the question on standard input and prints its answer. You give its path, its arguments one per line, and `{model}` where the model's name belongs. The form can fill this in for [llm](https://llm.datasette.io/en/stable/usage.html).
 
 Some things to know:
 
 - Crosscheck cannot limit what an added program or server does. A program can read, change and send whatever you can. A server on your computer may pass the text on to a model online. Add only what you trust.
 - Never add a shell, or a language such as Python without a script. It would run the text of the chat as commands.
-- The path, arguments and address are kept on this computer only. They are not in your vault, so a synced or shared vault cannot make Crosscheck run a program, and you add the AI again on each computer. They are stored as plain text, so do not put a key or password in the arguments.
+- The path, arguments and address are kept on this computer only. They are not in your vault, so a synced or shared vault cannot make Crosscheck run a program, and you add the AI again on each computer. They are stored as plain text, so do not put a key or password in the arguments or the address.
+- A service online gets the text of each question, and the owner of the key pays for it. If you stop a question, the service may still finish it and charge for it.
+- An API key is never typed into Crosscheck. You choose it with Obsidian's own [key storage](https://docs.obsidian.md/plugins/guides/secret-storage), and Crosscheck saves only its name. That needs Obsidian 1.11.4 or newer and a system where Obsidian says that it encrypts, such as the keychain on a Mac. Where it doesn't, you can't choose a key. Other plugins can read keys kept there too, because Obsidian gives every plugin the same access.
+- Instead of that you can give the name of an environment variable that holds the key. Crosscheck looks for it in Obsidian's environment, then in your login shell. If the key is in a file your shell reads, it is plain text there, and other programs you start can read it.
 - Every added AI is shown with "(added)" after its name. If you remove one, old answers keep that name.
 - A program's answer counts only if the program ends without an error. A server's answer counts only if the server says that it is complete.
 - Ollama uses a short context unless you [change it](https://docs.ollama.com/context-length), and may cut a long question without saying so. If an answer ignores part of the chat, raise that limit.
 
-Tested with a stand-in program and a stand-in server. `llm` 0.38 was also run once with its echo model. Ollama and LM Studio themselves have not been tested.
+Tested with a stand-in program and a stand-in server. `llm` 0.38 was also run once with its echo model. Ollama, LM Studio and the online services themselves have not been tested, and neither has a key in the keychain of a Mac.
 
 ## What is sent where
 
@@ -105,7 +109,10 @@ Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you 
 
 If you edit a message before sending it, the page says so. The next message on that page is built from the whole page again, so Crosscheck shows it to you before it can go out.
 
-The plugin collects no analytics and connects to nothing on the internet itself. It makes network requests only to a server you added, and that has to be on this computer: `localhost`, `127.0.0.1` or `[::1]`. It asks that server for its list of models when Obsidian starts and when you check it, which sends no text of yours, and it sends a question only when you press send. It does not follow redirects.
+The plugin collects no analytics. It makes network requests only to servers and services you added, and does not follow redirects:
+
+- **A server on this computer** (`localhost`, `127.0.0.1` or `[::1]`). It is asked for its list of models when Obsidian starts and when you check it, which sends no text of yours, and gets a question only when you press send.
+- **A service online.** It is contacted only when you press send, **Send test question** or **Check**, always over `https`, and only if its certificate is valid. The key goes with each of these requests, to the host shown in the settings and nowhere else. Check asks for its list of models. The system's proxy settings are not used.
 
 For a tool or program, the plugin starts it without a shell, in an empty temporary folder, with the question on standard input. It gets the environment variables Obsidian has, except Electron's own and `NODE_OPTIONS`. An Obsidian started from the Dock does not have those you set in a terminal's startup file, such as a proxy, so a tool that needs one can fail here and work there. Only `PATH` is read from your terminal: if a tool is not in a usual place, or is a script that starts other programs, Crosscheck runs your login shell to read it. It does so once while Obsidian is open, and again only when you check a tool that was missing or did not start, or when a program you add was not found.
 
@@ -198,8 +205,7 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - Desktop only. There is no mobile version.
 - One run at a time on each page, with a ten-minute limit.
 - Answers appear when they are finished. While you wait you see the elapsed time and whatever the tool reports.
-- No boards, schedules, automatic runs or API keys, and no built-in tool edits your files.
-- An added AI can be a server on this computer or a program, not an online address.
+- No boards, schedules or automatic runs, and no built-in tool edits your files.
 - A challenge is one model's opinion. It can be wrong, and so can the decision it leaves standing.
 - How often the proposals are worth accepting has not been measured.
 - Web links in an answer can be clicked. Nobody checks where they lead. When a link's words aren't its address, the address is shown beside it. This doesn't apply to links in the goal and in items you wrote, which Obsidian draws itself.

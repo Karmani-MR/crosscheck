@@ -48,6 +48,8 @@ export interface Store {
   models(id: string): Promise<ModelChoice[]>;
   setProvider(id: string, change: { file?: string; model?: string; memory?: boolean }): void;
   /** Adds an AI, or changes the one with this ID. It is kept on this computer only. */
+  /** Whether Obsidian can keep a key encrypted on this computer. */
+  readonly keysAreSafe: boolean;
   saveOwn(setup: OwnSetup, model: string, id?: string): Promise<Result<string>>;
   /** Old answers keep its name. Refused while it is answering. */
   removeOwn(id: string): Result;

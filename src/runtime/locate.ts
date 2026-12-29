@@ -15,21 +15,27 @@ export interface Host {
   shellPath(): Promise<string>;
 }
 
-/** The shell runs the user's startup files, so it is asked once and only when `PATH` is needed. */
-let cached: Promise<string> | undefined;
+/** The shell runs the user's startup files, so it is asked once for each variable, and only when that is needed. */
+const cached = new Map<string, Promise<string>>();
+export function shellValue(name: string): Promise<string> {
+  let value = cached.get(name);
+  if (!value) cached.set(name, value = readShell(name, process.env, homedir()));
+  return value;
+}
 export const host: Host = {
   env: process.env,
   home: homedir(),
-  shellPath: () => cached ??= readShellPath(process.env, homedir()),
+  shellPath: () => shellValue('PATH'),
 };
-export function forgetShellPath() { cached = undefined; }
+export function forgetShell(name = 'PATH') { cached.delete(name); }
 
-export async function readShellPath(env: NodeJS.ProcessEnv, home: string): Promise<string> {
+/** One variable as the user's terminal has it. Its value is returned and never put in a message. */
+export async function readShell(name: string, env: NodeJS.ProcessEnv, home: string): Promise<string> {
   const shell = env.SHELL;
-  if (!posix || !shell || !path.isAbsolute(shell)) return '';
-  // The script is constant. Markers skip anything the user's startup files print.
-  const { stdout } = await exec(shell, ['-ilc', 'printf "\\n<<PATH:%s:PATH>>\\n" "$PATH"'], childEnv(env, []), home, 5000);
-  return /<<PATH:(.*):PATH>>/.exec(stdout)?.[1] ?? '';
+  if (!posix || !shell || !path.isAbsolute(shell) || !/^[A-Z_][A-Z0-9_]*$/.test(name)) return '';
+  // Only the checked name is added to the script. Markers skip anything the user's startup files print.
+  const { stdout } = await exec(shell, ['-ilc', `printf "\\n<<VALUE:%s:VALUE>>\\n" "$${name}"`], childEnv(env, []), home, 5000);
+  return /<<VALUE:(.*):VALUE>>/.exec(stdout)?.[1] ?? '';
 }
 
 export function childEnv(env: NodeJS.ProcessEnv, folders: string[]): NodeJS.ProcessEnv {

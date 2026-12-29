@@ -4,11 +4,15 @@ import { providers } from './index';
 /** What the user typed. It stays in this computer's local storage: in a synced or shared vault it could make Crosscheck run a program. */
 export type OwnSetup = { name: string } & (
   | { kind: 'program'; /** Full path. */ file: string; args: string[] }
-  | { kind: 'server'; /** Without a slash at the end. */ url: string });
+  | { kind: 'server'; /** Without a slash at the end. */ url: string }
+  | { kind: 'online'; url: string; key: KeyPlace });
+
+/** Where the key is. The key itself is never part of what Crosscheck saves. */
+export type KeyPlace = { /** Its name in Obsidian's key storage. */ secret: string } | { /** An environment variable. */ env: string };
 
 export type OwnAi = Ai & { id: `own-${string}`; setup: OwnSetup } & (
   | { kind: 'program'; file: string; args: string[] }
-  | { kind: 'server'; url: string });
+  | { kind: 'server'; url: string; /** Only for a service online. */ key?: KeyPlace });
 
 export type AnyAi = (typeof providers)[number] | OwnAi;
 
@@ -34,8 +38,21 @@ export function checkSetup(setup: OwnSetup, others: string[] = []): Checked<OwnS
     if (setup.args.some(arg => arg.includes('\0'))) return no('An argument has a character that is not allowed.');
     return { ok: true, value: { kind: 'program', name, file: setup.file, args: setup.args } };
   }
-  const url = checkAddress(setup.url);
-  return url.ok ? { ok: true, value: { kind: 'server', name, url: url.value } } : url;
+  if (setup.kind === 'server') {
+    const url = checkAddress(setup.url);
+    return url.ok ? { ok: true, value: { kind: 'server', name, url: url.value } } : url;
+  }
+  const url = checkOnline(setup.url);
+  if (!url.ok) return url;
+  const key = checkKeyPlace(setup.key);
+  return key.ok ? { ok: true, value: { kind: 'online', name, url: url.value, key: key.value } } : key;
+}
+
+/** Only capitals, so that a key pasted here by mistake is refused and not saved. The message never repeats what was typed. */
+function checkKeyPlace(key: KeyPlace): Checked<KeyPlace> {
+  if ('secret' in key) return key.secret ? { ok: true, value: { secret: key.secret } } : no('Choose a key, or type the name of an environment variable.');
+  if (/^[A-Z_][A-Z0-9_]{0,59}$/.test(key.env.trim())) return { ok: true, value: { env: key.env.trim() } };
+  return no('Type the name of an environment variable, such as OPENAI_API_KEY. It has only capitals, numbers and _. Never type the key itself here.');
 }
 
 /** Only this computer. The address is rebuilt from its parts, so nothing else in it is kept. */
@@ -43,12 +60,31 @@ export function checkAddress(text: string): Checked<string> {
   let url: URL;
   try { url = new URL(text.trim()); } catch { return no('Type a full address, such as http://localhost:11434/v1.'); }
   if (url.protocol !== 'http:' || !LOOPBACK.includes(url.hostname)) return no('Only a server on this computer can be used. Its address starts with http://localhost, http://127.0.0.1 or http://[::1].');
-  if (url.username || url.password || url.search || url.hash) return no('The address cannot hold a name, a password, or anything after ? or #.');
-  return { ok: true, value: `http://${url.host}${url.pathname.replace(/\/+$/, '') || '/v1'}` };
+  if (hasExtras(url)) return no(EXTRAS);
+  return { ok: true, value: `http://${url.host}${folder(url) || '/v1'}` };
 }
+
+/** Always encrypted, because the key and the text go over the network. */
+export function checkOnline(text: string): Checked<string> {
+  let url: URL;
+  try { url = new URL(text.trim()); } catch { return no('Type a full address, such as https://api.openai.com/v1.'); }
+  if (url.protocol !== 'https:') return no('The address of an online service must start with https://.');
+  if (hasExtras(url)) return no(EXTRAS);
+  return { ok: true, value: `https://${url.host}${folder(url)}` };
+}
+
+const hasExtras = (url: URL) => !!(url.username || url.password || url.search || url.hash);
+const EXTRAS = 'The address cannot hold a name, a password, or anything after ? or #.';
+/** Services show their full address, so its end is taken off. */
+const folder = (url: URL) => url.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
 
 export function ownAi(id: OwnAi['id'], setup: OwnSetup): OwnAi {
   const base = { id, setup, name: shownName(setup.name), runsIn: 'local', structure: 'prompt', adds: 'It may add instructions of its own.' } as const;
+  if (setup.kind === 'online') return {
+    ...base, kind: 'server', url: setup.url, key: setup.key, model: 'needed', where: `Online, at ${new URL(setup.url).host}`,
+    adds: 'It may add instructions of its own. Each question may cost money.',
+    limits: 'Crosscheck cannot limit what this service does with the text, or how long it keeps it.',
+  };
   if (setup.kind === 'server') return {
     ...base, kind: 'server', url: setup.url, model: 'needed', where: `On this computer, at ${new URL(setup.url).host}`,
     limits: 'Crosscheck cannot limit what this server does with the text. Some servers pass it on to a model online.',
@@ -67,6 +103,7 @@ export function readOwn(saved: unknown): OwnAi[] {
     const { id, setup } = it ?? {};
     if (!/^own-[0-9a-f]{8}$/.test(id) || found.some(ai => ai.id === id) || typeof setup?.name !== 'string') continue;
     const whole = setup.kind === 'server' ? typeof setup.url === 'string'
+      : setup.kind === 'online' ? typeof setup.url === 'string' && typeof (setup.key?.secret ?? setup.key?.env) === 'string'
       : setup.kind === 'program' && typeof setup.file === 'string' && Array.isArray(setup.args) && setup.args.every((arg: unknown) => typeof arg === 'string');
     const checked = whole && checkSetup(setup, found.map(ai => ai.setup.name));
     if (checked && checked.ok) found.push(ownAi(id, checked.value));
@@ -108,6 +145,10 @@ export const starters: Starter[] = [
   { label: 'Ollama', setup: { kind: 'server', name: 'Ollama', url: 'http://localhost:11434/v1' } },
   { label: 'LM Studio', setup: { kind: 'server', name: 'LM Studio', url: 'http://localhost:1234/v1' } },
   { label: 'llm (command line)', setup: { kind: 'program', name: 'llm', file: 'llm', args: ['prompt', '--no-stream', '--no-log', '--model', MODEL] } },
+  { label: 'OpenAI (online, needs a key)', setup: { kind: 'online', name: 'OpenAI', url: 'https://api.openai.com/v1', key: { secret: '' } } },
+  { label: 'Google Gemini (online, needs a key)', setup: { kind: 'online', name: 'Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai', key: { secret: '' } } },
+  { label: 'OpenRouter (online, needs a key)', setup: { kind: 'online', name: 'OpenRouter', url: 'https://openrouter.ai/api/v1', key: { secret: '' } } },
   { label: 'Another server on this computer', setup: { kind: 'server', name: '', url: 'http://localhost:' } },
+  { label: 'Another online service', setup: { kind: 'online', name: '', url: 'https://', key: { secret: '' } } },
   { label: 'Another program', setup: { kind: 'program', name: '', file: '', args: [] } },
 ];

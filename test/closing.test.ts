@@ -7,7 +7,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { ownAi } from '../src/providers/own';
 import { codex } from '../src/providers/codex';
-import { readShellPath, type Host } from '../src/runtime/locate';
+import { readShell, type Host } from '../src/runtime/locate';
 import { stopAllNow } from '../src/runtime/process';
 import { check, listModels, run } from '../src/runtime/run';
 // @ts-expect-error The stand-in is plain JavaScript, shared with the Obsidian tests.
@@ -32,7 +32,7 @@ test('Closing ends every process, short checks included, and nothing starts afte
   const host: Host = { env: { PATH: process.env.PATH }, home: box, shellPath: async () => '' };
   const ask = (file: string) => run({ provider: codex, prompt: 'hello', file, timeoutSeconds: 20, graceMs: 60000, host });
   const everything = () => Promise.all([
-    check(codex, slow, host), listModels(codex, slow, host), readShellPath({ SHELL: slow, PATH: process.env.PATH }, box), ask(slow), ask(signedIn),
+    check(codex, slow, host), listModels(codex, slow, host), readShell('PATH', { SHELL: slow, PATH: process.env.PATH }, box), ask(slow), ask(signedIn),
   ]);
 
   const server = await fakeServer();

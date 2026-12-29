@@ -1,6 +1,7 @@
 // The store in a real Obsidian with a stand-in tool: what happens to the user's
 // notes when they type, rename, delete, stop or crash while an answer is on its way.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -177,6 +178,53 @@ assert.equal((await view(mixed)).page.turns[1].by, 'Local (added)');
 assert.equal((await call('preview', input)).ok, false);
 await next(mineId, 'first', 'Go on?');
 await server.close();
+
+step('a service online is contacted only on a press, and its key stays out of everything saved or shown');
+const KEY = 'stand-in-key-0123456789', pem = name => path.join(box, name);
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', pem('key.pem'), '-out', pem('cert.pem')], { stdio: 'ignore' });
+const far = await fakeServer({ tls: { key: readFileSync(pem('key.pem')), cert: readFileSync(pem('cert.pem')) } }), farUrl = far.url.replace('127.0.0.1', 'localhost');
+const setup = { kind: 'online', name: 'Far', url: farUrl, key: { secret: 'made-up' } };
+// This system has no encrypted storage, so a key in Obsidian is refused before anything is saved.
+const unsafe = await call('saveOwn', setup, '');
+assert.equal(unsafe.ok, false);
+assert.match(unsafe.message, /cannot keep a key safely/);
+// The stand-in's certificate is trusted, and a stand-in for the storage has a made-up key. The rest is the plugin's own.
+await o.page.evaluate(([ca, key]) => {
+  const https = window.require('https'), real = https.request;
+  https.request = (url, options, ...rest) => real(url, { ...options, ca }, ...rest);
+  window.keysRead = 0;
+  Object.defineProperty(window.app, 'secretStorage', { configurable: true, value: { isEncryptionAvailable: () => true, getSecret: name => { window.keysRead++; return name === 'made-up' ? key : null; } } });
+}, [readFileSync(pem('cert.pem'), 'utf8'), KEY]);
+const farId = await good('saveOwn', setup, 'stand-in:small');
+await until('it is listed', async () => (await ai(farId)).state === 'unknown');
+assert.match((await ai(farId)).message, /Not contacted yet/);
+await call('models', farId);
+await wait(500);
+assert.deepEqual([far.seen, await o.page.evaluate(() => window.keysRead)], [[], 0], 'saving and choosing contact nobody and read no key');
+await call('checkProvider', farId);
+assert.deepEqual([far.seen, far.keys], [['GET /v1/models'], [`Bearer ${KEY}`]]);
+assert.deepEqual((await call('models', farId)).map(m => m.id), ['stand-in:small', 'stand-in/large']);
+far.next = `The key is ${KEY}.`;
+const farTurn = await next(farId, 'stand-in:small', 'And from far away?');
+assert.match(JSON.stringify((await view(mixed)).page.turns.find(t => t.id === farTurn)), /The key is \[hidden\]/);
+far.next = (response, reply) => reply(response, 401, { error: { message: `Bad key ${KEY}` } });
+const denied = { path: mixed, provider: farId, model: 'stand-in:small', question: 'Again?' };
+const deniedTurn = await good('send', { ...denied, packet: (await good('preview', denied)).text, seen: true });
+await until('refused', () => state(mixed, deniedTurn) === 'failed');
+assert.match((await ai(farId)).message, /did not accept the key/);
+const asksSoFar = far.seen.length;
+far.next = () => {};
+const halted = await good('send', { ...denied, packet: (await good('preview', denied)).text, seen: true });
+await until('it is asked', () => far.seen.length === asksSoFar + 1);
+await call('stop', mixed);
+await until('stopped', () => state(mixed, halted) === 'stopped');
+await wait(500);
+assert.equal(far.seen.length, asksSoFar + 1, 'stopping does not contact it again');
+const kept = await o.page.evaluate(() => JSON.stringify({ ...localStorage }) + document.documentElement.outerHTML);
+assert.ok(kept.includes('made-up') && !kept.includes(KEY) && !vaultText().includes(KEY) && !vaultText().includes('made-up'));
+await o.page.evaluate(() => { delete window.app.secretStorage; });
+await good('removeOwn', farId);
+await far.close();
 
 step('typing in the note while the answer arrives');
 const typed = await good('createPage', { title: 'Typed in', goal: 'Start here' });

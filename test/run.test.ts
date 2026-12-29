@@ -11,7 +11,7 @@ import { codex } from '../src/providers/codex';
 import { perplexity } from '../src/providers/perplexity';
 import type { Provider } from '../src/providers/types';
 import { Leftovers, startedAt, type Entry } from '../src/runtime/leftovers';
-import { childEnv, envFor, forgetShellPath, locate, readShellPath, type Host } from '../src/runtime/locate';
+import { childEnv, envFor, forgetShell, locate, readShell, type Host } from '../src/runtime/locate';
 import { start } from '../src/runtime/process';
 import { check, run, type RunInput } from '../src/runtime/run';
 import { tidy } from '../src/runtime/text';
@@ -128,10 +128,10 @@ test('Finds a tool through a symlink, a common folder, only the login shell, or 
 test('The login shell is read past noisy startup files and a hanging one is abandoned', posixOnly, async () => {
   const shell = path.join(box, 'noisy');
   writeFileSync(shell, '#!/bin/sh\necho welcome; PATH=/special/bin; eval "$2"\n'); chmodSync(shell, 0o755);
-  assert.equal(await readShellPath({ SHELL: shell }, box), '/special/bin');
+  assert.equal(await readShell('PATH', { SHELL: shell }, box), '/special/bin');
   writeFileSync(shell, '#!/bin/sh\n/bin/sleep 60\n');
   const started = Date.now();
-  assert.equal(await readShellPath({ SHELL: shell }, box), '');
+  assert.equal(await readShell('PATH', { SHELL: shell }, box), '');
   const took = Date.now() - started;
   assert.ok(took >= 4900 && took < 7000, `waited ${took} ms`);
 });
@@ -150,10 +150,10 @@ test('The login shell is asked once, and only for a script or a tool that is now
   writeFileSync(shell, `#!/bin/sh\necho x >>'${count}'; eval "$2"\n`); chmodSync(shell, 0o755);
   process.env.SHELL = shell;
   try {
-    forgetShellPath();
+    forgetShell();
     await Promise.all([envFor(script), envFor(script)]); await envFor(script);
     assert.equal(readFileSync(count, 'utf8'), 'x\n');
-  } finally { process.env.SHELL = before; forgetShellPath(); }
+  } finally { process.env.SHELL = before; forgetShell(); }
 });
 
 test('Obsidian internals are not passed to the tool', () => {

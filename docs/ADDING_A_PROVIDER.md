@@ -31,6 +31,9 @@ Rules that keep it honest and safe:
 | --- | --- |
 | Ollama, `http://localhost:11434/v1` | [OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility) |
 | LM Studio, `http://localhost:1234/v1` | [OpenAI compatibility](https://lmstudio.ai/docs/developer/openai-compat) |
+| OpenAI, `https://api.openai.com/v1` | [API reference](https://platform.openai.com/docs/api-reference) |
+| Google Gemini, `https://generativelanguage.googleapis.com/v1beta/openai` | [OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai) |
+| OpenRouter, `https://openrouter.ai/api/v1` | [API overview](https://openrouter.ai/docs/api/reference/overview) |
 | llm, `prompt --no-stream --no-log --model {model}` | [Usage](https://llm.datasette.io/en/stable/usage.html), [command reference](https://llm.datasette.io/en/stable/help.html), and a run of version 0.38 |
 
-An added AI has no parser. `src/runtime/run.ts` runs a program and takes its whole output as the answer, but only when it ends with code 0. `src/runtime/server.ts` asks a server, without streaming, and takes the answer only with `finish_reason: "stop"`.
+An added AI has no parser. `src/runtime/run.ts` runs a program and takes its whole output as the answer, but only when it ends with code 0. `src/runtime/server.ts` asks a server or a service online, without streaming, and takes the answer only with `finish_reason: "stop"`. `src/runtime/key.ts` reads the key for one request. Do not pass a key to anything else, put it in a message or keep it.
