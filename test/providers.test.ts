@@ -57,6 +57,20 @@ test('Claude is started without tools, connected servers or skills', () => {
   for (const flag of ['--safe-mode', '--strict-mcp-config', '--disable-slash-commands']) assert.ok(args.includes(flag), flag);
 });
 
+test('Perplexity lists its modes and its models, each speed once, and nothing that could be an argument', () => {
+  const models = perplexity.models as { read(r: { code: number; stdout: string; stderr: string }): object[] };
+  const read = (it: unknown) => models.read({ code: 0, stdout: `${JSON.stringify(it)}\n`, stderr: '' });
+  assert.deepEqual(read({
+    modes: [{ mode: 'high', label: 'High', description: 'Model A · Deep thinking. · More usage' }, { mode: 'plain' }],
+    models: [{ model: 'a_1', label: 'Model A', speeds: [{ model: 'a_1', label: 'Normal' }, { model: 'a_1_fast', label: 'Fast' }] }, { model: 'b', label: 'Model B' }, { model: '--flag', label: 'Bad' }, null],
+  }), [
+    { id: 'high', name: 'High (Model A, more usage)', group: 'Modes', called: 'High: Model A' }, { id: 'plain', name: 'plain', group: 'Modes', called: 'plain' },
+    { id: 'a_1', name: 'Model A', group: 'Models', called: 'Model A' }, { id: 'a_1_fast', name: 'Model A (fast)', group: 'Models', called: 'Model A (fast)' }, { id: 'b', name: 'Model B', group: 'Models', called: 'Model B' },
+  ]);
+  for (const odd of [{}, { modes: 'x', models: 3 }, []]) assert.deepEqual(read(odd), []);
+  assert.deepEqual(models.read({ code: 1, stdout: 'not signed in', stderr: '' }), []);
+});
+
 test('Codex lists only the models it shows to users', () => {
   const models = codex.models as { read(r: { code: number; stdout: string; stderr: string }): { id: string; name: string }[] };
   const stdout = JSON.stringify({ models: [{ slug: 'a', display_name: 'A', visibility: 'list' }, { slug: 'b', visibility: 'hide' }, null] });

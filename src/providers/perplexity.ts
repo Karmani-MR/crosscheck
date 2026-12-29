@@ -1,4 +1,4 @@
-import { json, type FailureReason, type Provider } from './types';
+import { isModelName, json, type FailureReason, type Model, type Provider } from './types';
 
 const reasons: Record<string, FailureReason> = {
   sign_in_required: 'signed-out', interaction_required: 'needs-you',
@@ -23,6 +23,8 @@ export const perplexity: Provider = {
     args: ['computer', 'status'],
     read: ({ code }) => code === 0 ? 'signed-in' : code === 3 || code === 4 ? 'signed-out' : 'unknown',
   },
+  // Which ones there are depends on the account, so none are written here.
+  models: { args: ['computer', 'models', '--json'], read: ({ stdout }) => readModels(stdout) },
   memory: {
     off: 'Perplexity runs incognito: it does not read or save memory, and it deletes its copy after a day. The answer stays in your vault.',
     on: 'Perplexity may use what it remembers about you, and may remember what is sent.',
@@ -67,4 +69,25 @@ export const perplexity: Provider = {
 
 function safeUrl(value: unknown) {
   return typeof value === 'string' && /^https:\/\/[^\s/]\S*$/.test(value) ? value : undefined;
+}
+
+/** Its modes, such as "High", pick a model for you. Its models come from several companies, some at two speeds. */
+function readModels(stdout: string): Model[] {
+  const { modes, models } = json(stdout.trim()) ?? {}, found: Model[] = [];
+  const add = (id: unknown, name: string, group: string, called = name) => {
+    if (typeof id === 'string' && isModelName(id) && !found.some(m => m.id === id)) found.push({ id, name, group, called });
+  };
+  for (const m of Array.isArray(modes) ? modes : []) {
+    // "Claude Opus 5.6 · Balanced reasoning and cost. · More usage"
+    const [model, ...rest] = String(m?.description ?? '').split(' · '), cost = rest.find(part => /usage$/i.test(part));
+    const about = [model, cost?.toLowerCase()].filter(Boolean).join(', ');
+    const label = String(m?.label ?? m?.mode);
+    add(m?.mode, label + (about && ` (${about})`), 'Modes', model ? `${label}: ${model}` : label);
+  }
+  for (const m of Array.isArray(models) ? models : []) {
+    const name = String(m?.label ?? m?.model);
+    add(m?.model, name, 'Models');
+    for (const speed of Array.isArray(m?.speeds) ? m.speeds : []) add(speed?.model, `${name} (${String(speed?.label).toLowerCase()})`, 'Models');
+  }
+  return found;
 }

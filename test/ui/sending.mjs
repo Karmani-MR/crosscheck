@@ -290,6 +290,26 @@ try {
     assert.equal((await sent())[0].model, 'sonar-9');
   });
 
+  await test('models are listed under their headings, and a saved one that is gone from the list stays the choice', async () => {
+    const before = await fake(f => {
+      const old = f.modelLists.perplexity;
+      f.modelLists.perplexity = [{ id: 'high', name: 'High', group: 'Modes' }, { id: 'large_1', name: 'Large', group: 'Models' }, { id: 'small_1', name: 'Small', group: 'Models' }];
+      f.provider('perplexity', { model: 'gone_1' });
+      return old ?? null;
+    });
+    await cc('question').fill('Where do they go?');
+    await cc('provider').selectOption('perplexity');
+    await cc('model').locator('option[value="small_1"]').waitFor({ state: 'attached' });
+    assert.deepEqual(await cc('model').evaluate(field => [...field.children].map(e => e.tagName === 'OPTGROUP' ? [e.label, ...[...e.children].map(o => o.value)] : e.text)),
+      ['Default model', ['Modes', 'high'], ['Models', 'large_1', 'small_1'], 'gone_1', 'Another model…']);
+    assert.equal(await cc('model').inputValue(), 'gone_1');
+    await cc('model').selectOption('small_1');
+    await cc('send').click();
+    await cc('stop').waitFor();
+    assert.equal((await sent())[0].model, 'small_1');
+    await fake((f, old) => { f.modelLists.perplexity = old ?? []; }, before);
+  });
+
   await test('two tabs on one page show, and send with, the same model', async () => {
     await cc('question').fill('Where do they go?');
     await show();

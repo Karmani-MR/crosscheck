@@ -111,7 +111,8 @@ export interface ProviderView {
   file: string;
   model: string;
 }
-export interface ModelChoice { id: string; name: string }
+/** `group` is a heading in the list. */
+export interface ModelChoice { id: string; name: string; group?: string }
 
 export interface PageSummary {
   path: string;

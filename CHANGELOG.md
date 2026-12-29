@@ -8,6 +8,8 @@
 
 - An answer from a server or service you added says that it may be missing text if an Obsidian window closed while it arrived and the server had not stated its length.
 - Fixed: if you typed in a chat's note, open as plain Markdown, and Obsidian saved it at the moment the answer was written, the chat could lose the answer and say "Interrupted". Crosscheck now lets Obsidian save first, and if the answer is still replaced, puts it back. The README now names a rare jump of the cursor that remains.
+- Pick a Perplexity model from a list: every mode and model it offers your account. Before, you had to type the name.
+- Fable is in Claude's list of models.
 
 ## 0.2.0 (2026-12-29)
 
