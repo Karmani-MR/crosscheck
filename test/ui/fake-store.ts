@@ -162,8 +162,13 @@ export class FakeStore implements Store {
     return () => { this.watchers.delete(watcher); };
   }
 
-  async newChat() {
+  private making?: Promise<Result<string>>;
+  newChat() {
     this.calls.push(['newChat']);
+    // As in the real store, two at once make one chat.
+    return this.making ??= this.emptyChat().finally(() => { this.making = undefined; });
+  }
+  private async emptyChat(): Promise<Result<string>> {
     const path = 'Crosscheck/New chat.md';
     if (!this.pages.has(path)) await this.add(path, { title: 'New chat', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] });
     return ok(path);

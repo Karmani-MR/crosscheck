@@ -1,4 +1,4 @@
-import { Component, Notice, setIcon } from 'obsidian';
+import { Component, Notice, setIcon, View, type App } from 'obsidian';
 import type { Host } from './host';
 import { webAddress } from './read-text';
 import { address, drawText } from './draw-text';
@@ -96,6 +96,56 @@ export const inUse = (el: HTMLElement) => el.win === activeWindow;
 
 /** False once its tab has moved on or another pane or window is in use. Every window has an active pane of its own. */
 export const inFront = (el: HTMLElement) => inUse(el) && !!el.closest('.workspace-leaf.mod-active');
+
+/** What the user can do, with or without a key press. A window that gets the focus means that he was in another one. */
+const ACTS = ['pointerdown', 'keydown', 'beforeinput', 'input', 'compositionstart', 'paste', 'cut', 'drop', 'focus'];
+const MODIFIERS = ['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock'];
+
+/** Watches the user from a press until what it asked for is done, so that nothing opens over what he does by then and his next words land nowhere else. Always ends with `stop`. */
+export class Watch {
+  private acts = 0;
+  private asked: Event | undefined;
+  private button?: Element | null;
+  private windows: Set<Window>;
+  private top?: HTMLElement;
+  private from: unknown[];
+
+  constructor(private app: App, private doc = activeDocument) {
+    // The press that asked for it is still on its way.
+    this.asked = doc.win.event;
+    if (this.asked?.type === 'click') this.button = (this.asked.target as Element).closest('button, .clickable-icon');
+    this.windows = new Set([window, doc.win]);
+    app.workspace.iterateAllLeaves(leaf => { this.windows.add(leaf.view.containerEl.win); });
+    this.top = this.layer();
+    this.from = this.place();
+    for (const win of this.windows) for (const name of ACTS) win.addEventListener(name, this.act, true);
+  }
+
+  stop() { for (const win of this.windows) for (const name of ACTS) win.removeEventListener(name, this.act, true); }
+
+  /** He did anything at all, or is somewhere else. If that is wrong now and then, he gets a notice instead of an open chat. */
+  movedOn() {
+    const top = this.layer();
+    return this.acts > 0 || this.place().some((it, i) => it !== this.from[i]) || (!!top && top !== this.top);
+  }
+
+  /** From now on, for the time in which our own tab opens and changes the place itself. */
+  untouched() { const { acts } = this; return () => this.acts === acts; }
+
+  private layer() { return this.doc.body.findAll('.modal-container, .menu').at(-1); }
+  private place() { const { workspace } = this.app; return [activeDocument, workspace.getActiveViewOfType(View), workspace.getActiveFile()]; }
+
+  private act = (event: Event) => {
+    if (event === this.asked) return;
+    const { type, target } = event, { key, repeat } = event as KeyboardEvent;
+    // The command palette gives the focus back only after its command has started.
+    if (type === 'focus' && target !== event.currentTarget) return;
+    // The second half of a double click.
+    if (type === 'pointerdown' && this.button?.contains(target as Node)) return;
+    if (type === 'keydown' && (repeat || MODIFIERS.includes(key))) return;
+    this.acts++;
+  };
+}
 
 /** A notice, or a few words on the button itself when the notice would show in another window. */
 export function tell(button: HTMLElement | undefined, short: string, long = short) {

@@ -49,7 +49,8 @@ abstract class FormModal extends Modal {
     this.busy = true;
     const problem = await this.send();
     this.busy = false;
-    if (!problem) { this.close(); return; }
+    // Closing it twice takes the focus back a second time in Obsidian 1.10.
+    if (!problem) { if (this.containerEl.isConnected) this.close(); return; }
     this.error?.setText(problem);
     this.error?.show();
   }
