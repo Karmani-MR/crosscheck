@@ -106,8 +106,8 @@ export const engine: PageEngine = {
     const doc = scan(text, records);
     if (!doc.ours || doc.problem) return no(doc.problem ?? notOurs);
     const edits = new Edits(text, doc);
-    for (const [item, { line, last }] of doc.items) {
-      if (item.id || blockId.test(line.text) || blockId.test(last.text) ||
+    for (const [item, { line, last, misplacedId }] of doc.items) {
+      if (item.id || misplacedId || blockId.test(line.text) || blockId.test(last.text) ||
           damagedId.test(line.text) || damagedId.test(last.text)) continue;
       const prefix = 'challenges' in item ? 'd' : 'done' in item ? 'n' : 'q';
       edits.change(last.end, last.end, ' ^' + edits.next(prefix));
@@ -153,10 +153,11 @@ export const engine: PageEngine = {
     const row = doc.proposals.get(id);
     if (!row || row.proposal.state !== 'pending') return no('This proposal is gone or has already been settled.');
     const { proposal, line, turn } = row;
-    if (proposal.kind === 'challenge') return no('Choose whether to keep or reopen this decision.');
+    if (proposal.kind === 'challenge' && !proposal.noDecision) return no('Choose whether to keep or reopen this decision.');
+    if (proposal.kind === 'challenge' && choice.accept) return no('This decision is no longer standing. Dismiss the challenge instead.');
     const edits = new Edits(text, doc);
     if (!choice.accept) {
-      edits.change(line.start, line.end, receipt(proposal, 'Rejected'));
+      edits.change(line.start, line.end, receipt(proposal, proposal.kind === 'challenge' ? 'Kept' : 'Rejected'));
       return edits.done(null);
     }
     const words = choice.text ?? proposal.text;
@@ -193,6 +194,8 @@ export const engine: PageEngine = {
     const doc = scan(text, records);
     if (!doc.ours || doc.problem) return no(doc.problem ?? notOurs);
     const decision = doc.page.decisions.find(d => d.challenges.some(c => c.proposal === id));
+    const proposal = doc.proposals.get(id)?.proposal;
+    if (proposal?.noDecision && proposal.state === 'pending') return no('This decision is no longer standing. Dismiss the challenge instead.');
     if (!decision?.id) return no('This challenge is gone or has already been settled.');
     if (decision.challenges.some(c => c.unread && (answer === 'reopen' || c.proposal === id))) {
       return no('Restore the missing or damaged answer before resolving this challenge.');

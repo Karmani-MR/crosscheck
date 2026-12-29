@@ -71,7 +71,7 @@ Use exactly one top-level `crosscheck: 2` property in the opening YAML block. Th
 
 The turn line gives local time, provider and optional model (or `Pasted chat`), state, filename and a `t` block ID. States are `waiting`, `answered`, `failed`, `stopped`, `interrupted` and `pasted`. A waiting file includes a run mark with a random device ID and expiry. A stopped, failed or interrupted file can contain partial output and a message. Pasted chats do not create proposals.
 
-An answered turn can have up to two proposals, prioritizing challenges. Each nested line has a kind (Decision, Question, Answer, Next step or Challenge), a status and a `p` ID. Links after the dot give the target, if any, followed by dependencies. An arrow points to the resulting item. Ordinary proposals go from pending to accepted or rejected. A challenge goes from pending to kept or reopened. For example:
+An answered turn can have up to two proposals, prioritizing challenges. Each nested line has a kind (Decision, Question, Answer, Next step or Challenge), a status and a `p` ID. Links after the dot give the target, if any, followed by dependencies. An arrow points to the resulting item. Ordinary proposals go from pending to accepted or rejected. A challenge goes from pending to kept or reopened. If the decision is gone or reopened, dismissing its challenge also writes `kept` so older versions can read the note. The board shows “Closed” while there is no standing decision to keep. For example:
 
 ```text
   - Challenge, pending · [[#^d1]] ^p1

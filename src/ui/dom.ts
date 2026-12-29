@@ -1,6 +1,7 @@
-import { Component, MarkdownRenderer, Notice, setIcon } from 'obsidian';
+import { Component, Notice, setIcon } from 'obsidian';
 import type { Host } from './host';
-import { otherAddress, webAddress } from './read-text';
+import { webAddress } from './read-text';
+import { address, drawText } from './draw-text';
 
 /** One entry in a list. `draw` may run at any time, so it must leave focus, selection and scrolling alone. */
 export abstract class Row<T> extends Component {
@@ -54,29 +55,21 @@ export function fill(el: HTMLElement, value: unknown, build: () => void) {
   build();
 }
 
-/**
- * The goal and items. Only lines written in the note are Markdown, and Obsidian draws those. Drawn off screen first, so a change does not flash.
- * Exact wording from an answer file may come from a model, so it must never reach a renderer that runs code.
- */
+/** Show exactly the words sent, including comments and link destinations. */
 export class Markdown extends Component {
   private text = '';
   private quoted = false;
-  private drawn?: Component;
   constructor(private host: Host, private el: HTMLElement) { super(); }
 
   async set(text: string, quoted = false) {
     if (text === this.text && quoted === this.quoted) return;
     this.text = text;
     this.quoted = quoted;
-    if (this.drawn) this.removeChild(this.drawn);
-    this.drawn = undefined;
-    if (quoted) { this.el.empty(); this.el.createDiv({ cls: 'crosscheck-exact', text }); return; }
-    const holder = createDiv({ cls: 'crosscheck-markdown markdown-rendered' }), drawn = this.drawn = this.addChild(new Component());
-    await MarkdownRenderer.render(this.host.app, text, holder, this.host.path, drawn);
-    if (this.drawn !== drawn) return;
-    // Ticking a box here would not change the note.
-    holder.findAll('input[type="checkbox"]').forEach(box => { (box as HTMLInputElement).disabled = true; });
-    this.el.replaceChildren(holder);
+    this.el.empty();
+    if (quoted) { this.el.createDiv({ cls: 'crosscheck-exact', text }); return; }
+    drawText(this.el.createDiv(), text, target => {
+      void this.host.app.workspace.openLinkText(target, this.host.path);
+    });
   }
 }
 
@@ -143,12 +136,6 @@ export function savedAs(field: HTMLInputElement | HTMLTextAreaElement, written: 
   };
   field.addEventListener('input', draw);
   draw();
-}
-
-/** Follows every link to the web, unless its words are already the address. */
-export function address(parent: Node, words: string, href: string) {
-  const other = otherAddress(words, href);
-  if (other) parent.createSpan({ cls: 'crosscheck-address', text: ` (${other})` });
 }
 
 /** Only real web addresses become links, and nothing is loaded until one is clicked. */

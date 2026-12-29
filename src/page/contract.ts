@@ -36,7 +36,7 @@ export const REPLY_SCHEMA = {
 /** Fence language used by providers whose `structure` is 'prompt'. */
 export const REPLY_FENCE = 'crosscheck';
 
-export type CheckedProposal = Omit<Proposal, 'id' | 'state' | 'became'>;
+export type CheckedProposal = Omit<Proposal, 'id' | 'state' | 'became' | 'noDecision'>;
 export interface CheckedReply {
   /** Plain text. Save only through the page engine, never as live Markdown. */
   reply: string;
@@ -96,7 +96,7 @@ export interface PageEngine {
   finish(text: string, id: TurnId, turn: NewTurn, result: TurnResult, run: RunMark | undefined, records: Records, waitingName?: string): Edit<{ turn: TurnId; proposals: ProposalId[] }>;
   /** Adds an outside conversation as a turn. */
   paste(text: string, turn: { from: string; at: string; chat: string }, records?: Records): Edit<TurnId>;
-  /** For decide, open, close and next. `text` in the choice is the user's edited wording. */
+  /** For ordinary proposals, or to dismiss a challenge without a standing decision. */
   settle(text: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }, records: Records): Edit<ItemId | null>;
   answerChallenge(text: string, id: ProposalId, answer: 'keep' | 'reopen', records: Records): Edit<{ flagged: ItemId[] }>;
   /** The user looked at a flagged item and says it still holds. */

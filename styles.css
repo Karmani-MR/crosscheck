@@ -119,7 +119,7 @@
 .crosscheck-title h2 { margin: 0; font-size: 1.25em; line-height: 1.3; font-weight: var(--font-semibold); text-wrap: balance; overflow-wrap: anywhere; }
 .crosscheck-tools { display: flex; margin-inline-end: -7px; }
 .crosscheck-sample-note { flex-basis: 100%; color: var(--text-muted); font-size: var(--font-ui-small); }
-.crosscheck-banner { grid-row: 2; padding: 14px 18px; border-bottom: 1px solid var(--background-modifier-border); line-height: 1.5; }
+.crosscheck-banner { grid-row: 2; max-height: 25vh; overflow-y: auto; padding: 14px 18px; border-bottom: 1px solid var(--background-modifier-border); line-height: 1.5; }
 .crosscheck-banner > div { max-width: 640px; }
 .crosscheck-problem { overflow-wrap: anywhere; }
 .crosscheck-frame[data-status='missing'] .crosscheck-banner { border: 0; }
@@ -228,9 +228,10 @@
 .crosscheck-prose :is(h3, h4, h5, h6) { margin: 1.2em 0 0.4em; font-size: 1em; font-weight: var(--font-semibold); line-height: 1.35; letter-spacing: 0; color: var(--text-normal); }
 .crosscheck-prose h3 { font-size: 1.2em; }
 .crosscheck-prose h4 { font-size: 1.1em; }
-.crosscheck-prose :is(ul, ol) { margin: 0 0 0.8em; padding-inline-start: 1.6em; }
-.crosscheck-prose li { padding-block: 1px; }
-.crosscheck-prose li::marker { color: var(--text-muted); }
+.crosscheck-prose :is(ul, ol) { margin: 0 0 0.8em; padding-inline-start: 0; list-style: none; }
+.crosscheck-prose li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 0.45em; padding-block: 1px; }
+.crosscheck-prose li > .crosscheck-marker { color: var(--text-muted); }
+.crosscheck-prose li > :not(.crosscheck-marker) { grid-column: 2; }
 .crosscheck-prose li > :is(p, ul, ol, pre) { margin-bottom: 0.3em; }
 .crosscheck-prose li > :last-child { margin-bottom: 0; }
 .crosscheck-prose code { padding: 0.1em 0.35em; border-radius: var(--radius-s); background: var(--code-background); font: 0.9em var(--font-monospace); }

@@ -1,5 +1,4 @@
-import { address } from './dom';
-import { readText, type Tag } from './read-text';
+import { otherAddress, readText, type Tag } from './read-text';
 
 const TAGS = { p: 'p', ul: 'ul', ol: 'ol', li: 'li', 'code-block': 'pre', code: 'code', strong: 'strong', em: 'em', both: 'strong', a: 'a', table: 'table', tr: 'tr', th: 'th', td: 'td', plain: 'div' } satisfies Record<Exclude<Tag, 'heading'>, string>;
 
@@ -7,8 +6,14 @@ const TAGS = { p: 'p', ul: 'ul', ol: 'ol', li: 'li', 'code-block': 'pre', code: 
 const origins = new WeakMap<Node, number>();
 const drawn = new WeakMap<HTMLElement, string>();
 
+/** Follows every link to the web, unless its words are already the address. */
+export function address(parent: Node, words: string, href: string) {
+  const other = otherAddress(words, href);
+  if (other) parent.createSpan({ cls: 'crosscheck-address', text: ` (${other})` });
+}
+
 /** Shows exact text from outside. It can only make the elements above, and everything in them is set as text. */
-export function drawText(el: HTMLElement, text: string) {
+export function drawText(el: HTMLElement, text: string, openNote?: (target: string) => void) {
   if (drawn.get(el) === text) return;
   if (!drawn.has(el)) {
     el.addClass('crosscheck-prose');
@@ -17,15 +22,40 @@ export function drawText(el: HTMLElement, text: string) {
   drawn.set(el, text);
   const all = createFragment();
   let at: Node = all, from = 0, to = 0;
+  const wiki = /(!?)\[\[([^\[\]\r\n|]+)(?:\|[^\[\]\r\n]*)?\]\]/g;
+  // Keep Markdown inside a note name or alias literal. The original offsets
+  // still apply, so copying a selection preserves exactly what was written.
+  const input = openNote ? text.replace(wiki, value => value.replace(/[^\[\]!]/g, 'x')) : text;
+  let parts = readText(input, !!openNote);
+  // A pair of brackets inside a URL or a code fence label is not a note link.
+  if (input !== text && parts.some(p => 'open' in p && (p.name ?? p.href)?.includes('[['))) parts = readText(text, !!openNote);
+  let links = 0;
+  const write = (parent: Node, end: number) => {
+    if (from === end) return;
+    const node = el.doc.createTextNode(text.slice(from, end));
+    origins.set(node, from);
+    parent.appendChild(node);
+    from = end;
+  };
   /** Neighbouring pieces become one, because adding them one by one takes far too long in a huge text. */
   const flush = () => {
     if (from === to) return;
-    const node = el.doc.createTextNode(text.slice(from, to));
-    origins.set(node, from);
-    at.appendChild(node);
-    from = to;
+    if (openNote && links < 500 && at.nodeType === 1 && !(at as Element).closest('a, code, pre')) {
+      const start = from;
+      for (const match of text.slice(start, to).matchAll(wiki)) {
+        if (match[1] || match[2]!.includes(':')) continue;
+        write(at, start + match.index!);
+        const link = at.createEl('a', { cls: 'internal-link', attr: { role: 'link', tabindex: '0' } });
+        write(link, from + match[0].length);
+        const target = match[2]!;
+        link.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); openNote(target); });
+        link.addEventListener('keydown', event => { if (event.key === 'Enter') link.click(); });
+        if (++links === 500) break;
+      }
+    }
+    write(at, to);
   };
-  for (const part of readText(text)) {
+  for (const part of parts) {
     if ('from' in part) {
       if (part.from !== to) { flush(); from = part.from; }
       to = part.to;
@@ -39,13 +69,17 @@ export function drawText(el: HTMLElement, text: string) {
       const box = part.open === 'table' ? at.createDiv({ cls: 'crosscheck-table' }) : at;
       const made: HTMLElement = box.createEl(tag as keyof HTMLElementTagNameMap);
       if (part.open === 'both') made.addClass('crosscheck-both');
-      if (part.start !== undefined) made.setAttr(part.open === 'li' ? 'value' : 'start', part.start);
+      if (part.marker) made.createSpan({ cls: 'crosscheck-marker', text: part.marker });
       if (part.href) made.setAttrs({ href: part.href, target: '_blank', rel: 'noopener noreferrer' });
       at = made;
     } else {
       const done = at as HTMLElement;
       at = (part.close === 'table' ? done.parentElement! : done).parentNode!;
-      if (part.close === 'a') address(at, done.textContent!, done.getAttr('href')!);
+      if (part.close === 'a') {
+        // The browser normalizes paths. On the board the original spelling is sent.
+        if (openNote && part.was) at.createSpan({ cls: 'crosscheck-address', text: ' ' + text.slice(part.was.from + 1, part.was.to) });
+        else address(at, done.textContent!, done.getAttr('href')!);
+      }
     }
   }
   el.replaceChildren(all);

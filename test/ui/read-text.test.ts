@@ -8,7 +8,7 @@ const show = (text: string) => {
   return parts.map((p: Part, i) => {
     if ('from' in p) return text.slice(p.from, p.to);
     if ('close' in p) return `</${p.close}>`;
-    if (!p.href) return `<${p.open}${p.level ? `:${p.level}` : ''}${p.start !== undefined ? `:${p.start}` : ''}${p.name ? `:${p.name}` : ''}>`;
+    if (!p.href) return `<${p.open}${p.level ? `:${p.level}` : ''}${p.name ? `:${p.name}` : ''}>`;
     const words = parts.slice(i, parts.findIndex((it, k) => k > i && 'close' in it && it.close === 'a')).map(it => 'from' in it ? text.slice(it.from, it.to) : '').join('');
     return `<a ${p.href}${otherAddress(words, p.href) ? ' shown' : ''}>`;
   }).join('');
@@ -22,14 +22,17 @@ test('the constructs AI tools use', () => {
   is('**bold *it***', '<p><strong>bold <em>it</em></strong></p>');
   is('__b__ _i_ snake_case_name', '<p><strong>b</strong> <em>i</em> snake_case_name</p>');
   is('- a\n- b\n  - c\n    more\n- d', '<ul><li><p>a</p></li><li><p>b</p><ul><li><p>c\nmore</p></li></ul></li><li><p>d</p></li></ul>');
-  is('3. a\n4. b', '<ol:3><li><p>a</p></li><li><p>b</p></li></ol>');
-  is('1. a\n3. b\n4. c', '<ol><li><p>a</p></li><li:3><p>b</p></li><li><p>c</p></li></ol>');
-  is('1. a\n1. b\n1. c\n7. d', '<ol><li><p>a</p></li><li><p>b</p></li><li><p>c</p></li><li:7><p>d</p></li></ol>');
-  is('3. a\n2. b\n1. c', '<ol:3><li><p>a</p></li><li:2><p>b</p></li><li:1><p>c</p></li></ol>');
+  is('3. a\n4. b', '<ol><li><p>a</p></li><li><p>b</p></li></ol>');
   is('- a\n\n  second\n\nafter', '<ul><li><p>a</p><p>second</p></li></ul><p>after</p>');
   is('```js\na  <b>\n\n  c\n```\nx', '<code-block:js>a  <b>\n\n  c\n</code-block><p>x</p>');
   is('- a\n  ```\n  x\n    y\n  ```', '<ul><li><p>a</p><code-block>x\n  y\n</code-block></li></ul>');
   is('| a | b |\n|---|:-:|\n| 1 | **2** |\n\nx', '<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td><strong>2</strong></td></tr></table><p>x</p>');
+});
+
+test('markers keep the original numbers, punctuation and bullets even in nested lists', () => {
+  const input = '007. Oak\n007. Elm\n250. Spruce\n250. Cedar\n1) Ash\n1. Pine\n   + [ ] Water\n   * [x] Feed\n- Check';
+  assert.deepEqual(readText(input).flatMap(p => 'open' in p && p.marker ? [p.marker] : []),
+    ['007.', '007.', '250.', '250.', '1)', '1.', '+', '*', '-']);
 });
 
 test('ordinary writing that looks like Markdown', () => {

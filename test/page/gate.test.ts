@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { noteLine } from '../../src/page/markdown';
+import { Edits } from '../../src/page/edits';
+import { scan } from '../../src/page/scan';
 import { memory } from './memory';
 
 const engine = memory();
@@ -63,6 +65,119 @@ test('addresses stay exact in the view and safe in generated lines, leaving the 
   const saved = ok(engine.settle(ask(text, 'decide', goal), 'p1', { accept: true })).text;
   assert.ok(saved.includes('- https：//www．example.com/boats ^d1'));
   assert.equal(read(saved).decisions[0]!.text, goal);
+});
+
+test('a condition or bullet after an anchored decision is reported, not deleted or silently treated as part of the decision', () => {
+  const accepted = ok(engine.settle(ask(note, 'decide', 'Rent a van'), 'p1', { accept: true })).text;
+  const added = '  only if under 400\n  - include tax';
+  const text = accepted.replace(' ^d1\n', ' ^d1\n' + added + '\n');
+  const line = text.split('\n').findIndex(v => v.includes('under 400')) + 1;
+  assert.deepEqual(read(text).problems, ['Crosscheck does not read these lines: ' + line + '–' + (line + 1) + '.']);
+  const reviewed = ask(text, 'challenge', 'Check price');
+  const result = ok(engine.answerChallenge(reviewed, 'p2', 'reopen')).text;
+  assert.ok(result.includes(added));
+  assert.equal(read(result).problems?.length, 1);
+  assert.equal(read(text.replace(' ^d1\n  only if under 400\n  - include tax', '\n  only if under 400 ^d1')).problems, undefined);
+});
+
+test('a renamed section warns even if a third-level heading became part of the goal', () => {
+  for (const name of ['## Decisions', '## decided', '## Decided:', '### Decided']) {
+    const text = note.replace('## Decided', name + '\n- Van ^d1');
+    const { problems, goal } = read(text);
+    assert.ok(problems?.includes('Missing heading: ## Decided.'));
+    const line = text.split('\n').indexOf(name) + 1;
+    if (name.startsWith('###')) assert.ok(goal.includes('Van'));
+    else assert.ok(problems?.[0]?.includes(line + '–' + (line + 1)));
+    assert.ok(ok(engine.begin(text, turn, run)).text.includes(name + '\n- Van ^d1'));
+  }
+});
+
+test('skipped prose above the goal, under extra headings and between items is reported in one-based ranges', () => {
+  const text = note.replace('## Goal', 'Reminder\n## Goal').replace('Check dates', 'Check dates\n## Budget\nCap: 400')
+    .replace('## Open', '## Open\n  - Indented\nParagraph\n> [!info]\n| A | B |\n| - | - |')
+    .replace('## Next', '## Next\n- Compare\n  offers\n  - rests on [[#^d1]]');
+  const line = (s: string) => text.split('\n').indexOf(s) + 1;
+  const ranges = [line('Reminder'), line('## Budget') + '–' + line('Cap: 400'), line('  - Indented') + '–' + line('| - | - |')];
+  assert.deepEqual(read(text).problems, ['Crosscheck does not read these lines: ' + ranges.join(', ') + '.']);
+  assert.equal(read(text).next[0]!.text, 'Compare offers');
+  const accepted = ok(engine.settle(ask(text, 'decide', 'Rent a van'), 'p1', { accept: true })).text;
+  assert.equal(read(accepted).decisions[0]!.text, 'Rent a van');
+  assert.ok(accepted.includes('  - Indented\nParagraph\n> [!info]'));
+});
+
+test('an edit that would break the page is refused before saving', () => {
+  const edits = new Edits(note, scan(note));
+  edits.add('Decided', '- Van\n  ~~~\n  words\n  ~~~ ^d1');
+  const result = edits.done(null);
+  assert.ok(!result.ok && result.why.includes('Nothing was saved'));
+});
+
+test('an indented fence ends the decision paragraph before Send adds its ID', () => {
+  for (const mark of ['~~~', '```']) {
+    const open = note.replace('## Decided', '## Decided\n- Standard size\n  ' + mark + 'js\n  words');
+    assert.equal(engine.begin(open, turn, run).ok, false);
+    const closed = open.replace('  words', '  words\n  ' + mark);
+    const answered = ask(closed, 'challenge', 'Check size');
+    assert.ok(answered.includes('- Standard size ^d1\n  ' + mark + 'js\n  words\n  ' + mark + '\n'));
+    assert.equal(read(answered).decisions[0]!.text, 'Standard size');
+    assert.equal(read(answered).turns[0]!.state, 'answered');
+  }
+});
+
+test('a damaged or misplaced ID anywhere blocks dismissal until repaired', () => {
+  const reviewed = ask(note.replace('## Decided', '## Decided\n- Van ^d1'), 'challenge', 'Check terms');
+  for (const edit of ['- Van ^d1 if available', '- Van ^D1', '- Van ^d 1', '- Other ^d2 if late', '- Other ^d 2']) {
+    const changed = reviewed.replace('- Van ^d1', edit);
+    const proposal = read(changed).turns[0]!.proposals[0]!;
+    assert.equal(proposal.noDecision, undefined);
+    assert.equal(proposal.repairIds, true);
+    assert.equal(engine.settle(changed, 'p1', { accept: false }).ok, false);
+  }
+});
+
+test('a missing Decided heading or a target ID on a skipped line is not a deletion', () => {
+  const original = '## Decided\n- Van ^d1';
+  const reviewed = ask(note.replace('## Decided', original), 'challenge', 'Check terms');
+  for (const edit of ['## Decisions\n- Van ^d1', '## Decisions', '## Decided\n  - Van ^d1',
+    '## Decided\n- Van\n\n  ^d1', '## Decided\nParagraph ^D1']) {
+    const changed = reviewed.replace(original, edit);
+    assert.equal(read(changed).turns[0]!.proposals[0]!.repairIds, true);
+    assert.equal(engine.settle(changed, 'p1', { accept: false }).ok, false);
+    assert.equal(read(changed.replace(edit, original)).decisions[0]!.state, 'challenged');
+  }
+});
+
+test('a dismissal keeps the 0.1 status vocabulary and remains settled even if the decision returns', () => {
+  const reviewed = ask(note.replace('## Decided', '## Decided\n- Van ^d1'), 'challenge', 'Check terms');
+  assert.ok(!engine.settle(reviewed, 'p1', { accept: false }).ok);
+  for (const edit of ['', '- ~~Van~~ ^d1']) {
+    const text = reviewed.replace('- Van ^d1', edit);
+    assert.equal(read(text).turns[0]!.proposals[0]!.noDecision, true);
+    for (const action of ['keep', 'reopen'] as const) {
+      const result = engine.answerChallenge(text, 'p1', action);
+      assert.ok(!result.ok && result.why.includes('Dismiss'));
+    }
+    assert.ok(!engine.settle(text, 'p1', { accept: true }).ok);
+    const dismissed = ok(engine.settle(text, 'p1', { accept: false })).text;
+    assert.equal(dismissed, text.replace('Challenge, pending', 'Challenge, kept'));
+    assert.equal(read(dismissed).turns[0]!.proposals[0]!.state, 'rejected');
+    assert.equal(read(dismissed).turns[0]!.proposals[0]!.noDecision, true);
+    assert.ok(!engine.settle(dismissed, 'p1', { accept: false }).ok);
+    const restored = dismissed.replace('## Decided\n' + edit, '## Decided\n- Van ^d1');
+    assert.equal(read(restored).turns[0]!.proposals[0]!.noDecision, undefined);
+    assert.equal(read(restored).turns[0]!.proposals[0]!.state, 'rejected');
+    assert.equal(read(restored).decisions[0]!.state, 'standing');
+  }
+  assert.ok(!engine.parse(reviewed.replace('Challenge, pending', 'Challenge, dismissed')).ok);
+});
+
+test('an ID followed by more words or written in capitals gets a line warning, never another ID', () => {
+  for (const item of ['- Van ^d1 but only in May', '- Van ^D1', '- Van\n  rental ^d1 in May\n  after Friday']) {
+    const text = note.replace('## Decided', '## Decided\n' + item + '\n- Bike');
+    const line = text.split('\n').findIndex(v => /\^d1/i.test(v)) + 1;
+    assert.ok(read(text).problems?.[0]?.includes('line ' + line + '.'));
+    assert.ok(ok(engine.begin(text, turn, run)).text.includes(item + '\n- Bike ^d2'));
+  }
 });
 
 test('spaced item IDs get repair suggestions, never a second ID, and reserve the number', () => {

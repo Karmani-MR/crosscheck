@@ -4,7 +4,7 @@
  */
 export type Tag = 'p' | 'heading' | 'ul' | 'ol' | 'li' | 'code-block' | 'code' | 'strong' | 'em' | 'both' | 'a' | 'table' | 'tr' | 'th' | 'td' | 'plain';
 export type Part =
-  | { open: Tag; level?: number; start?: number; name?: string; href?: string; was?: Span }
+  | { open: Tag; level?: number; marker?: string; name?: string; href?: string; was?: Span }
   | { close: Tag; was?: Span }
   /** A slice of the original. */
   | Span;
@@ -18,10 +18,9 @@ const WAITING = 200;
 const LONGEST_URL = 2000;
 
 interface Line { from: number; to: number; indent: number; text: number }
-/** `written` is the number on the last item, `shown` the one it has on screen. */
-interface Level { tag: 'ul' | 'ol'; indent: number; content: number; written?: number; shown?: number }
+interface Level { tag: 'ul' | 'ol'; indent: number; content: number }
 
-export function readText(text: string): Part[] {
+export function readText(text: string, keepEscapes = false): Part[] {
   const parts: Part[] = [], levels: Level[] = [];
   let made = 0, at = 0;
   const open = (part: Extract<Part, { open: Tag }>) => { parts.push(part); made++; };
@@ -42,7 +41,7 @@ export function readText(text: string): Part[] {
 
   /** Text over one or more lines, without the indentation that belongs to the list around it. */
   const words = (from: number, to: number, dent: number) => {
-    const inline = readInline(text, from, to, MOST - made);
+    const inline = readInline(text, from, to, MOST - made, keepEscapes);
     made += inline.made;
     for (const part of inline.parts) if ('from' in part) lines(part.from, part.to, dent); else parts.push(part);
   };
@@ -80,12 +79,9 @@ export function readText(text: string): Part[] {
         if (top.tag === item.tag) close('li'); else closeLevels(keep - 1);
       }
       const fresh = !top || inside || top.tag !== item.tag;
-      if (fresh) { open({ open: item.tag, start: item.start === 1 ? undefined : item.start }); levels.push({ tag: item.tag, indent: line.indent, content: 0 }); }
-      const level = levels.at(-1)!, next = (level.shown ?? 0) + 1;
-      // Many people write 1, 1, 1 and mean 1, 2, 3. Any other number is meant as it is.
-      const shown = fresh || item.start !== level.written ? item.start : next;
-      Object.assign(level, { indent: line.indent, content: line.indent + item.width, written: item.start, shown });
-      open({ open: 'li', start: fresh || shown === next ? undefined : shown });
+      if (fresh) { open({ open: item.tag }); levels.push({ tag: item.tag, indent: line.indent, content: 0 }); }
+      Object.assign(levels.at(-1)!, { indent: line.indent, content: line.indent + item.width });
+      open({ open: 'li', marker: item.marker });
       if (item.at >= line.to) { at = after(line); continue; }
       // The rest of the line is read as a line of its own, so an item can hold a heading or a code block.
       at = item.at;
@@ -175,7 +171,7 @@ export function readText(text: string): Part[] {
       if (blank(now)) break;
       const start = body(now), other = itemAt(text, now);
       // "1986. A good year" in the middle of a paragraph is not a list, unless there is one already.
-      if (fenceIn(start) || headingIn(start) || (other && (levels.length || other.tag === 'ul' || other.start === 1))) break;
+      if (fenceIn(start) || headingIn(start) || (other && (levels.length || other.tag === 'ul' || /^0*1[.)]$/.test(other.marker)))) break;
       if (start.includes('|') && after(now) < text.length && tableAt(now, lineAt(after(now)))) break;
       end = now.to;
       i = after(now);
@@ -227,7 +223,7 @@ function itemAt(text: string, line: Line) {
   if (!found[2] && /^[-*+ \t]+$/.test(text.slice(line.text, line.to)) && line.to - line.text > 2) return undefined;
   let at = line.text + found[0].length, gap = 0;
   while (at < line.to && gap < 4 && isSpace(text[at])) { at++; gap++; }
-  return { tag: found[2] ? 'ol' as const : 'ul' as const, start: found[2] ? Number(found[2]) : undefined, at, width: found[0].length + Math.max(1, gap) };
+  return { tag: found[2] ? 'ol' as const : 'ul' as const, marker: found[0], at, width: found[0].length + Math.max(1, gap) };
 }
 
 const headingIn = (body: string) => /^(#{1,6})(?=[ \t]|$)/.exec(body)?.[1]!.length ?? 0;
@@ -283,7 +279,7 @@ export function otherAddress(words: string, href: string): string | undefined {
 /** An opening mark that may still find its end. Until then it is the text it was written as. */
 interface Waiting { mark: string; part: number; at: number; end: number }
 
-function readInline(text: string, from: number, to: number, spare: number): { parts: Part[]; made: number } {
+function readInline(text: string, from: number, to: number, spare: number, keepEscapes: boolean): { parts: Part[]; made: number } {
   const parts: Part[] = [], waiting: Waiting[] = [], counts = new Map<string, number>();
   let made = 0, plain = from, i = from;
   const room = () => made < spare;
@@ -320,7 +316,11 @@ function readInline(text: string, from: number, to: number, spare: number): { pa
 
   while (i < to) {
     const c = text[i]!;
-    if (c === '\\' && i + 1 < to && PUNCTUATION.test(text[i + 1]!) && room()) { flush(i); plain = i + 1; i += 2; made++; continue; }
+    if (c === '\\' && i + 1 < to && PUNCTUATION.test(text[i + 1]!) && room()) {
+      if (!keepEscapes) { flush(i); plain = i + 1; made++; }
+      i += 2;
+      continue;
+    }
 
     if (c === '`') {
       let end = i;
