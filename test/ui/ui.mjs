@@ -227,7 +227,7 @@ try {
     await page.evaluate(path => document.querySelector(`[data-page="${path}"]`).focus(), path);
     await keys.press('Enter');
     await focused('question');
-    assert.deepEqual(await page.locator('.crosscheck-goal:visible').evaluate(el => [el.querySelector('strong').textContent, el.querySelector('code').textContent.trim()]), ['The winter', '\\## code']);
+    assert.deepEqual(await page.locator('.crosscheck-goal:visible').evaluate(el => [el.querySelector('h2').textContent, el.querySelector('code').textContent.trim()]), ['The winter', '\\## code']);
     await keys.type('Check.');
     await keys.press('Enter');
     await see('[data-cc="stop"]');
