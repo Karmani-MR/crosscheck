@@ -1,19 +1,24 @@
-import { rmSync } from 'node:fs';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { closeSync, fstatSync, openSync, readSync, rmSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import type { FailureReason, Model, Outcome, Provider, ProviderEvent, Session } from '../providers/types';
+import { fillModel, plain, type AnyAi } from '../providers/own';
+import { isModelName, type FailureReason, type Model, type Outcome, type Provider, type ProviderEvent, type Session } from '../providers/types';
 import { RUN_FOLDER, type Leftovers } from './leftovers';
-import { envFor, host, locate, type Host } from './locate';
+import { envFor, host, locate, runnable, type Host } from './locate';
 import { exec, signalTree, start } from './process';
+import { askServer, reachServer } from './server';
+import { MAX_ANSWER, tidy } from './text';
 
 export interface RunInput {
-  provider: Provider;
+  provider: AnyAi;
   prompt: string;
   /** JSON Schema for the reply. Used only by providers that support one. */
   schema?: object;
   model?: string;
+  /** Lets a built-in tool use the memory it keeps by itself. */
+  memory?: boolean;
   /** Path chosen in settings, if any. */
   file?: string;
   timeoutSeconds: number;
@@ -31,9 +36,16 @@ const MAX_LINE = 8 * 1024 * 1024;
 export type Health =
   | { state: 'missing' | 'bad-setting' | 'signed-out' | 'broken'; message: string; file?: string }
   /** Signed in is not the same as working. Only an answered run proves that. */
-  | { state: 'signed-in' | 'unknown'; message: string; file: string; version: string };
+  | { state: 'signed-in' | 'unknown'; message: string; file?: string; version?: string };
 
-export async function check(provider: Provider, setting = '', on: Host = host): Promise<Health> {
+/** Looks, and never asks anything. An added program is not started, because nobody knows what it would do. */
+export async function check(provider: AnyAi, setting = '', on: Host = host): Promise<Health> {
+  if (provider.kind === 'server') {
+    const { found, message } = await reachServer(provider);
+    return { state: found ? 'unknown' : 'missing', message };
+  }
+  if (provider.kind === 'program') return runnable(provider.file)
+    ? { state: 'unknown', message: 'Found. Not tested with a question yet.', file: provider.file } : { state: 'bad-setting', message: noProgram(provider) };
   const located = await locate(provider, setting, on);
   if (!located.found) return { state: located.reason, message: located.message };
   const { file } = located;
@@ -54,7 +66,9 @@ export async function check(provider: Provider, setting = '', on: Host = host): 
 }
 
 /** Empty when the tool is missing or cannot list its models. */
-export async function listModels(provider: Provider, setting = '', on: Host = host): Promise<readonly Model[]> {
+export async function listModels(provider: AnyAi, setting = '', on: Host = host): Promise<readonly Model[]> {
+  if (provider.kind === 'server') return (await reachServer(provider)).models;
+  if (provider.kind === 'program') return [];
   if (!provider.models) return [];
   if (!('args' in provider.models)) return provider.models;
   const located = await locate(provider, setting, on);
@@ -62,6 +76,8 @@ export async function listModels(provider: Provider, setting = '', on: Host = ho
   const result = await exec(located.file, provider.models.args, await envFor(located.file, on), tmpdir(), 15000);
   try { return provider.models.read(result); } catch { return []; }
 }
+
+const noProgram = ({ name, file }: { name: string; file: string }) => `The path set for ${name} is not a program that can run: ${file}`;
 
 const signInMessage = (provider: Provider) =>
   `${provider.name} is signed out. Run "${provider.signInCommand}" in a terminal, then check again.`;
@@ -72,35 +88,69 @@ export async function run(input: RunInput): Promise<Outcome> {
   const early = (status: Exclude<Outcome['status'], 'answered'>, message: string): Outcome =>
     ({ status, message, partial: '', mayStillBeRunning: false });
 
-  if (input.model && !/^[\w][\w./:@-]*$/.test(input.model)) return early('failed', 'That model name has characters that are not allowed.');
-  const located = await locate(provider, input.file, on);
-  if (!located.found) return early('missing', located.message);
-  const env = await envFor(located.file, on);
+  const problem = modelProblem(provider, input.model);
+  if (problem) return early('failed', problem);
+  if (provider.kind === 'server') return askServer(provider, input.prompt, input.model!, input.timeoutSeconds, signal);
+  let file: string;
+  if (provider.kind === 'program') {
+    file = provider.file;
+    if (!runnable(file)) return early('missing', noProgram(provider));
+  } else {
+    const located = await locate(provider, input.file, on);
+    if (!located.found) return early('missing', located.message);
+    file = located.file;
+  }
+  const env = await envFor(file, on);
   if (signal?.aborted) return early('stopped', 'Stopped before it started.');
-  const auth = provider.auth.read(await exec(located.file, provider.auth.args, env, tmpdir(), 15000));
-  if (auth === 'signed-out') return early('signed-out', signInMessage(provider));
-  if (signal?.aborted) return early('stopped', 'Stopped before it started.');
+  if (provider.kind === 'built-in') {
+    const auth = provider.auth.read(await exec(file, provider.auth.args, env, tmpdir(), 15000));
+    if (auth === 'signed-out') return early('signed-out', signInMessage(provider));
+    if (signal?.aborted) return early('stopped', 'Stopped before it started.');
+  }
 
+  const folder = await mkdtemp(path.join(tmpdir(), RUN_FOLDER));
   // An empty folder, so tools do not pick up instruction files from the vault.
-  const cwd = await mkdtemp(path.join(tmpdir(), RUN_FOLDER));
+  let cwd = folder, args: string[], out: string | undefined;
   try {
-    const schemaFile = input.schema && provider.structure === 'schema' ? path.join(cwd, 'reply.schema.json') : undefined;
-    if (schemaFile) await writeFile(schemaFile, JSON.stringify(input.schema));
+    if (provider.kind === 'program') {
+      cwd = path.join(folder, 'work');
+      out = path.join(folder, 'answer');
+      await mkdir(cwd);
+      args = fillModel(provider.args, input.model ?? '');
+    } else {
+      const schemaFile = input.schema && provider.structure === 'schema' ? path.join(cwd, 'reply.schema.json') : undefined;
+      if (schemaFile) await writeFile(schemaFile, JSON.stringify(input.schema));
+      args = provider.args({ model: input.model, timeoutSeconds: input.timeoutSeconds, memory: input.memory, schemaFile });
+    }
     // Nothing may be waited for between this check and the start.
     if (signal?.aborted) return early('stopped', 'Stopped before it started.');
-    return await supervise(input, located.file, env, cwd, schemaFile);
+    return await supervise(input, { file, args, env, cwd, folder, out });
   }
   catch (error) { return early('failed', `${provider.name} could not start. ${tidy(String(error))}`); }
   // Not waited for: Electron can drop a pending callback when any Obsidian window closes (electron/electron#52964), and the answer with it.
-  finally { try { rmSync(cwd, { recursive: true, force: true }); } catch { /* only an empty folder is left behind */ } }
+  finally { try { rmSync(folder, { recursive: true, force: true }); } catch { /* tried again after a crash, and otherwise left to the system */ } }
 }
 
-function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: string, schemaFile?: string): Promise<Outcome> {
+/** Why nothing can be sent with this model name, or an empty text. */
+export function modelProblem(provider: AnyAi, model = ''): string {
+  if (model && !isModelName(model)) return 'That model name has characters that are not allowed.';
+  return !model && provider.model === 'needed' ? `Choose a model for ${provider.name} first.` : '';
+}
+
+/**
+ * `out` is for a program that has no way to say that its answer is complete. Its output goes straight into that file,
+ * so nothing Obsidian does can lose a piece of it, and it counts only if the program ends well by itself.
+ */
+interface Job { file: string; args: string[]; env: NodeJS.ProcessEnv; cwd: string; folder: string; out?: string }
+
+function supervise(input: RunInput, { file, args, env, cwd, folder, out }: Job): Promise<Outcome> {
   const { provider, signal } = input;
   const grace = input.graceMs ?? 4000;
   return new Promise((resolve, reject) => {
-    const child = start(file, provider.args({ model: input.model, timeoutSeconds: input.timeoutSeconds, schemaFile }), env, cwd);
-    const parse = provider.parser();
+    const into = out === undefined ? undefined : openSync(out, 'wx', 0o600);
+    let child: ReturnType<typeof start>;
+    try { child = start(file, args, env, cwd, into); } finally { if (into !== undefined) closeSync(into); }
+    const parse = provider.kind === 'built-in' ? provider.parser() : () => [];
     const decoder = new StringDecoder('utf8');
     const timers: ReturnType<typeof setTimeout>[] = [];
     const after = (ms: number, act: () => void) => { timers.push(setTimeout(act, ms)); };
@@ -111,7 +161,7 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
     let why: 'stopped' | 'timed-out' | 'flooded' | undefined;
 
     const pid = child.pid;
-    if (pid) input.leftovers?.add(pid, cwd);
+    if (pid) input.leftovers?.add(pid, folder);
 
     // Once it has exited, its number may belong to another program.
     const kill = (name: NodeJS.Signals) => { if (!exited) signalTree(pid, name); };
@@ -134,7 +184,7 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
     const take = (line: string) => {
       for (const event of read(line)) {
         if (event.type === 'answer') answer = event.text;
-        if (event.type === 'session') session = { id: event.id, url: event.url };
+        if (event.type === 'session') session = { id: event.id, url: event.url, shortLived: event.shortLived };
         if (event.type === 'remote-ended') remoteEnded = true;
         if (event.type === 'end' && !end) {
           end = event;
@@ -155,6 +205,13 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
       timers.forEach(clearTimeout);
       signal?.removeEventListener('abort', aborted);
       kill('SIGKILL');
+      clearInterval(watch);
+      if (out !== undefined) {
+        const { text, whole } = readOutput(out);
+        answer = text;
+        if (!whole) why ??= 'flooded';
+        if (code === 0 && !why) end = { type: 'end', ok: true };
+      }
       // The question may have arrived before the tool said a word, so only its own word ends the doubt.
       const mayStillBeRunning = provider.runsIn === 'cloud' && !remoteEnded;
       const fail = (status: Exclude<Outcome['status'], 'answered'>, message: string) => resolve({
@@ -163,18 +220,20 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
       // A finished answer wins over a stop that arrived a moment too late.
       if (end?.ok && answer.trim()) return resolve({ status: 'answered', text: answer, session });
       if (why === 'stopped') return fail('stopped', mayStillBeRunning ? 'You stopped waiting for this answer.' : 'You stopped this run.');
-      if (why === 'timed-out' || code === 124) return fail('timed-out', `${provider.name} did not finish in ${input.timeoutSeconds} seconds.`);
+      if (why === 'timed-out' || (code === 124 && !out)) return fail('timed-out', `${provider.name} did not finish in ${input.timeoutSeconds} seconds.`);
       if (why === 'flooded') return fail('failed', `${provider.name} sent more output than can be handled.`);
       if (end && !end.ok) {
         const status: FailureReason = end.reason;
-        return fail(status, status === 'signed-out' ? signInMessage(provider) : tidy(end.message));
+        return fail(status, status === 'signed-out' && provider.kind === 'built-in' ? signInMessage(provider) : tidy(end.message));
       }
       if (end) return fail('failed', `${provider.name} finished without an answer.`);
       fail('failed', `${provider.name} ended before finishing its answer${code === null ? '' : ` (exit ${code})`}. ${tidy(stderr)}`.trim());
     };
 
-    child.on('error', error => { if (pid) finish(null); else { settled = true; timers.forEach(clearTimeout); reject(error); } });
-    child.stdout!.on('data', (chunk: Buffer) => {
+    // Only there to stop a program that would fill the disk.
+    const watch = out === undefined ? undefined : setInterval(() => { if (sizeOf(out) > MAX_OUTPUT) stop('flooded'); }, 500);
+    child.on('error', error => { if (pid) finish(null); else { settled = true; clearInterval(watch); timers.forEach(clearTimeout); reject(error); } });
+    child.stdout?.on('data', (chunk: Buffer) => {
       if (settled) return;
       buffer += decoder.write(chunk);
       const lines = buffer.split('\n');
@@ -203,12 +262,17 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
   });
 }
 
-/** Short, single-purpose error text: no colour codes, keys, tokens or home folder. */
-export function tidy(text: string, home = host.home): string {
-  return text
-    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
-    .replace(/\b(sk|pplx|xai|ghp|gho|github_pat)[-_][\w-]{8,}/g, '[hidden]')
-    .replace(/(bearer\s+|(?:api[-_ ]?key|token|secret|password)["']?\s*[=:]\s*["']?)[^\s"',]+/gi, '$1[hidden]')
-    .split(home).join('~')
-    .trim().slice(0, 500);
+/** In bytes, with room for characters that take several. */
+const MAX_OUTPUT = MAX_ANSWER * 2;
+const sizeOf = (file: string) => { try { return statSync(file).size; } catch { return 0; } };
+
+function readOutput(file: string): { text: string; whole: boolean } {
+  try {
+    const from = openSync(file, 'r');
+    try {
+      const { size } = fstatSync(from), bytes = Buffer.alloc(Math.min(size, MAX_OUTPUT));
+      const text = plain(bytes.subarray(0, readSync(from, bytes)).toString('utf8'));
+      return { text: text.slice(0, MAX_ANSWER), whole: size <= MAX_OUTPUT && text.length <= MAX_ANSWER };
+    } finally { closeSync(from); }
+  } catch { return { text: '', whole: true }; }
 }

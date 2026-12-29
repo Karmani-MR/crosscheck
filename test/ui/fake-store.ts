@@ -1,5 +1,5 @@
 import type { App } from 'obsidian';
-import type { Ask, LiveRun, ModelChoice, OrphanRun, Packet, PageSummary, PageView, ProviderView, Result, Settings, Snapshot, Store, TaskNote } from '../../src/app/store';
+import type { Ask, LiveRun, ModelChoice, OrphanRun, OwnSetup, Packet, PageSummary, PageView, ProviderView, Result, Settings, Snapshot, Store, TaskNote } from '../../src/app/store';
 import type { Decision, DecisionId, ItemId, Next, Page, Proposal, ProposalId, Question, Turn, TurnId } from '../../src/page/model';
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
@@ -11,7 +11,7 @@ const CHANGED = 'This changed in the note just now. Look at it again.';
 const EDITED = '(The text was edited before it was sent.)';
 
 const provider = (id: string, name: string, state: ProviderView['state'], message: string, more: Partial<ProviderView> = {}): ProviderView => ({
-  id, name, state, message, signInCommand: `${id} login`, installUrl: `https://example.com/${id}`, readOnly: true, runsIn: 'local', file: '', model: '', ...more,
+  id, name, state, message, signInCommand: `${id} login`, installUrl: `https://example.com/${id}`, where: 'On this computer', limits: '', adds: 'It adds its own instructions.', modelUse: 'default', memory: { used: false, off: 'It answers without its own memory.', on: 'It may use its own memory.' }, file: '', model: '', ...more,
 });
 const answer = (id: number, by: string, time: string, question: string, reply: string, proposals: Proposal[] = [], more: Partial<Turn> = {}): Turn =>
   ({ id: `t${id}`, by, at: `${AT} ${time}`, question, state: 'answered', reply, proposals, ...more });
@@ -56,7 +56,7 @@ export class FakeStore implements Store {
   settings: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: 'codex' };
   modelLists: Record<string, ModelChoice[]> = { codex: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' }, { id: 'gpt-6.2-mini', name: 'GPT-6.2 mini' }] };
   providers = [
-    provider('perplexity', 'Perplexity', 'signed-in', 'Signed in. Not tested with a question yet.', { readOnly: false, runsIn: 'cloud' }),
+    provider('perplexity', 'Perplexity', 'signed-in', 'Signed in. Not tested with a question yet.', { where: 'Online, at Perplexity', limits: 'It may use services connected to your account, and it has no setting to prevent that.' }),
     provider('codex', 'Codex', 'answered', 'Last answered 2026-03-02 09:14.'),
     provider('claude', 'Claude', 'signed-out', 'Claude is signed out. Run "claude auth login" in a terminal, then check again.', { signInCommand: 'claude auth login' }),
   ];
@@ -286,7 +286,19 @@ export class FakeStore implements Store {
   async checkProvider(id: string) { this.calls.push(['checkProvider', id]); }
   async testProvider(id: string) { this.calls.push(['testProvider', id]); this.provider(id, { state: 'testing', message: 'Waiting for an answer...' }); }
   async models(id: string) { if (this.slow.models) await new Promise(done => window.setTimeout(done, this.slow.models)); return this.modelLists[id] ?? []; }
-  setProvider(id: string, change: { file?: string; model?: string }) { this.calls.push(['setProvider', id, change]); this.provider(id, change); }
+  setProvider(id: string, change: { file?: string; model?: string; memory?: boolean }) { this.calls.push(['setProvider', id, change]);
+    const { memory, ...rest } = change, now = this.providers.find(p => p.id === id)?.memory;
+    this.provider(id, { ...rest, ...(memory === undefined || !now ? {} : { memory: { ...now, used: memory } }) });
+  }
+  async saveOwn(setup: OwnSetup, model: string, id = 'own-00000001'): Promise<Result<string>> {
+    this.calls.push(['saveOwn', setup, model, id]);
+    if (this.refuse) return no(this.refuse);
+    const made = provider(id, `${setup.name} (added)`, 'unknown', 'Found. Not tested with a question yet.', { signInCommand: '', installUrl: '', where: 'On this computer', limits: 'Crosscheck cannot limit it.', modelUse: 'needed', memory: undefined, model, own: setup });
+    this.providers = this.providers.some(p => p.id === id) ? this.providers.map(p => p.id === id ? made : p) : [...this.providers, made];
+    this.emit();
+    return ok(id);
+  }
+  removeOwn(id: string): Result { this.calls.push(['removeOwn', id]); this.providers = this.providers.filter(p => p.id !== id); this.emit(); return ok(undefined); }
   async setSettings(change: Partial<Settings>) { this.calls.push(['setSettings', change]); this.settings = { ...this.settings, ...change }; this.emit(); }
 
   private emit() { queueMicrotask(() => { for (const changed of [...this.listeners]) changed(); }); }

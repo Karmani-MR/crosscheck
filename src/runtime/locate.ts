@@ -101,6 +101,15 @@ export async function locate(provider: Pick<Provider, 'name' | 'binaries' | 'mac
   return { found: false, reason: 'missing', message: `${provider.name} was not found on this computer.` };
 }
 
+/** The full path of a program the user named or gave a path to. Looked up once, when it is saved, so what runs later is what was shown. */
+export async function findProgram(typed: string, on: Host = host): Promise<string | undefined> {
+  const text = typed.trim();
+  if (!text) return;
+  const named = !/[\\/]/.test(text);
+  const found = await locate({ name: text, binaries: [text.replace(/\.exe$/i, '')] }, named ? '' : text, on);
+  return found.found ? found.file : undefined;
+}
+
 /** Script launchers such as `#!/usr/bin/env node` need the terminal's PATH as well. */
 export async function envFor(file: string, on: Host = host): Promise<NodeJS.ProcessEnv> {
   return childEnv(on.env, [path.dirname(file), ...split(await on.shellPath()), ...commonFolders(on.home, on.env)]);

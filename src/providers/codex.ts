@@ -9,7 +9,7 @@ import { json, type Provider } from './types';
 const OFF = [
   'apps', 'plugins', 'remote_plugin', 'hooks', 'shell_tool', 'unified_exec', 'browser_use',
   'browser_use_external', 'in_app_browser', 'computer_use', 'image_generation', 'multi_agent',
-  'view_image', 'goals', 'memories', 'skill_search', 'tool_suggest', 'sleep_tool',
+  'view_image', 'goals', 'skill_search', 'tool_suggest', 'sleep_tool',
 ];
 
 /** Even if a tool is left, it may read only the empty folder the run starts in, and write nowhere. */
@@ -27,6 +27,7 @@ const ONLY_RUN_FOLDER = [
 const NO_EXTRAS = ['agents.enabled=false', 'skills.include_instructions=false', 'skills.bundled.enabled=false'];
 
 export const codex: Provider = {
+  kind: 'built-in',
   id: 'codex',
   name: 'Codex',
   binaries: ['codex'],
@@ -34,9 +35,12 @@ export const codex: Provider = {
   identity: /^codex-cli \d/m,
   installUrl: 'https://github.com/openai/codex',
   signInCommand: 'codex login',
+  where: 'On this computer, with its model online at OpenAI',
   runsIn: 'local',
-  readOnly: 'enforced',
+  limits: '',
+  adds: 'Codex adds a fixed reply format, its own instructions, and your global AGENTS.md file if you have one.',
   structure: 'schema',
+  model: 'default',
   auth: {
     args: ['login', 'status'],
     read: ({ code, stdout, stderr }) =>
@@ -48,10 +52,15 @@ export const codex: Provider = {
       .filter((m: any) => m?.visibility === 'list' && typeof m.slug === 'string')
       .map((m: any) => ({ id: m.slug, name: String(m.display_name ?? m.slug) })),
   },
-  args: ({ model, schemaFile }) => [
+  memory: {
+    off: 'Codex answers without its own memory.',
+    on: 'Codex may use the memory it keeps on this computer, if you turned that on in Codex. Crosscheck cannot show which parts. Nothing asked here is saved to it. This is not your ChatGPT memory.',
+  },
+  args: ({ model, schemaFile, memory = false }) => [
     'exec', '--json', '--ephemeral', '--skip-git-repo-check',
     '--ignore-user-config', '--ignore-rules',
-    ...['web_search="disabled"', ...ONLY_RUN_FOLDER, ...NO_EXTRAS, ...OFF.map(name => `features.${name}=false`)].flatMap(value => ['-c', value]),
+    ...['web_search="disabled"', ...ONLY_RUN_FOLDER, ...NO_EXTRAS, ...OFF.map(name => `features.${name}=false`),
+      `features.memories=${memory}`, `memories.use_memories=${memory}`, 'memories.generate_memories=false'].flatMap(value => ['-c', value]),
     ...(model ? ['--model', model] : []),
     ...(schemaFile ? ['--output-schema', schemaFile] : []),
     '-',

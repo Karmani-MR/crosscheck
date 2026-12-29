@@ -2,7 +2,7 @@ import { Component, Notice, type TFile } from 'obsidian';
 import type { Ask, ModelChoice, Packet, PageView, ProviderView, Result } from '../app/store';
 import { button, fill, inFront, list, named, plural } from './dom';
 import type { Host } from './host';
-import { LIMITS, label, remedy, usable } from './providers';
+import { label, remedy, usable } from './providers';
 
 /** Kept until the question is sent, also while its tab is closed. */
 export interface Draft {
@@ -20,6 +20,9 @@ export interface Draft {
 }
 /** By the note itself, not its path. A renamed note keeps its draft, and a new note under a deleted one's name never gets it. */
 export type Drafts = WeakMap<TFile, Draft>;
+
+/** Stands in the list for a name that is not in it. No model name can hold a space. */
+const OTHER = 'another model';
 
 /** After new text appears, a double click or a second Enter must not send it unread. */
 const READING = 700;
@@ -176,6 +179,7 @@ export class Composer extends Component {
     if (this.draft.provider === chosen.id) this.draft.model ??= chosen.model;
     this.provider.value = chosen.id;
     void this.drawModels(chosen);
+    this.followModel(chosen);
     const problem = !usable(chosen) || chosen.state === 'broken';
     this.help.toggle(problem);
     fill(this.help, problem && chosen, () => {
@@ -187,32 +191,60 @@ export class Composer extends Component {
   }
 
   private modelsFor = '';
+  /** What the field was last given. The draft can change in another tab that shows it too. */
+  private modelShown = '';
+  private modelField?: HTMLSelectElement | HTMLInputElement;
   private async drawModels(p: ProviderView) {
-    const key = `${p.id} ${p.state} ${p.file}`;
+    const key = `${p.id} ${p.state} ${p.file} ${p.modelUse}`;
     if (key === this.modelsFor) return;
     // The last AI's models must not be on offer, or in use, while this one's are being read.
     if (!this.modelsFor.startsWith(`${p.id} `)) fill(this.modelBox, p.id, () => { this.buildModel(p, [], true); });
     this.modelsFor = key;
     const found = await this.host.store.models(p.id);
-    if (this.modelsFor === key) fill(this.modelBox, [p.id, found], () => this.buildModel(p, found));
+    if (this.modelsFor === key) fill(this.modelBox, [p.id, p.modelUse, found], () => this.buildModel(p, found));
   }
 
-  private buildModel(p: ProviderView, found: ModelChoice[], reading = false) {
-    const attr = { 'data-cc': 'model' }, chosen = this.draft.model ?? p.model;
+  private buildModel(p: ProviderView, found: ModelChoice[], reading = false, typing = false) {
+    this.modelField = undefined;
+    if (p.modelUse === 'none') return;
+    const attr = { 'data-cc': 'model' }, none = p.modelUse === 'needed' ? 'Choose a model' : 'Default model';
     let field: HTMLSelectElement | HTMLInputElement;
-    if (found.length || reading) {
+    if ((found.length || reading) && !typing) {
       field = this.modelBox.createEl('select', { cls: 'dropdown', attr });
       field.disabled = reading;
-      field.createEl('option', { value: '', text: 'Default model' });
-      const all = chosen && !found.some(m => m.id === chosen) ? [...found, { id: chosen, name: chosen }] : found;
-      for (const { id, name } of all) field.createEl('option', { value: id, text: name });
-    } else field = this.modelBox.createEl('input', { type: 'text', placeholder: 'Default model', attr: { ...attr, spellcheck: 'false' } });
+      for (const { id, name } of [{ id: '', name: none }, ...found]) field.createEl('option', { value: id, text: name });
+      if (!reading) field.createEl('option', { value: OTHER, text: 'Another model…' });
+    } else field = this.modelBox.createEl('input', { type: 'text', placeholder: found.length || p.modelUse === 'needed' ? 'Model name' : none, attr: { ...attr, spellcheck: 'false' } });
+    this.modelField = field;
     named(field, `${p.name} model`);
-    field.value = chosen;
+    if (!typing) this.showModel(this.draft.model ?? p.model);
+    const again = (typing: boolean) => { this.modelBox.empty(); this.buildModel(p, found, false, typing); this.modelField?.focus(); };
     field.addEventListener('change', () => {
-      this.draft.model = field.value.trim();
-      this.host.store.setProvider(p.id, { model: this.draft.model });
+      if (field.value === OTHER) { again(true); return; }
+      const value = field.value.trim();
+      // Leaving the field empty is how to go back to the list.
+      if (!typing || value) {
+        this.modelShown = this.draft.model = value;
+        this.host.store.setProvider(p.id, { model: value });
+      }
+      if (typing) again(false);
     });
+  }
+
+  private showModel(model: string) {
+    const field = this.modelField;
+    if (!field) return;
+    if (field.instanceOf(HTMLSelectElement) && ![...field.options].some(o => o.value === model)) {
+      const option = field.createEl('option', { value: model, text: model });
+      field.insertBefore(option, field.querySelector(`option[value="${OTHER}"]`));
+    }
+    field.value = this.modelShown = model;
+  }
+
+  /** What is on screen must be what is sent, also when it was chosen in another tab. Half a typed name is left alone. */
+  private followModel(p: ProviderView) {
+    const model = this.draft.model ?? p.model;
+    if (model !== this.modelShown) this.showModel(model);
   }
 
   /** The AI is the one shown, and the model is always that AI's own. */
@@ -303,10 +335,9 @@ export class Composer extends Component {
       button(actions, { text: 'Start again from the page', run: () => this.startAgain() }).dataset.cc = 'start-again';
     });
 
-    fill(this.packetNote, [packet?.omittedTurns, edited, stale, chosen?.readOnly, chosen?.name, unreadable], () => {
+    fill(this.packetNote, [packet?.omittedTurns, edited, stale, chosen?.name, chosen?.adds, chosen?.where, chosen?.limits, unreadable], () => {
       if (unreadable) { this.packetNote.setText("This text is kept here. It can't be sent until the note is fixed."); return; }
-      const where = chosen?.runsIn === 'cloud' ? ' It runs online.' : '';
-      this.packetNote.createSpan({ text: `This is the text Crosscheck sends to ${chosen?.name ?? 'the AI'}. You can change it. A fixed reply format and the tool's own instructions may be added.${where}${chosen && !chosen.readOnly ? ` ${LIMITS}` : ''}` });
+      this.packetNote.createSpan({ text: `This is the text Crosscheck sends to ${chosen?.name ?? 'the AI'}. You can change it.${chosen ? ` ${chosen.adds} ${chosen.where}.${chosen.limits && ` ${chosen.limits}`}` : ''}` });
       if (packet?.omittedTurns) this.packetNote.createSpan({ text: ` ${plural(packet.omittedTurns, 'older turn')} left out to keep it short.` });
       if (edited && !stale) button(this.packetNote, { text: 'Start again from the page', run: () => this.startAgain() }).dataset.cc = 'start-again';
     });

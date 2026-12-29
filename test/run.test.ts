@@ -13,7 +13,8 @@ import type { Provider } from '../src/providers/types';
 import { Leftovers, startedAt, type Entry } from '../src/runtime/leftovers';
 import { childEnv, locate, readShellPath, type Host } from '../src/runtime/locate';
 import { start } from '../src/runtime/process';
-import { check, run, tidy, type RunInput } from '../src/runtime/run';
+import { check, run, type RunInput } from '../src/runtime/run';
+import { tidy } from '../src/runtime/text';
 
 const box = mkdtempSync(path.join(tmpdir(), 'runner-test-'));
 after(() => rmSync(box, { recursive: true, force: true }));

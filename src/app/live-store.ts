@@ -5,11 +5,12 @@ import { noteLine } from '../page/markdown';
 import type { ItemId, Page, ProposalId, RunMark, TurnId } from '../page/model';
 import { partText } from '../page/reply';
 import { providers } from '../providers';
-import type { Outcome, Provider } from '../providers/types';
+import { checkSetup, ownAi, readOwn, type AnyAi, type OwnAi, type OwnSetup } from '../providers/own';
+import type { Outcome } from '../providers/types';
 import { Leftovers } from '../runtime/leftovers';
-import { forgetShellPath } from '../runtime/locate';
+import { findProgram, forgetShellPath } from '../runtime/locate';
 import { stopAllNow } from '../runtime/process';
-import { check, listModels, run } from '../runtime/run';
+import { check, listModels, modelProblem, run } from '../runtime/run';
 import { stay } from '../notice';
 import { Answers, isAnswer } from './answers';
 import { crashFile } from './crash-file';
@@ -27,7 +28,8 @@ const UNREAD = 'The note could not be read. Try again.';
 const CHANGED = 'The note changed at the same moment. Try again.';
 const EMPTY: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
 
-interface Prefs { file?: string; model?: string; answeredAt?: number }
+/** `typed` are model names that were not in the tool's own list. */
+interface Prefs { file?: string; model?: string; answeredAt?: number; typed?: string[]; memory?: boolean }
 /** `page` is as it was when asked. `waiting` names the file of its question. `lost`: the note is still there, but that question is not. */
 interface Active { file: TFile; mark: RunMark; live: LiveRun; control: AbortController; page: Page; waiting: string; lost: boolean }
 interface Watcher { path: string; turn: number; changed(view: PageView): void }
@@ -42,6 +44,7 @@ const minute = (d = new Date()) => `${day(d)} ${two(d.getHours())}:${two(d.getMi
 export class LiveStore implements Store {
   private settings = DEFAULTS;
   private views = new Map<string, ProviderView>();
+  private own: OwnAi[] = [];
   private pages = new Map<TFile, PageSummary>();
   private runs = new Set<Active>();
   private watchers = new Set<Watcher>();
@@ -85,7 +88,8 @@ export class LiveStore implements Store {
       this.device = Math.random().toString(36).slice(2, 8);
       this.saveLocal('device', this.device);
     }
-    for (const provider of providers) this.show(provider, 'checking', 'Looking for it...');
+    this.own = readOwn(this.local('own-ais'));
+    for (const provider of this.all) this.show(provider, 'checking', 'Looking for it...');
     this.refreshSnapshot();
     await this.leftovers.clean();
     if (this.closed) return false;
@@ -131,7 +135,7 @@ export class LiveStore implements Store {
     this.listeners.add(changed);
     if (!this.looked) {
       this.looked = true;
-      for (const provider of providers) void this.checkProvider(provider.id);
+      for (const provider of this.all) void this.checkProvider(provider.id);
     }
     return () => { this.listeners.delete(changed); };
   }
@@ -225,11 +229,14 @@ export class LiveStore implements Store {
     return ok(buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure }));
   }
 
-  async send(ask: Ask & { packet: string; seen?: boolean }): Promise<Result<TurnId>> {
-    const file = this.file(ask.path), provider = this.provider(ask.provider);
+  async send(input: Ask & { packet: string; seen?: boolean }): Promise<Result<TurnId>> {
+    const file = this.file(input.path), provider = this.provider(input.provider);
+    const ask = { ...input, model: provider?.model === 'none' ? '' : input.model.trim() };
     if (!file) return no('This page no longer exists.');
     if (!provider) return no('Choose an AI first.');
     if (!ask.question.trim()) return no('Write a question first.');
+    const problem = modelProblem(provider, ask.model);
+    if (problem) return no(problem);
     if (this.closed) return no('Crosscheck is closing.');
     if (this.runOn(file)) return no('This page is already waiting for an answer.');
 
@@ -264,12 +271,12 @@ export class LiveStore implements Store {
     return begun;
   }
 
-  private async finishRun(active: Active, provider: Provider, turn: NewTurn, ask: Ask & { packet: string }) {
+  private async finishRun(active: Active, provider: AnyAi, turn: NewTurn, ask: Ask & { packet: string }) {
     if (this.closed) return;
     const { live, mark, control } = active;
-    const tool = this.prefs(provider).file;
+    const { file: tool, memory } = this.prefs(provider);
     const outcome = await run({
-      provider, prompt: ask.packet, schema: REPLY_SCHEMA, model: ask.model || undefined, file: tool,
+      provider, prompt: ask.packet, schema: REPLY_SCHEMA, model: ask.model || undefined, memory, file: tool,
       timeoutSeconds: RUN_SECONDS, signal: control.signal, leftovers: this.leftovers,
       onEvent: event => { if (event.type === 'activity' && live.activity !== event.label) { live.activity = event.label; this.changed(active.file); } },
     }).catch((error): Outcome => ({ status: 'failed', message: `Something went wrong. ${reason(error)}`, partial: '', mayStillBeRunning: false }));
@@ -291,7 +298,7 @@ export class LiveStore implements Store {
   }
 
   /** The page is gone or cannot be written. What arrived is kept in a new page of its own, with the question. */
-  private async rescue({ file: page, page: asked }: Active, why: string, turn: NewTurn, provider: Provider, outcome: Outcome) {
+  private async rescue({ file: page, page: asked }: Active, why: string, turn: NewTurn, provider: AnyAi, outcome: Outcome) {
     const kept = result(provider, outcome, asked);
     const doubt = outcome.status !== 'answered' && outcome.mayStillBeRunning;
     if (kept.state !== 'answered' && !kept.partial && !doubt) return;
@@ -378,7 +385,7 @@ export class LiveStore implements Store {
     if (provider && !this.closed && this.views.get(id)?.state !== 'testing') await this.look(provider);
   }
 
-  private async look(provider: Provider) {
+  private async look(provider: AnyAi) {
     const newest = this.probe(provider);
     this.show(provider, 'checking', 'Looking for it...');
     forgetShellPath();
@@ -386,7 +393,7 @@ export class LiveStore implements Store {
     const health = await check(provider, this.prefs(provider).file);
     if (!newest() || this.closed) return;
     const { answeredAt } = this.prefs(provider);
-    if (health.state === 'signed-in' && answeredAt) this.show(provider, 'answered', `Last answered ${minute(new Date(answeredAt))}.`);
+    if ((health.state === 'signed-in' || (provider.kind !== 'built-in' && health.state === 'unknown')) && answeredAt) this.show(provider, 'answered', `Last answered ${minute(new Date(answeredAt))}.`);
     else this.show(provider, health.state, health.message);
   }
 
@@ -395,22 +402,22 @@ export class LiveStore implements Store {
     if (!provider || this.closed || this.views.get(id)?.state === 'testing') return;
     this.probe(provider);
     this.show(provider, 'testing', 'Waiting for an answer...');
-    const { file, model } = this.prefs(provider);
+    const { file, model, memory } = this.prefs(provider);
     this.learn(provider, file, await run({
-      provider, prompt: 'Reply with the single word: ready', model: model || undefined, file,
+      provider, prompt: 'Reply with the single word: ready', model: model || undefined, memory, file,
       timeoutSeconds: TEST_SECONDS, leftovers: this.leftovers,
     }));
   }
 
   /** Checks and tests can overlap. Only the one started last may say how a tool is doing. */
-  private probe({ id }: Provider) {
+  private probe({ id }: AnyAi) {
     const mine = (this.probes.get(id) ?? 0) + 1;
     this.probes.set(id, mine);
     return () => this.probes.get(id) === mine;
   }
 
   /** Every run is evidence of whether a tool works, but only at the path it ran from. */
-  private learn(provider: Provider, file: string | undefined, outcome: Outcome, asked = EMPTY) {
+  private learn(provider: AnyAi, file: string | undefined, outcome: Outcome, asked = EMPTY) {
     if (this.closed || (this.prefs(provider).file ?? '') !== (file ?? '')) return;
     this.probe(provider);
     // An empty reply in the right format is not proof that the tool works.
@@ -430,17 +437,66 @@ export class LiveStore implements Store {
     if (!provider) return Promise.resolve([]);
     let list = this.modelLists.get(id);
     if (!list) this.modelLists.set(id, list = listModels(provider, this.prefs(provider).file).then(found => [...found], () => []));
-    return list;
+    // Names typed before are offered again.
+    return list.then(found => [...found, ...(this.prefs(provider).typed ?? []).filter(id => !found.some(m => m.id === id)).map(id => ({ id, name: id }))]);
   }
 
-  setProvider(id: string, change: { file?: string; model?: string }) {
+  private async remember(provider: AnyAi, model: string) {
+    if (modelProblem(provider, model) || (await this.models(provider.id)).some(m => m.id === model) || !this.provider(provider.id)) return;
+    this.savePrefs(provider, { typed: [...this.prefs(provider).typed ?? [], model].slice(-10) });
+  }
+
+  setProvider(id: string, change: { file?: string; model?: string; memory?: boolean }) {
     const provider = this.provider(id);
     if (!provider) return;
+    if (change.model) void this.remember(provider, change.model);
     const moved = change.file !== undefined && change.file.trim() !== (this.prefs(provider).file ?? '');
     this.savePrefs(provider, { ...change, ...(change.file === undefined ? {} : { file: change.file.trim() }), ...(moved ? { answeredAt: undefined } : {}) });
     if (moved) void this.look(provider);
     else { const view = this.views.get(id)!; this.show(provider, view.state, view.message); }
   }
+
+  async saveOwn(setup: OwnSetup, model: string, id?: string): Promise<Result<string>> {
+    const before = id === undefined ? undefined : this.own.find(ai => ai.id === id);
+    if (id !== undefined && !before) return no('This AI was removed.');
+    if (before && this.busy(before)) return no(`${before.name} is still answering. Wait, or stop it first.`);
+    const checked = checkSetup(setup, this.own.filter(ai => ai !== before).map(ai => ai.setup.name));
+    if (!checked.ok) return checked;
+    const now = checked.value;
+    if (now.kind === 'program') {
+      const file = await findProgram(now.file);
+      if (!file) return no(now.file.trim() ? 'No program that can run was found there. Type its full path.' : 'Type the path to the program.');
+      now.file = file;
+    }
+    const ai = ownAi(before?.id ?? `own-${[...crypto.getRandomValues(new Uint8Array(4))].map(n => n.toString(16).padStart(2, '0')).join('')}`, now);
+    const name = model.trim();
+    if (name && ai.model === 'none') return no('Put {model} in the arguments where the model name belongs, or leave the model empty.');
+    if (name && modelProblem(ai, name)) return no(modelProblem(ai, name));
+    // While the program was looked for, it may have been asked something, removed, or given a twin.
+    if (this.closed || (before && (!this.own.includes(before) || this.busy(before))) || this.own.some(it => it !== before && it.name.toLowerCase() === ai.name.toLowerCase())) return no('Something changed at the same moment. Try again.');
+    this.own = before ? this.own.map(it => it === before ? ai : it) : [...this.own, ai];
+    this.saveLocal('own-ais', this.own.map(({ id, setup }) => ({ id, setup })));
+    this.savePrefs(ai, { model: name, answeredAt: undefined });
+    void this.look(ai);
+    return ok(ai.id);
+  }
+
+  removeOwn(id: string): Result {
+    const ai = this.own.find(it => it.id === id);
+    if (!ai) return ok(undefined);
+    if (this.busy(ai)) return no(`${ai.name} is still answering. Wait, or stop it first.`);
+    this.own = this.own.filter(it => it !== ai);
+    this.saveLocal('own-ais', this.own.map(({ id, setup }) => ({ id, setup })));
+    this.saveLocal(`provider-${id}`, null);
+    // A check of it may still be under way.
+    this.probe(ai);
+    this.views.delete(id);
+    this.modelLists.delete(id);
+    this.emit();
+    return ok(undefined);
+  }
+
+  private busy({ id }: AnyAi) { return this.views.get(id)?.state === 'testing' || [...this.runs].some(run => run.live.provider === id); }
 
   async setSettings(change: Partial<Settings>) {
     this.settings = { ...this.settings, ...change };
@@ -448,22 +504,28 @@ export class LiveStore implements Store {
     await this.plugin.saveData(this.settings);
   }
 
-  private show(provider: Provider, state: ProviderView['state'], message: string) {
-    const { file = '', model = '', answeredAt } = this.prefs(provider);
-    const { id, name, signInCommand, installUrl, runsIn } = provider;
-    this.views.set(id, { id, name, signInCommand, installUrl, runsIn, state, message, answeredAt, file, model, readOnly: provider.readOnly === 'enforced' });
+  private show(provider: AnyAi, state: ProviderView['state'], message: string) {
+    const { file = '', model = '', answeredAt, memory = false } = this.prefs(provider);
+    const { id, name, where, limits, adds, model: modelUse } = provider;
+    const { signInCommand, installUrl } = provider.kind === 'built-in' ? provider : { signInCommand: '', installUrl: '' };
+    this.views.set(id, {
+      id, name, where, limits, modelUse, signInCommand, installUrl, state, message, answeredAt, file, model,
+      ...(provider.kind === 'built-in' ? { memory: { ...provider.memory, used: memory }, adds: memory ? `${adds} It may also use its own memory, which Crosscheck cannot show.` : adds } : { own: provider.setup, adds }),
+    });
     this.emit();
   }
 
   /** Program paths differ per computer, so they stay out of data.json, which may sync. */
-  private prefs(provider: Provider) { return this.local<Prefs>(`provider-${provider.id}`) ?? {}; }
-  private savePrefs(provider: Provider, change: Prefs) { this.saveLocal(`provider-${provider.id}`, { ...this.prefs(provider), ...change }); }
+  private prefs(provider: AnyAi) { return this.local<Prefs>(`provider-${provider.id}`) ?? {}; }
+  private savePrefs(provider: AnyAi, change: Prefs) { this.saveLocal(`provider-${provider.id}`, { ...this.prefs(provider), ...change }); }
   private local<T>(key: string) { return this.app.loadLocalStorage(`${this.plugin.manifest.id}-${key}`) as T | null; }
   private saveLocal(key: string, value: unknown) { this.app.saveLocalStorage(`${this.plugin.manifest.id}-${key}`, value); }
 
   // Reading
 
-  private provider(id: string) { return providers.find(p => p.id === id); }
+  /** The built-in ones first, so an added one never takes the place of one. */
+  private get all(): AnyAi[] { return [...providers, ...this.own]; }
+  private provider(id: string) { return this.all.find(p => p.id === id); }
   private file(path: string) { const found = this.app.vault.getAbstractFileByPath(path); return found instanceof TFile ? found : undefined; }
   private isPage(file: TFile) { return this.app.metadataCache.getFileCache(file)?.frontmatter?.crosscheck !== undefined; }
 
@@ -533,14 +595,14 @@ export class LiveStore implements Store {
       // A turn whose file is missing or damaged is left exactly as it is.
       if (turn.state !== 'waiting' || !turn.run || turn.missing || turn.damaged) continue;
       if (turn.run.device !== this.device && Date.now() < Date.parse(turn.run.until)) continue;
-      const cloud = providers.find(p => p.name === turn.by)?.runsIn === 'cloud';
+      const cloud = providers.find(p => p.name === turn.by && p.runsIn === 'cloud');
       const marked = await this.edit(file.path, (text, records) => {
         const now = engine.parse(text, records);
         // It may have been answered or started again since it was read.
         if (this.runOn(file) || written() >= MAX_AUTOMATIC || !now.ok || !now.page.turns.some(t => t.id === turn.id && t.state === 'waiting' && t.file === turn.file)) return { ok: false, why: '' };
         const marked = engine.finish(text, turn.id, { by: turn.by, model: turn.model, at: turn.at, question: turn.question }, {
           state: 'interrupted', partial: '',
-          message: `This run ended before its answer reached this page, for example because Obsidian closed. Nothing was sent again.${cloud ? ` ${turn.by} may have finished it online, so look there before asking again.` : ''}`,
+          message: `This run ended before its answer reached this page, for example because Obsidian closed. Nothing was sent again.${cloud ? ` ${turn.by} may have finished it online, so look there before asking again. ${cloud.lookThere ?? ''}`.trimEnd() : ''}`,
         }, turn.run, records, turn.file);
         // Writing here causes another read. If the turn were still waiting then, this would never end.
         const after = marked.ok && engine.parse(marked.text);
@@ -669,7 +731,7 @@ export class LiveStore implements Store {
 
   private addressee(file: TFile) {
     const to = String(this.app.metadataCache.getFileCache(file)?.frontmatter?.to ?? '').trim().toLowerCase();
-    return providers.find(p => p.id === to || p.name.toLowerCase() === to);
+    return this.all.find(p => p.id === to || p.name.toLowerCase() === to || (p.kind !== 'built-in' && p.setup.name.toLowerCase() === to));
   }
 
   /** Pending notes no page has been started from yet. The page's link to the note is the record. */
@@ -686,7 +748,7 @@ export class LiveStore implements Store {
 
   private refreshSnapshot() {
     this.snapshot = {
-      ready: this.ready, providers: providers.map(p => this.views.get(p.id)!), tasks: this.tasks(), settings: this.settings,
+      ready: this.ready, providers: this.all.map(p => this.views.get(p.id)!), tasks: this.tasks(), settings: this.settings,
       orphans: this.orphans().map(({ file, mark, live }) => ({ id: mark.until, path: file.path, title: file.basename, provider: this.provider(live.provider)!.name, stopping: live.stopping })),
       pages: [...this.pages.values()].sort((a, b) => b.changed - a.changed),
     };
@@ -739,11 +801,11 @@ const reason = (error: unknown) => error instanceof Error ? error.message : Stri
 
 function explain(outcome: Exclude<Outcome, { status: 'answered' }>) {
   return outcome.mayStillBeRunning
-    ? `${outcome.message.replace(/[^.!?]$/, '$&.')} It may still be working in the cloud${outcome.session?.url ? `: ${outcome.session.url}` : ''}. Check there before asking again.`
+    ? `${outcome.message.replace(/[^.!?]$/, '$&.')} It may still be working in the cloud${outcome.session?.url ? `: ${outcome.session.url}` : ''}. Check there before asking again.${outcome.session?.shortLived ? ' The session is deleted after a day.' : ''}`
     : outcome.message;
 }
 
-function result(provider: Provider, outcome: Outcome, page: Page): TurnResult {
+function result(provider: AnyAi, outcome: Outcome, page: Page): TurnResult {
   if (outcome.status === 'answered') {
     const answer = engine.readReply(outcome.text, page);
     if (answer.reply.trim() || answer.proposals.length || answer.comments.length) return { state: 'answered', answer };

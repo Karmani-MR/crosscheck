@@ -1,12 +1,32 @@
-/**
- * What a command-line AI tool must describe to be usable here.
- * A provider is pure data plus parsing. It never starts a process, so it can
- * be tested with plain strings. See docs/ADDING_A_PROVIDER.md.
- */
-export interface Provider {
+/** What the rest of the app may know about any AI, built in or added by the user. */
+export interface Ai {
   /** Stable, lower-case. Used in saved data, so do not rename it. */
   id: string;
   name: string;
+  /** Where it runs and where the text goes, without a full stop. Shown as it is. */
+  where: string;
+  /** 'cloud' work can continue after the local process is gone, and can be looked up there. */
+  runsIn: 'local' | 'cloud';
+  /** What we cannot prevent it from doing, in a sentence to show. Empty when our flags remove every tool that could change anything or read your files. */
+  limits: string;
+  /** What is sent besides the text on screen, in a sentence to show. */
+  adds: string;
+  /**
+   * 'schema': the tool can be held to a JSON Schema, passed as `schemaFile`.
+   * 'prompt': we ask for the format in the text and check what comes back.
+   */
+  structure: 'schema' | 'prompt';
+  /** 'default': it has one of its own. 'needed': nothing is sent until the user names one. 'none': it takes no name. */
+  model: 'default' | 'needed' | 'none';
+}
+
+/**
+ * What a command-line AI tool must describe to be built in.
+ * A provider is pure data plus parsing. It never starts a process, so it can
+ * be tested with plain strings. See docs/ADDING_A_PROVIDER.md.
+ */
+export interface Provider extends Ai {
+  kind: 'built-in';
   /** Executable names to look for, without an extension. */
   binaries: string[];
   /** Folder inside a Mac app that brings the tool along. It is on no PATH. */
@@ -16,18 +36,6 @@ export interface Provider {
   installUrl: string;
   /** Command the user runs in a terminal to sign in. Shown, never executed. */
   signInCommand: string;
-  /** 'cloud' work can continue after the local process is gone. */
-  runsIn: 'local' | 'cloud';
-  /**
-   * 'enforced': our flags remove the tools that could change anything or read your files.
-   * 'not-enforceable': the tool offers no such switch. The UI must say so.
-   */
-  readOnly: 'enforced' | 'not-enforceable';
-  /**
-   * 'schema': the tool can be held to a JSON Schema, passed as `schemaFile`.
-   * 'prompt': we ask for the format in the text and check what comes back.
-   */
-  structure: 'schema' | 'prompt';
   /** A quick, free command that reports whether the user is signed in. */
   auth: { args: string[]; read(result: ExecResult): AuthState };
   /** Models to offer in the picker: a fixed list, or a free command that lists them. */
@@ -37,23 +45,34 @@ export interface Provider {
    * is deliberately not available here. Never read note content in this method.
    */
   args(options: RunOptions): string[];
+  /**
+   * The memory the tool keeps by itself, apart from the page. Off unless the user turns it on.
+   * `off` and `on` say what each means. Without `on` it cannot be used, and `off` says why.
+   */
+  memory: { off: string; on?: string };
+  /** For a tool that runs online: how to find work there after its link was lost. */
+  lookThere?: string;
   /** Called once per run. Turns each stdout line into events. */
   parser(): (line: string) => ProviderEvent[];
 }
 
 export interface Model { id: string; name: string }
+/** It can become an argument, so it must never look like a flag. */
+export const isModelName = (name: string) => /^\w[\w./:@-]*$/.test(name);
 export type AuthState = 'signed-in' | 'signed-out' | 'unknown';
 export interface ExecResult { code: number | null; stdout: string; stderr: string }
 export interface RunOptions {
   model?: string;
   timeoutSeconds: number;
+  /** Whether the user turned the tool's own memory on. */
+  memory?: boolean;
   /** Set only when `structure` is 'schema' and the caller wants a structured reply. */
   schemaFile?: string;
 }
 
 export type FailureReason = 'signed-out' | 'needs-you' | 'failed';
 export type ProviderEvent =
-  | { type: 'session'; id: string; url?: string }
+  | ({ type: 'session' } & Session)
   /** The whole answer so far, not a delta. */
   | { type: 'answer'; text: string }
   | { type: 'activity'; label: string }
@@ -62,7 +81,8 @@ export type ProviderEvent =
   | { type: 'end'; ok: true }
   | { type: 'end'; ok: false; reason: FailureReason; message: string };
 
-export interface Session { id: string; url?: string }
+/** `shortLived`: the provider deletes it after a day. */
+export interface Session { id: string; url?: string; shortLived?: boolean }
 
 /** The only ways a run can finish. 'answered' needs both text and the provider's own end signal. */
 export type Outcome =

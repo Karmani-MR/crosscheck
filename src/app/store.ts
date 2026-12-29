@@ -1,8 +1,11 @@
 import type { ItemId, Page, ProposalId, TurnId } from '../page/model';
+import type { OwnSetup } from '../providers/own';
+
+export type { OwnSetup };
 
 /**
  * Everything the UI may know or do. UI code imports this and the page model,
- * never the runtime, the providers or the vault.
+ * never the runtime or the vault, and from the providers only the starting points.
  */
 export interface Store {
   get(): Snapshot;
@@ -43,7 +46,11 @@ export interface Store {
   testProvider(id: string): Promise<void>;
   /** Empty when the tool cannot list its models. The picker then takes typed names. */
   models(id: string): Promise<ModelChoice[]>;
-  setProvider(id: string, change: { file?: string; model?: string }): void;
+  setProvider(id: string, change: { file?: string; model?: string; memory?: boolean }): void;
+  /** Adds an AI, or changes the one with this ID. It is kept on this computer only. */
+  saveOwn(setup: OwnSetup, model: string, id?: string): Promise<Result<string>>;
+  /** Old answers keep its name. Refused while it is answering. */
+  removeOwn(id: string): Result;
   setSettings(change: Partial<Settings>): Promise<void>;
 }
 
@@ -82,11 +89,21 @@ export interface ProviderView {
   message: string;
   /** When it last really answered, in ms. */
   answeredAt?: number;
+  /** Both are empty for an AI the user added. */
   signInCommand: string;
   installUrl: string;
-  /** When false, say that it may use services connected to the user's account. */
-  readOnly: boolean;
-  runsIn: 'local' | 'cloud';
+  /** Where it runs and where the text goes, without a full stop. */
+  where: string;
+  /** What Crosscheck cannot prevent, as a sentence. Empty when there is nothing to say. */
+  limits: string;
+  /** What is sent besides the text on screen, as a sentence. */
+  adds: string;
+  /** The memory a built-in tool keeps by itself. `off` and `on` say what each means. Without `on` it cannot be turned on. */
+  memory?: { used: boolean; off: string; on?: string };
+  /** 'needed': nothing is sent until there is a model name. 'none': it takes no name, so offer no field. */
+  modelUse: 'default' | 'needed' | 'none';
+  /** Only for an AI the user added: what they typed. */
+  own?: OwnSetup;
   /** Path typed by the user, and the model last chosen. */
   file: string;
   model: string;

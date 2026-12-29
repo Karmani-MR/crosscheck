@@ -5,23 +5,33 @@ const reasons: Record<string, FailureReason> = {
 };
 
 export const perplexity: Provider = {
+  kind: 'built-in',
   id: 'perplexity',
   name: 'Perplexity',
   binaries: ['perplexity'],
   identity: /^perplexity \d/m,
   installUrl: 'https://github.com/perplexityai/perplexity',
   signInCommand: 'perplexity login',
+  where: 'Online, at Perplexity',
   runsIn: 'cloud',
   // Cloud keeps it off this computer's files. It can still use connected services.
-  readOnly: 'not-enforceable',
+  limits: 'It may use services connected to your account, and it has no setting to prevent that.',
+  adds: 'Perplexity adds its own instructions.',
   structure: 'prompt',
+  model: 'default',
   auth: {
     args: ['computer', 'status'],
     read: ({ code }) => code === 0 ? 'signed-in' : code === 3 || code === 4 ? 'signed-out' : 'unknown',
   },
-  args: ({ model, timeoutSeconds }) => [
+  memory: {
+    off: 'Perplexity runs incognito: it does not read or save memory, and it deletes its copy after a day. The answer stays in your vault.',
+    on: 'Perplexity may use what it remembers about you, and may remember what is sent.',
+  },
+  lookThere: 'With its memory off the session is not in your history: "perplexity computer session list --incognito" in a terminal shows it for a day.',
+  args: ({ model, timeoutSeconds, memory }) => [
     'computer', 'exec', '--json', '--device', 'cloud', '--no-project', '--no-save-assets',
     '--on-interaction', 'fail', '--timeout', `${timeoutSeconds}s`,
+    ...(memory ? [] : ['--incognito']),
     ...(model ? ['--model', model] : []),
     '-',
   ],
@@ -38,7 +48,7 @@ export const perplexity: Provider = {
       };
       switch (event.type) {
         case 'session.started':
-          return [{ type: 'session', id: String(event.thread_id), url: safeUrl(event.web_url) }];
+          return [{ type: 'session', id: String(event.thread_id), url: safeUrl(event.web_url), ...(event.incognito === true ? { shortLived: true } : {}) }];
         case 'turn.completed': ended = true; return [{ type: 'remote-ended' }, { type: 'end', ok: true }];
         case 'turn.cancelled': return [{ type: 'remote-ended' }, ...fail('failed', 'The session was stopped.')];
         case 'turn.failed': return [{ type: 'remote-ended' }, ...fail('failed', String(event.error?.message ?? 'Perplexity reported a failure.'))];

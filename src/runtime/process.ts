@@ -5,13 +5,22 @@ export const posix = process.platform !== 'win32';
 
 /** Every process still running, short checks included. */
 const running = new Set<ChildProcess>();
+/** How to end everything else that is under way. */
+const others = new Set<() => void>();
 let closing = false;
 
-/** Every process starts here: fixed file and argument list, never a shell string. */
-export function start(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: string): ChildProcess {
+/** Throws when closing. Otherwise `stop` is called on closing, until the returned function is. */
+export function whileOpen(stop: () => void): () => void {
+  if (closing) throw new Error('Crosscheck is closing.');
+  others.add(stop);
+  return () => { others.delete(stop); };
+}
+
+/** Every process starts here: fixed file and argument list, never a shell string. `out` is an open file that takes its output. */
+export function start(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, out?: number): ChildProcess {
   if (closing) throw new Error('Crosscheck is closing.');
   // On macOS and Linux each run leads its own process group, so stopping it reaches its helpers too.
-  const child = spawn(file, args, { cwd, env, shell: false, detached: posix, windowsHide: true, stdio: 'pipe' });
+  const child = spawn(file, args, { cwd, env, shell: false, detached: posix, windowsHide: true, stdio: ['pipe', out ?? 'pipe', 'pipe'] });
   if (child.pid) {
     running.add(child);
     child.on('exit', () => running.delete(child));
@@ -23,6 +32,7 @@ export function start(file: string, args: string[], env: NodeJS.ProcessEnv, cwd:
 export function stopAllNow() {
   closing = true;
   for (const child of running) signalTree(child.pid, 'SIGKILL');
+  for (const stop of [...others]) stop();
 }
 
 export function signalTree(pid: number | undefined, signal: NodeJS.Signals) {

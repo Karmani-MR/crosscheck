@@ -9,8 +9,6 @@ const SHORT: Partial<Record<ProviderView['state'], string>> = {
 };
 export const label = (p: ProviderView) => SHORT[p.state] ? `${p.name} (${SHORT[p.state]})` : p.name;
 
-export const LIMITS = 'It may use services connected to your account, and it has no setting to prevent that.';
-
 /** What is wrong with a tool and what to do about it. */
 export function remedy(parent: HTMLElement, p: ProviderView, store: Store) {
   parent.createSpan({ text: p.message });
@@ -23,6 +21,6 @@ export function remedy(parent: HTMLElement, p: ProviderView, store: Store) {
       void actions.win.navigator.clipboard.writeText(p.signInCommand).then(() => tell(pressed, 'Command copied. Paste it into a terminal.'), () => tell(pressed, 'The clipboard is not available.'));
     } });
   }
-  if (p.state === 'missing') actions.createEl('a', { text: `Get ${p.name}`, href: p.installUrl, attr: { target: '_blank', rel: 'noopener noreferrer' } });
+  if (p.state === 'missing' && p.installUrl) actions.createEl('a', { text: `Get ${p.name}`, href: p.installUrl, attr: { target: '_blank', rel: 'noopener noreferrer' } });
   button(actions, { text: 'Check again', run: () => { void store.checkProvider(p.id); } });
 }

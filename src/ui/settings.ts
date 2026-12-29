@@ -1,11 +1,19 @@
-import { PluginSettingTab, Setting, type App, type Plugin } from 'obsidian';
-import type { ProviderView, Settings, Store } from '../app/store';
-import { SYNC, fill, named } from './dom';
-import { LIMITS } from './providers';
+import { PluginSettingTab, Setting, type App, type ButtonComponent, type Plugin } from 'obsidian';
+import type { OwnSetup, ProviderView, Settings, Store } from '../app/store';
+import { starters } from '../providers/own';
+import { SYNC, fill, named, tell } from './dom';
 
-/** One row per tool, then the folders. Everything it shows comes from the store. */
+/** What is typed in the form for an added AI. `args` has one argument per line. */
+interface Draft { id?: string; start: number; kind: OwnSetup['kind']; name: string; url: string; file: string; args: string; model: string }
+type Words = 'name' | 'url' | 'file' | 'args' | 'model';
+
+/** One row per AI, then the folders. Everything it shows comes from the store. */
 export class CrosscheckSettings extends PluginSettingTab {
-  private rows = new Map<string, { setting: Setting; file: HTMLInputElement }>();
+  private rows = new Map<string, Setting>();
+  private added!: HTMLElement;
+  private formEl!: HTMLElement;
+  /** Kept when the settings close, so a form that is not finished is still there next time. */
+  private draft?: Draft;
   private stopListening?: () => void;
   constructor(app: App, plugin: Plugin, private store: Store) { super(app, plugin); }
 
@@ -16,13 +24,16 @@ export class CrosscheckSettings extends PluginSettingTab {
     el.addClass('crosscheck-settings');
     this.rows.clear();
     new Setting(el).setName('AI tools').setDesc('Crosscheck uses the tools and accounts you already have. It never sees a password or key.').setHeading();
-    for (const p of store.get().providers) this.addRow(p);
+    for (const p of store.get().providers) if (!p.own) this.addRow(p);
+    this.added = el.createDiv();
+    this.formEl = el.createDiv({ cls: 'crosscheck-own-form' });
+    this.drawForm();
 
     new Setting(el).setName('Folders').setHeading();
     const { folder, answers, taskFolder } = store.get().settings;
-    this.addFolder('Page folder', 'New pages are saved here.', folder, value => ({ folder: value }));
+    this.addFolder('Chat folder', 'New chats are saved here.', folder, value => ({ folder: value }));
     this.addFolder('Answers folder', `New questions and answers are saved here, one file each. Sync it and back it up with your notes. ${SYNC}`, answers, value => ({ answers: value }));
-    this.addFolder('Task folder', 'Optional. Notes here with "to: codex" (or another AI) and "status: pending" in their properties appear under Needs you. Answers stay on the page and are not written back to the task note.', taskFolder, value => ({ taskFolder: value }));
+    this.addFolder('Task folder', 'Optional. Notes here with "to: codex" (or another AI) and "status: pending" in their properties appear under Needs you. Answers stay in the chat and are not written back to the task note.', taskFolder, value => ({ taskFolder: value }));
     this.stopListening = store.subscribe(() => this.draw());
     this.draw();
   }
@@ -31,18 +42,28 @@ export class CrosscheckSettings extends PluginSettingTab {
   hide() {
     this.stopListening?.();
     this.stopListening = undefined;
-    this.containerEl.findAll('input').forEach(el => el.dispatchEvent(new Event('change')));
+    this.containerEl.findAll('input[type="text"]').forEach(el => el.dispatchEvent(new Event('change')));
     super.hide();
   }
 
-  private addRow(p: ProviderView) {
+  /** A button that keeps the focus where it is: leaving a field saves it and redraws the row, which could move the button away before the click lands. */
+  private action(setting: Setting, text: string, run: (b: ButtonComponent) => void, tooltip = '') {
+    setting.addButton(b => {
+      b.setButtonText(text).onClick(() => run(b));
+      if (tooltip) b.setTooltip(tooltip);
+      b.buttonEl.addEventListener('mousedown', event => event.preventDefault());
+    });
+  }
+
+  private addRow(p: ProviderView, parent = this.containerEl) {
     const { store } = this;
-    const setting = new Setting(this.containerEl).setName(p.name);
+    const setting = new Setting(parent).setName(p.name);
     setting.settingEl.addClass('crosscheck-provider');
     setting.settingEl.dataset.provider = p.id;
-    let file!: HTMLInputElement, save!: () => void;
-    setting.addText(text => {
-      file = text.inputEl;
+    this.rows.set(p.id, setting);
+    let save = () => {};
+    if (!p.own) setting.addText(text => {
+      const file = text.inputEl;
       text.setPlaceholder('Path to the tool, found automatically').setValue(p.file);
       named(file, `Path to ${p.name}`);
       save = () => {
@@ -51,15 +72,106 @@ export class CrosscheckSettings extends PluginSettingTab {
       };
       file.addEventListener('change', save);
     });
-    const add = (text: string, run: () => void, tooltip = '') => setting.addButton(b => {
-      b.setButtonText(text).onClick(() => { save(); run(); });
-      if (tooltip) b.setTooltip(tooltip);
-      // Leaving the field saves the path and redraws the row, which could move this button away before the click lands.
-      b.buttonEl.addEventListener('mousedown', event => event.preventDefault());
+    this.action(setting, 'Check', () => { save(); void store.checkProvider(p.id); });
+    this.action(setting, 'Send test question', () => { save(); void store.testProvider(p.id); },
+      p.own ? 'Send test question. Asks one short real question.' : 'Send test question. Asks one short real question and uses your plan.');
+    if (p.own) this.addOwnButtons(setting, p, p.own);
+    if (!p.memory?.on) return;
+    const memory = new Setting(parent).setName(`Use ${p.name}'s own memory`).addToggle(toggle => {
+      toggle.setValue(p.memory!.used).onChange(used => {
+        store.setProvider(p.id, { memory: used });
+        memory.setDesc(used ? p.memory!.on! : p.memory!.off);
+      });
+      named(toggle.toggleEl, `Use ${p.name}'s own memory`);
+    }).setDesc(p.memory.used ? p.memory.on : p.memory.off);
+    memory.settingEl.dataset.memory = p.id;
+  }
+
+  private addOwnButtons(setting: Setting, p: ProviderView, own: OwnSetup) {
+    this.action(setting, 'Edit', () => {
+      this.draft = { ...typed(own), id: p.id, model: p.model };
+      this.drawForm(true);
     });
-    add('Check', () => { void store.checkProvider(p.id); });
-    add('Send test question', () => { void store.testProvider(p.id); }, 'Send test question. Asks one short real question and uses your plan.');
-    this.rows.set(p.id, { setting, file });
+    let sure = false;
+    this.action(setting, 'Remove', b => {
+      if (!sure) {
+        sure = true;
+        b.setButtonText('Remove it? Chats keep its answers').setWarning();
+        b.buttonEl.focus();
+        b.buttonEl.addEventListener('blur', () => { sure = false; b.setButtonText('Remove').buttonEl.removeClass('mod-warning'); }, { once: true });
+        return;
+      }
+      const removed = this.store.removeOwn(p.id);
+      if (!removed.ok) { tell(b.buttonEl, removed.message); return; }
+      if (this.draft?.id === p.id) this.draft = undefined;
+      this.drawForm();
+      this.formEl.find('button')?.focus();
+    });
+  }
+
+  /** The button that opens it, or the form itself. */
+  private drawForm(focus = false) {
+    const { formEl: el, draft } = this;
+    el.empty();
+    if (!draft) {
+      new Setting(el).setName('Add an AI').setDesc('A server or a command-line program on this computer.').addButton(b => b.setButtonText('Add an AI').onClick(() => {
+        this.draft = { ...typed(starters[0]!.setup), model: '' };
+        this.drawForm(true);
+      }));
+      return;
+    }
+    new Setting(el).setName(draft.id ? `Change ${draft.name}` : 'Add an AI').setHeading();
+    if (!draft.id) new Setting(el).setName('Start from').addDropdown(d => {
+      starters.forEach(({ label }, i) => d.addOption(String(i), label));
+      d.setValue(String(draft.start)).onChange(i => {
+        this.draft = { ...typed(starters[Number(i)]!.setup), start: Number(i), model: draft.model };
+        this.drawForm(true);
+      });
+      named(d.selectEl, 'Start from');
+    });
+    const field = (key: Words, name: string, desc: string, placeholder = '') => {
+      const setting = new Setting(el).setName(name).setDesc(desc);
+      const add = (field: HTMLInputElement | HTMLTextAreaElement) => {
+        field.value = draft[key];
+        field.placeholder = placeholder;
+        field.spellcheck = false;
+        field.dataset.own = key;
+        named(field, name);
+        field.addEventListener('input', () => { draft[key] = field.value; });
+      };
+      if (key === 'args') setting.addTextArea(text => { text.inputEl.rows = 5; add(text.inputEl); });
+      else setting.addText(text => add(text.inputEl));
+    };
+    field('name', 'Name', 'It is shown with "(added)" after it.');
+    if (draft.kind === 'server') {
+      field('url', 'Address', 'A server on this computer that uses the OpenAI chat format.', 'http://localhost:11434/v1');
+      field('model', 'Model', 'Optional. You can also choose it under each question.');
+    } else {
+      field('file', 'Program', 'Its full path, or its name if a terminal finds it. The question reaches it on standard input. Never use a shell here, or a language such as Python without a script: it would run the text of the chat as commands.', '/usr/local/bin/tool');
+      field('args', 'Arguments', 'One per line, without quotes. An option and its value are two lines. {model} stands for the model.');
+      field('model', 'Model', 'Optional. It needs {model} in the arguments.');
+      el.createDiv({ cls: 'setting-item-description', text: 'Crosscheck cannot limit an added program. It can read, change and send whatever you can.' });
+    }
+    const end = new Setting(el), error = end.descEl.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
+    end.addButton(b => b.setButtonText('Save').setCta().onClick(async () => {
+      b.setDisabled(true);
+      const { kind, name, url, file } = draft;
+      const setup: OwnSetup = kind === 'server' ? { kind, name, url } : { kind, name, file, args: draft.args.split('\n').map(arg => arg.trim()).filter(Boolean) };
+      const saved = await this.store.saveOwn(setup, draft.model, draft.id);
+      if (saved.ok && this.draft === draft) this.draft = undefined;
+      if (!el.isConnected || !b.buttonEl.isConnected) return;
+      if (saved.ok) { this.drawForm(); el.find('button')?.focus(); return; }
+      b.setDisabled(false);
+      error.setText(saved.message);
+    }));
+    end.addButton(b => b.setButtonText('Cancel').onClick(() => {
+      this.draft = undefined;
+      this.drawForm();
+      el.find('button')?.focus();
+    }));
+    if (!focus) return;
+    el.find('input')?.focus();
+    el.scrollIntoView({ block: 'nearest' });
   }
 
   private addFolder(name: string, desc: string, value: string, change: (value: string) => Partial<Settings>) {
@@ -81,18 +193,29 @@ export class CrosscheckSettings extends PluginSettingTab {
   }
 
   private draw() {
-    for (const p of this.store.get().providers) {
-      const row = this.rows.get(p.id);
-      if (!row) continue;
-      const { setting } = row, { settingEl, descEl } = setting;
+    const { providers } = this.store.get(), added = providers.filter(p => p.own);
+    fill(this.added, added.map(p => [p.id, p.own]), () => added.forEach(p => this.addRow(p, this.added)));
+    for (const p of providers) {
+      const setting = this.rows.get(p.id);
+      if (!setting) continue;
+      const { settingEl, descEl } = setting;
       settingEl.dataset.state = p.state;
       setting.controlEl.findAll('button').forEach(el => { (el as HTMLButtonElement).disabled = p.state === 'testing'; });
-      fill(descEl, [p.state, p.message, p.readOnly], () => {
+      fill(descEl, [p.state, p.message, p.where, p.limits, p.own], () => {
         descEl.createDiv({ cls: 'crosscheck-provider-state', text: p.message });
         if (p.state === 'signed-out') descEl.createEl('code', { cls: 'crosscheck-command', text: p.signInCommand });
-        if (p.state === 'missing') descEl.createEl('a', { text: `Get ${p.name}`, href: p.installUrl, attr: { target: '_blank', rel: 'noopener noreferrer' } });
-        if (!p.readOnly) descEl.createDiv({ text: LIMITS });
+        if (p.state === 'missing' && p.installUrl) descEl.createEl('a', { text: `Get ${p.name}`, href: p.installUrl, attr: { target: '_blank', rel: 'noopener noreferrer' } });
+        if (p.own?.kind === 'program') descEl.createEl('code', { cls: 'crosscheck-command', text: [p.own.file, ...p.own.args].join(' ') });
+        descEl.createDiv({ text: `${p.where}.${p.limits && ` ${p.limits}`}` });
+        if (p.memory && !p.memory.on) descEl.createDiv({ text: p.memory.off });
       });
     }
   }
 }
+
+const typed = (setup: OwnSetup): Draft => ({
+  start: 0, kind: setup.kind, name: setup.name, model: '',
+  url: setup.kind === 'server' ? setup.url : '',
+  file: setup.kind === 'program' ? setup.file : '',
+  args: setup.kind === 'program' ? setup.args.join('\n') : '',
+});

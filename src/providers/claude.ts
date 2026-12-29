@@ -1,15 +1,19 @@
 import { json, type Provider } from './types';
 
 export const claude: Provider = {
+  kind: 'built-in',
   id: 'claude',
   name: 'Claude',
   binaries: ['claude'],
   identity: /\(Claude Code\)/,
   installUrl: 'https://code.claude.com/docs',
   signInCommand: 'claude auth login',
+  where: 'On this computer, with its model online at Anthropic',
   runsIn: 'local',
-  readOnly: 'enforced',
+  limits: '',
+  adds: 'Claude adds its own instructions.',
   structure: 'prompt',
+  model: 'default',
   auth: {
     args: ['auth', 'status'],
     read: ({ stdout }) => {
@@ -18,6 +22,7 @@ export const claude: Provider = {
   },
   // Aliases that follow the newest version of each family.
   models: [{ id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet' }, { id: 'haiku', name: 'Haiku' }],
+  memory: { off: "Claude answers without its own memory. Crosscheck cannot turn it on, because that would also bring back Claude's hooks, plugins and instruction files." },
   // `--tools ''` does not cover MCP tools, and one MCP server is built in, so those are denied too.
   args: ({ model }) => [
     '--print', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--tools', '',
