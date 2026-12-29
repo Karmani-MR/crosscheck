@@ -23,10 +23,10 @@ Before the pilot, verify the screen with an append, a new note and a replacement
 
 ## Response
 
-Use `CHANGE_SCHEMA` exported by `src/agent-files/index.ts`. Require one JSON object, no explanation or code fence. Every operation has all six keys. Use JSON null for unused scalars and an empty list unless explicitly removing a property. The IDs below stand for the actual opaque IDs from the packet.
+Use `CHANGE_SCHEMA` exported by `src/agent-files/index.ts`. Require one JSON object, no explanation or code fence around it. `reply` is plain text for the user and always there, `""` if there is nothing to say. Every operation has all six keys. Use JSON null for unused scalars and an empty list unless explicitly removing a property. The IDs below stand for the actual opaque IDs from the packet.
 
 ```json
-{"operations":[
+{"reply":"Which day is the handoff?","operations":[
   {"kind":"append","file":"note-id","folder":null,"name":null,"text":"- Owner: shop manager.","removeProperties":[]},
   {"kind":"create","file":null,"folder":"folder-id","name":"Handoff.md","text":"# Handoff\nCheck the forecast.","removeProperties":[]}
 ]}
@@ -34,7 +34,8 @@ Use `CHANGE_SCHEMA` exported by `src/agent-files/index.ts`. Require one JSON obj
 
 - `append` and `replace` take a file ID and text. Replace accepts an optional property block. Omitted existing properties are preserved; list explicit removals in `removeProperties`. An append cannot change properties.
 - `create` takes a destination folder ID and a single Markdown basename plus text. `move` takes a selected file ID and the destination folder ID and basename, with no text. `delete` takes just the file ID. A move copies to an exclusive or explicitly approved destination, verifies it, then trashes the original. It does not rewrite links. No operation invokes permanent deletion.
-- Reject the whole reply before writing if its shape, IDs, permissions or target uniqueness are invalid. At most 24 operations, 512 KiB raw JSON. A refused basename or unsupported property in a mixed batch leaves a conflict without steps, not a request for approval. List these locally, as well as any `preview.skipped` selections before sending. A single refused file can throw. Runtime conflicts do not authorize retry or overwrite.
+- `parseReply(raw)` gives the text from a whole answer with unambiguous keys, and throws otherwise. Then nothing in the answer may be used. Call it on the same raw answer that goes to `apply`, which checks the whole form again. The gate never looks at what the reply says. It can be wrong, follow text in a note, or claim changes that never happened: show it as plain text beside the receipt, and never take an action, right or approval from it.
+- Reject the whole answer before writing if its shape, IDs, permissions or target uniqueness are invalid. At most 24 operations, 512 KiB raw JSON. A refused basename or unsupported property in a mixed batch leaves a conflict without steps, not a request for approval. List these locally, as well as any `preview.skipped` selections before sending. A single refused file can throw. Runtime conflicts do not authorize retry or overwrite.
 
 ## Policy and recovery
 

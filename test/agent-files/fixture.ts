@@ -10,7 +10,9 @@ export const monday = 'Shop/Monday.md';
 export const text = '# Monday\n- Check for closures.\n';
 export const op = (kind: Operation['kind'], fields: Partial<Operation> = {}): Operation =>
   ({ kind, file: null, name: null, folder: null, text: null, removeProperties: [], ...fields });
-export const reply = (...operations: Operation[]) => JSON.stringify({ operations });
+/** What Codex answers: words for the user, then changes. */
+export const says = (reply: string, ...operations: Operation[]) => JSON.stringify({ reply, operations });
+export const reply = (...operations: Operation[]) => says('', ...operations);
 
 /** The file gate checks who owns its history, which Windows cannot answer. Agents are refused there, so their tests are skipped. */
 export const test = (name: string, work: (t: TestContext) => void | Promise<void>) =>

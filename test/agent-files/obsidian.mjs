@@ -23,7 +23,7 @@ try {
       const change = { kind: 'replace', file: p.files[0].id, folder: null, name: null,
         text: '---\n' + field + '\n---\nBody', removeProperties: [] };
       try {
-        const receipt = await gate.apply(p, JSON.stringify({ operations: [change] }), control);
+        const receipt = await gate.apply(p, JSON.stringify({ reply: '', operations: [change] }), control);
         return receipt.entries[0].state;
       } catch (e) { return e.message; }
     };
@@ -37,12 +37,12 @@ try {
     const p = gate.preview(grants, []);
     const create = { kind: 'create', file: null, folder: p.folders[0].id, name: 'New.md',
       text: 'See [[One]].', removeProperties: [] };
-    const made = await gate.apply(p, JSON.stringify({ operations: [create] }), control);
+    const made = await gate.apply(p, JSON.stringify({ reply: '', operations: [create] }), control);
     const undone = await gate.undo(made, recovery, true);
     const embed = async (name) => {
       const p = gate.preview(grants, []);
       const change = { ...create, folder: p.folders[0].id, name: 'Reference.md', text: '![[' + name + ']]' };
-      const run = await gate.apply(p, JSON.stringify({ operations: [change] }), control);
+      const run = await gate.apply(p, JSON.stringify({ reply: '', operations: [change] }), control);
       await gate.undo(run, recovery, true);
       return run.entries[0].state;
     };
@@ -52,7 +52,7 @@ try {
     const q = gate.preview(grants, [second.path]);
     const patch = { kind: 'replace', file: q.files[0].id, folder: null, name: null, removeProperties: [],
       text: '---\ntags: [shop, new]\nowner: Ana\n---\nNew intro.\nPay Ana 60' };
-    const run = await gate.apply(q, JSON.stringify({ operations: [patch] }), control);
+    const run = await gate.apply(q, JSON.stringify({ reply: '', operations: [patch] }), control);
     const changed = await app.vault.read(second);
     const leaf = app.workspace.getLeaf('tab');
     await leaf.openFile(second);
@@ -69,7 +69,7 @@ try {
     }
     const retry = await gate.undoEntry(busy, recovery, 0);
     const review = gate.preview(grants, [note.path, second.path]);
-    const held = await gate.apply(review, JSON.stringify({ operations: [
+    const held = await gate.apply(review, JSON.stringify({ reply: '', operations: [
       { ...patch, file: review.files[0].id, kind: 'delete', text: null },
       { ...patch, file: review.files[1].id, text: 'Changed.' },
     ] }), control);

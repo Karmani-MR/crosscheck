@@ -1,17 +1,23 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { CHANGE_SCHEMA, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl } from '../agent-files';
+import { CHANGE_SCHEMA, parseReply, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl } from '../agent-files';
 import { countHidden } from '../hidden';
 import { codex } from '../providers/codex';
 import { isModelName, type Outcome } from '../providers/types';
 import type { RunInput } from '../runtime/run';
 import { AgentLog, readFile, saveFile, type SavedRun } from './agent-log';
-import { agentText } from './agent-packet';
-import type { AgentChange, AgentDraft, AgentRun, Agents, AgentsView, HiddenIn, Plan } from './agents-contract';
+import { agentText, mayChange, type Earlier } from './agent-packet';
+import type { AgentChange, AgentDraft, AgentRun, Agents, AgentsView, EarlierMessage, HiddenIn, Plan } from './agents-contract';
 import type { Result } from './store';
 
 const RUN_SECONDS = 600;
 const LONGEST = { name: 60, job: 300, instructions: 20000, task: 20000 };
+/** A reply is asked to be short. A longer one is kept up to here. */
+const LONGEST_REPLY = 20000;
+/** In characters: for the task and the reply of one earlier message each, and for all earlier messages in a text. */
+const EARLIER = { part: 4000, all: 24000 };
+/** In every message of a run that changed nothing, and in no other. Runs of 0.3.0 have it too, so it tells them apart. */
+const UNCHANGED = 'No notes were changed';
 const CLOSED = 'Crosscheck is closing.';
 const OFF = 'Turn agents on in the settings first.';
 
@@ -29,7 +35,7 @@ export interface Around {
 
 /** `revision` is new after every change but turning it on or off. `tool` is the path set for Codex when it was saved. */
 interface Agent { id: string; revision: string; name: string; job: string; instructions: string; model: string; enabled: boolean; tool: string; grants: Grant[] }
-interface Job { agent: Agent; task: string; text: string; preview: Preview }
+interface Job { agent: Agent; task: string; text: string; preview: Preview; earlier: string[] }
 interface Active { run: SavedRun; job: Job; control: AbortController; activity: string; written: string[] }
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
@@ -37,7 +43,7 @@ const no = (message: string): { ok: false; message: string } => ({ ok: false, me
 const why = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /**
- * Runs one agent at a time: Codex gets a text and gives back a list of changes, and the file gate alone touches the notes.
+ * Runs one agent at a time: Codex gets a text and gives back a reply and a list of changes, and the file gate alone touches the notes.
  * Codex runs exactly as for a chat, with its tools off, in an empty folder.
  */
 export class AgentRuns implements Agents {
@@ -114,7 +120,7 @@ export class AgentRuns implements Agents {
       const gate = this.around.gate(`${folder}/history`);
       this.receipts = new Map(gate.history().map(r => [r.id, r]));
       for (const run of runs) {
-        if (run.stage === 'working') run.message = 'Obsidian or Crosscheck closed before Codex answered. No notes were changed, and nothing was sent again.';
+        if (run.stage === 'working') run.message = `Obsidian or Crosscheck closed before Codex answered. ${UNCHANGED}, and nothing was sent again.`;
         else if (run.stage === 'changing') run.message = this.receipts.has(run.id)
           ? 'Obsidian or Crosscheck closed while notes were being changed. Nothing was resumed. Look at each change below.'
           : gate.historyProblems.some(p => p.includes(run.id)) ? 'Obsidian or Crosscheck closed while notes were being changed, and the record of the changes cannot be read. Check the notes yourself.'
@@ -181,7 +187,7 @@ export class AgentRuns implements Agents {
 
   // Running
 
-  prepare(ask: { agent: string; task: string; notes: string[] }): Result<Plan> {
+  prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[] }): Result<Plan> {
     const agent = this.agent(ask.agent), task = ask.task.trim(), { gate } = this;
     if (!this.on || !gate) return no(OFF);
     if (!agent) return no('Choose an agent first.');
@@ -191,8 +197,10 @@ export class AgentRuns implements Agents {
     if (task.length > LONGEST.task) return no(`The task is too long. It can have ${LONGEST.task.toLocaleString('en')} characters.`);
     try {
       const preview = gate.preview(agent.grants, ask.notes);
-      if (!preview.files.length && !preview.folders.length) return no(preview.skipped?.length ? `None of the chosen notes can be used. ${preview.skipped[0]!.message}` : 'Choose at least one note.');
-      const text = agentText(agent, task, gate.packet(preview, this.control(agent)));
+      if (ask.notes.length && !preview.files.length) return no(`None of the chosen notes can be used. ${preview.skipped?.[0]?.message ?? ''}`.trim());
+      const ids = [...new Set(ask.earlier)], earlier = this.earlier(agent, ids);
+      if (!earlier) return no('Choose only earlier messages of this agent.');
+      const text = agentText(agent, task, gate.packet(preview, this.control(agent)), earlier);
       const place = (part: HiddenIn['part'], path = '') => ({ part, path }), nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
       const plan: Plan = {
         invisible: countHidden([
@@ -200,8 +208,9 @@ export class AgentRuns implements Agents {
           ...preview.folders.map(f => [place('folder', f.path), nameOf(f.path)] as const), ...preview.files.map(f => [place('note', f.path), `${nameOf(f.path)}\n${f.text}`] as const),
         ]),
         text, files: preview.files.map(({ path, edit }) => ({ path, edit })), folders: preview.folders.map(f => f.path), skipped: preview.skipped ?? [],
+        noChanges: mayChange(preview) ? '' : 'It may change nothing.', earlier: earlier.messages,
       };
-      this.plans.set(plan, { agent, task, text, preview });
+      this.plans.set(plan, { agent, task, text, preview, earlier: ids });
       return ok(plan);
     } catch (error) { return no(why(error)); }
   }
@@ -216,11 +225,16 @@ export class AgentRuns implements Agents {
     this.plans.delete(plan);
     const { agent } = job, control = new AbortController();
     if (!this.allowed(agent)) return no('The agent was changed. Look at the text again.');
+    let from: SavedRun['from'];
     try {
-      // The notes are read once more, and what goes out must still be what was on screen.
-      if (agentText(agent, job.task, gate.packet(job.preview, this.control(agent))) !== job.text) return no('A note was changed. Look at the text again.');
+      // The notes are read once more, and what goes out must still be what was on screen. The folder rule for earlier messages is checked again too.
+      const earlier = this.earlier(agent, job.earlier);
+      if (!earlier || agentText(agent, job.task, gate.packet(job.preview, this.control(agent)), earlier) !== job.text) {
+        return no(`A note ${job.earlier.length ? 'or an earlier message ' : ''}was changed. Look at the text again.`);
+      }
+      from = this.origin(job.preview, earlier.from);
     } catch (error) { return no(`${why(error)} Look at the text again.`); }
-    const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '' };
+    const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '', from };
     try { log.save([...this.runs, run]); }
     catch (error) { return no(`The run could not be recorded, so it was not started. ${why(error)}`); }
     this.runs = [...this.runs, run];
@@ -254,13 +268,23 @@ export class AgentRuns implements Agents {
     // The next start calls it interrupted.
     if (this.around.closed()) return;
     const end = (stage: SavedRun['stage'], message = '') => { Object.assign(run, { stage, message }); this.active = undefined; this.keepLog(); this.emit(); };
-    if (control.signal.aborted) return end('stopped', 'You stopped this run. No notes were changed.');
-    if (outcome.status !== 'answered') return end('failed', `${outcome.message.replace(/[^.!?]$/, '$&.')} No notes were changed.`);
-    if (!this.allowed(agent)) return end('failed', 'The agent or its settings changed while it worked, so its answer was not used. No notes were changed.');
+    if (control.signal.aborted) return end('stopped', `You stopped this run. ${UNCHANGED}.`);
+    if (outcome.status !== 'answered') return end('failed', `${outcome.message.replace(/[^.!?]$/, '$&.')} ${UNCHANGED}.`);
+    if (!this.allowed(agent)) return end('failed', `The agent or its settings changed while it worked, so its answer was not used. ${UNCHANGED}.`);
+    // Without a sound reply nothing in the answer is used. With one, the gate still decides on the changes alone, from the same answer.
+    try {
+      const reply = visible(parseReply(outcome.text));
+      run.reply = cut(reply, LONGEST_REPLY);
+      if (run.reply !== reply) run.replyLength = reply.length;
+    } catch (error) { return end('failed', `${why(error)} ${UNCHANGED}.`); }
     run.stage = 'changing';
     active.activity = '';
     // Without this record a run cut off now would be taken for one that changed nothing.
-    try { this.log!.save(this.runs); } catch (error) { return end('failed', `The run could not be recorded, so its answer was not used. No notes were changed. ${why(error)}`); }
+    try { this.log!.save(this.runs); }
+    catch (error) {
+      delete run.reply; delete run.replyLength;
+      return end('failed', `The run could not be recorded, so its answer was not used. ${UNCHANGED}. ${why(error)}`);
+    }
     this.emit();
     try {
       const receipt = await gate.apply(preview, outcome.text, {
@@ -274,7 +298,7 @@ export class AgentRuns implements Agents {
       // It can fail after it has written, for example when the history cannot be saved. Only the history says what happened.
       const known = this.reread(), happened = active.written.length > 0 || this.receipts.has(run.id) || !known;
       const stopped = control.signal.aborted;
-      end(stopped ? 'stopped' : 'failed', `${stopped ? 'You stopped this run.' : why(error)} ${happened ? 'Some notes may have changed. Check them.' : 'No notes were changed.'}`);
+      end(stopped ? 'stopped' : 'failed', `${stopped ? 'You stopped this run.' : why(error)} ${happened ? 'Some notes may have changed. Check them.' : `${UNCHANGED}.`}`);
     }
   }
 
@@ -291,6 +315,66 @@ export class AgentRuns implements Agents {
   private cannot(agent: Agent) {
     return !agent.enabled ? 'This agent is turned off.'
       : agent.tool !== this.around.tool() ? 'The path set for Codex has changed. Open this agent, check it and save it again.' : '';
+  }
+
+  // Earlier messages
+
+  /** What earlier runs add to a text, from how things are right now. Nothing if one of them is not a run of this agent. */
+  private earlier(agent: Agent, ids: string[]): Earlier & { messages: EarlierMessage[]; from: Origin } | undefined {
+    const runs = this.runs.filter(r => r.agentId === agent.id && ids.includes(r.id)).sort((a, b) => b.started - a.started);
+    if (runs.length !== ids.length) return undefined;
+    const texts: Earlier['texts'] = [], messages: EarlierMessage[] = [], from: Origin = [], known = new Map<string, string>();
+    let room = EARLIER.all, full = false;
+    for (const run of runs) {
+      const words = run.task.replace(/\s+/g, ' '), item = { run: run.id, startedAt: run.started, task: words.length > 80 ? `${cut(words, 79)}…` : words };
+      const leave = (message: string) => { messages.push({ ...item, included: false, reply: false, notes: [], size: 0, message }); };
+      const origin = run.from ?? (run.revision === agent.revision ? agent.grants : undefined);
+      if (this.active?.run === run) { leave('Left out: this run is still working.'); continue; }
+      if (!origin) { leave('Left out: the agent was changed since, and this run has no record of the folders it drew on.'); continue; }
+      const closed = origin.find(folder => !this.reads(agent, folder, known));
+      if (closed) { leave(`Left out: the agent may no longer read ${closed.path}.`); continue; }
+      const { body, notes, cuts } = this.retell(run);
+      // No older one jumps the queue, so what the agent gets has no hidden gap.
+      if (full ||= body.length > room) { leave(`Left out: earlier messages can have ${EARLIER.all.toLocaleString('en')} characters together. Leave out a newer one to make room.`); continue; }
+      room -= body.length;
+      from.push(...origin);
+      texts.unshift({ date: minute(run.started), body });
+      messages.push({ ...item, included: true, reply: !!run.reply, notes, size: body.length, message: cuts.join(' ') });
+    }
+    return { texts, left: messages.filter(m => !m.included).length, messages, from };
+  }
+
+  /** One run in words: Crosscheck's own record first, so nothing in a reply can pass for it. No text of a note, and no path. */
+  private retell(run: SavedRun) {
+    const { state, noteChanges } = this.show(run), entries = this.receipts.get(run.id)?.entries ?? [], cuts: string[] = [], notes = new Set<string>();
+    const part = (name: string, text: string, length = text.length) => {
+      const kept = cut(text, EARLIER.part);
+      if (kept === text) return `${name}:\n${text}`;
+      const size = `${EARLIER.part.toLocaleString('en')} of ${length.toLocaleString('en')} characters`;
+      cuts.push(`Of its ${name.toLowerCase()}, only the first ${size} are included.`);
+      return `${name}:\n${kept}\n[Cut here. Only the first ${size} are included.]`;
+    };
+    const lines = entries.map(entry => {
+      // The new place of a moved note comes first in its steps.
+      const names = entry.steps.map(s => s.name).reverse();
+      for (const name of names) notes.add(name);
+      return `- ${[entry.kind, names.join(' to ')].filter(Boolean).join(' ')}: ${TOLD[entry.steps.some(s => s.state === 'uncertain') ? 'interrupted' : stateOf(entry)]}`;
+    });
+    const changes = lines.length ? `Changes, from the record:\n${lines.join('\n')}` : noteChanges === 'none' ? 'No notes were changed.' : 'There is no record of its changes.';
+    const body = [`How it ended: ${ENDED[state]}`, changes, part('Task', run.task), run.reply ? part('Reply', run.reply, run.replyLength) : 'There was no reply.'].join('\n\n');
+    return { body, notes: [...notes], cuts };
+  }
+
+  /** The folders a new run draws on: those of its notes and for new ones, and all that its earlier messages drew on. */
+  private origin({ files, folders }: Preview, earlier: Origin): Origin {
+    const own = [...new Set([...files.map(f => f.path.slice(0, f.path.lastIndexOf('/'))), ...folders.map(f => f.path)])].map(path => this.gate!.bind(path));
+    return [...new Map([...earlier, ...own].map(({ path, identity }) => [`${path}\n${identity}`, { path, identity }])).values()];
+  }
+
+  /** Whether the agent may read this very folder now: allowed, still there, and not another one of that name. */
+  private reads(agent: Agent, { path, identity }: Origin[number], known: Map<string, string>) {
+    if (!known.has(path)) try { known.set(path, this.gate!.bind(path).identity); } catch { known.set(path, ''); }
+    return known.get(path) === identity && agent.grants.some(g => `${path}/`.startsWith(`${g.path}/`) && `${identity}/`.startsWith(`${g.identity}/`));
   }
 
   // After a run
@@ -378,13 +462,20 @@ export class AgentRuns implements Agents {
   private show(run: SavedRun): AgentRun {
     const active = this.active?.run.id === run.id ? this.active : undefined;
     const receipt = active ? undefined : this.receipts.get(run.id), entries = receipt?.entries ?? [];
-    const waits = entries.some(e => e.state === 'held');
+    const waits = entries.some(e => e.state === 'held'), noteChanges = active ? run.stage === 'changing' ? 'unknown' : 'none' : changed(run, receipt);
+    // Nothing the agent wanted could be done. Its reply may well say otherwise, so this must not look like a success.
+    const refused = noteChanges === 'none' && entries.length > 0 && entries.every(e => e.state === 'conflict');
     const state: AgentRun['state'] = active ? run.stage === 'changing' ? 'changing' : 'working'
       : run.stage === 'interrupted' || entries.some(e => stateOf(e) === 'interrupted') ? 'interrupted'
-      : waits ? 'needs-you' : run.stage === 'answered' ? 'done' : run.stage === 'stopped' ? 'stopped' : 'failed';
+      : waits ? 'needs-you' : run.stage === 'answered' && !refused ? 'done' : run.stage === 'stopped' ? 'stopped' : 'failed';
     return {
       id: run.id, agentId: run.agentId, agent: run.agent, task: run.task, model: run.model, startedAt: run.started, state,
-      message: active ? '' : [run.message, receipt && summary(receipt, run.stage === 'stopped' && !run.message)].filter(Boolean).join(' '),
+      message: active ? '' : [
+        run.message, receipt && (entries.length || !run.reply) && summary(receipt, run.stage === 'stopped' && !run.message),
+        (refused || (receipt && !entries.length && run.reply)) && `${UNCHANGED}.`,
+        run.replyLength && `The reply had ${run.replyLength.toLocaleString('en')} characters, so only its beginning was kept.`,
+      ].filter(Boolean).join(' '),
+      reply: active ? '' : run.reply ?? '', noteChanges,
       activity: active?.activity ?? '', stopping: active?.control.signal.aborted ?? false, written: [...active?.written ?? []],
       version: receipt ? versionOf(receipt) : '', changes: entries.map(changeOf), noApproval: this.noApproval(run),
     };
@@ -401,6 +492,32 @@ function versionOf(receipt: Receipt) {
 
 /** A crash can come after a step was undone and before its change was marked so. The steps are right. */
 const stateOf = ({ state, steps }: Entry) => state !== 'applied' || !steps.some(s => s.state === 'undone') ? state : steps.every(s => s.state === 'undone') ? 'undone' : 'interrupted';
+
+/** From the gate's record. Without one, only a run that said so changed nothing. */
+function changed(run: SavedRun, receipt?: Receipt): AgentRun['noteChanges'] {
+  if (!receipt) return run.message.includes(UNCHANGED) ? 'none' : 'unknown';
+  const steps = receipt.entries.flatMap(e => e.steps.map(s => ({ state: s.state, cutOff: e.state === 'interrupted' })));
+  return steps.some(s => s.state === 'done' || s.state === 'undone') ? 'some'
+    : steps.some(s => s.state === 'uncertain' || s.state === 'writing' || s.state === 'undoing' || (s.cutOff && s.state === 'conflict')) ? 'unknown' : 'none';
+}
+
+type Origin = NonNullable<SavedRun['from']>;
+
+/** How a run ended and what became of a change, as a later task is told. */
+const ENDED: Record<AgentRun['state'], string> = {
+  working: 'still working', changing: 'still working', done: 'finished', 'needs-you': 'finished, and a change waits for the user',
+  stopped: 'stopped by the user', failed: 'failed', interrupted: 'cut off',
+};
+const TOLD: Record<Entry['state'], string> = {
+  applied: 'made', held: 'waits for the user', undone: 'undone by the user', 'left-out': 'left out by the user',
+  ready: 'not finished', conflict: 'not finished', stopped: 'not finished', interrupted: 'cut off, so it is not clear whether it was made',
+};
+
+/** Without control, direction and other invisible characters, which could hide text from the user. The joiners in emoji and some scripts stay. */
+const visible = (text: string) => text.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}\p{Cs}]/gu, '').trim();
+/** At most this long, and never through the middle of a character. */
+const cut = (text: string, length: number) => text.length > length ? text.slice(0, length).replace(/[\ud800-\udbff]$/, '') : text;
+const minute = (time: number) => new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');
 
 function changeOf(entry: Entry): AgentChange {
   const done = entry.steps.filter(s => s.state === 'done'), pathOf = (s: Entry['steps'][number]) => `${s.grant.path}/${s.name}`;

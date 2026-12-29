@@ -8,8 +8,9 @@ const fields = {
   removeProperties: { type: 'array', items: { type: 'string' } },
 };
 export const CHANGE_SCHEMA = {
-  type: 'object', required: ['operations'], additionalProperties: false,
+  type: 'object', required: ['reply', 'operations'], additionalProperties: false,
   properties: {
+    reply: { type: 'string' },
     operations: { type: 'array', items: { type: 'object', additionalProperties: false,
       required: Object.keys(fields), properties: fields } },
   },
@@ -91,7 +92,7 @@ export interface Receipt {
   entries: Entry[];
 }
 
-const invalid = 'The agent did not return a valid change set. No changes were made.';
+const invalid = 'The agent did not answer in the agreed form.';
 function exact(obj: object, keys: string[]) {
   return obj && typeof obj === 'object' && Object.keys(obj).length === keys.length &&
     keys.every(k => Object.hasOwn(obj, k));
@@ -113,12 +114,22 @@ function uniqueKeys(raw: string) {
   }
 }
 
-export function parseChanges(raw: string): Operation[] {
+function parseAnswer(raw: string): { reply: string; operations: Operation[] } {
   check(typeof raw === 'string' && Buffer.byteLength(raw) <= MAX_TOTAL, invalid);
-  let data: { operations: Operation[] };
+  let data: { reply: string; operations: Operation[] };
   try { data = JSON.parse(raw); } catch { throw new Error(invalid); }
-  check(exact(data, ['operations']) && Array.isArray(data.operations) && data.operations.length <= 24, invalid);
-  for (const op of data.operations) {
+  check(exact(data, ['reply', 'operations']) && typeof data.reply === 'string' && Array.isArray(data.operations), invalid);
+  uniqueKeys(raw);
+  return data;
+}
+
+/** The words for the user, from a whole and unambiguous answer only. They are to be shown and never decide anything. */
+export const parseReply = (raw: string) => parseAnswer(raw).reply;
+
+export function parseChanges(raw: string): Operation[] {
+  const { operations } = parseAnswer(raw);
+  check(operations.length <= 24, invalid);
+  for (const op of operations) {
     check(exact(op, Object.keys(fields)) && kinds.includes(op.kind), invalid);
     const dest = op.kind === 'create' || op.kind === 'move';
     const text = op.kind === 'append' || op.kind === 'create' || op.kind === 'replace';
@@ -129,6 +140,5 @@ export function parseChanges(raw: string): Operation[] {
       (!op.removeProperties.length || op.kind === 'replace') &&
       op.removeProperties.every(s => typeof s === 'string'), invalid);
   }
-  uniqueKeys(raw);
-  return data.operations;
+  return operations;
 }

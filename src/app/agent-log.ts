@@ -9,6 +9,12 @@ export interface SavedRun {
   /** Written before each stage begins, so a run that was cut off can be told from one that ended. */
   stage: 'working' | 'changing' | 'answered' | 'stopped' | 'failed' | 'interrupted';
   message: string;
+  /** What the agent said, without characters nobody can see. Like `from`, not in runs of 0.3.0 and before, which keep both as they are. */
+  reply?: string;
+  /** How long the reply was, if it was cut. */
+  replyLength?: number;
+  /** Every folder that what was sent came from, also through earlier messages. A later task gets this run only if the agent may still read them all. */
+  from?: { path: string; identity: string }[];
 }
 
 /** A private folder on this computer, outside the vault: it must not sync, and must outlive the plugin. Without `make`, an empty text if it is not there. */
@@ -22,9 +28,10 @@ export function privateFolder(vault: string, make = true, env = process.env, hom
 }
 
 const text = (value: unknown) => typeof value === 'string';
+const optional = (value: unknown, test: (value: unknown) => boolean) => value === undefined || test(value);
 const STAGES = ['working', 'changing', 'answered', 'stopped', 'failed', 'interrupted'];
 
-/** Every run ever started here, in one small file. Unlike the note texts it is not signed: it only labels receipts and never allows anything. */
+/** Every run ever started here, in one small file. Unlike the note texts it is not signed: it labels receipts and says what was said, and never allows a change. */
 export class AgentLog {
   private file: string;
   constructor(folder: string) { this.file = path.join(folder, 'runs.json'); }
@@ -32,7 +39,8 @@ export class AgentLog {
   load(): SavedRun[] {
     const runs = readFile(this.file, UNREADABLE, []);
     if (!Array.isArray(runs) || !runs.every(r => r && [r.id, r.agentId, r.revision, r.agent, r.task, r.model, r.message].every(text)
-      && typeof r.started === 'number' && STAGES.includes(r.stage))) throw new Error(UNREADABLE);
+      && typeof r.started === 'number' && STAGES.includes(r.stage) && optional(r.reply, text) && optional(r.replyLength, n => typeof n === 'number')
+      && optional(r.from, f => Array.isArray(f) && f.every(g => g && [g.path, g.identity].every(text))))) throw new Error(UNREADABLE);
     return runs as SavedRun[];
   }
 

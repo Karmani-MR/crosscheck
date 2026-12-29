@@ -4,7 +4,7 @@ import { Guard, check, digest, fold, MAX_TOTAL, noteName, type Grant, type Image
 import { Journal } from './journal';
 import { canRemember, note, prepare, values } from './prose';
 
-export { CHANGE_SCHEMA } from './contract';
+export { CHANGE_SCHEMA, parseReply } from './contract';
 export type { Control, Entry, Host, Operation, Preview, Receipt, RecoveryControl, Replacement, Step } from './contract';
 export type { Grant } from './guard';
 
