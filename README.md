@@ -8,7 +8,7 @@ The kayak shop and the answers in these pictures are made up. No real AI was ask
 
 A challenge names one of your decisions and gives a reason. The decision turns amber until you keep it or reopen it. Reopening strikes it through, adds it to the open questions and flags whatever rested on it. Nothing is deleted.
 
-That is how chats work: an answer in a chat never changes a note without your press. [Agents](#agents-pilot) are a separate pilot, off unless you turn it on, in which Codex may change notes in folders you choose.
+That is how chats work: an answer proposes changes, and none is made without your press. [Agents](#agents-pilot) are a separate pilot, off unless you turn it on, in which Codex may change notes in folders you choose.
 
 ![The same chat after reopening. The decision is struck through, it is listed under Open, and the step that rested on it asks whether it still holds.](images/reopened-dark.png)
 
@@ -98,31 +98,71 @@ Tested with a stand-in program and a stand-in server. `llm` 0.38 was also run on
 
 ## Agents (pilot)
 
-An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes. Codex sends back a list of changes, and Crosscheck checks them and makes them. Codex itself gets no tools and no access to your notes beyond the text it is sent.
+An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes. Codex sends back a list of changes, and Crosscheck checks them and makes them. Codex is the only AI that agents can use.
 
-This is a pilot. Use it only in a separate vault on your own disk that does not sync, and keep a copy of that vault. It is off until you turn on **Settings → Crosscheck → Agents (pilot)**, for one vault on one computer. It works on macOS and Linux.
+This is a pilot:
 
-What is sent: the agent's name, job and instructions, your task, the full text and file names of the notes you picked, the names of folders where it may make notes, and fixed rules with a reply format. You see this text before you press run, and exactly that is sent, once. If a picked note changed since, nothing is sent and you look again. The path of a note is not sent. Codex adds your global `AGENTS.md`, if you have one, and its own memory is always off for agents.
+- It is off until you turn it on, for one vault on one computer.
+- Use it only in a separate vault on your own disk that does not sync, and keep a copy of that vault. Crosscheck cannot tell that a folder is synced.
+- Agents do not work on Windows yet.
+- They are built for macOS and Linux. They have not been tried on a Mac, and have not been run with a real Codex. The tests use a stand-in.
 
-What happens without asking you:
+### Run an agent
+
+1. Turn on **Settings → Crosscheck → Agents (pilot) → Let agents change notes in this vault**.
+2. Run **Crosscheck: Open agents (pilot)**, or press **Agents** above the list of chats.
+3. Press **New agent**. Give it a name, a job and instructions. Add each folder it may use with **Add a folder**, choose **Read only**, **Read and edit** or **Read, edit and make new notes**, and press **Save**. A folder includes the folders inside it. You can type a model, or leave it empty for the one Codex picks.
+4. Write the **Task** and tick the notes under **Notes it gets**.
+5. **Show the exact text** shows what will be sent. Then press **Run**, which carries the agent's name.
+6. Read what changed. Under **Needs you**, press **Approve** or **Leave out** for each change that waits. **Undo this file** and **Undo the whole run** take changes back.
+
+An agent runs only when you press run, one at a time, for up to ten minutes. There are no schedules. A run takes up to 32 notes of 128 KB each, 512 KB together. It can make at most 24 changes, one per note. An agent has up to 32 folders, and cannot make folders.
+
+### What an agent sends
+
+The agent's name, job and instructions, your task, fixed rules, and the full text and file name of each note you picked, with whether it may be edited. For folders where it may make notes, only the folder's own name is sent. No paths are sent. That text is sent once, when you press run. If a picked note changed since you looked, nothing is sent and you look again.
+
+Codex adds a fixed reply format, its own instructions and your global `AGENTS.md`, if you have one. Its memory is always off for agents. Codex runs with the same settings as for a chat, so the same limits apply: see [What each tool can still reach](#what-each-tool-can-still-reach).
+
+### What changes without asking
 
 - Adding text at the end of a picked note, or changing lines and simple properties in it, if you allowed editing in that folder.
 - Making a new note, if you allowed that in that folder.
 
-Changes like these can still be wrong. A changed line can have another amount, name or meaning. The run shows the text before and after each change, and each change can be undone.
+Changes like these can still be wrong. A changed line can have another amount, name or meaning. The run shows the text before and after each change.
 
-What waits for you: moving or deleting a note, removing lines, and anything that could run, load or hide something, as far as the check can tell. You approve or leave out each one. The check is cautious, so ordinary edits sometimes wait too. The details are in [docs/AGENT_FILES.md](docs/AGENT_FILES.md).
+### What waits for you
 
-What is never changed: chats and answer files, hidden folders, your template folders, files that instruct agents such as `AGENTS.md`, files that are not Markdown, notes that are open, and anything outside the folders you chose.
+- Moving or deleting a note, or writing over one. Moving a note does not update links to it.
+- Removing lines, emptying a note, reordering lines, or rewriting a line so much that it no longer matches the old one.
+- Anything that could run, load, hide, share or publish something, as far as the check can tell. This includes some Markdown and properties.
+- Removing a property or its value, changing what type it is, or adding or changing one that the check does not know. For some, you can tick **Always allow this property**.
+- Long or complex Markdown.
 
-- One agent runs at a time, with a ten-minute limit, and only when you press run. There are no schedules.
+The check is cautious, so ordinary edits sometimes wait too. The details are in [docs/AGENT_FILES.md](docs/AGENT_FILES.md).
+
+### What is never changed
+
+Chats and answer files, hidden folders, your template folders, files that instruct agents such as `AGENTS.md` and `CLAUDE.md`, files that are not Markdown, links to files elsewhere, and anything outside the folders you chose. A note with unusual characters in its name is refused. A note that is open in an Obsidian editor or canvas is not changed. Crosscheck cannot see that a note is open in another app or in another plugin's own editor.
+
+### Stop and undo
+
 - **Stop** before Codex has answered: no note is changed. **Stop** while notes are being changed: the step under way finishes, and nothing after it starts. A stopped move can leave the note in both places. What was changed stays, is shown, and can be undone. Text already sent stays with OpenAI.
 - If Obsidian closes during a run, the run is marked as cut off at the next start. Nothing is resumed or sent again.
-- **Undo** works only while the note is still as the agent left it, and is closed in every tab. Undoing a new note moves it to your system's trash, after you agree. Undo puts back the text, not other things a file can carry, such as extended attributes.
+- **Undo** works only while the note is still as the agent left it, and is closed in every tab. Undo puts back the text, not other things a file can carry, such as extended attributes.
+- A note that an agent deletes, or that Undo removes because the agent made it, goes to your system's trash. If that fails, Obsidian puts it in the vault's `.trash` folder. Undo asks before it removes a note.
 - If you change an agent, or the path of Codex, what still waits in its earlier runs can only be left out. Undo keeps working.
-- To undo changes, Crosscheck keeps the text of changed notes before and after, unencrypted, in a private folder outside the vault: `~/Library/Application Support/Crosscheck` on a Mac, `~/.local/state/crosscheck` on Linux. It does not sync, stays when you remove the plugin, and is never cleared by itself. When it holds 32 MB, agents stop until you make room. If you delete it, nothing in it can be undone.
-- Your agents and the switch are in that private folder too. If you move or rename the vault's folder, agents are off there, with no agents and an empty history. The old ones stay in the private folder.
-- Other plugins can react to a changed note, for example by running something in it.
+- While agents are off, you cannot see earlier runs or undo them.
+
+### What agents keep on your computer
+
+Agents keep a private folder outside the vault: `~/Library/Application Support/Crosscheck` on a Mac, and `~/.local/state/crosscheck` on Linux, or `crosscheck` inside `XDG_STATE_HOME` if you set it. It holds the switch, your agents, their instructions and folders, your tasks, and the text of changed notes before and after. None of this is encrypted. It does not sync, and it stays when you remove the plugin.
+
+- If you move or rename the vault's folder, agents are off there, with no agents and an empty history. The old ones stay in the private folder.
+- If the number your computer gives the disk changes, agents stay off and earlier runs cannot be undone. macOS may do this after a restart.
+- The history of changes holds at most 32 MB and is never cleared by itself. When it is full, a run still sends your text to Codex but changes no note. There is no button to make room: you delete history yourself, and what you delete cannot be undone.
+
+Other plugins can react to a changed note, for example by running something in it.
 
 ## What is sent where
 
@@ -251,7 +291,7 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - When a tool sends text and then fails without saying that it was done, the chat says there was no answer, and then shows the text it kept.
 - Invisible characters in a note you use as a goal are sent to the AI along with the rest, and nothing on screen shows them.
 - If a note's name has signs that could run code, such as `$`, `<` or `&`, a chat started from it gives the name without a link. If it is a task note, it also stays in the list after you start it.
-- Every change is tested with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
+- Changes to chats are tested with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
 - Some formatters put a space into an ID, as in `^d 1`. Crosscheck names the line and the repair in the chat, and does not give the line a new ID.
 - A question you have not sent is cleared when its chat is deleted. It is also lost if another program renames the note, or when Obsidian closes.
 - If a chat is deleted or replaced while you are editing a proposal in it, the wording you typed is lost.
@@ -259,7 +299,7 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - Editing any part of a goal makes the whole goal use the note's wording, so code can lose its indentation and some signs may be wider.
 - Keep each item on one line, strike out only whole decisions, don't use comments to hide items, and use **Show the text** to check for ambiguous or shortened messages.
 - If you remove `crosscheck: 2` from the top of a note while an answer is on its way, the run has no Stop button until it ends. The answer is then saved in a new note.
-- Most testing was on Linux. On macOS, the unit tests passed on one Mac, and so did a run of 0.1.0 with all three tools: ask, edit and reject a proposal, stop, rename a page, paste a chat and start from a note. Copying a page was not tried there. On Windows, the unit tests pass, but those that start and stop a tool are skipped there, and the plugin has never been used on it.
+- Most testing was on Linux. Agents have not been tried on a Mac or with a real Codex, and do not work on Windows. On macOS, the unit tests passed on one Mac, and so did a run of 0.1.0 with all three tools: ask, edit and reject a proposal, stop, rename a page, paste a chat and start from a note. Copying a page was not tried there. On Windows, the unit tests for chats pass, but those that start and stop a tool are skipped there. The agent tests are not expected to pass there. The plugin has never been used on Windows.
 - On Windows, a tool left running by a crash of Obsidian is not cleaned up at the next start.
 
 ## Add a provider to the code

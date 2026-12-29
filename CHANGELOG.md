@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- Agents, a pilot that is off unless you turn it on: Codex may change notes in folders you choose. Simple changes are made at once and can be undone, and moves, deletions and removed lines wait for you. Use a separate vault that does not sync.
+- Agents, a pilot that is off unless you turn it on. An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes, see the exact text, and press run.
+- Added lines, changed lines, simple properties and new notes are made at once, where you allowed it, and can be undone. Moves, deletions, removed lines and anything the check is unsure of wait for you.
+- Use agents only in a separate vault that does not sync, and keep a copy of it.
+- Agents do not work on Windows yet. They have not been tried on a Mac or with a real Codex.
+- If you move or rename the vault's folder, agents start there with no agents and an empty history.
 
 ## 0.2.1 (2026-12-29)
 
