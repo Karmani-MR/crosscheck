@@ -1,0 +1,123 @@
+// Live overview and run review, backed by the real gate in a disposable vault.
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+
+const theme = process.argv.includes('light') ? 'light' : 'dark';
+const box = mkdtempSync(path.join(tmpdir(), 'agent-overview-')), script = path.join(box, 'script.json');
+const env = { FAKE_TOOL_SCRIPT: script, XDG_STATE_HOME: box };
+const o = await open({ env, dark: theme === 'dark', size: '1540x1790' }), { page } = o;
+const desk = page.locator('.crosscheck-desk');
+const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
+const press = name => action(name).click();
+const status = () => page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().runs[0], manifest.id);
+const until = async predicate => {
+  for (let i = 0; i < 100; i++) { if (await predicate()) return; await wait(75); }
+  throw Error('Timed out. ' + JSON.stringify(await status()));
+};
+const job = async (index, task, notes, operations, pause = false) => {
+  writeFileSync(script, JSON.stringify({ operations, delayMs: pause ? 60000 : 0 }));
+  const result = await page.evaluate(([id, i, task, notes]) => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    const plan = agents.prepare({ agent: agents.get().agents[i].id, task, notes });
+    return plan.ok ? agents.run(plan.value) : plan;
+  }, [manifest.id, index, task, notes]);
+  assert.ok(result.ok, result.message);
+  if (!pause) {
+    await until(async () => !['working', 'changing'].includes((await status()).state));
+    const r = await status();
+    assert.ok(['done', 'needs-you'].includes(r.state), r.message);
+  }
+  return result.value;
+};
+const shots = async name => {
+  mkdirSync(path.join(root, 'artifacts'), { recursive: true });
+  for (const width of [900, 450, 300]) {
+    await page.evaluate(w => { window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.containerEl.style.width = w + 'px'; }, width);
+    await wait(120);
+    await page.mouse.move(1, 1);
+    const sheet = desk.locator('.crosscheck-sheet');
+    const clip = await desk.boundingBox();
+    assert.equal(clip.width, width);
+    clip.height = Math.ceil((await sheet.boundingBox()).height);
+    await page.screenshot({ clip, path: path.join(root, 'artifacts', name + '-' + width + '-' + theme + '.png') });
+    assert.deepEqual(await desk.evaluate(el => [...el.querySelectorAll('*')].filter(e => e.checkVisibility() && e.clientWidth && e.scrollWidth > e.clientWidth + 3 && !e.closest('.crosscheck-unseen, textarea, .crosscheck-live') && getComputedStyle(e).overflowX === 'visible').map(e => [e.className, e.scrollWidth, e.clientWidth])), []);
+  }
+};
+try {
+  console.log('Obsidian', o.version, theme);
+  const setup = await page.evaluate(async ([id, file]) => {
+    const { vault, plugins } = window.app, store = plugins.plugins[id].store;
+    await store.setProvider('codex', { file });
+    const agents = store.agents;
+    const on = agents.turnOn(true);
+    if (!on.ok) return [on];
+    const made = [];
+    for (const [name, job, folder] of [['Trip planner','Prepare trip notes','Trips'],['Editor','Update the guide','Guide'],['Booking assistant','Organize reservations','Bookings']]) {
+      await vault.createFolder(folder);
+      made.push(agents.saveAgent({name, job, instructions: '', model: '', enabled: true, folders: [{path: folder, edit: true, create: true}]}));
+    }
+    await vault.create('Guide/What to bring.md', '---\nseason: spring\n---\n# What to bring\n');
+    await vault.create('Guide/First trip.md', 'Bring a water bottle.\n');
+    await vault.create('Trips/Island tour.md', 'Meet by the dock.\n');
+    await vault.create('Bookings/Saturday.md', '# Saturday\n');
+    return made;
+  }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  assert.ok(setup.every(m => m.ok), JSON.stringify(setup));
+  await job(2, 'Start a list for Friday.', [], [{ kind: 'create', folder: 'Bookings', name: 'Friday.md', text: '# Friday' }]);
+  await job(0, 'Add the new meeting point.', ['Trips/Island tour.md'], [{ kind: 'append', file: 'Island tour.md', text: 'Meet at the south beach.' }]);
+  await job(1, 'Write a guide to tandem kayaks.', [], [{ kind: 'create', folder: 'Guide', name: 'Tandem kayaks.md', text: '# Tandem kayaks\nThe person in the back steers.' }]);
+  await job(2, 'Add pickup times.', ['Bookings/Saturday.md'], [{ kind: 'append', file: 'Saturday.md', text: 'Pickup at 9:30 AM by the dock.' }]);
+  const mixed = await job(1, 'Update the guide for summer and make a checklist for the dock.', ['Guide/What to bring.md', 'Guide/First trip.md'], [
+    { kind: 'replace', file: 'What to bring.md', text: '---\nseason: summer\n---\n# What to bring\n' },
+    { kind: 'append', file: 'First trip.md', text: 'Wear shoes that can get wet.' },
+    { kind: 'create', folder: 'Guide', name: 'Dock checklist.md', text: '# Dock checklist\n- Check the tide\n- Count life jackets\n- Pack spare paddles' },
+  ]);
+  console.log((await status()).changes.map(c => [c.state, c.reasons]));
+  await job(0, 'Plan a sunset paddle for six guests.', [], [], true);
+  await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
+  await action('stop').waitFor({timeout: 6000});
+  assert.equal(await action('undo-run').isDisabled(), true);
+  assert.match(await action('prepare').innerText(), /Prepare/);
+  await wait(1150);
+  await shots('agents');
+  await press('review');
+  assert.equal(await action('approve').isDisabled(), true);
+  assert.equal(await action('leave-out').isDisabled(), true);
+  await press('review');
+  await action('stop').focus();
+  await page.keyboard.press('Enter');
+  await until(async () => (await status()).state === 'stopped');
+  assert.equal(await page.evaluate(() => document.activeElement.tagName), 'H1');
+  await press('more-runs');
+  assert.equal(await desk.locator('.crosscheck-past:visible').count(), 5);
+  await desk.locator('[data-place="run:' + mixed + '"]:visible').click();
+  await action('approve').waitFor({timeout: 5000});
+  assert.equal(await desk.locator('input[data-allow="season"]:visible').isChecked(), false);
+  assert.equal(await desk.locator('.crosscheck-desk-main .crosscheck-diff:visible').count(), 1);
+  await shots('run');
+  await press('expand');
+  assert.match(await desk.locator('.crosscheck-desk-main').innerText(), /Wear shoes/);
+  await press('undo-run');
+  const modal = page.locator('.crosscheck-modal');
+  assert.match(await modal.innerText(), /Dock checklist.md/);
+  assert.match(await modal.innerText(), /will be canceled/);
+  await modal.getByRole('button', { name: 'Cancel' }).click();
+  await press('back');
+  await press('review');
+  await press('approve');
+  await until(async () => o.read('Guide/What to bring.md').includes('season: summer'));
+  await until(async () => !await action('review').count());
+  await press('undo-run');
+  await modal.getByRole('button', {name:'Undo', exact:true}).click();
+  await until(async () => o.read('Guide/What to bring.md').includes('season: spring'));
+  await until(async () => /3 changes were undone/.test(await desk.innerText()));
+  assert.deepEqual(o.errors, []);
+  console.log('passed');
+} catch (e) {
+  await o.shot('overview-failure-' + theme);
+  console.error(o.errors, await desk.innerText({ timeout: 2000 }).catch(() => 'no desk'));
+  throw e;
+} finally { await o.close(); rmSync(box, { recursive: true, force: true }); }
