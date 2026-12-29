@@ -1,69 +1,64 @@
 import { ItemView, type WorkspaceLeaf } from 'obsidian';
 import type { Agents, AgentsView } from '../../app/agents-contract';
-import { Row, Rows, arrowKeys, button, fill } from '../dom';
+import { button, fill } from '../dom';
 import type { AgentDrafts, Desk, Pane, Place } from './desk';
 import { AgentForm } from './form';
-import { RUN_STATES, RunPane, live, when } from './run';
+import { Overview } from './overview';
+import { RunPane } from './run';
 import { TaskPane } from './task';
 
 export const AGENTS_VIEW = 'crosscheck-agents';
 export const AGENTS_ICON = 'bot';
 
-interface Entry { place: Place; title: string; why: string; working: boolean }
-
-/** The list of agents and runs, and one of them open beside it. */
 export class CrosscheckAgentsView extends ItemView implements Desk {
   private offScreen!: HTMLElement;
   private frame!: HTMLElement;
   private problems!: HTMLElement;
   private main!: HTMLElement;
-  private none!: HTMLElement;
-  private live!: HTMLElement;
-  private lists: { el: HTMLElement; rows: Rows<Entry> }[] = [];
+  private overview!: Overview;
+  private status!: HTMLElement;
   private panes = new Map<string, Pane>();
   private place?: Place;
+  private from?: HTMLElement;
+  private scroll = 0;
 
-  constructor(leaf: WorkspaceLeaf, readonly agents: Agents, readonly drafts: AgentDrafts, readonly models: Desk['models']) { super(leaf); }
+  constructor(leaf: WorkspaceLeaf, readonly agents: Agents, readonly drafts: AgentDrafts, readonly models: Desk['models'], private chats: () => void) { super(leaf); }
   getViewType() { return AGENTS_VIEW; }
   getIcon() { return AGENTS_ICON; }
   getDisplayText() { return 'Agents'; }
 
   async onOpen() {
     const root = this.contentEl;
-    root.addClass('crosscheck-view');
+    root.addClasses(['crosscheck-view', 'crosscheck-clean']);
     this.offScreen = root.createDiv({ cls: 'crosscheck-start' });
     this.frame = root.createDiv({ cls: 'crosscheck-desk' });
-    const nav = this.frame.createEl('nav', { cls: 'crosscheck-list crosscheck-desk-list' });
-    const bar = nav.createDiv({ cls: 'crosscheck-list-bar' });
-    button(bar, { text: 'New agent', icon: 'plus', action: 'new-agent', run: () => this.go({ kind: 'new', id: '' }) });
-    this.problems = nav.createDiv();
-    for (const title of ['Agents', 'Runs']) {
-      const el = nav.createEl('section', { cls: 'crosscheck-list-group' });
-      el.createEl('h3', { cls: 'crosscheck-heading', text: title });
-      this.lists.push({ el, rows: this.addChild(new Rows<Entry>(el.createDiv(), e => `${e.place.kind}:${e.place.id}`, () => new EntryRow(this))) });
-    }
-    arrowKeys(nav);
-    this.main = this.frame.createDiv({ cls: 'crosscheck-desk-main' });
-    button(this.main, { text: 'All agents', icon: 'arrow-left', cls: 'crosscheck-quiet crosscheck-desk-back', run: () => { this.frame.removeClass('is-open'); this.toList(); } });
-    this.none = this.main.createDiv({ cls: 'crosscheck-pane' });
-    this.none.createEl('h2', { text: 'Give a job once, then run it when you need it' });
-    this.none.createDiv({ text: 'An agent gets a task and the notes you choose. It changes them without asking about each step. You see every line it changed and can undo it. Moves, deletions and removed lines wait for you.' });
-    button(this.none.createDiv({ cls: 'crosscheck-actions' }), { text: 'New agent', cls: 'crosscheck-main', run: () => this.go({ kind: 'new', id: '' }) });
-    this.live = root.createDiv({ cls: 'crosscheck-live', attr: { 'aria-live': 'polite' } });
+    const sheet = this.frame.createDiv({ cls: 'crosscheck-sheet' });
+    this.problems = sheet.createDiv();
+    this.overview = this.addChild(new Overview(this, this.chats));
+    sheet.append(this.overview.el);
+    this.main = sheet.createDiv({ cls: 'crosscheck-desk-main' });
+    button(this.main, { text: 'Agents', icon: 'chevron-left', action: 'back', cls: 'crosscheck-quiet crosscheck-desk-back', run: () => this.go() });
+    this.status = root.createDiv({ cls: 'crosscheck-live', attr: { 'aria-live': 'polite' } });
     this.register(this.agents.subscribe(() => this.draw()));
     this.draw();
   }
 
-  private toList() { (this.frame.find('.crosscheck-desk-list .is-active') ?? this.frame.find('.crosscheck-desk-list button')).focus(); }
-  say(message: string) { this.live.setText(message); }
+  say(message: string) { this.status.setText(message); }
 
   go(place?: Place) {
+    if (!this.place && place) {
+      this.scroll = this.frame.scrollTop;
+      this.from = this.overview.el.findAll('button').find(b => b === this.frame.doc.activeElement);
+    }
     this.place = place;
-    this.frame.toggleClass('is-open', !!place);
     this.draw();
-    // A narrow tab shows the list now.
-    if (!this.main.isShown()) { this.toList(); return; }
-    if (!this.place) { this.none.find('button').focus(); return; }
+    if (!this.place) {
+      this.frame.scrollTop = this.scroll;
+      if (this.from?.isConnected && this.from.isShown()) this.from.focus();
+      else this.overview.focus();
+      return;
+    }
+    this.frame.scrollTop = 0;
     const pane = this.panes.get(keyOf(this.place));
     pane?.shown();
     pane?.focus();
@@ -81,33 +76,22 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
       if (view.problem) box.createDiv({ cls: 'crosscheck-error', text: view.problem });
     });
     if (!view.on) return;
-    fill(this.problems, view.historyProblems, () => { for (const text of view.historyProblems) this.problems.createDiv({ cls: 'crosscheck-error crosscheck-desk-problem', text }); });
-    const entries: Entry[][] = [
-      view.agents.map(a => ({ place: { kind: 'task', id: a.id }, title: a.name, why: a.problem || a.job, working: false })),
-      view.runs.map(r => ({ place: { kind: 'run', id: r.id }, title: r.task.split('\n')[0] || 'A run', why: `${r.agent} · ${RUN_STATES[r.state]} · ${when(r.startedAt)}`, working: live(r) })),
-    ];
-    this.lists.forEach(({ el, rows }, i) => { rows.set(entries[i]!); el.toggle(entries[i]!.length > 0); });
+    const problems = [view.problem, ...view.historyProblems].filter(Boolean);
+    fill(this.problems, problems, () => { for (const text of problems) this.problems.createDiv({ cls: 'crosscheck-error crosscheck-desk-problem', text }); });
     this.arrange(view);
   }
 
-  // Obsidian has an `open` of its own on every view.
-  /** Keeps the place that is open, or finds another when it is gone. */
   private arrange(view: AgentsView) {
-    for (const [key, pane] of this.panes) if (!pane.draw(view)) this.drop(key);
+    // Keep drafts in this tab, but not the diff of every run ever opened.
+    const here = this.place && keyOf(this.place);
+    for (const [key, pane] of this.panes) {
+      if ((pane instanceof RunPane && key !== here) || !pane.draw(view)) this.drop(key);
+    }
     if (this.place && !this.make(this.place, view)) this.place = undefined;
-    if (!this.place) {
-      const run = view.runs.find(live), agent = view.agents[0];
-      const best: Place | undefined = run ? { kind: 'run', id: run.id } : agent && { kind: 'task', id: agent.id };
-      if (best && this.make(best, view)) this.place = best;
-    }
-    const key = this.place && keyOf(this.place);
-    for (const [name, pane] of this.panes) pane.el.toggle(name === key);
-    this.none.toggle(!this.place);
-    for (const el of this.frame.findAll('[data-place]')) {
-      const on = el.dataset.place === key;
-      el.toggleClass('is-active', on);
-      if (on) el.setAttr('aria-current', 'true'); else el.removeAttribute('aria-current');
-    }
+    for (const [key, pane] of this.panes) pane.el.toggle(!!this.place && key === here);
+    this.main.toggle(!!this.place);
+    this.overview.el.toggle(!this.place);
+    if (!this.place) this.overview.draw(view);
   }
 
   private make(place: Place, view: AgentsView) {
@@ -132,21 +116,3 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
 }
 
 const keyOf = ({ kind, id }: Place) => `${kind}:${id}`;
-
-class EntryRow extends Row<Entry> {
-  readonly el = createEl('button', { cls: 'crosscheck-entry', attr: { type: 'button' } });
-  private place?: Place;
-  constructor(private desk: Desk) { super(); }
-  onload() { this.el.addEventListener('click', () => { if (this.place) this.desk.go(this.place); }); }
-  draw(entry: Entry) {
-    this.place = entry.place;
-    this.el.dataset.place = keyOf(entry.place);
-    fill(this.el, entry, () => {
-      this.el.createSpan({ cls: 'crosscheck-entry-title', text: entry.title });
-      if (!entry.why) return;
-      const why = this.el.createSpan({ cls: 'crosscheck-entry-why' });
-      if (entry.working) why.createSpan({ cls: 'crosscheck-ring', attr: { 'aria-hidden': 'true' } });
-      why.createSpan({ text: entry.why });
-    });
-  }
-}
