@@ -1,6 +1,5 @@
 import type { ItemId, Page, ProposalId, TurnId } from '../page/model';
 import type { OwnSetup } from '../providers/own';
-import type { Agents } from './agents-contract';
 
 export type { OwnSetup };
 
@@ -56,8 +55,6 @@ export interface Store {
   /** Old answers keep its name. Refused while it is answering. */
   removeOwn(id: string): Result;
   setSettings(change: Partial<Settings>): Promise<void>;
-
-  readonly agents: Agents;
 }
 
 /** `message` is a finished sentence, ready to show. */
