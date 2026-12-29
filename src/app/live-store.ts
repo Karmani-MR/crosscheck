@@ -7,7 +7,7 @@ import type { ItemId, Page, ProposalId, RunMark, TurnId } from '../page/model';
 import { partText } from '../page/reply';
 import { providers } from '../providers';
 import { checkSetup, ownAi, readOwn, type AnyAi, type OwnAi, type OwnSetup } from '../providers/own';
-import type { Outcome } from '../providers/types';
+import { MAX_MODEL_LENGTH, type Model, type Outcome } from '../providers/types';
 import { Leftovers } from '../runtime/leftovers';
 import { NO_STORE, type Vault } from '../runtime/key';
 import { findProgram, forgetShell } from '../runtime/locate';
@@ -20,7 +20,7 @@ import { AgentRuns } from './agents';
 import { Answers, isAnswer } from './answers';
 import { crashFile } from './crash-file';
 import { asAsked, buildPacket, copyText } from './packet';
-import type { Ask, LiveRun, ModelChoice, Packet, PageSummary, PageView, ProviderView, Result, Settings, Snapshot, Store, TaskNote } from './store';
+import type { Ask, LiveRun, Packet, PageSummary, PageView, ProviderView, Result, Settings, Snapshot, Store, TaskNote } from './store';
 
 const RUN_SECONDS = 600;
 const TEST_SECONDS = 120;
@@ -54,9 +54,7 @@ export class LiveStore implements Store {
   private runs = new Set<Active>();
   private watchers = new Set<Watcher>();
   private listeners = new Set<() => void>();
-  private modelLists = new Map<string, Promise<ModelChoice[]>>();
-  /** What a chat calls a model, by AI and ID, from the lists read so far. */
-  private called = new Map<string, string>();
+  private modelLists = new Map<string, { loading: Promise<Model[]>; ready?: Model[] }>();
   private probes = new Map<string, number>();
   private automatic = new Map<TFile, number>();
   /** What ended here since the start, by the file of its question, to put it back if an older text of the note is saved over it. */
@@ -289,6 +287,7 @@ export class LiveStore implements Store {
     if (!provider) return no('Choose an AI first.');
     if (!ask.question.trim()) return no('Write a question first.');
     if (!ask.packet.trim()) return no('There is no text to send. Show the text and look at it again.');
+    if (provider.id === 'perplexity' && ask.model.length > MAX_MODEL_LENGTH) return no('That Perplexity model ID is too long.');
     const problem = modelProblem(provider, ask.model);
     if (problem) return no(problem);
     if (this.closed) return no('Crosscheck is closing.');
@@ -300,7 +299,9 @@ export class LiveStore implements Store {
     const mark: RunMark = { device: this.device, until: new Date(Date.now() + (RUN_SECONDS + 60) * 1000).toISOString() };
     const active: Active = { file, mark, live, control, page: EMPTY, waiting: '', lost: false, fresh: false };
     this.runs.add(active);
-    const turn: NewTurn = { by: provider.name, model: (this.called.get(`${provider.id} ${ask.model}`) ?? ask.model) || undefined, at: minute(), question: ask.question.trim() };
+    // Never wait for a menu to send a question.
+    const model = this.modelLists.get(provider.id)?.ready?.find(m => m.id === ask.model)?.called ?? ask.model;
+    const turn: NewTurn = { by: provider.name, model: model || undefined, at: minute(), question: ask.question.trim() };
     const begun = await this.edit(ask.path, (text, records) => {
       const parsed = engine.parse(text, records);
       if (!parsed.ok) return parsed;
@@ -492,8 +493,8 @@ export class LiveStore implements Store {
     const newest = this.probe(provider);
     // It may have been installed since the login shell was asked.
     if (['missing', 'broken'].includes(this.views.get(provider.id)?.state ?? '')) forgetShell();
-    this.show(provider, 'checking', 'Looking for it...');
     this.modelLists.delete(provider.id);
+    this.show(provider, 'checking', 'Looking for it...');
     const health = await check(provider, this.prefs(provider).file, undefined, pressed ? { vault: this.vault } : undefined);
     if (!newest() || this.closed) return;
     if ('models' in health && health.models && provider.kind === 'server' && provider.key) this.savePrefs(provider, { listed: health.models.map(m => m.id).slice(0, 1000) });
@@ -537,21 +538,24 @@ export class LiveStore implements Store {
     else void this.look(provider);
   }
 
-  models(id: string): Promise<ModelChoice[]> {
+  models(id: string): Promise<Model[]> {
     const provider = this.provider(id);
     if (!provider) return Promise.resolve([]);
     let list = this.modelLists.get(id);
     if (!list) {
-      const mine = list = listModels(provider, this.prefs(provider).file).then(found => {
-        for (const m of found) if (m.called) this.called.set(`${id} ${m.id}`, m.called);
+      const loading = listModels(provider, this.prefs(provider).file).then(found => {
         return [...found, ...(this.prefs(provider).listed ?? []).map(id => ({ id, name: id }))];
       }, () => []);
-      this.modelLists.set(id, mine);
-      // Asking may only have failed this once.
-      void mine.then(found => { if (!found.length && this.modelLists.get(id) === mine) this.modelLists.delete(id); });
+      this.modelLists.set(id, list = { loading });
+      void loading.then(found => {
+        const current = this.modelLists.get(id);
+        if (current?.loading !== loading) return;
+        if (found.length) current.ready = found;
+        else this.modelLists.delete(id); // Asking may only have failed this once.
+      });
     }
     // Names typed before are offered again.
-    return list.then(found => [...found, ...(this.prefs(provider).typed ?? []).filter(id => !found.some(m => m.id === id)).map(id => ({ id, name: id }))]);
+    return list.loading.then(found => [...found, ...(this.prefs(provider).typed ?? []).filter(id => !found.some(m => m.id === id)).map(id => ({ id, name: id }))]);
   }
 
   private async remember(provider: AnyAi, model: string) {

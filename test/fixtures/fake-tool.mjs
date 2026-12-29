@@ -11,6 +11,7 @@
 //   delayMs, gate      wait this long, or until the gate file exists, before answering
 //   activity           names this many things it is doing, one after another (only as Codex)
 //   noModels           fails to list its models
+//   modelsGate         wait for this file before returning the Perplexity list
 //   remote             an address that hostile content tries to load
 //   signInMs           how long the sign-in check takes. Its process ID goes to FAKE_TOOL_LOG.sign-in
 // FAKE_TOOL_LOG names a file that gets one JSON line per question asked.
@@ -36,6 +37,11 @@ if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in'); pro
 if (args[0] === 'computer' && args[1] === 'status') { console.log('Signed in'); process.exit(0); }
 if (args[0] === 'auth' && args[1] === 'status') { print({ loggedIn: true }); process.exit(0); }
 if (args[0] === 'computer' && args[1] === 'models') {
+  if (script.noModels) process.exit(1);
+  if (script.modelsGate) {
+    appendFileSync(script.modelsGate + '.started', 'listing\n');
+    while (!existsSync(script.modelsGate)) await new Promise(r => setTimeout(r, 50));
+  }
   print({ modes: [{ mode: 'high', label: 'High', description: 'Stand-in Large · Deep thinking. · More usage' }], models: [{ model: 'stand_in_large', label: 'Stand-in Large', speeds: [] }] });
   process.exit(0);
 }

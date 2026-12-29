@@ -71,6 +71,26 @@ test('Perplexity lists its modes and its models, each speed once, and nothing th
   assert.deepEqual(models.read({ code: 1, stdout: 'not signed in', stderr: '' }), []);
 });
 
+test('Perplexity keeps model, mode and speed labels short and readable, or uses the ID', () => {
+  const list = perplexity.models!;
+  assert.ok('read' in list);
+  for (const label of [undefined, '', '   ', '\u200b', 'two\nlines', {}, ['item'], 3, false, 'x'.repeat(200_000), 'y'.repeat(1_100_000)]) {
+    const stdout = JSON.stringify({
+      modes: [{ mode: 'breeze', label, description: label }],
+      models: [{ model: 'river', label, speeds: [{ model: 'river_quick', label }] }],
+    });
+    const found = list.read({ code: 0, stdout, stderr: '' });
+    assert.deepEqual(found.map(m => [m.name, m.called]), [['breeze', 'breeze'], ['river', 'river'], ['river_quick', 'river_quick']]);
+  }
+  const stdout = JSON.stringify({
+    modes: [{ mode: 'quiet', label: ' Quiet ', description: { model: 'Forest' } }],
+    models: [{ model: 'river', label: 'r'.repeat(254), speeds: [{ model: 'quick', label: 'Fast' }] },
+      { model: 'z'.repeat(257), label: 'Long ID' }],
+  });
+  assert.deepEqual(list.read({ code: 0, stdout, stderr: '' }).map(m => m.called), ['Quiet', 'r'.repeat(254), 'quick']);
+  assert.deepEqual(list.read({ code: 1, stdout, stderr: '' }), []);
+});
+
 test('Codex lists only the models it shows to users', () => {
   const models = codex.models as { read(r: { code: number; stdout: string; stderr: string }): { id: string; name: string }[] };
   const stdout = JSON.stringify({ models: [{ slug: 'a', display_name: 'A', visibility: 'list' }, { slug: 'b', visibility: 'hide' }, null] });
