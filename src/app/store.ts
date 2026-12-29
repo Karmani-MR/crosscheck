@@ -81,6 +81,10 @@ export interface Settings {
   taskFolder: string;
   /** Last provider used, for new pages. */
   provider: string;
+  /** Answers to spoken questions are read aloud unless this is on. */
+  mute: boolean;
+  /** Off: spoken words wait in the question field until Send is pressed. */
+  sendSpoken: boolean;
 }
 
 export interface ProviderView {

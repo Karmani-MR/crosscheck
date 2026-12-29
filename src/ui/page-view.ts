@@ -1,6 +1,6 @@
 import { ItemView, Keymap, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import type { PageView, Store } from '../app/store';
-import type { Page, ProposalId } from '../page/model';
+import type { Page, ProposalId, Turn } from '../page/model';
 import { titleOf } from '../page/title';
 import type { Actions } from './actions';
 import { Belief } from './belief';
@@ -8,14 +8,18 @@ import { drawChallengeLine } from './challenge-line';
 import { Composer, type Draft, type Drafts } from './composer';
 import { button, fill, name, plural } from './dom';
 import { ICON, type Host } from './host';
+import type { Voice } from '../voice/voice';
 import { drawOrphans } from './orphans';
+import { spokenLines } from './spoken';
 import { drawStart } from './start';
-import { DAMAGED, MISSING, Thread } from './thread';
+import { DAMAGED, MISSING, NO_VOICE, Thread } from './thread';
 
 export const PAGE_VIEW = 'crosscheck-page';
 
 export class CrosscheckPageView extends ItemView {
   navigation = true;
+  /** True beside a note: only the conversation, always in one column. */
+  protected panel = false;
   path = '';
   /** The note behind `path`. A new note under the same name is another page. */
   private file: TFile | null = null;
@@ -27,7 +31,7 @@ export class CrosscheckPageView extends ItemView {
   private thread?: Thread;
   private composer?: Composer;
   private frame!: HTMLElement;
-  private header!: HTMLElement;
+  protected header!: HTMLElement;
   private banner!: HTMLElement;
   private scroll!: HTMLElement;
   private awayRow!: HTMLElement;
@@ -47,11 +51,12 @@ export class CrosscheckPageView extends ItemView {
   private offscreen?: IntersectionObserver;
   private grown?: ResizeObserver;
 
-  constructor(leaf: WorkspaceLeaf, readonly store: Store, private actions: Actions, private drafts: Drafts) { super(leaf); }
+  constructor(leaf: WorkspaceLeaf, readonly store: Store, protected actions: Actions, private drafts: Drafts, protected voice: Voice) { super(leaf); }
 
   getViewType() { return PAGE_VIEW; }
   getIcon() { return ICON; }
-  getDisplayText() { return titleOf(this.view?.page, this.path.split('/').pop()?.replace(/\.md$/, '') || 'Crosscheck'); }
+  getDisplayText() { return this.title(); }
+  protected title() { return titleOf(this.view?.page, this.path.split('/').pop()?.replace(/\.md$/, '') || 'Crosscheck'); }
   get readable() { return this.view?.status === 'ready'; }
   getState() { return { ...super.getState(), path: this.path }; }
   async setState(state: unknown, result: ViewStateResult) {
@@ -124,6 +129,8 @@ export class CrosscheckPageView extends ItemView {
   focusQuestion() { this.composer?.focus(); }
   openPreview() { void this.composer?.togglePreview(true); }
 
+  protected shows(id: string) { return !!this.find(`[data-item="${id}"], [data-turn="${id}"]`)?.isShown(); }
+
   goTo(id: string) {
     const el = this.find(`[data-item="${id}"], [data-turn="${id}"]`);
     el?.scrollIntoView({ block: el.dataset.turn ? 'start' : 'center' });
@@ -149,14 +156,17 @@ export class CrosscheckPageView extends ItemView {
   }
 
   /** For the parts of one page. Once the tab shows another, whatever they were waiting for must not speak, scroll or move focus there. */
-  private hostFor(path: string): Host {
+  private hostFor(path: string, file: TFile | null): Host {
     const here = (run: () => void) => { if (this.host === host) run(); };
+    const { voice } = this;
     const host: Host = {
-      app: this.app, store: this.store, path,
+      app: this.app, store: this.store, voice, path, file,
       say: message => here(() => this.live.setText(message)),
       goTo: id => here(() => this.goTo(id)),
       settled: id => here(() => this.settled(id)),
       askAgain: question => here(() => this.composer?.putBack(question)),
+      read: turn => voice.speaker.read({ file, turn: turn.id }, aloud(turn), () => this.host === host && this.contentEl.isShown()),
+      isReading: turn => { const now = voice.speaker.now as { file: unknown; turn: string } | undefined; return !!now && now.file === file && (!turn || now.turn === turn); },
     };
     return host;
   }
@@ -194,7 +204,7 @@ export class CrosscheckPageView extends ItemView {
 
     const draft: Draft = (file && this.drafts.get(file)) ?? { question: '' };
     if (file) this.drafts.set(file, draft);
-    const host = this.host = this.hostFor(path);
+    const host = this.host = this.hostFor(path, file);
     this.belief = this.addChild(new Belief(host));
     this.thread = this.addChild(new Thread(host));
     this.composer = this.addChild(new Composer(host, file, draft, () => this.enterStrip()));
@@ -253,7 +263,7 @@ export class CrosscheckPageView extends ItemView {
     this.composer?.set(view);
 
     // A narrow page starts at the top, with what is decided. A wide one has room to show the newest answer too.
-    if (first) this.following = this.isWide();
+    if (first) this.following = this.panel || this.isWide();
     if (view.run && view.run.turn !== before?.run?.turn) this.following = true;
     this.follow();
     this.checkLine();
@@ -267,13 +277,13 @@ export class CrosscheckPageView extends ItemView {
     (this as { titleEl?: HTMLElement }).titleEl?.setText(this.getDisplayText());
   }
 
-  private drawHeader({ page, status }: PageView) {
+  protected drawHeader({ page, status }: PageView) {
     this.header.toggle(status !== 'missing');
     // The two made-up answers. Any later one is real.
     const added = (page?.turns.length ?? 0) > 2;
     fill(this.header, [page?.title, page?.sample, added, status, this.path], () => {
       const title = this.header.createDiv({ cls: 'crosscheck-title' });
-      title.createEl('h2', { text: this.getDisplayText() });
+      title.createEl('h2', { text: this.title() });
       if (page?.sample) title.createSpan({ cls: 'crosscheck-sample', text: 'Sample' });
       const tools = this.header.createDiv({ cls: 'crosscheck-tools' });
       button(tools, { text: 'Open note', icon: 'file-text', cls: 'crosscheck-quiet', run: () => this.store.openNote(this.path) });
@@ -323,6 +333,16 @@ export class CrosscheckPageView extends ItemView {
     const { by } = turn, words = turn.missing ? MISSING : turn.damaged ? DAMAGED
       : { answered: `${by} answered.`, failed: `No answer from ${by}. ${turn.message ?? ''}`, stopped: `${by} was stopped.`, interrupted: 'Interrupted.', waiting: '', pasted: '' }[turn.state];
     this.host?.say(`${words}${challenge?.target ? ` It challenges ${name(challenge.target)}.` : ''}${turn.proposals.length ? ` ${plural(turn.proposals.length, 'change')} to settle. Press Escape in the question field to reach them.` : ''}`);
+    this.readAloud(turn);
+  }
+
+  /** A spoken question gets a spoken answer, once, from a view that can be seen. */
+  private readAloud(turn: Turn) {
+    const { voice, file, host } = this;
+    if (!host || !file || voice.asked.get(file) !== turn.id || !this.contentEl.isShown()) return;
+    voice.asked.delete(file);
+    if (turn.state !== 'answered' || turn.missing || turn.damaged || this.store.get().settings.mute || voice.step !== 'idle') return;
+    void host.read(turn).then(done => { if (!done) this.composer?.warn(NO_VOICE); });
   }
 
   // Scrolling
@@ -360,6 +380,8 @@ export class CrosscheckPageView extends ItemView {
     if (!this.contentEl.isShown()) return;
     const last = this.frame.findAll('.crosscheck-proposal[data-state="pending"]').at(-1);
     this.composer?.wayInEl.toggleClass('is-below', !!last && last.getBoundingClientRect().bottom > this.scroller().getBoundingClientRect().bottom + 1);
+    // The panel has no decisions to go to.
+    if (this.panel) { this.awayRow.hide(); return; }
     const hidden = this.frame.findAll('.crosscheck-item[data-state="challenged"]').filter(el => !this.inSight(el));
     const first = hidden[0], id = first?.dataset.item;
     if (id) {
@@ -381,7 +403,7 @@ export class CrosscheckPageView extends ItemView {
 
   /** Waits for the view to be visible if it is behind another tab, and for the text to stop moving. */
   private playArrival() {
-    if (!this.arrived || !this.contentEl.isShown()) return;
+    if (this.panel || !this.arrived || !this.contentEl.isShown()) return;
     const arrival = this.arriving = this.arrived, { proposal, decision } = arrival, { win } = this.contentEl;
     this.arrived = null;
     this.dropLine();
@@ -419,6 +441,13 @@ export class CrosscheckPageView extends ItemView {
 
 /** Only questions and answers so far. Empty headings beside them would look like a form to fill in. */
 const isPlain = (page: Page) => !page.goal && ![page.decisions, page.questions, page.next].some(items => items.length) && !page.turns.some(turn => turn.proposals.length);
+
+/** What is waiting to be settled is only counted. It is never accepted by voice. */
+function aloud(turn: Turn): string[] {
+  const lines = spokenLines(turn.reply), waiting = turn.proposals.filter(p => p.state === 'pending').length;
+  if (waiting) lines.push(`${turn.by} proposes ${plural(waiting, 'change')}. You decide on the screen.`);
+  return lines;
+}
 
 const sizeOf = (el: HTMLElement) => `${el.scrollHeight} ${el.clientHeight}`;
 const whereabouts = (...els: HTMLElement[]) => els.map(el => { const { left, top, width } = el.getBoundingClientRect(); return `${Math.round(left)} ${Math.round(top)} ${Math.round(width)}`; }).join(', ');

@@ -19,7 +19,7 @@ const focused = async want => { for (let i = 0; i < 30 && await focus() !== want
 const see = selector => page.locator(`${selector}:visible`).first().waitFor({ timeout: 5000 });
 const question = () => page.locator('[data-cc="question"]:visible').inputValue();
 /** Tabs forward until the wanted control has the focus. */
-const tabTo = async want => { for (let i = 0; i < 40; i++) { if (await focus() === want) return; await keys.press('Tab'); } assert.fail(`Tab never reached ${want}, stopped at ${await focus()}`); };
+const tabTo = async want => { for (let i = 0; i < 60; i++) { if (await focus() === want) return; await keys.press('Tab'); } assert.fail(`Tab never reached ${want}, stopped at ${await focus()}`); };
 
 try {
   await fake((f, late) => { f.late = late; }, process.argv.includes('late'));

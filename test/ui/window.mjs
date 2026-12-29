@@ -102,7 +102,7 @@ try {
   await step('Copy text and a copied selection reach the clipboard', async () => {
     await clipboard('nothing was copied');
     await use(own);
-    await own.evaluate(() => document.querySelector('[data-turn="t2"] .crosscheck-copy').click());
+    await own.evaluate(() => document.querySelector('[data-turn="t2"] .crosscheck-reply-tools button').click());
     await until('the copy', async () => await clipboard() === 'It does not hold.');
     await clipboard('nothing was copied');
     await fake((f, path) => f.edit(path, p => { p.turns.push(f.answer(3, 'Codex', '10:00', 'And?', 'First\n\n**second** and *third*')); }), MAIN);

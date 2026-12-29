@@ -25,7 +25,7 @@ const SAMPLE = 'Sample: pick a booking system';
 const NOTE_LIMIT = 20000;
 /** Changes the plugin may make to one page by itself before the user asks something there again. */
 const MAX_AUTOMATIC = 10;
-const DEFAULTS: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: '' };
+const DEFAULTS: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: '', mute: false, sendSpoken: false };
 const UNREAD = 'The note could not be read. Try again.';
 const CHANGED = 'The note changed at the same moment. Try again.';
 const EMPTY: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
