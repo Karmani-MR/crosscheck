@@ -8,14 +8,14 @@ export interface Agents {
   get(): AgentsView;
   /** Called after any change. Returns a function that unsubscribes. */
   subscribe(changed: () => void): () => void;
-  /** For this vault on this computer only. Turning it off stops a run, and nothing is applied after that. */
+  /** For this vault on this computer only. Turning it off stops a run, and nothing is applied after that. Runs are shown again when it is back on. */
   turnOn(on: boolean): Result;
 
   /** Folders that can be chosen. The gate refuses hidden, protected and ambiguous ones. */
   folders(): string[];
   /** Notes in the folders this agent may read. */
   notes(agent: string): string[];
-  /** Adds one, or changes the one with this ID. After any change, what still waits in its earlier runs can only be left out. Undo stays. To copy one, save its fields without an ID. */
+  /** Adds one, or changes the one with this ID. After any change but `enabled`, what still waits in its earlier runs can only be left out. Undo stays. To copy one, save its fields without an ID. */
   saveAgent(draft: AgentDraft, id?: string): Result<string>;
   /** Its runs stay in the history. */
   removeAgent(id: string): Result;
@@ -80,7 +80,7 @@ export interface AgentRun {
   startedAt: number;
   /**
    * 'working': Codex is thinking, no note has changed. 'changing': notes are being written.
-   * 'needs-you': something waits or was skipped. 'interrupted': Obsidian closed; nothing is resumed or sent again.
+   * 'needs-you': a change waits for Approve or Leave out. `message` says when others were skipped. 'interrupted': Obsidian closed; nothing is resumed or sent again.
    */
   state: 'working' | 'changing' | 'done' | 'needs-you' | 'stopped' | 'failed' | 'interrupted';
   /** Finished sentences, ready to show. */

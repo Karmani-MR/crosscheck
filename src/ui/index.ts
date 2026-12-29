@@ -1,5 +1,6 @@
 import { TFile, type Plugin } from 'obsidian';
 import type { Store } from '../app/store';
+import type { Agents } from '../app/agents-contract';
 import { Actions } from './actions';
 import type { Drafts } from './composer';
 import { ICON } from './host';
@@ -8,13 +9,13 @@ import { CrosscheckPageView, PAGE_VIEW } from './page-view';
 import { CrosscheckSettings } from './settings';
 
 /** Registers views, commands, the ribbon icon and the settings tab. */
-export function registerUi(plugin: Plugin, store: Store): void {
+export function registerUi(plugin: Plugin, store: Store, agents?: Agents): void {
   // Unsent questions outlive a closed tab, until Obsidian closes.
   const drafts: Drafts = new WeakMap();
   const actions = new Actions(plugin, store, drafts);
   plugin.registerView(PAGE_VIEW, leaf => new CrosscheckPageView(leaf, store, actions, drafts));
   plugin.registerView(LIST_VIEW, leaf => new CrosscheckListView(leaf, store, actions));
-  plugin.addSettingTab(new CrosscheckSettings(plugin.app, plugin, store));
+  plugin.addSettingTab(new CrosscheckSettings(plugin.app, plugin, store, agents));
   plugin.addRibbonIcon(ICON, 'Open Crosscheck', () => {
     void actions.openList().then(() => { if (!store.get().pages.length) void actions.openStart(); });
   });

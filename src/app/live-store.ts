@@ -14,6 +14,9 @@ import { findProgram, forgetShell } from '../runtime/locate';
 import { stopAllNow } from '../runtime/process';
 import { check, listModels, modelProblem, run, type RunInput } from '../runtime/run';
 import { stay } from '../notice';
+import { obsidianFiles } from '../agent-files/obsidian';
+import { privateFolder } from './agent-log';
+import { AgentRuns } from './agents';
 import { Answers, isAnswer } from './answers';
 import { crashFile } from './crash-file';
 import { asAsked, buildPacket, copyText } from './packet';
@@ -66,6 +69,8 @@ export class LiveStore implements Store {
   private closed = false;
   private device = '';
   private leftovers: Leftovers;
+  /** Apart from the chats: only its file gate writes to notes, and only while the user has it on. */
+  readonly agents: AgentRuns;
   private answers: Answers;
   /** Names of notes being made. Obsidian would write a second one over the first. */
   private taken = new Set<string>();
@@ -75,7 +80,28 @@ export class LiveStore implements Store {
   constructor(private plugin: Plugin) {
     const adapter = this.app.vault.adapter;
     this.leftovers = new Leftovers(crashFile(plugin.manifest.id, adapter instanceof FileSystemAdapter ? adapter.getBasePath() : ''));
-    this.answers = new Answers(this.app.vault, () => this.settings.answers.trim() || DEFAULTS.answers);
+    const answers = () => this.settings.answers.trim() || DEFAULTS.answers;
+    this.answers = new Answers(this.app.vault, answers);
+    this.agents = new AgentRuns({
+      folder: () => {
+        if (!(adapter instanceof FileSystemAdapter)) throw new Error('Agents need a vault on this computer.');
+        if (process.platform === 'win32') throw new Error('Agents do not work on Windows yet.');
+        return privateFolder(adapter.getBasePath());
+      },
+      gate: history => obsidianFiles(this.app, history, true, () => [answers()]),
+      load: () => this.local('agents'), save: value => this.saveLocal('agents', value),
+      tool: () => this.local<Prefs>('provider-codex')?.file ?? '',
+      ask: input => this.ask(input),
+      tree: () => {
+        const folders: string[] = [], notes: string[] = [];
+        for (const file of this.app.vault.getAllLoadedFiles()) {
+          if (file instanceof TFolder) { if (!file.isRoot()) folders.push(file.path); }
+          else if (file instanceof TFile && file.extension === 'md') notes.push(file.path);
+        }
+        return { folders, notes };
+      },
+      closed: () => this.closed,
+    });
   }
 
   private get app() { return this.plugin.app; }
@@ -124,6 +150,8 @@ export class LiveStore implements Store {
       await Promise.all(vault.getMarkdownFiles().filter(file => this.isPage(file)).map(file => this.read(file)));
       this.ready = true;
       this.emit();
+      // Not earlier: until the other plugins are loaded, the gate cannot tell which folders hold templates.
+      if (!this.closed) this.agents.start();
     });
     return true;
   }
