@@ -46,7 +46,7 @@ export interface Store {
 export type Result<T = undefined> = { ok: true; value: T } | { ok: false; message: string };
 
 export interface Snapshot {
-  /** False until providers have been looked for and pages listed. */
+  /** False until the pages have been listed. Each provider has its own "checking" state. */
   ready: boolean;
   providers: ProviderView[];
   pages: PageSummary[];

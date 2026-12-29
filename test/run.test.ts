@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,13 +15,19 @@ const box = mkdtempSync(path.join(tmpdir(), 'runner-test-'));
 after(() => rmSync(box, { recursive: true, force: true }));
 const fake = path.resolve('test/fixtures/fake-cli.mjs');
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
-const alive = (pid: number) => { try { process.kill(pid, 0); return !/\bZ\b/.test(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1] ?? ''); } catch { return false; } };
+// The stand-in tool is a script, which Windows cannot start directly, and some tests use /bin/sh.
+const posixOnly = { skip: process.platform === 'win32' && 'needs a POSIX system' };
+const alive = (pid: number) => {
+  try { process.kill(pid, 0); } catch { return false; }
+  // An ended process its parent has not collected yet still accepts signals.
+  return !spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim().startsWith('Z');
+};
 const gone = async (pid: number) => { for (let i = 0; i < 40 && alive(pid); i++) await wait(50); return !alive(pid); };
 const on = (mode: string, extra = {}): Host => ({ env: { PATH: process.env.PATH, FAKE_MODE: mode, ...extra }, home: box, shellPath: async () => '' });
 const go = (mode: string, more: Partial<RunInput> = {}, extra = {}) =>
   run({ provider: codex, prompt: 'hello', file: fake, timeoutSeconds: 20, graceMs: 150, host: on(mode, extra), ...more });
 
-test('Prompt text reaches the tool untouched and never appears as an argument', async () => {
+test('Prompt text reaches the tool untouched and never appears as an argument', posixOnly, async () => {
   const prompt = '$(touch /tmp/pwned) `id` "; rm -rf ~ #\n--dangerously-bypass-approvals-and-sandbox\n%PATH% \u{1F30A}\\';
   const result = await go('echo', { prompt });
   assert.equal(result.status, 'answered');
@@ -31,14 +38,14 @@ test('Prompt text reaches the tool untouched and never appears as an argument', 
   assert.ok(!existsSync('/tmp/pwned'));
 });
 
-test('A model name cannot smuggle in another flag', async () => {
+test('A model name cannot smuggle in another flag', posixOnly, async () => {
   for (const model of ['--dangerously-bypass-approvals-and-sandbox', 'a b', '-c', 'x;y']) {
     assert.equal((await go('echo', { model })).status, 'failed');
   }
   assert.equal((await go('echo', { model: 'gpt-5.1/codex:mini' })).status, 'answered');
 });
 
-test('Only a non-empty answer with an end signal counts as answered', async () => {
+test('Only a non-empty answer with an end signal counts as answered', posixOnly, async () => {
   for (const mode of ['no-end', 'empty', 'crash']) assert.equal((await go(mode)).status, 'failed', mode);
   const crash = await go('crash') as { message: string; partial: string };
   assert.equal(crash.partial, 'part');
@@ -47,12 +54,12 @@ test('Only a non-empty answer with an end signal counts as answered', async () =
   for (const mode of ['reconnect', 'garbage', 'no-read', 'lingers']) assert.equal((await go(mode)).status, 'answered', mode);
 });
 
-test('Characters split across chunks survive', async () => {
+test('Characters split across chunks survive', posixOnly, async () => {
   const result = await go('split') as { text: string };
   assert.equal(result.text, 'café 🌊 été');
 });
 
-test('Stop and timeout also end a tool that ignores signals, with its helper', async () => {
+test('Stop and timeout also end a tool that ignores signals, with its helper', posixOnly, async () => {
   for (const how of ['stop', 'timeout'] as const) {
     const pids = path.join(box, how);
     const control = new AbortController();
@@ -66,14 +73,14 @@ test('Stop and timeout also end a tool that ignores signals, with its helper', a
   }
 });
 
-test('Endless output is cut off, and a run aborted beforehand never starts', async () => {
+test('Endless output is cut off, and a run aborted beforehand never starts', posixOnly, async () => {
   assert.match((await go('flood') as { message: string }).message, /more output/);
   const control = new AbortController();
   control.abort();
   assert.equal((await go('echo', { signal: control.signal })).status, 'stopped');
 });
 
-test('Missing, wrong and signed-out tools are told apart', async () => {
+test('Missing, wrong and signed-out tools are told apart', posixOnly, async () => {
   const absent = { ...codex, binaries: ['no-such-tool-here'] };
   assert.equal((await check(absent, '', on('echo'))).state, 'missing');
   assert.equal((await check(codex, '/nope/codex', on('echo'))).state, 'bad-setting');
@@ -87,7 +94,7 @@ test('Missing, wrong and signed-out tools are told apart', async () => {
   assert.ok(Date.now() - started < 3000);
 });
 
-test('Finds a tool through a symlink, a common folder, or only the login shell', async () => {
+test('Finds a tool through a symlink, a common folder, or only the login shell', posixOnly, async () => {
   const home = path.join(box, 'home dir');
   mkdirSync(path.join(home, '.local/bin'), { recursive: true });
   const tool = { name: 'Tool', binaries: ['some-tool'] };
@@ -102,7 +109,7 @@ test('Finds a tool through a symlink, a common folder, or only the login shell',
   assert.equal((await locate(tool, '~/.local/bin/some-tool', bare) as { from: string }).from, 'setting');
 });
 
-test('The login shell is read past noisy startup files and a hanging one is abandoned', async () => {
+test('The login shell is read past noisy startup files and a hanging one is abandoned', posixOnly, async () => {
   const shell = path.join(box, 'noisy');
   writeFileSync(shell, '#!/bin/sh\necho welcome; PATH=/special/bin; eval "$2"\n'); chmodSync(shell, 0o755);
   assert.equal(await readShellPath({ SHELL: shell }, box), '/special/bin');
@@ -120,7 +127,7 @@ test('Obsidian internals are not passed to the tool', () => {
   assert.equal(env.PATH, '/b:/a');
 });
 
-test('Work left by a crash is stopped, but a reused process number is not', async () => {
+test('Work left by a crash is stopped, but a reused process number is not', posixOnly, async () => {
   let saved: Entry[] = [];
   const leftovers = new Leftovers({ load: () => saved, save: entries => { saved = entries; } });
   const [left, other] = [0, 1].map(() => start(process.execPath, ['-e', 'setInterval(()=>{},1e3)'], process.env, box));
@@ -134,7 +141,7 @@ test('Work left by a crash is stopped, but a reused process number is not', asyn
   assert.equal(await startedAt(99999999), '');
 });
 
-test('Cloud work that was not confirmed stopped is reported as possibly running', async () => {
+test('Cloud work that was not confirmed stopped is reported as possibly running', posixOnly, async () => {
   const cloud: Provider = { ...codex, runsIn: 'cloud' };
   const control = new AbortController();
   const running = go('stubborn', { provider: cloud, signal: control.signal }, { FAKE_PIDS: path.join(box, 'cloud') });
@@ -142,7 +149,7 @@ test('Cloud work that was not confirmed stopped is reported as possibly running'
   assert.equal((await running as { mayStillBeRunning: boolean }).mayStillBeRunning, true);
 });
 
-test('Error text is stripped of keys, and working folders are removed', async () => {
+test('Error text is stripped of keys, and working folders are removed', posixOnly, async () => {
   assert.equal(tidy('\u001b[31mBearer abcdef123 in /home/x/a sk-abcdefghijk', '/home/x'), 'Bearer [hidden] in ~/a [hidden]');
   const own = mkdtempSync(path.join(box, 'tmp-')), before = process.env.TMPDIR;
   process.env.TMPDIR = own;

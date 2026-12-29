@@ -8,7 +8,7 @@ A provider is any command-line AI tool that takes a question on standard input. 
 
 Rules that keep it honest and safe:
 
-- Turn off every tool that can change something, using the tool's own flags. If it has no such flags, set `readOnly: 'not-enforceable'` and the UI will say so.
+- Turn off every tool that can change something or read files, using the tool's own flags. Then prove it: ask the real tool to read a harmless file outside its folder. `test/codex-tools.mts` does this for Codex without signing in. If it has no such flags, set `readOnly: 'not-enforceable'` and the UI will say so.
 - Send `{ type: 'end', ok: true }` only for the tool's own "finished" message. Exiting with code 0 is not an answer.
 - `auth` must be free and quick, and must not ask a question.
 - Use `structure: 'schema'` only if the tool can enforce a JSON Schema. Otherwise use `'prompt'`: the answer still shows if the format is wrong, just without proposals.

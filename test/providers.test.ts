@@ -14,8 +14,8 @@ test('Every provider sends the prompt on standard input and has a unique id', ()
 
 test('Codex keeps connected services and the shell off', () => {
   const args = codex.args({ timeoutSeconds: 60 }).join(' ');
-  for (const name of ['apps', 'plugins', 'shell_tool', 'unified_exec', 'computer_use']) assert.ok(args.includes(`features.${name}=false`), name);
-  assert.ok(args.includes('--sandbox read-only') && !args.includes('bypass'));
+  for (const name of ['apps', 'plugins', 'shell_tool', 'unified_exec', 'view_image', 'computer_use']) assert.ok(args.includes(`features.${name}=false`), name);
+  assert.ok(args.includes('permissions.crosscheck.filesystem={":workspace_roots"={"."="read"}}') && !/bypass|--sandbox/.test(args));
 });
 
 test('A signed-out Codex, as recorded from 0.170.0', () => {

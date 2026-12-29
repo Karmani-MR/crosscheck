@@ -15,7 +15,7 @@ export interface Provider {
   /** 'cloud' work can continue after the local process is gone. */
   runsIn: 'local' | 'cloud';
   /**
-   * 'enforced': our flags remove the tools that could change anything.
+   * 'enforced': our flags remove the tools that could change anything or read your files.
    * 'not-enforceable': the tool offers no such switch. The UI must say so.
    */
   readOnly: 'enforced' | 'not-enforceable';

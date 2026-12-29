@@ -1,14 +1,30 @@
 import { json, type Provider } from './types';
 
 /**
- * Tools a plain answer does not need. `apps` and `plugins` matter most: they
- * reach the user's connected ChatGPT services and are outside the file sandbox.
+ * A plain answer needs no tools. `apps` and `plugins` matter most: they reach
+ * the user's connected ChatGPT services and are outside the file sandbox.
  * Set with -c, which ignores names a given Codex version does not know.
+ * `npm run test:codex` shows what the installed Codex really offers the model.
  */
 const OFF = [
   'apps', 'plugins', 'remote_plugin', 'hooks', 'shell_tool', 'unified_exec', 'browser_use',
   'browser_use_external', 'in_app_browser', 'computer_use', 'image_generation', 'multi_agent',
+  'view_image', 'goals', 'memories', 'skill_search', 'tool_suggest', 'sleep_tool',
 ];
+
+/** Even if a tool is left, it may read only the empty folder the run starts in, and write nowhere. */
+const ONLY_RUN_FOLDER = [
+  'default_permissions="crosscheck"',
+  'permissions.crosscheck.filesystem={":workspace_roots"={"."="read"}}',
+  'permissions.crosscheck.network.enabled=false',
+  'approval_policy="never"',
+];
+
+/**
+ * Coding skills and sub-agents have no place in an answer. The user's global
+ * AGENTS.md is still sent: Codex has no switch for it.
+ */
+const NO_EXTRAS = ['agents.enabled=false', 'skills.include_instructions=false', 'skills.bundled.enabled=false'];
 
 export const codex: Provider = {
   id: 'codex',
@@ -31,10 +47,9 @@ export const codex: Provider = {
       .map((m: any) => ({ id: m.slug, name: String(m.display_name ?? m.slug) })),
   },
   args: ({ model, schemaFile }) => [
-    'exec', '--json', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check',
+    'exec', '--json', '--ephemeral', '--skip-git-repo-check',
     '--ignore-user-config', '--ignore-rules',
-    '-c', 'web_search="disabled"',
-    ...OFF.flatMap(name => ['-c', `features.${name}=false`]),
+    ...['web_search="disabled"', ...ONLY_RUN_FOLDER, ...NO_EXTRAS, ...OFF.map(name => `features.${name}=false`)].flatMap(value => ['-c', value]),
     ...(model ? ['--model', model] : []),
     ...(schemaFile ? ['--output-schema', schemaFile] : []),
     '-',
