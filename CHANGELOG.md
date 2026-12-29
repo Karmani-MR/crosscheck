@@ -15,6 +15,8 @@
 - Fixed: a very long, empty or malformed name in Perplexity's list is replaced by the model's ID.
 - Fixed: if you pressed **Send** and typed a name in **Another model…** while the chat was still being saved, the cursor jumped to the question field, and Enter could send the rest of the name as a second question. 0.2.1 has this fault.
 - Fixed: a **Send** that was refused, or a new list of models, could take the cursor away while you typed such a name, and the rest of it was lost.
+- Fixed: if you went on typing in a note while a new chat was still being saved, the chat opened over it, and Enter could send the rest of your words to the AI. This held for **New chat**, the sample, and a chat from a note or a task note. Now the chat waits behind a notice with a button that opens it. 0.2.1 has this fault.
+- Fixed: a pasted chat or an added AI, once it was saved, could take the cursor away from what you were typing. The rest was lost, or a folder setting was saved only in part.
 
 ## 0.2.1 (2026-12-29)
 
