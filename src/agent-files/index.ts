@@ -339,7 +339,7 @@ export class FileGate {
     const entries = this.plan(snapshot, parseChanges(rawChanges));
     const decisionIds = [...(control.decisionIds ?? [])];
     check(decisionIds.length <= 256 && decisionIds.every(id => /^d\d{1,20}$/.test(id)), 'Invalid decision reference.');
-    return this.execute({ id: randomUUID(), started: Date.now(), decisionIds, entries }, control, 'apply');
+    return this.execute({ id: control.runId ?? randomUUID(), started: Date.now(), decisionIds, entries }, control, 'apply');
   }
 
   /** Call only after one explicit decision on the exact held before/after images. */

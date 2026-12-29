@@ -35,6 +35,8 @@ export interface Control {
   /** Check current agent, grants, connection revision and plugin shutdown. */
   authorized: () => boolean;
   decisionIds?: string[];
+  /** A new random UUID from the store. It becomes the receipt's ID, so a run cut off midway can be matched with what it wrote. */
+  runId?: string;
   changed?: (path: string) => void;
 }
 
