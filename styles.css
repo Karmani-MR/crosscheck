@@ -36,7 +36,7 @@
   color: var(--crosscheck-on-blue);
 }
 .crosscheck-view .crosscheck-button.crosscheck-main:hover { background: var(--interactive-accent-hover); }
-.crosscheck-view .crosscheck-button:disabled { opacity: 0.5; cursor: default; }
+.crosscheck-view .crosscheck-button:is(:disabled, [aria-disabled="true"]) { opacity: 0.5; cursor: default; }
 .crosscheck-view .crosscheck-button:is(.crosscheck-quiet, .crosscheck-text) {
   background: none;
   box-shadow: none;
@@ -381,3 +381,7 @@
 .crosscheck-provider .setting-item-info { margin: 0; }
 .crosscheck-provider .setting-item-control { flex-wrap: wrap; justify-content: start; }
 .crosscheck-provider .setting-item-control input { flex: 1 1 200px; width: auto; }
+
+/* In a notice: words whose edit field is gone. */
+.crosscheck-kept { display: grid; gap: 8px; justify-items: start; }
+.crosscheck-kept-words { font-weight: var(--font-medium); overflow-wrap: anywhere; }

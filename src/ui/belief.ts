@@ -1,6 +1,6 @@
 import { setIcon } from 'obsidian';
 import type { Challenge, DecisionId, ItemId, Page, TurnId } from '../page/model';
-import { Markdown, PagePart, Rows, button, fill, list, name, plain, source } from './dom';
+import { Markdown, PagePart, Rows, button, fill, inFront, list, name, plain, source } from './dom';
 import type { Host } from './host';
 
 interface ItemData {
@@ -67,10 +67,12 @@ class ItemRow extends PagePart<ItemData> {
   private meta = this.main.createDiv({ cls: 'crosscheck-meta' });
   private notice = this.main.createDiv({ cls: 'crosscheck-notice' });
   private challenges = this.main.createDiv();
+  private error = this.main.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
   private item?: ItemData;
   private busy = false;
 
   onload() {
+    this.error.hide();
     this.id.addEventListener('click', () => this.host.store.openNote(this.host.path, this.item?.line));
     this.el.addEventListener('keydown', event => {
       const challenge = this.item?.challenges[0];
@@ -131,33 +133,37 @@ class ItemRow extends PagePart<ItemData> {
     button(actions, { text: 'Reopen', key: 'o', action: 'reopen', run: () => { void this.answer(challenge, 'reopen'); } });
   }
 
-  private async answer(challenge: Challenge, answer: 'keep' | 'reopen') {
-    if (this.busy) return;
-    this.busy = true;
-    await answerChallenge(this.host, challenge.proposal, answer, this.item?.id);
-    this.busy = false;
-    this.keepFocus();
+  private answer(challenge: Challenge, answer: 'keep' | 'reopen') {
+    const item = this.item?.id;
+    return this.act(() => answerChallenge(this.host, challenge, answer, item));
   }
 
   private async still() {
-    if (this.busy || !this.item?.id) return;
+    const { id, text } = this.item!;
+    if (id) await this.act(() => this.host.store.stillHolds(this.host.path, id, text), 'Marked as still holding.');
+  }
+
+  private async act(run: () => Promise<{ ok: boolean; message?: string }>, said?: string) {
+    if (this.busy) return;
     this.busy = true;
-    const result = await this.host.store.stillHolds(this.host.path, this.item.id);
+    this.error.hide();
+    const result = await run();
     this.busy = false;
-    this.host.say(result.ok ? 'Marked as still holding.' : result.message);
+    if (!result.ok) { this.error.setText(result.message ?? ''); this.error.show(); }
+    else if (said) this.host.say(said);
     this.keepFocus();
   }
 
-  /** The button that was pressed is gone, and focus would fall back to the top of the window. */
-  private keepFocus() { if (this.el.doc.activeElement === this.el.doc.body) this.el.focus({ preventScroll: true }); }
+  /** The button that was pressed is gone, and focus would fall back to the top of the window. Another pane may be in front by now. */
+  private keepFocus() { if (inFront(this.el) && this.el.doc.activeElement === this.el.doc.body) this.el.focus({ preventScroll: true }); }
 }
 
 /** Used by the decision itself and by the answer that challenges it. */
-export async function answerChallenge(host: Host, proposal: Challenge['proposal'], answer: 'keep' | 'reopen', item?: string | null) {
+export async function answerChallenge(host: Host, challenge: Pick<Challenge, 'proposal' | 'text'>, answer: 'keep' | 'reopen', item?: string | null) {
   const label = item ? name(item) : 'The decision';
-  const result = await host.store.answerChallenge(host.path, proposal, answer);
-  if (!result.ok) host.say(result.message);
-  else if (answer === 'keep') host.say(`${label} is kept.`);
+  const result = await host.store.answerChallenge(host.path, challenge.proposal, answer, challenge.text);
+  if (!result.ok) return result;
+  if (answer === 'keep') host.say(`${label} is kept.`);
   else host.say(`${label} is open again.${result.value.flagged.length ? ` Look again at ${list(result.value.flagged.map(name))}.` : ''}`);
   return result;
 }

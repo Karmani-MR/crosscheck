@@ -8,7 +8,7 @@ const answer = text => { emit({ type: 'item.completed', item: { type: 'agent_mes
 const done = () => emit({ type: 'turn.completed', usage: {} });
 const forever = () => setInterval(() => {}, 1000);
 if (args[0] === '--version') { console.log('codex-cli 0.0.0 stand-in'); process.exit(0); }
-if (args[0] === 'login' || args[1] === 'status') { if (process.env.FAKE_AUTH) { writeFileSync(process.env.FAKE_AUTH, ''); await new Promise(r => setTimeout(r, 600)); } console.log(mode === 'signed-out' ? 'Not logged in' : 'Logged in'); process.exit(mode === 'signed-out' ? 1 : 0); }
+if (args[0] === 'login' || args[1] === 'status') { console.log(mode === 'signed-out' ? 'Not logged in' : 'Logged in'); process.exit(mode === 'signed-out' ? 1 : 0); }
 let prompt = '';
 if (mode !== 'no-read') for await (const chunk of process.stdin) prompt += chunk;
 emit({ type: 'thread.started', thread_id: 'fake-1' });

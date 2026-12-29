@@ -8,14 +8,14 @@ export const ICON = 'check-check';
 export interface Host {
   app: App;
   store: Store;
-  readonly path: string;
+  /** Follows a new name. It is never another page: a tab makes a new host for each page it shows. */
+  path: string;
   /** Tells a screen reader, without moving focus. */
   say(message: string): void;
   /** Scrolls to an item or a turn and focuses it. */
   goTo(id: string): void;
   /** Focus moves on once a proposal is settled, so the next key press works. */
   settled(id: ProposalId): void;
-  focusQuestion(): void;
   /** Puts a question back in the composer. Never sends it. */
   askAgain(question: string): void;
 }

@@ -183,6 +183,9 @@ try {
   await wording.press('Enter');
   await see('[data-proposal="p2"][data-state="accepted"]');
   await file(main, has('- Does the calendar take deposits at no extra cost? ^q1'));
+  // The page can redraw just after the store has answered. That is not a lost edit.
+  await wait(500);
+  assert.equal(await o.page.locator('.crosscheck-kept').count(), 0, 'No notice says that accepted wording was not used.');
 
   begin('switch provider: Claude proposes a next step that rests on d1');
   let sent = await ask('What should we do next?', { provider: 'claude', answer: { mode: 'next', target: 'd1' }, look: true });
@@ -366,7 +369,7 @@ try {
   sent = await ask('Stay a while.', { provider: 'perplexity', answer: { mode: 'slow' } });
   await turn('t1', 'waiting');
   await o.page.evaluate(name => window.app.vault.trash(window.app.vault.getAbstractFileByPath(name), false), lost);
-  await o.page.getByText('Perplexity is still working on a page that was deleted: Short lived').locator('visible=true').first().waitFor();
+  await o.page.getByText('Perplexity is still working on a question that is no longer on its page: Short lived').locator('visible=true').first().waitFor();
   assert.ok(alive(sent.pid));
   await cc('stop-orphan').click();
   await gone('[data-orphan]');

@@ -26,9 +26,6 @@ export interface RunInput {
 }
 
 const MAX_LINE = 8 * 1024 * 1024;
-const live = new Set<number>();
-/** Every run from its first check on, so that closing also stops one that has not started its tool yet. */
-const runs = new Set<AbortController>();
 
 export type Health =
   | { state: 'missing' | 'bad-setting' | 'signed-out' | 'broken'; message: string; file?: string }
@@ -69,16 +66,6 @@ const signInMessage = (provider: Provider) =>
   `${provider.name} is signed out. Run "${provider.signInCommand}" in a terminal, then check again.`;
 
 export async function run(input: RunInput): Promise<Outcome> {
-  const control = new AbortController();
-  const abort = () => control.abort();
-  runs.add(control);
-  input.signal?.addEventListener('abort', abort);
-  if (input.signal?.aborted) abort();
-  try { return await attempt({ ...input, signal: control.signal }); }
-  finally { runs.delete(control); input.signal?.removeEventListener('abort', abort); }
-}
-
-async function attempt(input: RunInput): Promise<Outcome> {
   const { provider, signal } = input;
   const on = input.host ?? host;
   const early = (status: Exclude<Outcome['status'], 'answered'>, message: string): Outcome =>
@@ -122,7 +109,7 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
     let why: 'stopped' | 'timed-out' | 'flooded' | undefined;
 
     const pid = child.pid;
-    if (pid) { live.add(pid); input.leftovers?.add(pid, cwd); }
+    if (pid) input.leftovers?.add(pid, cwd);
 
     // Once it has exited, its number may belong to another program.
     const kill = (name: NodeJS.Signals) => { if (!exited) signalTree(pid, name); };
@@ -200,7 +187,7 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
       // Helpers it left behind are reached now or not at all. Later its number may belong to another program.
       kill('SIGKILL');
       exited = true;
-      if (pid) { live.delete(pid); input.leftovers?.remove(pid); }
+      if (pid) input.leftovers?.remove(pid);
       if (!settled) after(500, () => finish(code));
     });
     // The program may exit before reading everything. That shows up as its exit code.
@@ -212,13 +199,6 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
     // The provider gets the first chance to time out cleanly.
     after(input.timeoutSeconds * 1000 + (provider.runsIn === 'cloud' ? 5000 : 0), () => { if (!end) stop('timed-out'); });
   });
-}
-
-/** For plugin unload and app quit, where there is no time to wait. */
-export function stopAllNow() {
-  for (const control of runs) control.abort();
-  for (const pid of live) signalTree(pid, 'SIGKILL');
-  live.clear();
 }
 
 /** Short, single-purpose error text: no colour codes, keys, tokens or home folder. */

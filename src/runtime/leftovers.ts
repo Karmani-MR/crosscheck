@@ -30,9 +30,13 @@ export class Leftovers {
   /** Call once at startup, before any run. Returns how many were stopped. */
   async clean(): Promise<number> {
     const entries = this.store.load();
+    const unsure: Entry[] = [];
     let stopped = 0;
-    for (const { pid, started, folder } of entries) {
-      if (Number.isInteger(pid) && pid > 1 && Math.abs(await startedAt(pid) - started) <= NEAR_MS) {
+    for (const entry of entries) {
+      const { pid, started, folder } = entry;
+      const at = Number.isInteger(pid) && pid > 1 ? await startedAt(pid) : NaN;
+      if (at === undefined) { unsure.push(entry); continue; }
+      if (Math.abs(at - started) <= NEAR_MS) {
         signalTree(pid, 'SIGKILL');
         stopped++;
       }
@@ -40,14 +44,15 @@ export class Leftovers {
       const name = typeof folder === 'string' ? path.basename(folder) : '';
       if (name.startsWith(RUN_FOLDER)) try { rmSync(path.join(tmpdir(), name), { recursive: true, force: true }); } catch { /* best effort */ }
     }
-    this.store.save([]);
+    this.store.save(unsure);
     return stopped;
   }
 }
 
-/** NaN when there is no such process. */
-export async function startedAt(pid: number): Promise<number> {
+/** NaN when there is no such process, and undefined when the system could not be asked, for example while closing. */
+export async function startedAt(pid: number): Promise<number | undefined> {
   if (!posix) return NaN;
   const { code, stdout } = await exec('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { LC_ALL: 'C', TZ: 'UTC' }, '/', 3000);
+  if (code === null) return undefined;
   return code === 0 ? Date.parse(`${stdout.trim()} UTC`) : NaN;
 }

@@ -1,10 +1,10 @@
-import { ItemView, Keymap, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, Keymap, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import type { PageView, Store } from '../app/store';
 import type { ProposalId } from '../page/model';
 import type { Actions } from './actions';
 import { Belief } from './belief';
 import { drawChallengeLine } from './challenge-line';
-import { Composer, type Draft } from './composer';
+import { Composer, type Draft, type Drafts } from './composer';
 import { button, fill, name, plain, plural } from './dom';
 import { ICON, type Host } from './host';
 import { drawOrphans } from './orphans';
@@ -13,10 +13,14 @@ import { Thread } from './thread';
 
 export const PAGE_VIEW = 'crosscheck-page';
 
-export class CrosscheckPageView extends ItemView implements Host {
+export class CrosscheckPageView extends ItemView {
   navigation = true;
   path = '';
+  /** The note behind `path`. A new note under the same name is another page. */
+  private file: TFile | null = null;
   private view?: PageView;
+  /** Belongs to the page now shown. */
+  private host?: Host;
   private stopWatching?: () => void;
   private belief?: Belief;
   private thread?: Thread;
@@ -38,7 +42,7 @@ export class CrosscheckPageView extends ItemView implements Host {
   private placed = { top: -1, size: '' };
   private offscreen?: IntersectionObserver;
 
-  constructor(leaf: WorkspaceLeaf, readonly store: Store, private actions: Actions, private drafts: Map<string, Draft>) { super(leaf); }
+  constructor(leaf: WorkspaceLeaf, readonly store: Store, private actions: Actions, private drafts: Drafts) { super(leaf); }
 
   getViewType() { return PAGE_VIEW; }
   getIcon() { return ICON; }
@@ -105,8 +109,6 @@ export class CrosscheckPageView extends ItemView implements Host {
   /** Obsidian focuses the view when its tab is chosen. */
   focusQuestion() { this.composer?.focus(); }
   openPreview() { void this.composer?.togglePreview(true); }
-  say(message: string) { this.live.setText(message); }
-  askAgain(question: string) { this.composer?.putBack(question); }
 
   goTo(id: string) {
     const el = this.find(`[data-item="${id}"], [data-turn="${id}"]`);
@@ -132,14 +134,29 @@ export class CrosscheckPageView extends ItemView implements Host {
     else this.focusQuestion();
   }
 
+  /** For the parts of one page. Once the tab shows another, whatever they were waiting for must not speak, scroll or move focus there. */
+  private hostFor(path: string): Host {
+    const here = (run: () => void) => { if (this.host === host) run(); };
+    const host: Host = {
+      app: this.app, store: this.store, path,
+      say: message => here(() => this.live.setText(message)),
+      goTo: id => here(() => this.goTo(id)),
+      settled: id => here(() => this.settled(id)),
+      askAgain: question => here(() => this.composer?.putBack(question)),
+    };
+    return host;
+  }
+
   private find(selector: string) { return this.frame.querySelector<HTMLElement>(selector); }
 
   private show(path: string) {
     if (!this.frame) { this.path = path; return; }
-    if (path && path === this.path && this.stopWatching) return;
+    const file = path ? this.app.vault.getFileByPath(path) : null;
+    if (path && path === this.path && file === this.file && this.stopWatching) return;
     this.stopWatching?.();
     this.stopWatching = undefined;
     this.path = path;
+    this.file = file;
     this.view = undefined;
     this.seen = undefined;
     this.arrived = null;
@@ -148,15 +165,23 @@ export class CrosscheckPageView extends ItemView implements Host {
     this.belief = this.thread = this.composer = undefined;
     this.offscreen?.disconnect();
     this.away.hide();
+    this.away.removeClass('is-arriving');
+    this.live.empty();
+    // Their buttons would act on the new page under the old one's name until it has loaded.
+    this.header.hide();
+    this.banner.hide();
+    this.host = undefined;
     this.frame.toggle(!!path);
     this.start.toggle(!path);
+    this.drawTitle();
     if (!path) { this.drawStartScreen(); return; }
 
-    let draft = this.drafts.get(path);
-    if (!draft) this.drafts.set(path, draft = { question: '' });
-    this.belief = this.addChild(new Belief(this));
-    this.thread = this.addChild(new Thread(this));
-    this.composer = this.addChild(new Composer(this, draft, () => this.enterStrip()));
+    const draft: Draft = (file && this.drafts.get(file)) ?? { question: '' };
+    if (file) this.drafts.set(file, draft);
+    const host = this.host = this.hostFor(path);
+    this.belief = this.addChild(new Belief(host));
+    this.thread = this.addChild(new Thread(host));
+    this.composer = this.addChild(new Composer(host, file, draft, () => this.enterStrip()));
     this.scroll.append(this.belief.el, this.thread.el);
     this.frame.append(this.composer.el);
     this.offscreen = new IntersectionObserver(() => this.drawAway());
@@ -167,9 +192,13 @@ export class CrosscheckPageView extends ItemView implements Host {
   }
 
   private update(view: PageView) {
+    const file = this.app.vault.getFileByPath(view.path);
+    // Nothing typed or opened here belongs to a new note under the old name.
+    if (file && file !== this.file) { this.show(view.path); return; }
     const before = this.view, first = !before?.page && !!view.page;
     if (view.path !== this.path) {
       this.path = view.path;
+      if (this.host) this.host.path = view.path;
       this.app.workspace.requestSaveLayout();
     }
     this.view = view;
@@ -204,7 +233,11 @@ export class CrosscheckPageView extends ItemView implements Host {
     this.follow();
     this.checkLine();
     this.playArrival();
-    // Not in the typings. Without these the tab and the bar above the page keep the old title.
+    this.drawTitle();
+  }
+
+  /** Not in the typings. Without these the tab and the bar above the page keep the old title. */
+  private drawTitle() {
     (this.leaf as { updateHeader?(): void }).updateHeader?.();
     (this as { titleEl?: HTMLElement }).titleEl?.setText(this.getDisplayText());
   }
@@ -224,7 +257,7 @@ export class CrosscheckPageView extends ItemView implements Host {
   }
 
   private drawBanner({ status, why }: PageView) {
-    // Its page may be gone, or another note may have taken its place.
+    // The page may be gone, or hold other work by now.
     const orphans = this.store.get().orphans.filter(run => run.path === this.path);
     this.banner.toggle(status === 'missing' || status === 'unreadable' || orphans.length > 0);
     fill(this.banner, [status, why, orphans], () => {
@@ -253,7 +286,7 @@ export class CrosscheckPageView extends ItemView implements Host {
     if (!turn) return;
     const challenge = turn.proposals.find(p => p.kind === 'challenge');
     const words = { answered: `${turn.by} answered.`, failed: `No answer from ${turn.by}. ${plain(turn.message ?? '')}`, stopped: `${turn.by} was stopped.`, interrupted: 'Interrupted.', waiting: '', pasted: '' }[turn.state];
-    this.say(`${words}${challenge?.target ? ` It challenges ${name(challenge.target)}.` : ''}${turn.proposals.length ? ` ${plural(turn.proposals.length, 'change')} to settle. Press Escape in the question field to reach them.` : ''}`);
+    this.host?.say(`${words}${challenge?.target ? ` It challenges ${name(challenge.target)}.` : ''}${turn.proposals.length ? ` ${plural(turn.proposals.length, 'change')} to settle. Press Escape in the question field to reach them.` : ''}`);
   }
 
   // Scrolling
@@ -300,13 +333,15 @@ export class CrosscheckPageView extends ItemView implements Host {
   /** Waits for the view to be visible if it is behind another tab, and for the text to stop moving. */
   private playArrival() {
     if (!this.arrived || !this.contentEl.isShown()) return;
-    const { proposal, decision } = this.arrived, { win } = this.contentEl;
+    const { proposal, decision } = this.arrived, { win } = this.contentEl, { host } = this;
     this.arrived = null;
     this.dropLine();
     // The decision turns amber when the line reaches it, not before.
     this.find(`[data-item="${decision}"]`)?.addClass('is-awaited');
     let before = '', still = 0, tries = 0;
     const look = () => {
+      // Another page can have the same IDs.
+      if (this.host !== host) return;
       const row = this.find(`[data-proposal="${proposal}"][data-state="pending"]`), item = this.find(`[data-item="${decision}"]`);
       if (!row || !item || !this.composer) { item?.removeClass('is-awaited'); return; }
       const now = whereabouts(row, item);

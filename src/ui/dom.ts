@@ -5,6 +5,8 @@ import type { Host } from './host';
 export abstract class Row<T> extends Component {
   abstract readonly el: HTMLElement;
   abstract draw(value: T): void;
+  /** Its entry left the page. Not called when the tab closes or moves on. */
+  gone?(): void;
 }
 
 /** A row on an open page. The host is set here because fields in a subclass are built before its own constructor runs. */
@@ -15,12 +17,15 @@ export abstract class PagePart<T> extends Row<T> {
 /** Keeps one row per key. Rows that stay are updated in place, never rebuilt or moved without need. */
 export class Rows<T> extends Component {
   private rows = new Map<string, Row<T>>();
+  gone() { for (const row of this.rows.values()) row.gone?.(); }
+
   constructor(private parent: HTMLElement, private key: (value: T, index: number) => string, private make: (value: T, index: number, all: T[]) => Row<T>) { super(); }
 
   set(values: T[]) {
     const keys = values.map(this.key);
     for (const [key, row] of this.rows) {
       if (keys.includes(key)) continue;
+      row.gone?.();
       this.removeChild(row);
       row.el.remove();
       this.rows.delete(key);
@@ -84,8 +89,13 @@ export function button(parent: HTMLElement, { text, icon, key, keyName, action, 
   if (action) el.dataset.action = action;
   if (label) el.setAttr('aria-label', label);
   el.addEventListener('click', run);
+  // A held Enter would press it again and again, also after it has come to mean something else.
+  el.addEventListener('keydown', event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); });
   return el;
 }
+
+/** False once its tab has moved on or another pane is in use. */
+export const inFront = (el: HTMLElement) => !!el.closest('.workspace-leaf.mod-active');
 
 let labels = 0;
 /** Names a field or group for screen readers. Obsidian shows every aria-label as a tooltip, which is only noise here. */

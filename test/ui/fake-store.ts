@@ -1,3 +1,4 @@
+import type { App } from 'obsidian';
 import type { Ask, LiveRun, ModelChoice, OrphanRun, Packet, PageSummary, PageView, ProviderView, Result, Settings, Snapshot, Store, TaskNote } from '../../src/app/store';
 import type { Decision, DecisionId, ItemId, Next, Page, Proposal, ProposalId, Question, Turn, TurnId } from '../../src/page/model';
 
@@ -6,6 +7,7 @@ const no = (message: string): { ok: false; message: string } => ({ ok: false, me
 
 export const MAIN = 'Crosscheck/Pick a booking system.md';
 const AT = '2026-03-02';
+const CHANGED = 'This changed in the note just now. Look at it again.';
 const EDITED = '(The text was edited before it was sent.)';
 
 const provider = (id: string, name: string, state: ProviderView['state'], message: string, more: Partial<ProviderView> = {}): ProviderView => ({
@@ -59,14 +61,29 @@ export class FakeStore implements Store {
     provider('claude', 'Claude', 'signed-out', 'Claude is signed out. Run "claude auth login" in a terminal, then check again.', { signInCommand: 'claude auth login' }),
   ];
 
-  constructor() {
-    this.add(MAIN, kayak());
+  constructor(private app: App) {
+    this.pages.set(MAIN, { view: { path: MAIN, status: 'ready', why: '', page: kayak(), run: null } });
+    app.workspace.onLayoutReady(() => { void this.note(MAIN); });
+  }
+
+  /** The UI knows a page by its note, so each has an empty one in the vault. */
+  private async note(path: string) {
+    const { vault } = this.app, folder = path.slice(0, path.lastIndexOf('/'));
+    if (!vault.getFolderByPath(folder)) await vault.createFolder(folder).catch(() => undefined);
+    if (!vault.getFileByPath(path)) await vault.create(path, '');
   }
 
   // Set up by tests
 
-  add(path: string, page: Page | null, more: Partial<PageView> = {}) {
+  async add(path: string, page: Page | null, more: Partial<PageView> = {}) {
     this.pages.set(path, { view: { path, status: page ? 'ready' : 'unreadable', why: '', page, run: null, ...more } });
+    await this.note(path);
+    this.tell(path);
+  }
+  async remove(path: string) {
+    const { vault } = this.app;
+    await vault.delete(vault.getFileByPath(path)!);
+    this.pages.delete(path);
     this.tell(path);
   }
   clear() { this.pages.clear(); this.emit(); }
@@ -90,7 +107,9 @@ export class FakeStore implements Store {
     entry.view = { ...entry.view, ...change };
     this.tell(path);
   }
-  rename(path: string, to: string) {
+  async rename(path: string, to: string) {
+    const { vault } = this.app;
+    await vault.rename(vault.getFileByPath(path)!, to);
     const entry = this.pages.get(path)!;
     this.pages.delete(path);
     this.pages.set(to, entry);
@@ -147,17 +166,17 @@ export class FakeStore implements Store {
     this.calls.push(['createPage', title, goal]);
     const path = `Crosscheck/${title}.md`;
     if (this.pages.has(path)) return no('There is already a page with that name.');
-    this.add(path, { title, goal, sample: false, decisions: [], questions: [], next: [], turns: [] });
+    await this.add(path, { title, goal, sample: false, decisions: [], questions: [], next: [], turns: [] });
     return ok(path);
   }
   async createSample() {
     const path = 'Crosscheck/Sample pick a booking system.md';
-    this.add(path, { ...kayak(), title: 'Sample: pick a booking system', sample: true });
+    await this.add(path, { ...kayak(), title: 'Sample: pick a booking system', sample: true });
     return ok(path);
   }
   async startFromNote(path: string) {
     const title = path.split('/').pop()!.replace('.md', ''), made = `Crosscheck/${title}.md`;
-    this.add(made, { title, goal: `From [[${path.replace('.md', '')}|${title}]]\n\n- [ ] Do we take deposits?\n- [ ] Who answers the phone on Sundays?`, sample: false, decisions: [], questions: [], next: [], turns: [] });
+    await this.add(made, { title, goal: `From [[${path.replace('.md', '')}|${title}]]\n\n- [ ] Do we take deposits?\n- [ ] Who answers the phone on Sundays?`, sample: false, decisions: [], questions: [], next: [], turns: [] });
     const task = this.tasks.find(t => t.path === path);
     this.tasks = this.tasks.filter(t => t !== task);
     this.emit();
@@ -206,7 +225,14 @@ export class FakeStore implements Store {
   stopOrphan(id: string) { this.calls.push(['stopOrphan', id]); this.orphans = this.orphans.map(run => run.id === id ? { ...run, stopping: true } : run); this.emit(); }
   stop(path: string) { this.calls.push(['stop', path]); this.update(path, { run: { ...this.pages.get(path)!.view.run!, stopping: true } }); }
 
-  async settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }): Promise<Result> {
+  /** What a proposal or an item says now, whether or not a view has been told. */
+  private text(path: string, id: string) {
+    const { page } = this.pages.get(path)!.view;
+    return page && [...page.decisions, ...page.questions, ...page.next, ...page.turns.flatMap(t => t.proposals)].find(it => it.id === id)?.text;
+  }
+
+  async settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }, seen: string): Promise<Result> {
+    if (this.text(path, id) !== seen) return no(CHANGED);
     this.calls.push(['settle', id, choice]);
     this.edit(path, page => {
       const turn = page.turns.find(t => t.proposals.some(p => p.id === id))!, p = turn.proposals.find(p => p.id === id)!;
@@ -221,7 +247,8 @@ export class FakeStore implements Store {
     });
     return ok(undefined);
   }
-  async answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen'): Promise<Result<{ flagged: ItemId[] }>> {
+  async answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen', seen: string): Promise<Result<{ flagged: ItemId[] }>> {
+    if (this.text(path, id) !== seen) return no(CHANGED);
     this.calls.push(['answerChallenge', id, answer]);
     const flagged: ItemId[] = [];
     this.edit(path, page => {
@@ -237,7 +264,8 @@ export class FakeStore implements Store {
     });
     return ok({ flagged });
   }
-  async stillHolds(path: string, id: ItemId): Promise<Result> {
+  async stillHolds(path: string, id: ItemId, seen: string): Promise<Result> {
+    if (this.text(path, id) !== seen) return no(CHANGED);
     this.calls.push(['stillHolds', id]);
     this.edit(path, page => { for (const item of [...page.decisions, ...page.questions, ...page.next]) if (item.id === id) item.checkAgain = []; });
     return ok(undefined);

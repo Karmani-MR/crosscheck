@@ -8,7 +8,7 @@
 //   reply, proposals   replace the built-in wording
 //   delayMs, gate      wait this long, or until the gate file exists, before answering
 //   remote             an address that hostile content tries to load
-//   signInMs           how long the sign-in check takes
+//   signInMs           how long the sign-in check takes. Its process ID goes to FAKE_TOOL_LOG.sign-in
 // FAKE_TOOL_LOG names a file that gets one JSON line per question asked.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 
@@ -25,7 +25,7 @@ const print = value => process.stdout.write(JSON.stringify(value) + '\n');
 if (args[0] === '--version') { console.log('codex-cli 0.0.0\nperplexity 0.0.0\n0.0.0 (Claude Code) stand-in'); process.exit(0); }
 const script = readScript();
 if (args[1] === 'status' && script.signInMs) {
-  appendFileSync(`${process.env.FAKE_TOOL_LOG}.sign-in`, 'asked\n');
+  appendFileSync(`${process.env.FAKE_TOOL_LOG}.sign-in`, `${process.pid}\n`);
   await new Promise(r => setTimeout(r, script.signInMs));
 }
 if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in'); process.exit(0); }

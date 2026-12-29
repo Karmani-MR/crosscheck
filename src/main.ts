@@ -7,7 +7,6 @@ export default class CrosscheckPlugin extends Plugin {
 
   async onload() {
     this.store = new LiveStore(this);
-    await this.store.start();
-    registerUi(this, this.store);
+    if (await this.store.start()) registerUi(this, this.store);
   }
 }

@@ -27,9 +27,10 @@ export interface Store {
   stop(path: string): void;
   stopOrphan(id: string): void;
 
-  settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }): Promise<Result>;
-  answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen'): Promise<Result<{ flagged: ItemId[] }>>;
-  stillHolds(path: string, item: ItemId): Promise<Result>;
+  /** For these three, `seen` is the text that was on screen under that ID. If the note says something else by now, nothing is changed. */
+  settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }, seen: string): Promise<Result>;
+  answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen', seen: string): Promise<Result<{ flagged: ItemId[] }>>;
+  stillHolds(path: string, item: ItemId, seen: string): Promise<Result>;
 
   copyPage(path: string): Promise<Result>;
   pasteChat(path: string, input: { from: string; chat: string }): Promise<Result<TurnId>>;
@@ -56,7 +57,7 @@ export interface Snapshot {
   pages: PageSummary[];
   /** Empty unless the user set a task folder. */
   tasks: TaskNote[];
-  /** Runs still going although their page was deleted or replaced. Show them with a Stop button. */
+  /** Runs still going although their page was deleted or replaced, or no longer holds the question. Show them with a Stop button. */
   orphans: OrphanRun[];
   settings: Settings;
 }
@@ -124,7 +125,7 @@ export interface LiveRun {
   stopping: boolean;
 }
 
-/** Its answer goes to a new note, never into whatever now has the page's name. */
+/** Its answer goes to a new note, never into whatever now has the page's name or file. */
 export interface OrphanRun { id: string; path: string; title: string; provider: string; stopping: boolean }
 
 export interface Ask { path: string; provider: string; model: string; question: string }

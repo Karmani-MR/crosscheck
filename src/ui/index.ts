@@ -1,7 +1,7 @@
 import type { Plugin } from 'obsidian';
 import type { Store } from '../app/store';
 import { Actions } from './actions';
-import type { Draft } from './composer';
+import type { Drafts } from './composer';
 import { ICON } from './host';
 import { CrosscheckListView, LIST_VIEW } from './list-view';
 import { CrosscheckPageView, PAGE_VIEW } from './page-view';
@@ -10,14 +10,7 @@ import { CrosscheckSettings } from './settings';
 /** Registers views, commands, the ribbon icon and the settings tab. */
 export function registerUi(plugin: Plugin, store: Store): void {
   // Unsent questions outlive a closed tab, until Obsidian closes.
-  const drafts = new Map<string, Draft>();
-  // They follow a renamed note, whether it is open or not.
-  plugin.registerEvent(plugin.app.vault.on('rename', (file, before) => {
-    const draft = drafts.get(before);
-    if (!draft) return;
-    drafts.delete(before);
-    drafts.set(file.path, draft);
-  }));
+  const drafts: Drafts = new WeakMap();
   const actions = new Actions(plugin, store, drafts);
   plugin.registerView(PAGE_VIEW, leaf => new CrosscheckPageView(leaf, store, actions, drafts));
   plugin.registerView(LIST_VIEW, leaf => new CrosscheckListView(leaf, store, actions));

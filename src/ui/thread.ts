@@ -1,4 +1,4 @@
-import { setIcon } from 'obsidian';
+import { Notice, setIcon } from 'obsidian';
 import type { PageView } from '../app/store';
 import type { Page, Proposal, Turn } from '../page/model';
 import { answerChallenge, plainKey } from './belief';
@@ -38,6 +38,8 @@ class TurnRow extends PagePart<TurnData> {
     this.head.addEventListener('click', () => { this.open = !this.open; if (this.data) this.draw(this.data); });
   }
 
+  gone() { this.proposals.gone(); }
+
   draw(data: TurnData) {
     this.data = data;
     const { turn, page, running, stopping } = data;
@@ -56,7 +58,7 @@ class TurnRow extends PagePart<TurnData> {
 
     const words = statusOf(turn, running, stopping);
     this.status.toggle(!!words);
-    fill(this.status, [words, turn.state], () => {
+    fill(this.status, [words, turn.state, turn.question], () => {
       if (!words) return;
       this.status.createDiv({ text: plain(words) });
       if (turn.question && turn.state !== 'waiting') {
@@ -75,6 +77,7 @@ class TurnRow extends PagePart<TurnData> {
   }
 }
 
+const REPLACED = 'This proposal changed in the note while you were editing. Cancel to see it as it is now.';
 const VERB = { decide: 'Decide', open: 'Open question', close: 'Answers', next: 'Next step', challenge: 'Challenges' };
 
 class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
@@ -85,7 +88,9 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   private proposal?: Proposal;
   private page?: Page;
   private busy = false;
-  private editing = false;
+  /** The proposal the edit field was opened for. */
+  private editing?: Proposal;
+  private input?: HTMLTextAreaElement;
 
   onload() {
     // The keyboard lands on the whole row, so the row carries the name.
@@ -98,7 +103,7 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   draw({ proposal, page }: { proposal: Proposal; page: Page }) {
     // Move on before the buttons disappear, while it is still known that focus was here.
     if (this.proposal?.state === 'pending' && proposal.state !== 'pending') {
-      this.editing = false;
+      this.gone();
       if (this.el.contains(this.el.doc.activeElement)) this.host.settled(proposal.id);
     }
     this.proposal = proposal;
@@ -108,6 +113,22 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
     this.el.dataset.kind = proposal.kind;
     // Someone's half-typed wording must survive an update.
     if (!this.editing) this.show();
+    else if (!this.editsThis) this.failed(REPLACED);
+  }
+
+  /** The note can be replaced by one that uses the same IDs. */
+  private get editsThis() { return !this.editing || JSON.stringify(this.editing) === JSON.stringify(this.proposal); }
+
+  /** The user's own wording, if it is not what the edit field started with. */
+  private get typed() {
+    const words = this.editing && this.input ? oneLine(this.input.value) : '';
+    return this.editing && words !== oneLine(plain(this.editing.text)) ? words : '';
+  }
+
+  /** The proposal was settled elsewhere or left the page, so the edit field goes. While an action runs, its result decides what to say. */
+  gone() {
+    if (!this.busy) keepWords(this.typed, 'The proposal was settled or removed meanwhile.');
+    this.editing = undefined;
   }
 
   /** Where the keyboard lands. The keys work anywhere inside. */
@@ -157,12 +178,12 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   }
 
   private edit() {
-    this.editing = true;
+    this.editing = this.proposal;
     fill(this.body, 'editing', () => {
-      const input = this.body.createEl('textarea', { cls: 'crosscheck-edit', text: plain(this.proposal!.text), attr: { rows: '2' } });
+      const input = this.input = this.body.createEl('textarea', { cls: 'crosscheck-edit', text: plain(this.proposal!.text), attr: { rows: '2' } });
       named(input, 'Your wording');
-      const accept = () => { void this.settle({ accept: true, text: input.value.replace(/\s+/g, ' ').trim() }); };
-      const cancel = () => { this.editing = false; this.show(); this.focus(); };
+      const accept = () => { void this.settle({ accept: true, text: oneLine(input.value) }); };
+      const cancel = () => { this.editing = undefined; this.error.hide(); this.show(); this.focus(); };
       const actions = this.body.createDiv({ cls: 'crosscheck-actions' });
       button(actions, { text: 'Accept this wording', key: 'Enter', keyName: '↵', cls: 'crosscheck-main', run: accept });
       button(actions, { text: 'Cancel', key: 'Escape', keyName: 'Esc', run: cancel });
@@ -178,24 +199,47 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   }
 
   private settle(choice: { accept: true; text?: string } | { accept: false }) {
+    if (!this.editsThis) return this.failed(REPLACED);
     if ('text' in choice && !choice.text) return this.failed('Write something first, or cancel.');
-    return this.act(() => this.host.store.settle(this.host.path, this.proposal!.id, choice), choice.accept ? 'Accepted.' : 'Rejected.');
+    const { id, text } = this.editing ?? this.proposal!;
+    return this.act(() => this.host.store.settle(this.host.path, id, choice, text), choice.accept ? 'Accepted.' : 'Rejected.');
   }
 
   private answer(answer: 'keep' | 'reopen') {
-    return this.act(() => answerChallenge(this.host, this.proposal!.id, answer, this.proposal!.target));
+    const { id, text, target } = this.proposal!;
+    return this.act(() => answerChallenge(this.host, { proposal: id, text }, answer, target));
   }
 
   private async act(run: () => Promise<{ ok: boolean; message?: string }>, said?: string) {
     if (this.busy) return;
     this.busy = true;
-    const result = await run();
+    this.error.hide();
+    const { typed } = this, result = await run();
     this.busy = false;
-    if (!result.ok) this.failed(result.message ?? '');
-    else { this.error.hide(); if (said) this.host.say(said); }
+    if (!result.ok) {
+      this.failed(result.message ?? '');
+      if (!this.editing || !this.el.isConnected) keepWords(typed, result.message ?? '');
+      return;
+    }
+    // The page may be redrawn only after this, and wording that was used is not lost.
+    this.editing = undefined;
+    this.error.hide();
+    if (said) this.host.say(said);
   }
 
   private failed(message: string) { this.error.setText(message); this.error.show(); }
+}
+
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/** The field they were typed in is gone, and nobody should have to think of them twice. */
+function keepWords(words: string, why: string) {
+  if (!words) return;
+  const text = createFragment(), box = text.createDiv({ cls: 'crosscheck-kept' });
+  box.createDiv({ text: `Your wording was not used. ${why}` });
+  box.createDiv({ cls: 'crosscheck-kept-words', text: words });
+  button(box, { text: 'Copy your wording', run: () => { void navigator.clipboard.writeText(words); } });
+  new Notice(text, 0);
 }
 
 function statusOf(turn: Turn, running: boolean, stopping: boolean): string {

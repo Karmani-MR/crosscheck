@@ -240,7 +240,7 @@ try {
 
   step('no motion for those who ask for none');
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await fake(f => { f.add('Crosscheck/Calm.md', { ...f.pages.get('Crosscheck/Winter storage.md').view.page, title: 'Calm', turns: [], decisions: [{ id: 'd1', text: 'Close in winter', line: 9, restsOn: [], checkAgain: [], state: 'standing', challenges: [] }] }); });
+  await fake(f => f.add('Crosscheck/Calm.md', { ...f.pages.get('Crosscheck/Winter storage.md').view.page, title: 'Calm', turns: [], decisions: [{ id: 'd1', text: 'Close in winter', line: 9, restsOn: [], checkAgain: [], state: 'standing', challenges: [] }] }));
   await command('open-list');
   await page.evaluate(() => document.querySelector('[data-page="Crosscheck/Calm.md"]').focus());
   await keys.press('Enter');

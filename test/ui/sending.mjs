@@ -14,15 +14,36 @@ const cc = name => page.locator(`[data-cc="${name}"]:visible`).first();
 const hidden = name => cc(name).waitFor({ state: 'detached' });
 const says = async words => { await cc('notice').filter({ hasText: words }).waitFor(); };
 const nothingSent = async () => { await wait(300); assert.deepEqual((await sent()).map(ask => ask.packet.slice(-60)), [], 'something was sent'); };
+/** Presses at once, also while Send is not available for a moment. A click from Playwright waits for that. */
+const press = name => page.evaluate(name => document.querySelector(`.workspace-leaf.mod-active [data-cc="${name}"]`).click(), name);
 /** Longer than the moment in which Send is ignored because the text has just changed. */
 const read = () => wait(800);
 
-let path;
+let path, other;
 const show = (at = path) => page.evaluate(async path => {
   const { workspace } = window.app, leaf = workspace.getLeaf('tab');
   await leaf.setViewState({ type: 'crosscheck-page', state: { path }, active: true });
   workspace.setActiveLeaf(leaf, { focus: true });
 }, at);
+/** Presses Send and moves on at once, while the text is still being built. */
+const sendThen = async (then, arg) => {
+  await fake(f => { f.slow.preview = 650; });
+  await page.evaluate(async ([then, arg]) => {
+    const { app } = window, leaf = app.workspace.activeLeaf;
+    leaf.view.contentEl.querySelector('[data-cc="send"]').click();
+    await (0, eval)(`(${then})`)({ app, leaf, fake: app.plugins.plugins.crosscheck.fake, to: path => leaf.setViewState({ type: 'crosscheck-page', state: { path }, active: true }) }, arg);
+  }, [String(then), arg]);
+};
+/** Everything on the page in front that a late answer could wrongly change. */
+const inFront = () => page.evaluate(() => {
+  const leaf = document.querySelector('.workspace-leaf.mod-active'), find = name => leaf.querySelector(`[data-cc="${name}"]`);
+  return {
+    question: find('question').value, open: find('packet').offsetParent !== null, error: [...leaf.querySelectorAll('.crosscheck-error')].map(el => el.textContent).join(''),
+    said: leaf.querySelector('.crosscheck-live').textContent, turns: leaf.querySelectorAll('.crosscheck-turn').length, focus: document.activeElement === find('question'),
+  };
+});
+const untouched = { question: 'About the barn?', open: false, error: '', said: '', turns: 0, focus: false };
+const notices = () => page.locator('.notice').allTextContents();
 const close = () => page.evaluate(() => window.app.workspace.activeLeaf.detach());
 const goal = text => fake((f, [path, text]) => f.edit(path, p => { p.goal = text; }), [path, text]);
 
@@ -31,8 +52,10 @@ let number = 0;
 async function test(name, run) {
   path = `Crosscheck/Case ${++number}.md`;
   try {
-    await fake((f, path) => { f.calls = []; f.slow = { models: 0, preview: 0 }; f.orphans = []; f.settings.provider = 'codex'; f.providers.forEach(p => { p.model = ''; });
-      f.add(path, { title: 'Winter storage', goal: 'Keep twelve kayaks dry.', sample: false, decisions: [], questions: [], next: [], turns: [] }); }, path);
+    await fake((f, path) => { f.calls = []; f.refuse = ''; f.slow = { models: 0, preview: 0 }; f.orphans = []; f.settings.provider = 'codex'; f.providers.forEach(p => { p.model = ''; });
+      return f.add(path, { title: 'Winter storage', goal: 'Keep twelve kayaks dry.', sample: false, decisions: [], questions: [], next: [], turns: [] }); }, path);
+    other = path.replace('Case', 'Other');
+    await fake((f, other) => f.add(other, { title: 'Repair the barn', goal: 'A dry floor.', sample: false, decisions: [], questions: [], next: [], turns: [] }), other);
     await show();
     await cc('question').waitFor();
     await wait(150);
@@ -93,7 +116,7 @@ try {
     await nothingSent();
     await says('The page changed');
     // A double click must not get past it.
-    await cc('send').click();
+    await press('send');
     await wait(200);
     assert.deepEqual(await sent(), []);
     assert.match(await cc('packet').inputValue(), /UNSEEN/);
@@ -230,7 +253,7 @@ try {
 
   await test('6. a run whose page is gone can be stopped from the page, the list and the start view', async () => {
     await fake((f, path) => { f.orphans = [{ id: 'run1', path, title: 'Winter storage', provider: 'Codex', stopping: false }]; f.update(path, { status: 'missing', page: null, run: null, why: 'This page was deleted.' }); }, path);
-    const words = 'Codex is still working on a page that was deleted: Winter storage';
+    const words = 'Codex is still working on a question that is no longer on its page: Winter storage';
     await page.locator('.crosscheck-banner:visible').getByText(words).waitFor();
     await cc('stop-orphan').click();
     await page.locator('.crosscheck-banner:visible').getByText('Stopping Codex').waitFor();
@@ -274,6 +297,585 @@ try {
     await page.locator('.crosscheck-question:visible').getByText('(The text was edited before it was sent.)').waitFor();
     await page.locator('.crosscheck-status:visible').getByRole('button').click();
     assert.equal(await cc('question').inputValue(), 'Where do they go?');
+  });
+
+  await test('6. a page that holds other work now still sends its own questions', async () => {
+    await fake((f, path) => { f.orphans = [{ id: 'run1', path, title: 'Winter storage', provider: 'Codex', stopping: false }]; f.emit(); }, path);
+    await page.locator('.crosscheck-banner:visible').getByText('no longer on its page').waitFor();
+    await cc('question').fill('Where do they go?');
+    await wait(300);
+    await cc('send').click();
+    await cc('stop').waitFor();
+    assert.equal((await sent())[0].question, 'Where do they go?');
+    assert.ok(await cc('stop-orphan').isVisible());
+  });
+
+  await test('9. the tab moves to another page during Send', async () => {
+    await cc('question').fill('Where do they go?');
+    await cc('preview').click();
+    await cc('packet').waitFor();
+    await read();
+    const text = await cc('packet').inputValue();
+    // A draft on the other page, to see that it is left alone.
+    await sendThen(async ({ to, leaf }, other) => {
+      await to(other);
+      const field = leaf.view.contentEl.querySelector('[data-cc="question"]');
+      field.value = 'About the barn?';
+      field.dispatchEvent(new Event('input'));
+      document.activeElement.blur();
+    }, other);
+    await wait(1200);
+    const asked = await sent();
+    assert.deepEqual(asked.map(ask => [ask.path, ask.question, ask.packet === text]), [[path, 'Where do they go?', true]]);
+    assert.deepEqual(await fake((f, paths) => paths.map(p => f.pages.get(p).view.page.turns.length), [path, other]), [1, 0]);
+    assert.deepEqual(await inFront(), untouched);
+  });
+
+  await test('9. the tab moves on, and the text had changed: nothing is sent, and only a notice says so', async () => {
+    await cc('question').fill('Where do they go?');
+    await cc('preview').click();
+    await cc('packet').waitFor();
+    await read();
+    await sendThen(async ({ to, leaf, fake }, [path, other]) => {
+      fake.pages.get(path).view.page.goal = 'UNSEEN';
+      await to(other);
+      const field = leaf.view.contentEl.querySelector('[data-cc="question"]');
+      field.value = 'About the barn?';
+      field.dispatchEvent(new Event('input'));
+      document.activeElement.blur();
+    }, [path, other]);
+    await wait(1200);
+    assert.deepEqual(await sent(), []);
+    assert.deepEqual(await inFront(), untouched);
+    assert.match((await notices()).join(), /Your question on "Case \d+" was not sent/);
+    await close();
+    await fake(f => { f.slow.preview = 0; });
+    await show();
+    assert.equal(await cc('question').inputValue(), 'Where do they go?');
+    await cc('send').click();
+    await nothingSent();
+    await says('The page changed');
+  });
+
+  await test('9. the tab is closed during Send', async () => {
+    await cc('question').fill('Where do they go?');
+    await wait(300);
+    await sendThen(({ leaf }) => leaf.detach());
+    await wait(1200);
+    assert.deepEqual((await sent()).map(ask => [ask.path, ask.question]), [[path, 'Where do they go?']]);
+    await show();
+    await cc('stop').waitFor();
+    assert.equal(await cc('question').inputValue(), '');
+  });
+
+  await test('9. the page gets a new name during Send', async () => {
+    await cc('question').fill('Where do they go?');
+    await cc('preview').click();
+    await cc('packet').waitFor();
+    await read();
+    const text = await cc('packet').inputValue(), to = path.replace('.md', ' moved.md');
+    await sendThen(({ fake }, [from, to]) => fake.rename(from, to), [path, to]);
+    await cc('stop').waitFor();
+    assert.deepEqual((await sent()).map(ask => [ask.path, ask.packet === text]), [[to, true]]);
+    assert.equal(await cc('question').inputValue(), '');
+  });
+
+  await test('9. away and back during Send: the question is not left as if unsent, and cannot go twice', async () => {
+    await cc('question').fill('Where do they go?');
+    await wait(300);
+    await sendThen(async ({ to }, [path, other]) => { await to(other); await to(path); }, [path, other]);
+    await cc('question').waitFor();
+    assert.equal(await cc('send').isDisabled(), true, 'Send could be pressed again');
+    await cc('question').focus();
+    await keys.press('Enter');
+    await cc('stop').waitFor();
+    await wait(800);
+    assert.deepEqual((await sent()).map(ask => [ask.path, ask.question]), [[path, 'Where do they go?']]);
+    assert.equal(await cc('question').inputValue(), '');
+    // The next question is an ordinary one.
+    await fake((f, path) => { f.slow.preview = 0; f.finish(path, { reply: 'In the barn.' }); }, path);
+    await cc('question').fill('And the paddles?');
+    await cc('send').click();
+    await cc('stop').waitFor();
+    assert.equal((await sent()).length, 2);
+  });
+
+  await test('9. away and back during Send, and the store refuses: the question and the reason are there', async () => {
+    await cc('question').fill('Where do they go?');
+    await wait(300);
+    await fake(f => { f.refuse = 'The note could not be saved.'; });
+    await sendThen(async ({ to }, [path, other]) => { await to(other); await to(path); }, [path, other]);
+    await page.locator('.crosscheck-error:visible', { hasText: 'The note could not be saved.' }).waitFor();
+    await fake(f => { f.refuse = ''; });
+    assert.equal(await cc('question').inputValue(), 'Where do they go?');
+    assert.equal(await cc('send').isDisabled(), false);
+  });
+
+  await test('9. another AI chosen after the press does not get the question', async () => {
+    await cc('model').selectOption('gpt-6.2-mini');
+    await cc('question').fill('Where do they go?');
+    await wait(300);
+    await sendThen(({ leaf }) => {
+      const field = leaf.view.contentEl.querySelector('[data-cc="provider"]');
+      field.value = 'perplexity';
+      field.dispatchEvent(new Event('change'));
+    });
+    await cc('stop').waitFor();
+    const [ask, ...more] = await sent();
+    assert.deepEqual([ask.provider, ask.model, ask.question], ['codex', 'gpt-6.2-mini', 'Where do they go?']);
+    assert.match(ask.packet, /Put your whole answer in "reply"/, 'the text was built for the other AI');
+    assert.deepEqual(more, []);
+    assert.equal(await cc('provider').inputValue(), 'perplexity', 'the new choice is kept for the next question');
+  });
+
+  await test('9. what is typed after the press is not sent', async () => {
+    await cc('question').fill('Where do they go?');
+    await wait(300);
+    await sendThen(({ leaf }) => {
+      const field = leaf.view.contentEl.querySelector('[data-cc="question"]');
+      field.value = 'NOT YET';
+      field.dispatchEvent(new Event('input'));
+    });
+    await cc('stop').waitFor();
+    const [ask] = await sent();
+    assert.equal(ask.question, 'Where do they go?');
+    assert.doesNotMatch(ask.packet, /NOT YET/);
+    assert.equal(await cc('question').inputValue(), 'NOT YET');
+  });
+
+  await test('9. a change that is saved late is not announced on another page', async () => {
+    await fake((f, path) => {
+      f.edit(path, p => p.turns.push(f.answer(1, 'Codex', '09:14', 'Where?', 'In the barn.', [f.proposal(1, 'decide', 'Use the barn')])));
+      const settle = f.settle.bind(f);
+      f.settle = async (...all) => { await new Promise(done => window.setTimeout(done, 500)); f.settle = settle; return settle(...all); };
+    }, path);
+    await page.locator('[data-action="accept"]:visible').click();
+    await page.evaluate(other => window.app.workspace.activeLeaf.setViewState({ type: 'crosscheck-page', state: { path: other }, active: true }), other);
+    await wait(900);
+    assert.equal(await fake((f, path) => f.pages.get(path).view.page.decisions.length, path), 1);
+    assert.equal((await inFront()).said, '');
+  });
+
+  // Two pages with the same IDs, so an action that looks up its page or item too late hits the wrong one.
+  const alike = (paths = [path, other]) => fake((f, paths) => {
+    for (const [i, path] of paths.entries()) f.edit(path, p => {
+      p.decisions = [
+        { id: 'd1', text: `Use the barn ${i}`, line: 9, restsOn: [], checkAgain: [], state: 'challenged', challenges: [{ proposal: 'p2', turn: 't1', by: 'Codex', text: 'It floods' }] },
+        { id: 'd2', text: `Buy racks ${i}`, line: 11, restsOn: [], checkAgain: ['d1'], state: 'standing', challenges: [] },
+      ];
+      p.turns = [f.answer(1, 'Codex', '09:14', `Where? ${i}`, 'In the barn.', [f.proposal(1, 'decide', `Lock the door ${i}`), f.proposal(2, 'challenge', 'It floods', { target: 'd1' })]),
+        f.answer(2, 'Codex', '09:20', `Which rack? ${i}`, '', [], { state: 'failed', message: 'It lost its connection.' })];
+    });
+  }, paths);
+  /** Clicks, moves the same tab to the other page at once, and returns what the store was asked. Every answer of the store takes a while. */
+  const clickAndSwitch = selector => page.evaluate(async ([selector, other]) => {
+    const { app } = window, { fake } = app.plugins.plugins.crosscheck, leaf = app.workspace.activeLeaf, asked = [];
+    for (const name of ['settle', 'answerChallenge', 'stillHolds', 'pasteChat', 'copyPage', 'openNote', 'stop']) {
+      const real = fake[name].bind(fake), sync = name === 'openNote' || name === 'stop';
+      fake[name] = (...args) => { asked.push([name, ...args]); return sync ? real(...args) : new Promise(done => window.setTimeout(done, 500)).then(() => real(...args)); };
+    }
+    (document.querySelector(`.modal ${selector}`) ?? leaf.view.contentEl.querySelector(selector)).click();
+    await leaf.setViewState({ type: 'crosscheck-page', state: { path: other }, active: true });
+    document.activeElement.blur();
+    await new Promise(done => window.setTimeout(done, 1000));
+    for (const name of ['settle', 'answerChallenge', 'stillHolds', 'pasteChat', 'copyPage', 'openNote', 'stop']) delete fake[name];
+    return { asked, front: leaf.view.path, focus: document.activeElement.tagName };
+  }, [selector, other]);
+  const row = '[data-proposal="p1"]';
+  const actions = {
+    accept: [`${row} [data-action="accept"]`, () => ['settle', path, 'p1', { accept: true }]],
+    'accept with edited words': [`${row} .crosscheck-main`, () => ['settle', path, 'p1', { accept: true, text: 'Lock both doors' }], async () => {
+      await page.locator(`${row} [data-action="edit"]:visible`).click();
+      await page.locator('.crosscheck-edit:visible').fill('Lock both doors');
+    }],
+    reject: [`${row} [data-action="reject"]`, () => ['settle', path, 'p1', { accept: false }]],
+    'keep, on the answer': ['[data-proposal="p2"] [data-action="keep"]', () => ['answerChallenge', path, 'p2', 'keep']],
+    'keep, on the decision': ['[data-item="d1"] [data-action="keep"]', () => ['answerChallenge', path, 'p2', 'keep']],
+    'reopen, on the answer': ['[data-proposal="p2"] [data-action="reopen"]', () => ['answerChallenge', path, 'p2', 'reopen']],
+    'reopen, on the decision': ['[data-item="d1"] [data-action="reopen"]', () => ['answerChallenge', path, 'p2', 'reopen']],
+    'still holds': ['[data-action="still-holds"]', () => ['stillHolds', path, 'd2']],
+    paste: ['.mod-cta', () => ['pasteChat', path, { from: 'ChatGPT', chat: 'In the shed.' }], async () => {
+      await page.locator('.crosscheck-tools:visible [aria-label="Paste a chat"]').click();
+      await page.locator('.modal input').fill('ChatGPT');
+      await page.locator('.modal textarea').fill('In the shed.');
+    }],
+    copy: ['[aria-label="Copy page for any AI"]', () => ['copyPage', path]],
+    'ask again': ['.crosscheck-status button', () => undefined],
+    stop: ['[data-cc="stop"]', () => ['stop', path], async () => {
+      await fake((f, path) => f.update(path, { run: { turn: 't2', provider: 'codex', model: '', startedAt: Date.now(), timeoutSeconds: 600, activity: '', stopping: false } }), path);
+      await cc('stop').waitFor();
+    }],
+    'open note': ['.crosscheck-tools button', () => ['openNote', path]],
+    'open note at an item': ['[data-item="d2"] .crosscheck-id', () => ['openNote', path, 11]],
+  };
+  for (const [name, [selector, want, first]] of Object.entries(actions)) {
+    await test(`10. ${name}: acts on the page and item that were clicked, and leaves the next page alone`, async () => {
+      await alike();
+      await page.locator(`${row}:visible`).waitFor();
+      await first?.();
+      const before = await fake((f, other) => JSON.stringify(f.pages.get(other).view), other);
+      const { asked, front, focus } = await clickAndSwitch(selector);
+      // Leaves out the text that was seen, which has its own cases.
+      assert.deepEqual(asked.map(call => call.slice(0, want()?.length)), want() ? [want()] : []);
+      assert.equal(front, other, 'the page in front was taken away');
+      assert.equal(await fake((f, other) => JSON.stringify(f.pages.get(other).view), other), before);
+      assert.equal(focus, 'BODY', 'focus moved');
+      const { question, said, error } = await inFront();
+      assert.deepEqual({ question, said, error }, { question: '', said: '', error: '' });
+    });
+  }
+
+  await test('11. edited words do not go to another proposal that took the place of the first', async () => {
+    await alike([path]);
+    await page.locator(`${row} [data-action="edit"]:visible`).click();
+    await page.locator('.crosscheck-edit:visible').fill('Lock both doors');
+    await fake((f, path) => { f.edit(path, p => { p.turns[0].proposals[0] = f.proposal(1, 'decide', 'Sell the kayaks'); }); }, path);
+    await wait(200);
+    assert.equal(await page.locator('.crosscheck-edit:visible').inputValue(), 'Lock both doors');
+    await page.locator('.crosscheck-edit:visible').press('Enter');
+    await wait(200);
+    assert.deepEqual(await fake(f => f.calls.filter(c => c[0] === 'settle')), []);
+    await page.locator(`${row} .crosscheck-error:visible`).getByText('This proposal changed in the note').waitFor();
+    await page.locator('.crosscheck-edit:visible').press('Escape');
+    await page.locator(`${row}:visible .crosscheck-proposal-text`).getByText('Sell the kayaks').waitFor();
+    assert.equal(await page.locator(`${row} .crosscheck-error:visible`).count(), 0);
+    await keys.press('a');
+    await wait(200);
+    assert.deepEqual(await fake(f => f.calls.filter(c => c[0] === 'settle')), [['settle', 'p1', { accept: true }]]);
+  });
+
+  for (const [name, [selector, , first]] of Object.entries(actions).filter(([name]) => /^(accept|reject|keep|reopen|still)/.test(name))) {
+    await test(`11. ${name}: a text that has just changed in the note is not settled unseen`, async () => {
+      await alike([path]);
+      await page.locator(`${row}:visible`).waitFor();
+      await first?.();
+      // Changed in the store, but no view has been told yet.
+      const before = await fake((f, path) => {
+        const { page } = f.pages.get(path).view;
+        page.turns[0].proposals.forEach(p => { p.text += ' UNSEEN'; });
+        page.decisions[1].text += ' UNSEEN';
+        return JSON.stringify(page);
+      }, path);
+      await page.locator(`${selector}:visible`).click();
+      await page.locator('.crosscheck-error:visible').getByText('This changed in the note just now. Look at it again.').waitFor();
+      assert.equal(await fake((f, path) => JSON.stringify(f.pages.get(path).view.page), path), before);
+      if (name !== 'accept with edited words') return;
+      assert.equal(await page.locator('.crosscheck-edit:visible').inputValue(), 'Lock both doors');
+      await goal('Newer goal');
+      await wait(200);
+      assert.equal(await page.locator('.crosscheck-edit:visible').inputValue(), 'Lock both doors');
+    });
+  }
+
+  for (const [name, change] of Object.entries({
+    'removed from the note': p => { p.turns = []; },
+    'settled elsewhere': p => { p.turns[0].proposals[0].state = 'rejected'; },
+  })) await test(`11. edited words are kept when their proposal is ${name}`, async () => {
+    await alike([path]);
+    await page.locator(`${row} [data-action="edit"]:visible`).click();
+    await page.locator('.crosscheck-edit:visible').fill('Lock both doors');
+    await fake((f, [path, change]) => f.edit(path, (0, eval)(change)), [path, String(change)]);
+    const kept = page.locator('.notice').filter({ hasText: 'Your wording was not used' });
+    await kept.getByText('Lock both doors').waitFor();
+    await kept.getByRole('button').click();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Lock both doors');
+    await kept.waitFor({ state: 'detached' });
+  });
+
+  await test('11. edited words that were accepted, or never changed, are not brought up again', async () => {
+    await alike([path]);
+    await page.locator(`${row} [data-action="edit"]:visible`).click();
+    await page.locator('.crosscheck-edit:visible').fill('Lock both doors');
+    await page.locator('.crosscheck-edit:visible').press('Enter');
+    await page.locator(`${row}[data-state="accepted"]:visible`).waitFor();
+    await alike([path]);
+    await page.locator(`${row} [data-action="edit"]:visible`).click();
+    await fake((f, path) => f.edit(path, p => { p.turns = []; }), path);
+    await wait(300);
+    assert.doesNotMatch((await notices()).join(), /Your wording/);
+  });
+
+  await test('11. edited words are kept when they are refused after the tab moved on', async () => {
+    await alike();
+    await actions['accept with edited words'][2]();
+    await fake((f, path) => { f.pages.get(path).view.page.turns[0].proposals[0].text = 'Sell the kayaks'; }, path);
+    await clickAndSwitch(`${row} .crosscheck-main`);
+    const kept = page.locator('.notice').filter({ hasText: 'This changed in the note just now' });
+    await kept.getByText('Lock both doors').waitFor();
+    assert.equal((await inFront()).error, '');
+    await kept.getByRole('button').click();
+  });
+
+  await test('11. an edit goes on when something else on the page changes', async () => {
+    await alike([path]);
+    await page.locator(`${row} [data-action="edit"]:visible`).click();
+    await page.locator('.crosscheck-edit:visible').fill('Lock both doors');
+    await goal('Newer goal');
+    await wait(200);
+    await page.locator('.crosscheck-edit:visible').press('Enter');
+    await wait(200);
+    assert.deepEqual(await fake(f => f.calls.filter(c => c[0] === 'settle')), [['settle', 'p1', { accept: true, text: 'Lock both doors' }]]);
+  });
+
+  await test('12. a question that changed in the note is put back as it is now', async () => {
+    await alike([path]);
+    await page.locator('.crosscheck-status:visible button').waitFor();
+    await fake((f, path) => f.edit(path, p => { p.turns[1].question = 'How many racks?'; }), path);
+    await wait(200);
+    await page.locator('.crosscheck-status:visible button').click();
+    assert.equal(await cc('question').inputValue(), 'How many racks?');
+  });
+
+  await test('12. focus stays in the other pane when a change is saved late', async () => {
+    await alike([path]);
+    await page.locator('[data-action="still-holds"]:visible').waitFor();
+    const focus = await page.evaluate(async other => {
+      const { app } = window, { workspace } = app, { fake } = app.plugins.plugins.crosscheck, leaf = workspace.activeLeaf, real = fake.stillHolds.bind(fake);
+      fake.stillHolds = async (...args) => { delete fake.stillHolds; await new Promise(done => window.setTimeout(done, 500)); return real(...args); };
+      leaf.view.contentEl.querySelector('[data-action="still-holds"]').click();
+      const pane = workspace.createLeafBySplit(leaf);
+      await pane.setViewState({ type: 'crosscheck-page', state: { path: other }, active: true });
+      workspace.setActiveLeaf(pane, { focus: true });
+      document.activeElement.blur();
+      await new Promise(done => window.setTimeout(done, 1000));
+      const now = document.activeElement.tagName;
+      pane.detach();
+      workspace.setActiveLeaf(leaf, { focus: true });
+      return now;
+    }, other);
+    assert.equal(focus, 'BODY');
+  });
+
+  await test('12. text that was built after the tab moved on does not count as seen', async () => {
+    await fake((f, path) => f.edit(path, p => p.turns.push(f.answer(1, 'Codex', '09:14', 'Where?\n\n(The text was edited before it was sent.)', 'In the barn.'))), path);
+    await cc('question').fill('And the paddles?');
+    await wait(300);
+    await fake(f => { f.slow.preview = 500; });
+    await page.evaluate(async other => {
+      const leaf = window.app.workspace.activeLeaf;
+      leaf.view.contentEl.querySelector('[data-cc="question"]').dispatchEvent(new Event('input'));
+      leaf.view.contentEl.querySelector('[data-cc="preview"]').click();
+      await leaf.setViewState({ type: 'crosscheck-page', state: { path: other }, active: true });
+    }, other);
+    await wait(1200);
+    await fake(f => { f.slow.preview = 0; });
+    await close();
+    await show();
+    assert.equal(await cc('question').inputValue(), 'And the paddles?');
+    await cc('send').click();
+    await nothingSent();
+    await says('You edited the last message');
+  });
+
+  // A draft belongs to its note. Each case leaves one behind, then puts a new note where the old one was.
+  const draft = async () => {
+    await cc('question').fill('Old question');
+    await cc('preview').click();
+    await cc('packet').fill('OLD TEXT');
+    await wait(100);
+  };
+  const again = at => fake((f, at) => f.add(at, { title: 'New work', goal: 'Another goal.', sample: false, decisions: [], questions: [], next: [], turns: [] }), at);
+  const clean = async () => {
+    await cc('question').waitFor();
+    await wait(300);
+    assert.equal(await cc('question').inputValue(), '');
+    assert.doesNotMatch(await page.locator('.crosscheck-summary:visible').textContent(), /edited/);
+    await cc('preview').click();
+    assert.match(await cc('packet').inputValue(), /Another goal/);
+  };
+
+  await test('13. a new page does not get the draft of a deleted one with its name', async () => {
+    await draft();
+    await close();
+    await fake((f, path) => f.remove(path), path);
+    await again(path);
+    await show();
+    await clean();
+  });
+
+  await test('13. the same while its tab stays open', async () => {
+    await draft();
+    await fake((f, path) => f.remove(path), path);
+    await page.locator('.crosscheck-banner:visible').getByText('This note is gone').waitFor();
+    await again(path);
+    await clean();
+    await cc('question').fill('New question');
+    await cc('send').click();
+    await cc('stop').waitFor();
+    assert.deepEqual((await sent()).map(ask => [ask.question, /OLD TEXT/.test(ask.packet)]), [['New question', false]]);
+  });
+
+  await test('13. a folder is deleted, and nothing says which notes were in it', async () => {
+    const inside = path.replace('Crosscheck/', 'Crosscheck/Old/');
+    await again(inside);
+    await show(inside);
+    await cc('question').waitFor();
+    await draft();
+    await close();
+    await fake(async (f, inside) => {
+      const { vault } = window.app, real = vault.trigger;
+      // Obsidian names each note today. This is what is left if it ever stops.
+      vault.trigger = function (name, file, ...rest) { if (name !== 'delete' || file.children) real.call(this, name, file, ...rest); };
+      try { await vault.delete(vault.getFolderByPath('Crosscheck/Old'), true); } finally { delete vault.trigger; }
+      f.pages.delete(inside);
+    }, inside);
+    await again(inside);
+    await show(inside);
+    await clean();
+    await close();
+    await show();
+  });
+
+  await test('13. a page is renamed and then deleted', async () => {
+    const to = path.replace('.md', ' moved.md');
+    await draft();
+    await fake((f, [from, to]) => f.rename(from, to), [path, to]);
+    await wait(100);
+    assert.equal(await cc('question').inputValue(), 'Old question', 'a new name must not lose the draft');
+    await fake((f, to) => f.remove(to), to);
+    await close();
+    for (const at of [to, path]) {
+      await again(at);
+      await show(at);
+      await clean();
+      if (at === to) await close();
+    }
+  });
+
+  await test('13. a draft follows its note into a renamed folder', async () => {
+    const inside = path.replace('Crosscheck/', 'Crosscheck/Old/'), to = inside.replace('/Old/', '/Older/');
+    await again(inside);
+    await show(inside);
+    await cc('question').waitFor();
+    await draft();
+    await close();
+    await fake(async (f, [inside, to]) => {
+      const { vault } = window.app;
+      await vault.rename(vault.getFolderByPath('Crosscheck/Old'), 'Crosscheck/Older');
+      f.pages.delete(inside);
+    }, [inside, to]);
+    await again(to);
+    await show(to);
+    await cc('question').waitFor();
+    assert.equal(await cc('question').inputValue(), 'Old question');
+    await close();
+    await show();
+  });
+
+  await test('13. the page is deleted during Send, and a new one has its name: nothing is sent', async () => {
+    await cc('question').fill('Old question');
+    await wait(300);
+    await sendThen(async ({ fake }, path) => {
+      await fake.remove(path);
+      await fake.add(path, { title: 'New work', goal: 'Another goal.', sample: false, decisions: [], questions: [], next: [], turns: [] });
+    }, path);
+    await wait(2000);
+    assert.deepEqual(await sent(), []);
+    assert.match((await notices()).join(), /"Case \d+" was deleted, so your question on it was not sent/);
+    assert.equal(await fake((f, path) => f.pages.get(path).view.page.turns.length, path), 0);
+    await fake(f => { f.slow.preview = 0; });
+    await clean();
+  });
+
+  await test('13. the page is deleted during Send: nothing is sent, and a notice says so', async () => {
+    await cc('question').fill('Old question');
+    await wait(300);
+    await sendThen(({ fake }, path) => fake.remove(path), path);
+    await wait(2000);
+    assert.deepEqual(await sent(), []);
+    assert.match((await notices()).join(), /was deleted, so your question on it was not sent/);
+  });
+
+  const sendButton = name => page.getByRole('button', { name, exact: true });
+  await test('14. Send names the AI that gets the question', async () => {
+    await cc('question').fill('Where do they go?');
+    await sendButton('Send to Codex').waitFor();
+    await cc('provider').selectOption('perplexity');
+    await sendButton('Send to Perplexity').click();
+    await cc('stop').waitFor();
+    assert.equal((await sent())[0].provider, 'perplexity');
+  });
+
+  await test('14. another AI after an unedited look, with the same text: no second question', async () => {
+    await fake(f => f.provider('claude', { state: 'signed-in' }));
+    await cc('provider').selectOption('claude');
+    await cc('question').fill('Where do they go?');
+    await cc('preview').click();
+    const text = await cc('packet').inputValue();
+    await cc('preview').click();
+    await cc('provider').selectOption('perplexity');
+    await cc('send').click();
+    await cc('stop').waitFor();
+    assert.deepEqual((await sent()).map(ask => [ask.provider, ask.packet === text]), [['perplexity', true]]);
+    await fake(f => f.provider('claude', { state: 'signed-out' }));
+  });
+
+  await test('14. another AI after an unedited look, with other text: it is shown first', async () => {
+    await cc('question').fill('Where do they go?');
+    await cc('preview').click();
+    await cc('packet').waitFor();
+    await cc('preview').click();
+    await cc('provider').selectOption('perplexity');
+    await cc('send').click();
+    await nothingSent();
+    await says('The AI changed');
+    assert.match(await cc('packet').inputValue(), /Write your answer as Markdown/);
+  });
+
+  /** Presses Send, and returns how a button is right after and once the text can have been read. */
+  const pressAndLook = (name, focus) => page.evaluate(async ([name, focus]) => {
+    const find = name => document.querySelector(`.workspace-leaf.mod-active [data-cc="${name}"]`), at = () => {
+      const el = find(name);
+      return { off: el.disabled || el.ariaDisabled === 'true', dim: getComputedStyle(el).opacity < 1, focus: document.activeElement === el };
+    };
+    find('send').click();
+    // By now the text is built and the notice has said why it was not sent.
+    await new Promise(done => window.setTimeout(done, 200));
+    if (focus) find(name).focus();
+    const before = at();
+    await new Promise(done => window.setTimeout(done, 800));
+    return [before, at()];
+  }, [name, focus]);
+
+  await test('15. Send as edited looks unavailable while it ignores a press, and comes back with the focus', async () => {
+    await draft();
+    await goal('Newer goal');
+    await cc('as-edited').waitFor();
+    const [before, after] = await pressAndLook('as-edited', true);
+    assert.deepEqual(before, { off: true, dim: true, focus: true });
+    assert.deepEqual(after, { off: false, dim: false, focus: true });
+    assert.deepEqual(await sent(), []);
+    await keys.press('Enter');
+    await cc('stop').waitFor();
+    assert.equal((await sent())[0].packet, 'OLD TEXT');
+  });
+
+  await test('15. the same for Send while the text is open', async () => {
+    await cc('question').fill('Where do they go?');
+    await cc('preview').click();
+    await cc('packet').waitFor();
+    // No view has been told, so the change is found by the press.
+    await fake((f, path) => { f.pages.get(path).view.page.goal = 'UNSEEN'; }, path);
+    await cc('send').focus();
+    const [before, after] = await pressAndLook('send');
+    assert.deepEqual(before, { off: true, dim: true, focus: true });
+    assert.deepEqual(after, { off: false, dim: false, focus: true });
+    assert.deepEqual(await sent(), []);
+    await keys.press('Enter');
+    await cc('stop').waitFor();
+    assert.match((await sent())[0].packet, /UNSEEN/);
+  });
+
+  await test('15. a held Enter on Send does not send text that has just appeared', async () => {
+    await cc('question').fill('Where do they go?');
+    await cc('preview').click();
+    await cc('packet').waitFor();
+    await fake((f, path) => { f.pages.get(path).view.page.goal = 'UNSEEN'; }, path);
+    await cc('send').focus();
+    for (let i = 0; i < 12; i++) { await keys.down('Enter'); await wait(100); }
+    await keys.up('Enter');
+    assert.deepEqual(await sent(), []);
+    await says('The page changed');
   });
 
   assert.deepEqual(o.errors, []);

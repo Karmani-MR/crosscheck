@@ -3,10 +3,26 @@ import type { ExecResult } from '../providers/types';
 
 export const posix = process.platform !== 'win32';
 
+/** Every process still running, short checks included. */
+const running = new Set<ChildProcess>();
+let closing = false;
+
 /** Every process starts here: fixed file and argument list, never a shell string. */
 export function start(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: string): ChildProcess {
+  if (closing) throw new Error('Crosscheck is closing.');
   // On macOS and Linux each run leads its own process group, so stopping it reaches its helpers too.
-  return spawn(file, args, { cwd, env, shell: false, detached: posix, windowsHide: true, stdio: 'pipe' });
+  const child = spawn(file, args, { cwd, env, shell: false, detached: posix, windowsHide: true, stdio: 'pipe' });
+  if (child.pid) {
+    running.add(child);
+    child.on('exit', () => running.delete(child));
+  }
+  return child;
+}
+
+/** For plugin unload and app quit, where there is no time to wait. Nothing can start after it: a restarted plugin is loaded anew. */
+export function stopAllNow() {
+  closing = true;
+  for (const child of running) signalTree(child.pid, 'SIGKILL');
 }
 
 export function signalTree(pid: number | undefined, signal: NodeJS.Signals) {

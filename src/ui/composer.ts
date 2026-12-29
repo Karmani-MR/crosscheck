@@ -1,6 +1,6 @@
-import { Component } from 'obsidian';
-import type { ModelChoice, Packet, PageView, ProviderView } from '../app/store';
-import { button, fill, named, plural } from './dom';
+import { Component, Notice, type TFile } from 'obsidian';
+import type { Ask, ModelChoice, Packet, PageView, ProviderView, Result } from '../app/store';
+import { button, fill, inFront, named, plural } from './dom';
 import type { Host } from './host';
 import { LIMITS, label, remedy, usable } from './providers';
 
@@ -13,7 +13,13 @@ export interface Draft {
   seen?: { text: string; question: string; provider: string };
   /** The user's own version of that text, and the text it started from. */
   edit?: { text: string; from: string };
+  /** From the press on Send until the store has answered, also if the tab moves on meanwhile. */
+  sending?: boolean;
+  /** Where it is on screen: nowhere after its tab closed or moved on, twice if the page is open twice. */
+  shownBy?: Set<Composer>;
 }
+/** By the note itself, not its path. A renamed note keeps its draft, and a new note under a deleted one's name never gets it. */
+export type Drafts = WeakMap<TFile, Draft>;
 
 /** After new text appears, a double click or a second Enter must not send it unread. */
 const READING = 700;
@@ -41,20 +47,24 @@ export class Composer extends Component {
 
   private view?: PageView;
   private packet?: Packet;
+  /** What `packet` was built for. */
+  private packetFor?: Ask;
   private noticeName!: HTMLElement;
   /** Why the text cannot be built. */
   private problem = '';
   /** Why the text on screen needs a look before it is sent. */
   private why = '';
-  private notBefore = 0;
+  /** True for a moment after the text on screen changed. */
+  private reading = false;
+  private wake = 0;
   private previewOpen = false;
-  private sending = false;
   /** Raised with every change, so a slow preview cannot overwrite a newer one. */
   private version = 0;
   private built = -1;
   private pending = 0;
 
-  constructor(private host: Host, private draft: Draft, private enterStrip: () => void) { super(); }
+  /** `file` is the page this was made for. Its tab may show another page by the time something has been waited for. */
+  constructor(private host: Host, private file: TFile | null, private draft: Draft, private enterStrip: () => void) { super(); }
 
   onload() {
     named(this.packetText, 'The text that will be sent');
@@ -84,6 +94,9 @@ export class Composer extends Component {
       this.why = '';
       this.drawPacket();
     });
+    const on = this.draft.shownBy ??= new Set();
+    on.add(this);
+    this.register(() => { on.delete(this); window.clearTimeout(this.pending); window.clearTimeout(this.wake); });
     this.registerInterval(window.setInterval(() => this.tick(), 1000));
     this.register(this.host.store.subscribe(() => this.drawProviders()));
     this.drawProviders();
@@ -102,7 +115,7 @@ export class Composer extends Component {
       words.createSpan({ cls: 'crosscheck-by', text: run.stopping ? `Stopping ${name}` : `${name} is working` });
       if (run.activity) words.createSpan({ cls: 'crosscheck-activity', text: run.activity });
       this.elapsed = this.run.createSpan({ cls: 'crosscheck-elapsed', attr: { 'data-cc': 'elapsed', 'aria-label': `Time so far. It gives up after ${plural(Math.round(run.timeoutSeconds / 60), 'minute')}.` } });
-      const stop = button(this.run, { text: 'Stop', run: () => { store.stop(this.host.path); this.question.focus(); } });
+      const stop = button(this.run, { text: 'Stop', run: () => { store.stop(this.path); this.question.focus(); } });
       stop.dataset.cc = 'stop';
       stop.disabled = run.stopping;
     });
@@ -121,6 +134,10 @@ export class Composer extends Component {
   get wayInEl() { return this.wayIn; }
 
   focus() { this.question.focus(); }
+
+  private get path() { return this.file?.path ?? this.host.path; }
+  /** Also true when another note has its name now. */
+  private get gone() { return !this.file || this.host.app.vault.getFileByPath(this.file.path) !== this.file; }
 
   putBack(saved: string) {
     // The note says so when the text was edited. That is about the last time, not part of the question.
@@ -162,7 +179,6 @@ export class Composer extends Component {
       if (!providers.some(usable)) this.help.createDiv({ cls: 'crosscheck-faint', text: 'No AI is ready here yet. You can still copy this page into any AI, then paste its answer back.' });
     });
     this.drawPacket();
-    this.drawSend();
   }
 
   private modelsFor = '';
@@ -195,9 +211,9 @@ export class Composer extends Component {
   }
 
   /** The AI is the one shown, and the model is always that AI's own. */
-  private ask() {
+  private ask(): Ask {
     const provider = this.provider.value, { providers } = this.host.store.get();
-    return { path: this.host.path, provider, model: this.draft.model ?? providers.find(p => p.id === provider)?.model ?? '', question: this.question.value };
+    return { path: this.path, provider, model: this.draft.model ?? providers.find(p => p.id === provider)?.model ?? '', question: this.question.value };
   }
 
   private changed(wait = 0) {
@@ -209,12 +225,13 @@ export class Composer extends Component {
 
   /** Asks the store what it would send now. */
   private async rebuild() {
-    const version = this.version;
+    const version = this.version, ask = this.ask();
     if (this.built === version) return;
-    const result = await this.host.store.preview(this.ask());
+    const result = await this.host.store.preview(ask);
     if (version !== this.version) { await this.rebuild(); return; }
     this.built = version;
     this.packet = result.ok ? result.value : undefined;
+    this.packetFor = ask;
     this.problem = result.ok ? '' : result.message;
     if (this.previewOpen) this.put();
     this.drawPacket();
@@ -223,8 +240,10 @@ export class Composer extends Component {
   /** Puts the text on screen. While it is hidden it stays as the user last saw it. */
   private put() {
     const { packet, draft, packetText: el } = this;
-    if (!draft.edit && packet) {
-      const { question, provider } = this.ask();
+    // Text that was built after the tab moved on was never seen.
+    if (!draft.shownBy?.has(this)) return;
+    if (!draft.edit && packet && this.packetFor) {
+      const { question, provider } = this.packetFor;
       if (draft.seen && whatChanged(draft.seen, { text: packet.text, question, provider }) === 'page') this.lookAgain(PAGE_CHANGED);
       draft.seen = { text: packet.text, question, provider };
     }
@@ -236,7 +255,12 @@ export class Composer extends Component {
     el.scrollTop = scrollTop;
   }
 
-  private lookAgain(why: string) { this.why = why; this.notBefore = Date.now() + READING; }
+  private lookAgain(why: string) {
+    this.why = why;
+    this.reading = true;
+    window.clearTimeout(this.wake);
+    this.wake = window.setTimeout(() => { this.reading = false; this.drawSend(); }, READING);
+  }
 
   private get stale() { return !!this.draft.edit && !!this.packet && this.draft.edit.from !== this.packet.text; }
 
@@ -248,7 +272,7 @@ export class Composer extends Component {
     const parts = packet?.parts.filter(p => p.characters).map(p => p.label.toLowerCase()) ?? [];
     this.summary.setText(this.problem || (!edited ? parts.length ? `Sends ${parts.join(', ')}` : '' : open && !stale ? 'Sends the text as you edited it' : 'Your edited text is kept'));
 
-    const words = stale ? 'The question, the AI or the page changed after you edited this text. That change is not in it.' : this.why || (packet?.mustShow && !edited ? MUST_SHOW : '');
+    const words = stale ? STALE : this.why || (packet?.mustShow && !edited ? MUST_SHOW : '');
     this.notice.toggle(!!words);
     fill(this.notice, [words, stale], () => {
       this.noticeName.setText(words);
@@ -265,6 +289,7 @@ export class Composer extends Component {
       if (packet?.omittedTurns) this.packetNote.createSpan({ text: ` ${plural(packet.omittedTurns, 'older turn')} left out to keep it short.` });
       if (edited && !stale) button(this.packetNote, { text: 'Start again from the page', run: () => this.startAgain() }).dataset.cc = 'start-again';
     });
+    this.drawSend();
   }
 
   /** The only way an edit is thrown away. */
@@ -279,51 +304,101 @@ export class Composer extends Component {
   private drawSend() {
     const chosen = this.chosen;
     this.send.toggle(!this.view?.run);
-    this.send.disabled = this.sending || !this.question.value.trim() || !chosen || !usable(chosen);
+    // The AI's name is the last thing read before the press.
+    this.send.find('span').setText(chosen ? `Send to ${chosen.name}` : 'Send');
+    for (const el of [this.send, this.notice.querySelector<HTMLButtonElement>('[data-cc="as-edited"]')]) {
+      if (!el) continue;
+      el.disabled = !this.question.value.trim() || !chosen || !usable(chosen);
+      // It works again in a moment, and `disabled` would take the keyboard focus away until then.
+      el.setAttr('aria-disabled', String(this.waiting));
+    }
   }
 
+  private get waiting() { return !!this.draft.sending || (this.previewOpen && this.reading); }
+
   private async submit(asEdited = false) {
-    if (this.send.disabled || this.view?.run || (this.previewOpen && Date.now() < this.notBefore)) return;
-    this.sending = true;
-    this.drawSend();
+    if (this.send.disabled || this.waiting || this.view?.run) return;
     this.error.hide();
-    // What the user can see now, or saw last. Building the text again may replace it.
-    const { seen } = this.draft, shown = this.previewOpen ? this.packetText.value : undefined;
-    this.version++;
-    await this.rebuild();
-    const ask = this.ask(), { packet } = this, { edit } = this.draft;
-    const text = edit?.text ?? packet?.text ?? '';
-    const why = !packet ? '' : edit ? (!same(shown, text) ? 'This is the text as you edited it. Check it, then send.' : '')
+    this.setSending(true);
+    try { await this.deliver(asEdited); } finally { this.setSending(false); }
+  }
+
+  private setSending(sending: boolean) {
+    this.draft.sending = sending;
+    for (const composer of new Set([this, ...this.draft.shownBy ?? []])) composer.drawSend();
+  }
+
+  /**
+   * Everything is taken at the moment of the press. Typing on, or showing another page in this tab, changes nothing about it.
+   * What there is to say afterwards goes to wherever the draft is on screen by then.
+   */
+  private async deliver(asEdited: boolean) {
+    const { draft } = this, { store } = this.host, ask = this.ask(), { seen, edit } = draft;
+    const shown = this.previewOpen ? this.packetText.value : undefined;
+    let built: Result<Packet>;
+    // Again if the page got a new name meanwhile.
+    do { ask.path = this.path; built = await store.preview(ask); } while (ask.path !== this.path);
+    // Its path may lead to a new page by now.
+    if (!built.ok || this.gone) { this.refuse(built.ok ? '' : built.message); return; }
+
+    const packet = built.value, text = edit?.text ?? packet.text, stale = !!edit && edit.from !== packet.text;
+    const why = edit ? (!same(shown, text) ? 'This is the text as you edited it. Check it, then send.' : '')
       : !same(shown ?? seen?.text ?? text, text) ? `The ${whatChanged(seen, { ...ask, text })} changed, so the text did too. Check it, then send.`
       : packet.mustShow && shown === undefined && !seen ? MUST_SHOW : '';
-    if (why || (this.stale && !asEdited)) {
-      this.previewOpen = true;
-      this.put();
-      this.lookAgain(why);
-      this.sending = false;
-      this.drawPacket();
-      this.drawSend();
-      // Focus goes to a choice, but not onto its buttons, where a held Enter would press one.
-      if (this.stale) this.notice.focus(); else this.host.say(why);
+    if (why || (stale && !asEdited)) {
+      const at = this.nowAt();
+      if (at) at.look(packet, ask, why); else this.tellAway(why || STALE);
       return;
     }
-    const result = packet
-      ? await this.host.store.send({ ...ask, packet: text, seen: !!edit || shown !== undefined || !!seen })
-      : { ok: false as const, message: this.problem };
-    this.sending = false;
-    if (!result.ok) {
-      this.error.setText(result.message);
-      this.error.show();
-    } else {
-      // Anything typed while the question was being saved stays.
-      if (this.question.value === ask.question) this.question.value = '';
-      this.draft.question = this.question.value;
-      this.draft.edit = this.draft.seen = undefined;
-      void this.togglePreview(false);
-      this.changed();
-      if (this.el.contains(this.el.doc.activeElement) || this.el.doc.activeElement === this.el.doc.body) this.focus();
+    const result = await store.send({ ...ask, packet: text, seen: !!edit || shown !== undefined || !!seen });
+    if (!result.ok) { this.refuse(result.message); return; }
+    // Anything typed while the question was being saved stays.
+    if (draft.edit === edit) draft.edit = undefined;
+    if (draft.question === ask.question) { draft.question = ''; draft.seen = undefined; }
+    for (const composer of draft.shownBy ?? []) composer.sent(ask.question);
+  }
+
+  /** This composer, or the one that has its draft now. */
+  private nowAt(): Composer | undefined {
+    const on = this.draft.shownBy;
+    return on?.has(this) ? this : on?.values().next().value;
+  }
+
+  /** The page is not on screen any more, and a question that quietly was not sent would be worse than a notice. */
+  private tellAway(message: string) {
+    new Notice(`Your question on "${this.file?.basename}" was not sent. It is kept there. ${message}`);
+  }
+
+  private refuse(message: string) {
+    if (this.gone) { new Notice(`"${this.file?.basename}" was deleted, so your question on it was not sent.`); return; }
+    const at = this.nowAt();
+    if (!at) { this.tellAway(message); return; }
+    at.error.setText(message);
+    at.error.show();
+  }
+
+  /** Opens the text and says why it was not sent yet. */
+  private look(packet: Packet, ask: Ask, why: string) {
+    this.packet = packet;
+    this.packetFor = ask;
+    this.problem = '';
+    this.previewOpen = true;
+    this.put();
+    this.lookAgain(why);
+    this.drawPacket();
+    this.changed();
+    // Focus goes to a choice, but not onto its buttons, where a held Enter would press one.
+    if (this.stale && inFront(this.el)) this.notice.focus(); else this.host.say(why || STALE);
+  }
+
+  private sent(question: string) {
+    if (this.question.value === question) {
+      this.question.value = '';
+      if (!this.draft.edit) void this.togglePreview(false);
     }
-    this.drawSend();
+    this.changed();
+    const { activeElement, body } = this.el.doc;
+    if (inFront(this.el) && (activeElement === body || this.el.contains(activeElement))) this.focus();
   }
 
   private tick() {
@@ -335,6 +410,7 @@ export class Composer extends Component {
 }
 
 const PAGE_CHANGED = 'The page changed, so the text did too. Check it, then send.';
+const STALE = 'The question, the AI or the page changed after you edited this text. That change is not in it.';
 const MUST_SHOW = 'You edited the last message. This one is built from the whole page again, so check it before sending.';
 
 /** A text field turns every line ending into a plain one. */

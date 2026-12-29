@@ -1,12 +1,13 @@
 import { FileSystemAdapter, Notice, TFile, TFolder, normalizePath, type Plugin } from 'obsidian';
-import { REPLY_SCHEMA, type Edit, type NewTurn, type TurnResult } from '../page/contract';
+import { REPLY_SCHEMA, type CheckedReply, type Edit, type NewTurn, type TurnResult } from '../page/contract';
 import { engine } from '../page/engine';
 import type { ItemId, Page, ProposalId, RunMark, TurnId } from '../page/model';
 import { providers } from '../providers';
 import type { Outcome, Provider } from '../providers/types';
 import { Leftovers } from '../runtime/leftovers';
 import { forgetShellPath } from '../runtime/locate';
-import { check, listModels, run, stopAllNow } from '../runtime/run';
+import { stopAllNow } from '../runtime/process';
+import { check, listModels, run } from '../runtime/run';
 import { crashFile } from './crash-file';
 import { asAsked, buildPacket, copyText } from './packet';
 import type { Ask, LiveRun, ModelChoice, Packet, PageSummary, PageView, ProviderView, Result, Settings, Snapshot, Store, TaskNote } from './store';
@@ -21,7 +22,8 @@ const UNREAD = 'The note could not be read. Try again.';
 const EMPTY: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
 
 interface Prefs { file?: string; model?: string; answeredAt?: number }
-interface Active { file: TFile; mark: RunMark; live: LiveRun; control: AbortController }
+/** `page` is as it was when asked. `lost`: the file is still there, but its waiting question is not. */
+interface Active { file: TFile; mark: RunMark; live: LiveRun; control: AbortController; page: Page; lost: boolean }
 interface Watcher { path: string; changed(view: PageView): void }
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
@@ -35,8 +37,7 @@ export class LiveStore implements Store {
   private settings = DEFAULTS;
   private views = new Map<string, ProviderView>();
   private pages = new Map<TFile, PageSummary>();
-  /** Keyed by file, not path, so renaming a page during a run is harmless. */
-  private runs = new Map<TFile, Active>();
+  private runs = new Set<Active>();
   private watchers = new Set<Watcher>();
   private listeners = new Set<() => void>();
   private modelLists = new Map<string, Promise<ModelChoice[]>>();
@@ -58,7 +59,12 @@ export class LiveStore implements Store {
 
   private get app() { return this.plugin.app; }
 
-  async start() {
+  /** False when the plugin was turned off before this was done. */
+  async start(): Promise<boolean> {
+    const { vault, metadataCache, workspace } = this.app;
+    this.plugin.registerEvent(workspace.on('quit', () => this.stop_()));
+    this.plugin.registerDomEvent(window, 'beforeunload', () => this.stop_());
+    this.plugin.register(() => this.stop_());
     this.settings = { ...DEFAULTS, ...await this.plugin.loadData() as Partial<Settings> | null };
     this.device = this.local<string>('device') ?? '';
     if (!this.device) {
@@ -68,8 +74,8 @@ export class LiveStore implements Store {
     for (const provider of providers) this.show(provider, 'checking', 'Looking for it...');
     this.refreshSnapshot();
     await this.leftovers.clean();
+    if (this.closed) return false;
 
-    const { vault, metadataCache, workspace } = this.app;
     this.plugin.registerEvent(metadataCache.on('changed', (file, text) => { void this.read(file, text); }));
     // Links are indexed after 'changed', and decide which task notes were already started.
     this.plugin.registerEvent(metadataCache.on('resolved', () => this.emit()));
@@ -84,14 +90,12 @@ export class LiveStore implements Store {
       for (const watcher of this.watchers) if (watcher.path === before) watcher.path = file.path;
       void this.read(file);
     }));
-    this.plugin.registerEvent(workspace.on('quit', () => this.stop_()));
-    this.plugin.registerDomEvent(window, 'beforeunload', () => this.stop_());
-    this.plugin.register(() => this.stop_());
     workspace.onLayoutReady(async () => {
       await Promise.all(vault.getMarkdownFiles().filter(file => this.isPage(file)).map(file => this.read(file)));
       this.ready = true;
       this.emit();
     });
+    return true;
   }
 
   /** The turn stays "waiting" in the note and is marked interrupted on the next start. */
@@ -156,8 +160,8 @@ export class LiveStore implements Store {
     });
     if (!first.ok) return first;
     const [decide, next] = first.value.proposals;
-    if (decide) await this.settle(path, decide, { accept: true });
-    if (next) await this.settle(path, next, { accept: true });
+    if (decide) await this.settle(path, decide, { accept: true }, 'Use a hosted calendar on its free plan');
+    if (next) await this.settle(path, next, { accept: true }, 'Move the paper bookings for April into the calendar');
     const second = await turn('Perplexity (sample)', 'Check this. We want a deposit for morning trips.', {
       reply: 'One decision does not hold. In this made-up example, the free plan cannot take deposits, so morning trips could not be secured.',
       proposals: [
@@ -199,24 +203,25 @@ export class LiveStore implements Store {
     if (!provider) return no('Choose an AI first.');
     if (!ask.question.trim()) return no('Write a question first.');
     if (this.closed) return no('Crosscheck is closing.');
-    if (this.runs.has(file)) return no('This page is already waiting for an answer.');
+    if (this.runOn(file)) return no('This page is already waiting for an answer.');
 
     const control = new AbortController();
     const live: LiveRun = { turn: 't0', provider: provider.id, model: ask.model, startedAt: Date.now(), timeoutSeconds: RUN_SECONDS, activity: '', stopping: false };
     // Claimed before the first wait, so a double click cannot start two runs.
     const mark: RunMark = { device: this.device, until: new Date(Date.now() + (RUN_SECONDS + 60) * 1000).toISOString() };
-    const active: Active = { file, mark, live, control };
-    this.runs.set(file, active);
+    const active: Active = { file, mark, live, control, page: EMPTY, lost: false };
+    this.runs.add(active);
     const turn: NewTurn = { by: provider.name, model: ask.model || undefined, at: minute(), question: ask.question.trim() };
     const begun = await this.edit(ask.path, text => {
       const parsed = engine.parse(text);
+      if (parsed.ok) active.page = parsed.page;
       const built = buildPacket({ page: parsed.ok ? parsed.page : null, raw: text, question: ask.question, structure: provider.structure });
       if (built.mustShow && !ask.seen) return { ok: false, why: 'You edited the last message before sending it. Look at the text of this one first.' };
       turn.question = asAsked(ask.question, built.text, ask.packet);
       return engine.begin(text, turn, mark);
     });
     if (!begun.ok) {
-      this.runs.delete(file);
+      this.runs.delete(active);
       this.changed(file);
       return begun;
     }
@@ -241,29 +246,26 @@ export class LiveStore implements Store {
     // The app is closing. Killing the tool looks like a failure, but the next start will call it interrupted.
     if (this.closed) return;
 
-    let written: TurnResult | undefined;
-    // The page may have been replaced while this ran. Another note at the same path must not get the answer.
-    const { path } = active.file, same = this.file(path) === active.file;
+    // The page, or everything in it, may have been replaced while this ran. The answer goes only where its question still waits.
+    const { path } = active.file;
     const saved = await this.edit(path, text => {
       const parsed = engine.parse(text);
-      if (!same && !(parsed.ok && carries(parsed.page, active))) return { ok: false, why: 'Another note took its place.' };
-      written = result(provider, outcome, parsed.ok ? parsed.page : EMPTY);
-      return engine.finish(text, live.turn, turn, written, mark);
+      if (!holds(text, active)) return { ok: false, why: 'Its question is no longer waiting there.' };
+      return engine.finish(text, live.turn, turn, result(provider, outcome, parsed.ok ? parsed.page : EMPTY), mark);
     });
-    if (!saved.ok) await this.rescue(active.file, saved.message, turn, provider, outcome);
-    this.runs.delete(active.file);
-    // An empty reply in the right format is not proof that the tool works.
-    this.learn(provider, tool, outcome.status === 'answered' && written?.state === 'failed'
-      ? { status: 'failed', message: written.message, partial: '', mayStillBeRunning: false } : outcome);
+    if (!saved.ok) await this.rescue(active, saved.message, turn, provider, outcome);
+    this.runs.delete(active);
+    this.learn(provider, tool, outcome, active.page);
     const now = this.file(path);
     if (now) await this.read(now); else this.changed(active.file);
   }
 
   /** The page is gone or cannot be written. What arrived is kept in a new page of its own, with the question. */
-  private async rescue(page: TFile, why: string, turn: NewTurn, provider: Provider, outcome: Outcome) {
-    const kept = result(provider, outcome, EMPTY);
+  private async rescue({ file: page, page: asked }: Active, why: string, turn: NewTurn, provider: Provider, outcome: Outcome) {
+    const kept = result(provider, outcome, asked);
     const doubt = outcome.status !== 'answered' && outcome.mayStillBeRunning;
     if (kept.state !== 'answered' && !kept.partial && !doubt) return;
+    if (kept.state === 'answered') kept.answer = apart(kept.answer, asked);
     const goal = this.file(page.path) === page
       ? `This answer could not be added to [[${this.app.metadataCache.fileToLinktext(page, '')}]]. ${why}`
       : `The page for this answer was deleted or replaced before it arrived. It was called "${page.basename}".`;
@@ -271,15 +273,15 @@ export class LiveStore implements Store {
       const path = await this.freePath(`Answer from ${provider.name} ${turn.at.replace(':', '.')}`);
       const title = path.slice(path.lastIndexOf('/') + 1, -3);
       const made = engine.finish(engine.create({ title, goal, date: day() }), 't1', turn, kept);
-      if (!made.ok) return;
+      if (!made.ok) throw new Error(made.why);
       await this.app.vault.create(path, made.text);
       new Notice(`${provider.name}'s answer could not go into its page. It is in "${title}".`, 0);
-    } catch { /* nothing else can be done without risking the user's files */ }
+    } catch (error) { new Notice(`${provider.name} replied to a question on "${page.basename}", but the reply could not be saved. ${reason(error)}`, 0); }
   }
 
   stop(path: string) {
     const file = this.file(path);
-    this.halt((file && this.runs.get(file)) ?? this.orphans().find(run => run.file.path === path));
+    this.halt((file && this.runOn(file)) ?? this.orphans().find(run => run.file.path === path));
   }
 
   stopOrphan(id: string) { this.halt(this.orphans().find(run => run.mark.until === id)); }
@@ -292,19 +294,22 @@ export class LiveStore implements Store {
     this.emit();
   }
 
-  /** Runs whose page was deleted or replaced. */
-  private orphans() { return [...this.runs.values()].filter(run => this.file(run.file.path) !== run.file); }
+  /** By file, not path, so renaming a page during a run is harmless. */
+  private runOn(file: TFile) { return [...this.runs].find(run => run.file === file && !run.lost); }
+
+  /** Runs whose page was deleted or replaced, or lost the question. */
+  private orphans() { return [...this.runs].filter(run => run.lost || this.file(run.file.path) !== run.file); }
 
   // Settling
 
-  settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }): Promise<Result> {
-    return this.quiet(path, text => engine.settle(text, id, choice));
+  settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }, seen: string): Promise<Result> {
+    return this.quiet(path, text => unlessChanged(text, id, seen, () => engine.settle(text, id, choice)));
   }
-  answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen'): Promise<Result<{ flagged: ItemId[] }>> {
-    return this.edit(path, text => engine.answerChallenge(text, id, answer));
+  answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen', seen: string): Promise<Result<{ flagged: ItemId[] }>> {
+    return this.edit(path, text => unlessChanged(text, id, seen, () => engine.answerChallenge(text, id, answer)));
   }
-  stillHolds(path: string, item: ItemId): Promise<Result> {
-    return this.quiet(path, text => engine.stillHolds(text, item));
+  stillHolds(path: string, item: ItemId, seen: string): Promise<Result> {
+    return this.quiet(path, text => unlessChanged(text, item, seen, () => engine.stillHolds(text, item)));
   }
 
   // In and out
@@ -343,7 +348,7 @@ export class LiveStore implements Store {
     forgetShellPath();
     this.modelLists.delete(provider.id);
     const health = await check(provider, this.prefs(provider).file);
-    if (!newest()) return;
+    if (!newest() || this.closed) return;
     const { answeredAt } = this.prefs(provider);
     if (health.state === 'signed-in' && answeredAt) this.show(provider, 'answered', `Last answered ${minute(new Date(answeredAt))}.`);
     else this.show(provider, health.state, health.message);
@@ -369,10 +374,13 @@ export class LiveStore implements Store {
   }
 
   /** Every run is evidence of whether a tool works, but only at the path it ran from. */
-  private learn(provider: Provider, file: string | undefined, outcome: Outcome) {
+  private learn(provider: Provider, file: string | undefined, outcome: Outcome, asked = EMPTY) {
     if (this.closed || (this.prefs(provider).file ?? '') !== (file ?? '')) return;
     this.probe(provider);
-    if (outcome.status === 'answered') {
+    // An empty reply in the right format is not proof that the tool works.
+    const read = result(provider, outcome, asked);
+    if (outcome.status === 'answered' && read.state === 'failed') this.show(provider, 'failed', read.message);
+    else if (outcome.status === 'answered') {
       const now = Date.now();
       this.savePrefs(provider, { answeredAt: now });
       this.show(provider, 'answered', `Last answered ${minute(new Date(now))}.`);
@@ -435,6 +443,13 @@ export class LiveStore implements Store {
     if (text === undefined && !this.file(file.path)) return;
     text ??= await this.contents(file);
     if (text === undefined || this.file(file.path) !== file) return;
+    const active = this.runOn(file);
+    // `text` can be older than the question, so only the note as it is now counts.
+    if (active && active.live.turn !== 't0' && !holds(text, active)) {
+      text = await this.contents(file, true);
+      if (text === undefined) return;
+      active.lost = !holds(text, active);
+    }
     const parsed = engine.parse(text);
     if (parsed.ok) this.reattach(file, parsed.page);
     if (!parsed.ok && parsed.reason === 'not-ours') this.pages.delete(file);
@@ -446,14 +461,11 @@ export class LiveStore implements Store {
     this.emit();
   }
 
-  /** A sync tool can delete a page and put it back. If it still holds the waiting turn, its run goes on there. */
+  /** A sync tool or an undo can put a page back. If it still holds the waiting turn, its run goes on there. */
   private reattach(file: TFile, page: Page) {
-    if (this.runs.has(file)) return;
+    if (this.runOn(file)) return;
     const active = this.orphans().find(run => carries(page, run));
-    if (!active) return;
-    this.runs.delete(active.file);
-    active.file = file;
-    this.runs.set(file, active);
+    if (active) Object.assign(active, { file, lost: false });
   }
 
   /**
@@ -461,7 +473,7 @@ export class LiveStore implements Store {
    * have closed. Otherwise another computer may still be on it until time is up.
    */
   private async markInterrupted(file: TFile, page: Page) {
-    if (this.runs.has(file) || this.closed) return;
+    if (this.runOn(file) || this.closed) return;
     for (const turn of page.turns) {
       const written = () => this.automatic.get(file) ?? 0;
       if (written() >= MAX_AUTOMATIC) return;
@@ -471,7 +483,7 @@ export class LiveStore implements Store {
       await this.edit(file.path, text => {
         const now = engine.parse(text);
         // It may have been answered or started again since it was read.
-        if (this.runs.has(file) || written() >= MAX_AUTOMATIC || !now.ok || !now.page.turns.some(t => t.id === turn.id && t.state === 'waiting')) return { ok: false, why: '' };
+        if (this.runOn(file) || written() >= MAX_AUTOMATIC || !now.ok || !now.page.turns.some(t => t.id === turn.id && t.state === 'waiting')) return { ok: false, why: '' };
         const marked = engine.finish(text, turn.id, { by: turn.by, model: turn.model, at: turn.at, question: turn.question }, {
           state: 'interrupted', partial: '',
           message: `This run ended before its answer reached this page, for example because Obsidian closed. Nothing was sent again.${cloud ? ` ${turn.by} may have finished it online, so look there before asking again.` : ''}`,
@@ -499,7 +511,7 @@ export class LiveStore implements Store {
 
   private summary(file: TFile, page: Page | null): PageSummary {
     const base = { path: file.path, title: page?.title || file.basename, sample: page?.sample ?? false, changed: file.stat.mtime };
-    const active = this.runs.get(file);
+    const active = this.runOn(file);
     if (active) return { ...base, group: 'running', reason: `${this.provider(active.live.provider)?.name} is working` };
     if (!page) return { ...base, group: 'needs-you', reason: 'This page cannot be read' };
     const last = page.turns.at(-1);
@@ -525,7 +537,7 @@ export class LiveStore implements Store {
       const text = await this.contents(file);
       if (text === undefined) return;
       const parsed = engine.parse(text);
-      const live = this.runs.get(file)?.live;
+      const live = this.runOn(file)?.live;
       view = { path: file.path, status: parsed.ok ? 'ready' : 'unreadable', why: parsed.ok ? '' : parsed.why, page: parsed.ok ? parsed.page : null, run: live ? { ...live } : null };
     }
     if (this.watchers.has(watcher) && watcher.path === view.path) watcher.changed(view);
@@ -542,7 +554,11 @@ export class LiveStore implements Store {
     if (!file) return no('This page no longer exists.');
     let done: Edit<T> | undefined;
     try {
-      await this.app.vault.process(file, text => { done = act(text); return done.ok ? done.text : text; });
+      await this.app.vault.process(file, text => {
+        // Another note may have taken its place while this waited its turn.
+        done = this.file(file.path) === file ? act(text) : { ok: false, why: 'This page was deleted or replaced.' };
+        return done.ok ? done.text : text;
+      });
     } catch (error) { return no(`The page could not be saved. ${reason(error)}`); }
     return done?.ok ? ok(done.value) : no(done?.why ?? 'The page could not be read.');
   }
@@ -605,6 +621,33 @@ export class LiveStore implements Store {
 /** Whether this page holds the very turn that run is for. */
 const carries = (page: Page, { live, mark }: Active) =>
   page.turns.some(t => t.state === 'waiting' && t.id === live.turn && t.run?.device === mark.device && t.run.until === mark.until);
+
+/** The same for text that may not be readable as a page. The time in the mark is unique to the run. */
+const holds = (text: string, active: Active) => {
+  const parsed = engine.parse(text);
+  return parsed.ok ? carries(parsed.page, active) : text.includes(active.mark.until);
+};
+
+/** The note can change between what the user saw and the click. The same ID may then stand for something else. */
+function unlessChanged<T>(text: string, id: ItemId | ProposalId, seen: string, act: () => Edit<T>): Edit<T> {
+  const parsed = engine.parse(text);
+  if (!parsed.ok) return act();
+  const { decisions, questions, next, turns } = parsed.page;
+  const found = [...decisions, ...questions, ...next, ...turns.flatMap(t => t.proposals)].find(it => it.id === id);
+  return found && found.text !== seen ? { ok: false, why: 'This changed in the note just now. Look at it again.' } : act();
+}
+
+/** For a note that does not have the items an answer speaks of: what it says about them, in words. */
+function apart(answer: CheckedReply, page: Page): CheckedReply {
+  const items = [...page.decisions, ...page.questions, ...page.next];
+  const called = (id: ItemId) => `${id} "${items.find(item => item.id === id)?.text ?? ''}"`;
+  const comments = [...answer.comments];
+  for (const { kind, target, text, source, restsOn } of answer.proposals) {
+    if (target) comments.push(`${kind === 'challenge' ? 'Challenge to' : 'Answer to'} ${called(target)}: ${text}${source ? ` (source given by the model, not checked: ${source})` : ''}`);
+    if (restsOn.length) comments.push(`"${text}" rests on ${restsOn.map(called).join(', ')}`);
+  }
+  return { ...answer, comments, proposals: answer.proposals.filter(p => !p.target).map(p => ({ ...p, restsOn: [] })) };
+}
 
 const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
 

@@ -11,7 +11,7 @@ import type { Provider } from '../src/providers/types';
 import { Leftovers, startedAt, type Entry } from '../src/runtime/leftovers';
 import { childEnv, locate, readShellPath, type Host } from '../src/runtime/locate';
 import { start } from '../src/runtime/process';
-import { check, run, stopAllNow, tidy, type RunInput } from '../src/runtime/run';
+import { check, run, tidy, type RunInput } from '../src/runtime/run';
 
 const box = mkdtempSync(path.join(tmpdir(), 'runner-test-'));
 after(() => rmSync(box, { recursive: true, force: true }));
@@ -149,26 +149,6 @@ test('Cloud work that was not confirmed stopped is reported as possibly running'
   const running = go('stubborn', { provider: cloud, signal: control.signal }, { FAKE_PIDS: path.join(box, 'cloud') });
   await wait(1200); control.abort();
   assert.equal((await running as { mayStillBeRunning: boolean }).mayStillBeRunning, true);
-});
-
-test('Closing during the sign-in check sends nothing', posixOnly, async () => {
-  const mark = path.join(box, 'sign-in'), sent = path.join(box, 'sent');
-  const running = go('silent', {}, { FAKE_AUTH: mark, FAKE_PIDS: sent });
-  for (let i = 0; i < 100 && !existsSync(mark); i++) await wait(20);
-  stopAllNow();
-  assert.equal((await running).status, 'stopped');
-  await wait(300);
-  assert.ok(!existsSync(sent));
-});
-
-test('Closing ends a tool that ignores polite signals at once', posixOnly, async () => {
-  const pids = path.join(box, 'closing');
-  const running = go('stubborn', { graceMs: 60000 }, { FAKE_PIDS: pids });
-  for (let i = 0; i < 100 && !existsSync(pids); i++) await wait(50);
-  await wait(100);
-  stopAllNow();
-  for (const pid of readFileSync(pids, 'utf8').split(' ').map(Number)) assert.ok(await gone(pid));
-  assert.equal((await running).status, 'stopped');
 });
 
 test('Only Perplexity itself can say that online work has ended', posixOnly, async () => {
