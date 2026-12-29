@@ -19,7 +19,11 @@ const STEPS: Record<AgentChange['steps'][number]['state'], string> = {
   planned: 'not done', writing: 'cut off', done: 'done', undoing: 'cut off while undoing', undone: 'undone', conflict: 'skipped', uncertain: 'not certain, check this note',
 };
 
-function labelOf({ kind, state, steps }: AgentChange) {
+export function pathOf({ kind, steps: [first, second] }: AgentChange) {
+  return kind === 'move' && second ? second.path + ' to ' + first!.path : first?.path ?? '';
+}
+
+export function labelOf({ kind, state, steps }: AgentChange) {
   if (state === 'held') return WAITS[kind];
   if (state === 'applied') return DONE[kind];
   // Undo could not do its work, so what the agent did still stands.

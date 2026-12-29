@@ -5,6 +5,7 @@ import type { AgentDrafts, Desk, Pane, Place } from './desk';
 import { AgentForm } from './form';
 import { Overview } from './overview';
 import { RunPane } from './run';
+import { live, RUN_STATES } from './progress';
 import { TaskPane } from './task';
 
 export const AGENTS_VIEW = 'crosscheck-agents';
@@ -21,6 +22,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   private place?: Place;
   private from?: HTMLElement;
   private scroll = 0;
+  private active?: string;
 
   constructor(leaf: WorkspaceLeaf, readonly agents: Agents, readonly drafts: AgentDrafts, readonly models: Desk['models'], private chats: () => void) { super(leaf); }
   getViewType() { return AGENTS_VIEW; }
@@ -75,10 +77,17 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
       box.createDiv({ text: 'Turn them on in the settings of Crosscheck, under "Agents (pilot)". Use a separate vault that is not synced.' });
       if (view.problem) box.createDiv({ cls: 'crosscheck-error', text: view.problem });
     });
-    if (!view.on) return;
+    if (!view.on) { this.overview.pause(); return; }
+    const previous = this.active && view.runs.find(r => r.id === this.active);
+    this.active = view.runs.find(live)?.id;
+    const hadStop = this.frame.doc.activeElement?.getAttribute('data-action') === 'stop' && this.frame.contains(this.frame.doc.activeElement);
     const problems = [view.problem, ...view.historyProblems].filter(Boolean);
     fill(this.problems, problems, () => { for (const text of problems) this.problems.createDiv({ cls: 'crosscheck-error crosscheck-desk-problem', text }); });
     this.arrange(view);
+    if (previous && !live(previous)) {
+      this.say(`${previous.agent}: ${RUN_STATES[previous.state]}. ${previous.message}`);
+      if (hadStop && !this.place) this.overview.focus();
+    }
   }
 
   private arrange(view: AgentsView) {
@@ -92,6 +101,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     this.main.toggle(!!this.place);
     this.overview.el.toggle(!this.place);
     if (!this.place) this.overview.draw(view);
+    else this.overview.pause();
   }
 
   private make(place: Place, view: AgentsView) {
