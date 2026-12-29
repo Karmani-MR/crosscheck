@@ -1,0 +1,484 @@
+import { Component, Notice } from 'obsidian';
+import { PARTS, namedFolders, type Access, type DraftAnswer, type DraftPart, type DraftWords, type Exchange, type FolderIdea } from '../../app/agent-draft';
+import { DRAFT_SECONDS, type DraftPlan } from '../../app/agent-drafter';
+import type { AgentDraft } from '../../app/agents-contract';
+import { button, fill, inFront, inUse, list, named, plural } from '../dom';
+import { Mic } from '../mic';
+import { label, remedy, usable } from '../providers';
+import type { Desk, Wish } from './desk';
+import { reveal } from './lines';
+
+/** All that this needs from the form it belongs to. It does not know where the fields are, or what they look like. */
+export interface DraftForm {
+  /** Where a closed tab keeps its unsent words. */
+  key: string;
+  /** What Save would use now. */
+  draft(): Readonly<AgentDraft>;
+  /** The only way into the form. `folders` comes only from a press on one folder. */
+  fill(change: Partial<Pick<AgentDraft, DraftPart | 'folders'>>): void;
+  /** The user is in one of its fields, so it must not change under him. */
+  inUse(): boolean;
+  /** Saved or cancelled. */
+  over(): boolean;
+}
+
+/** Made up, to press and then change. Each says what to do, in what form, and what to leave alone. */
+const EXAMPLES = [
+  ['Tidy up trip notes', 'Turn my rough notes from a kayak trip into a clear trip note: date, guide, guests, what went well, what to fix. Leave prices and names exactly as I wrote them.'],
+  ['Check the packing list', 'Compare the packing list of a trip with our standard list and add what is missing. Never remove a line. Mark what you added with "new".'],
+  ['Prepare booking replies', 'Write a short, friendly reply under each customer question about bookings, using only what is in the notes I give you. If the answer is not there, write "ask the shop".'],
+] as const;
+
+const WORDS: Record<DraftPart, string> = { name: 'the name', job: 'the job', instructions: 'the instructions' };
+const listed = (parts: DraftPart[]) => list(parts.map(p => WORDS[p]));
+const RIGHTS: Record<Access, string> = { read: 'read only', edit: 'read and edit', create: 'read, edit and make new notes' };
+const rightOf = ({ edit, create }: { edit: boolean; create: boolean }): Access => create ? 'create' : edit ? 'edit' : 'read';
+
+/** Line by line, because a line break shows by itself. */
+const pieces = (text: string) => text.split('\n').flatMap((line, i) => [...i ? [{ text: '\n', code: undefined }] : [], ...reveal(line)]);
+const hiddenIn = (text: string) => pieces(text).flatMap(p => p.code ?? []);
+/** Writes a text with the code of each character that would not show. */
+function mark(to: HTMLElement, text: string) {
+  for (const { text: part, code } of pieces(text)) {
+    if (code) to.createSpan({ cls: 'crosscheck-code-point', text: code, attr: { title: 'A character that does not show' } }); else to.appendText(part);
+  }
+}
+const codes = (all: string[]) => [...new Set(all)].join(', ');
+
+/** What the user can change besides the words. An answer never touches it, but it does show that he went on. */
+const REST = { folders: 'the folders', model: 'the model', enabled: 'the on/off switch' };
+const restOf = ({ folders, model, enabled }: Readonly<AgentDraft>) => ({ folders: JSON.stringify(folders.map(f => [f.path, f.edit, f.create])), model, enabled });
+
+/** One message of the user, and what came of it. */
+interface Entry {
+  said: string;
+  ai: string;
+  /** The whole draft as it was when this was sent. */
+  before: DraftWords & ReturnType<typeof restOf>;
+  /** The AI saw the names of the folders, so its note may hold some. */
+  sawFolders: boolean;
+  answer: HTMLElement;
+  reply?: DraftAnswer;
+  /** The fields it filled in: what was there, and what it wrote. */
+  wrote: Partial<Record<DraftPart, { was: string; now: string }>>;
+}
+/** `named` is a folder the user named himself. It never comes from an answer. */
+type Offer = FolderIdea & { named?: boolean };
+
+/**
+ * A conversation about one unsaved agent. An AI writes its name, job and instructions, and the user checks them in the form.
+ * An answer never goes into a form the user has changed or is typing in, and a folder only counts once he adds it.
+ */
+export class Describe extends Component {
+  readonly el = createDiv({ cls: 'crosscheck-describe' });
+  private wish: Wish;
+  private waiting: Wish[];
+  private log: HTMLElement;
+  private asked: HTMLElement;
+  private text: HTMLTextAreaElement;
+  private examples: HTMLElement;
+  private mic: Mic;
+  private ai: HTMLSelectElement;
+  private fix: HTMLElement;
+  private names: HTMLInputElement;
+  private sent: HTMLElement;
+  private showText: HTMLElement;
+  private exact: HTMLElement;
+  private unseen: HTMLElement;
+  private error: HTMLElement;
+  private ask: HTMLElement;
+  /** Whether the answer goes into the form, while the user has to decide. */
+  private choice = createDiv({ cls: 'crosscheck-describe-choice' });
+  private offers = createDiv({ cls: 'crosscheck-describe-offers' });
+  /** The very plan on screen, or why there is none. */
+  private plan?: DraftPlan;
+  private problem = '';
+  private control?: AbortController;
+  private closed = false;
+  private pending?: Entry;
+  /** An answer that is here, but not in the form. */
+  private held?: Entry;
+  /** The last answer that went into the form. Only this one can be undone. */
+  private placed?: Entry;
+  private last?: Exchange & { sawFolders: boolean };
+  /** Suggested folders. Never part of the draft: each becomes a right only when the user presses it. */
+  private ideas: Offer[] = [];
+  private dropped = 0;
+  /** Kept, because the engine looks at every folder on the disk. Undefined while the AI may not see them. */
+  private folders?: string[];
+
+  constructor(private desk: Desk, private help: NonNullable<Desk['help']>, private form: DraftForm) {
+    super();
+    const { el } = this, { wishes } = desk.drafts;
+    this.waiting = wishes.get(form.key) ?? [];
+    wishes.set(form.key, this.waiting);
+    const wish = this.wish = this.waiting.pop() ?? { text: '', provider: '' };
+
+    this.log = el.createDiv({ cls: 'crosscheck-describe-log' });
+    this.unseen = el.createDiv({ cls: 'crosscheck-notice', attr: { role: 'status', 'data-unseen': '' } });
+    const field = el.createEl('label', { cls: 'crosscheck-field' });
+    this.asked = field.createSpan();
+    this.text = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'wish' } });
+    this.text.value = wish.text;
+    this.text.addEventListener('input', () => { this.wrong(''); this.draw(); });
+    this.examples = el.createDiv({ cls: 'crosscheck-describe-examples' });
+    this.examples.createDiv({ cls: 'crosscheck-faint', text: 'Or start from an example and change it:' });
+    for (const [name, words] of EXAMPLES) {
+      button(this.examples, { text: name, cls: 'crosscheck-chip', action: 'example', run: () => { this.write(words); this.text.focus(); } });
+    }
+
+    const who = el.createEl('label', { cls: 'crosscheck-field crosscheck-describe-ai' });
+    who.createSpan({ text: 'AI that writes the draft' });
+    this.ai = who.createEl('select', { cls: 'dropdown', attr: { 'data-field': 'draft-ai' } });
+    this.ai.addEventListener('change', () => { wish.provider = this.ai.value; this.wrong(''); this.draw(); });
+    this.fix = el.createDiv();
+    const tick = el.createEl('label', { cls: 'crosscheck-tick' });
+    // Off in every new tab. It is a choice about this one conversation, not a setting.
+    this.names = tick.createEl('input', { type: 'checkbox', attr: { 'data-field': 'folder-names' } });
+    this.names.addEventListener('change', () => { this.look(); this.wrong(''); this.draw(); });
+    const about = tick.createDiv();
+    about.createDiv({ text: 'Let the AI see folder names' });
+    about.createDiv({ cls: 'crosscheck-faint', text: 'It can then suggest folders. You add each one yourself.' });
+
+    this.sent = el.createDiv({ cls: 'crosscheck-describe-sent' });
+    this.showText = button(el, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-draft-text', run: () => {
+      const open = this.showText.getAttribute('aria-expanded') !== 'true';
+      this.showText.setAttr('aria-expanded', String(open));
+      this.showText.lastElementChild!.setText(open ? 'Hide the exact text' : 'Show the exact text');
+      this.draw();
+    } });
+    this.showText.setAttr('aria-expanded', 'false');
+    // Not a text field, which could not mark a character that does not show.
+    this.exact = el.createDiv({ cls: 'crosscheck-exact-text', attr: { role: 'region', tabindex: '0' } });
+    named(this.exact, 'The exact text');
+    this.error = el.createDiv({ cls: 'crosscheck-error' });
+    const actions = el.createDiv({ cls: 'crosscheck-actions' });
+    this.ask = button(actions, { text: 'Ask', cls: 'crosscheck-main', action: 'ask-draft', run: () => { void this.send(); } });
+    this.mic = this.addChild(new Mic({ voice: help.voice, say: message => desk.say(message), isReading: () => false }, actions, {
+      about: this, began: () => this.wrong(''), visible: () => this.mic.visible(), words: text => this.said(text),
+    }));
+    actions.before(this.mic.line);
+    el.createDiv({ cls: 'crosscheck-faint', text: 'You get a draft to check. Nothing is saved or run. The agent itself runs on Codex, whichever AI writes the draft.' });
+  }
+
+  onload() {
+    this.register(this.help.store.subscribe(() => this.draw()));
+    this.register(this.help.voice.subscribe(() => this.drawAsk()));
+    this.draw();
+  }
+
+  onunload() {
+    this.closed = true;
+    this.control?.abort();
+    const over = this.form.over();
+    if (!over && (this.wish.text || this.wish.provider)) this.waiting.push(this.wish);
+    // Words for a form that was saved or cancelled have nowhere to go.
+    if (over && this.help.voice.speech?.about === this) this.help.voice.cancel();
+  }
+
+  focus() { this.text.focus(); }
+
+  /** For the form to call when anything in its draft changed: typed, a folder added by hand, or another draft loaded. */
+  changed() { if (!this.closed) this.draw(); }
+
+  private words(): DraftWords { const { name, job, instructions } = this.form.draft(); return { name, job, instructions }; }
+
+  private write(text: string) {
+    this.text.value = text;
+    this.wrong('');
+    this.draw();
+  }
+
+  /** Spoken words go after what is there by now. */
+  private said(words: string) {
+    const add = (text: string) => [text.trimEnd(), words].filter(Boolean).join(' '), { text } = this, was = text.value;
+    if (this.closed) {
+      const left = this.waiting.pop() ?? { text: '', provider: '' };
+      this.waiting.push({ ...left, text: add(left.text) });
+      new Notice('What you said is kept, and will be there when you open this agent form again.');
+      return;
+    }
+    if (was && text.doc.activeElement === text) {
+      // The user may be in the middle of a word, so the cursor, a selection and every space stay as they are.
+      const { scrollTop, selectionStart, selectionEnd, selectionDirection } = text;
+      this.write(`${was} ${words}`);
+      text.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+      text.scrollTop = scrollTop;
+      return;
+    }
+    // Cancel is gone by now, and leaves the focus nowhere.
+    const { activeElement, body } = text.doc, free = activeElement === body || this.mic.button.parentElement!.contains(activeElement);
+    this.write(add(was));
+    if (free && this.mic.visible() && inFront(this.el)) text.focus();
+  }
+
+  private chosen() {
+    const { providers, settings } = this.help.store.get(), wanted = this.wish.provider || settings.provider;
+    return providers.find(p => p.id === wanted) ?? providers.find(p => ['answered', 'signed-in'].includes(p.state)) ?? providers[0];
+  }
+
+  private look() { this.folders = this.names.checked ? this.desk.agents.folders() : undefined; }
+  /** A note written with the folder names in view may repeat some, so it stays here once he turns them off. */
+  private earlier(): Exchange | undefined { const { last } = this; return last && (!last.sawFolders || this.folders) ? { user: last.user, note: last.note } : undefined; }
+  private prepare() { return this.help.drafter.prepare({ provider: this.chosen()?.id ?? '', wish: this.text.value, now: this.words(), folders: this.folders, last: this.earlier() }); }
+
+  /** Runs at every key, so the text on screen is always the one that would go out. */
+  private draw() {
+    const { providers } = this.help.store.get(), chosen = this.chosen(), { text, folders } = this, last = this.earlier();
+    // A message under way comes back to the box if the tab closes before its answer.
+    this.wish.text = [this.pending?.said, text.value].filter(Boolean).join('\n');
+    const words = this.words(), filled = PARTS.some(p => words[p].trim()), blank = !text.value.trim();
+    this.asked.setText(filled ? 'What should change?' : 'What should this agent do?');
+    text.placeholder = filled ? 'Make it shorter. It should also check the dates.' : 'Say it in your own words: what it should do with your notes, how the result should look, and what it must leave alone.';
+    this.examples.toggle(!filled && blank && !this.log.hasChildNodes());
+    fill(this.ai, providers.map(p => [p.id, label(p)]), () => { for (const p of providers) this.ai.createEl('option', { value: p.id, text: label(p) }); });
+    if (chosen) this.ai.value = chosen.id;
+    fill(this.fix, chosen && !usable(chosen) && [chosen.id, chosen.state, chosen.message], () => { if (chosen && !usable(chosen)) remedy(this.fix.createDiv({ cls: 'crosscheck-notice' }), chosen, this.help.store); });
+
+    const unseen = PARTS.map(part => [WORDS[part], codes(hiddenIn(words[part]))] as const).filter(([, found]) => found);
+    this.unseen.toggle(!!unseen.length);
+    fill(this.unseen, unseen, () => { for (const [part, found] of unseen) this.unseen.createDiv({ text: `In the form, ${part} ${part.endsWith('s') ? 'have' : 'has'} characters that do not show: ${found}.` }); });
+
+    const made = this.prepare(), plan = this.plan = made.ok ? made.value : undefined, problem = this.problem = made.ok ? '' : made.message, hidden = hiddenIn(plan?.text ?? '');
+    fill(this.sent, [plan && { ...plan, text: '' }, problem, filled, blank, folders?.length, !!last, hidden], () => {
+      if (!plan) { this.sent.createDiv({ cls: blank ? 'crosscheck-faint' : '', text: blank ? 'What is sent, and to whom, shows here once you write something.' : problem }); return; }
+      const parts = ['what you wrote here', filled && 'the name, job and instructions now in the form', last && 'your last message with the note it got', folders && `the ${plural(folders.length, 'folder name')} in this vault that an agent may use`, 'fixed directions from Crosscheck'];
+      this.sent.createDiv({ text: `${plan.name} gets ${list(parts.filter(p => typeof p === 'string'))}.` });
+      this.sent.createDiv({ cls: 'crosscheck-faint', text: `Not sent: ${list(['your notes', ...folders ? [] : ['the list of your folders'], 'older messages', 'other agents'])}.` });
+      if (hidden.length) this.sent.createDiv({ text: `The text has ${plural(hidden.length, 'character')} that ${hidden.length === 1 ? 'does' : 'do'} not show: ${codes(hidden)}. The exact text marks ${hidden.length === 1 ? 'it' : 'them'}.` });
+      this.sent.createDiv({ cls: 'crosscheck-faint', text: `${plan.adds} ${plan.where}.${plan.limits && ` ${plan.limits}`}${plan.model && ` Model: ${plan.model}.`}`.trim() });
+    });
+    this.showText.toggle(!!plan);
+    const open = !!plan && this.showText.getAttribute('aria-expanded') === 'true';
+    this.exact.toggle(open);
+    if (open) fill(this.exact, plan!.text, () => mark(this.exact, plan!.text));
+    this.drawAsk();
+    this.drawChoice();
+    this.drawOffers();
+  }
+
+  private drawAsk() {
+    const words = this.words(), name = this.chosen()?.name ?? 'an AI';
+    this.ask.lastElementChild!.setText(PARTS.some(p => words[p].trim()) ? `Ask ${name} to change the draft` : `Ask ${name} for a draft`);
+    this.ask.setAttr('aria-disabled', String(!this.plan || this.mic.busy || !!this.control));
+  }
+
+  private wrong(message: string) {
+    this.error.setText(message);
+    this.error.toggle(!!message);
+    if (message) this.desk.say(message);
+  }
+
+  private async send() {
+    if (this.control) return;
+    if (this.mic.busy) { this.wrong('Finish talking first. What you said is still being written down.'); return; }
+    const shown = JSON.stringify(this.plan);
+    this.look();
+    this.draw();
+    const { plan, text } = this, chosen = this.chosen();
+    if (!plan) { this.wrong(this.problem); if (!text.value.trim()) text.focus(); return; }
+    if (JSON.stringify(plan) !== shown) { this.wrong('What is sent changed just now. Check it, then ask again.'); return; }
+    if (chosen && !usable(chosen)) { this.wrong(chosen.message); return; }
+
+    if (this.held) {
+      this.say(this.held, 'This answer was not used.');
+      this.held = undefined;
+    }
+    const control = this.control = new AbortController(), entry = this.pending = this.entry(plan.name, text.value), { win } = this.el;
+    const row = entry.answer.createDiv({ cls: 'crosscheck-describe-run' });
+    row.createSpan({ cls: 'crosscheck-ring', attr: { 'aria-hidden': 'true' } });
+    row.createSpan({ text: `${plan.name} is writing. It has ${DRAFT_SECONDS / 60} minutes.` });
+    const time = row.createSpan({ cls: 'crosscheck-elapsed' }), began = Date.now(), tick = () => {
+      const seconds = Math.floor((Date.now() - began) / 1000);
+      time.setText(`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
+    };
+    const stop = button(row, { text: 'Stop', action: 'stop-draft', run: () => control.abort() }), clock = win.setInterval(tick, 1000);
+    tick();
+    this.write('');
+    // The next change can be written right away, and the answer never moves the focus.
+    this.keepBox(() => text.focus());
+    this.desk.say(`${plan.name} is writing a draft.`);
+
+    const done = await this.help.drafter.write(plan, control);
+    win.clearInterval(clock);
+    this.control = this.pending = undefined;
+    if (this.closed) return;
+    const onStop = stop.doc.activeElement === stop;
+    this.keepBox(() => {
+      if (!done.ok) this.failed(entry, done.message);
+      else {
+        entry.reply = done.value;
+        const { note } = done.value.reply;
+        if (this.touched(entry).length || this.moved(entry).length || this.form.inUse()) {
+          this.held = entry;
+          this.say(entry, note);
+          entry.answer.append(this.choice);
+          this.draw();
+          this.desk.say('The answer is here, but not in the form yet. Choose what to do with it.');
+        } else this.place(entry);
+      }
+      // Its button is gone, and the focus would be nowhere.
+      if (onStop && inUse(this.el)) text.focus();
+    });
+  }
+
+  private entry(ai: string, said: string): Entry {
+    const box = this.log.createDiv({ cls: 'crosscheck-describe-entry' }), mine = box.createDiv({ cls: 'crosscheck-describe-said' });
+    mine.createSpan({ cls: 'crosscheck-unseen', text: 'You: ' });
+    mark(mine.createSpan(), said.trim());
+    box.createDiv({ cls: 'crosscheck-describe-who', text: ai });
+    return { said, ai, before: { ...this.words(), ...restOf(this.form.draft()) }, sawFolders: !!this.folders, answer: box.createDiv({ cls: 'crosscheck-describe-answer' }), wrote: {} };
+  }
+
+  /** Starts the answer over with what was said. What the AI wrote is only ever text. */
+  private say({ answer }: Entry, ...lines: string[]) {
+    answer.empty();
+    for (const text of lines) if (text) mark(answer.createDiv(), text);
+  }
+
+  /** The words are never lost: they go back into the box, or stay above it if the next ones are there already. */
+  private failed(entry: Entry, message: string) {
+    if (!this.text.value) {
+      entry.answer.parentElement!.remove();
+      this.write(entry.said);
+      this.wrong(message);
+      return;
+    }
+    this.say(entry, message);
+    button(entry.answer, { text: 'Put my words back in the box', cls: 'crosscheck-text', action: 'use-again', run: () => {
+      this.write([entry.said, this.text.value].filter(Boolean).join('\n'));
+      entry.answer.parentElement!.remove();
+      this.text.focus();
+    } });
+    this.desk.say(message);
+    this.draw();
+  }
+
+  /** What the user changed since this was sent, or what another draft brought with it. */
+  private touched({ before }: Entry) { const now = this.words(); return PARTS.filter(p => now[p] !== before[p]); }
+
+  private moved({ before }: Entry) { const now = restOf(this.form.draft()); return (['folders', 'model', 'enabled'] as const).filter(k => now[k] !== before[k]); }
+
+  /** The only place where an answer gets into the form. Without `whole`, what the user changed stays. */
+  private place(entry: Entry, whole = false) {
+    const { reply, ideas } = entry.reply!, now = this.words(), touched = whole ? [] : this.touched(entry), change: Partial<DraftWords> = {}, kept: DraftPart[] = [];
+    for (const part of PARTS) {
+      if (reply[part] === now[part].trim()) continue;
+      if (touched.includes(part)) { kept.push(part); continue; }
+      entry.wrote[part] = { was: now[part], now: change[part] = reply[part] };
+    }
+    const real = this.desk.agents.folders(), suggested = ideas.filter(i => real.includes(i.path));
+    this.dropped = ideas.length - suggested.length;
+    // Only the user's own words are searched, never the answer.
+    this.ideas = [...suggested, ...namedFolders(entry.said, real).filter(path => !suggested.some(i => i.path === path)).map(path => ({ path, access: 'read' as const, named: true }))];
+    this.held = undefined;
+    this.placed?.answer.find('[data-action="undo-draft"]')?.remove();
+    this.placed = entry;
+    this.last = { user: entry.said, note: reply.note, sawFolders: entry.sawFolders };
+
+    const changed = PARTS.filter(p => entry.wrote[p]), old = changed.filter(p => entry.wrote[p]!.was.trim());
+    this.say(entry, reply.note);
+    entry.answer.createDiv({ cls: 'crosscheck-describe-did', text: changed.length ? `${old.length ? 'Changed' : 'Filled in'} ${listed(changed)}. Check the form, then save.` : 'Nothing was changed in the form.' });
+    if (kept.length) entry.answer.createDiv({ text: `You changed ${listed(kept)} in the meantime, so that stayed as you wrote it.` });
+    if (old.length) {
+      const box = entry.answer.createEl('details');
+      box.createEl('summary', { text: 'What was there before' });
+      for (const part of old) {
+        box.createDiv({ cls: 'crosscheck-faint', text: WORDS[part].replace('the ', '').replace(/^./, c => c.toUpperCase()) });
+        mark(box.createDiv({ cls: 'crosscheck-describe-old' }), entry.wrote[part]!.was);
+      }
+    }
+    entry.answer.append(this.offers);
+    if (changed.length) button(entry.answer.createDiv({ cls: 'crosscheck-actions' }), { text: 'Undo', action: 'undo-draft', label: 'Undo what this answer changed', run: () => this.undo(entry) });
+    if (changed.length) this.form.fill(change);
+    this.draw();
+    this.desk.say(changed.length ? 'The draft is in the form. Check it before you save.' : 'The answer changed nothing in the form.');
+  }
+
+  private drawChoice() {
+    const { held } = this, touched = held && this.touched(held), moved = held && this.moved(held);
+    this.choice.toggle(!!held);
+    fill(this.choice, [touched, moved], () => {
+      if (!held || !touched || !moved) return;
+      const changed = [...touched.map(p => WORDS[p]), ...moved.map(k => REST[k])];
+      const use = (text: string, action: string, whole: boolean, main = false) => button(actions, { text, action, cls: main ? 'crosscheck-main' : '', run: () => {
+        if (this.held !== held) return;
+        this.keepBox(() => { this.place(held, whole); this.text.focus(); });
+      } });
+      this.choice.createDiv({ text: changed.length ? `This is not in the form yet, because ${list(changed)} changed since you asked.` : 'This is not in the form yet, because you were working there.' });
+      const actions = this.choice.createDiv({ cls: 'crosscheck-actions' });
+      if (!touched.length) { use('Put it in the form', 'place-draft', false, true); return; }
+      use('Keep my changes', 'keep-mine', false, true);
+      use('Use the whole draft', 'use-whole', true);
+    });
+  }
+
+  private drawOffers() {
+    const { folders: has } = this.form.draft(), { ideas, dropped, offers } = this;
+    const rows = ideas.map(idea => { const old = has.find(f => f.path === idea.path); return { ...idea, was: old && rightOf(old) }; });
+    offers.toggle(!!this.placed);
+    const { activeElement } = offers.doc, held = offers.contains(activeElement) && activeElement!.closest('[data-idea]')?.getAttribute('data-idea');
+    fill(offers, [rows, dropped, !has.length], () => {
+      if (rows.length) offers.createDiv({ text: 'A folder counts only once you add it, and then save:' });
+      for (const { path, access, named: own, was } of rows) {
+        const row = offers.createDiv({ cls: 'crosscheck-describe-folder', attr: { 'data-idea': path } }), info = row.createDiv();
+        const right = !was || was === access ? RIGHTS[access] : `from ${RIGHTS[was]} to ${RIGHTS[access]}`;
+        mark(info.createDiv(), path);
+        info.createDiv({ cls: 'crosscheck-faint', text: `${was === access ? 'Added: ' : own ? 'You named it: ' : 'Suggested: '}${right}` });
+        const text = was === access ? 'Remove' : was ? 'Change' : 'Add';
+        button(row, { text, action: 'idea', label: `${text} ${path}, ${right}`, run: () => this.decide(path, access, was) });
+      }
+      if (dropped) offers.createDiv({ text: `${plural(dropped, 'suggested folder')} left out, because an agent cannot use ${dropped === 1 ? 'it or it does' : 'them or they do'} not exist.` });
+      if (!rows.length && !has.length) offers.createDiv({ text: 'It still needs a folder. You choose that in the form.' });
+    });
+    if (held && !offers.contains(offers.doc.activeElement)) (offers.findAll('[data-idea]').find(row => row.dataset.idea === held)?.find('button') ?? this.text).focus({ preventScroll: true });
+  }
+
+  /** One press on one folder. `was` is the right that was on screen beside the button. */
+  private decide(path: string, access: Access, was?: Access) {
+    const folders = this.form.draft().folders.map(f => ({ ...f })), old = folders.find(f => f.path === path), right = { edit: access !== 'read', create: access === 'create' };
+    if ((old && rightOf(old)) !== was) { this.draw(); return; }
+    if (was === access) {
+      this.form.fill({ folders: folders.filter(f => f !== old) });
+      this.desk.say(`${path} was removed.`);
+    // It may have been moved or protected since.
+    } else if (!this.desk.agents.folders().includes(path)) {
+      this.ideas = this.ideas.filter(i => i.path !== path);
+      new Notice(`${path} is no longer a folder an agent may use.`);
+    } else {
+      this.form.fill({ folders: old ? folders.map(f => f === old ? { path, ...right } : f) : [...folders, { path, ...right }] });
+      this.desk.say(`${path}: ${RIGHTS[access]}. It counts once you save.`);
+    }
+    this.draw();
+  }
+
+  /** Puts back the fields this answer filled in. What was typed since, and folders the user added, stay. */
+  private undo(entry: Entry) {
+    if (this.placed !== entry) return;
+    const now = this.words(), change: Partial<DraftWords> = {}, stay: DraftPart[] = [];
+    for (const part of PARTS) {
+      const it = entry.wrote[part];
+      if (!it) continue;
+      if (now[part] === it.now) change[part] = it.was; else stay.push(part);
+    }
+    this.placed = this.last = undefined;
+    this.ideas = [];
+    this.dropped = 0;
+    const told = [Object.keys(change).length ? 'This was undone.' : 'Nothing was undone.', stay.length ? `You changed ${listed(stay)} since, so that stays.` : ''];
+    this.keepBox(() => {
+      this.say(entry, entry.reply!.reply.note, ...told);
+      if (Object.keys(change).length) this.form.fill(change);
+      this.draw();
+      this.text.focus();
+    });
+    this.desk.say(told.join(' '));
+  }
+
+  /** The log grows above the box. Someone who is writing in it must not lose sight of it, and someone who reads elsewhere is not moved. */
+  private keepBox(work: () => void) {
+    const { text } = this, { doc, win } = text, seen = () => { const { top, bottom } = text.getBoundingClientRect(); return top >= 0 && bottom <= win.innerHeight; };
+    const before = this.el.contains(doc.activeElement) && seen();
+    work();
+    if (before && doc.activeElement === text && !seen()) text.scrollIntoView({ block: 'nearest' });
+  }
+}

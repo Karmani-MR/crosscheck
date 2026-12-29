@@ -16,7 +16,7 @@ export class Mic extends Component {
   private slow?: HTMLElement;
   private stopClock?: () => void;
 
-  constructor(private host: Host, bar: HTMLElement, private speech: Speech) {
+  constructor(private host: Pick<Host, 'voice' | 'say' | 'isReading'>, bar: HTMLElement, private speech: Speech) {
     super();
     this.button = button(bar, { text: '', icon: 'mic', cls: 'crosscheck-mic', run: () => this.press() });
     this.button.dataset.cc = 'mic';

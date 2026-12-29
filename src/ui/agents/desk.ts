@@ -1,12 +1,16 @@
 import { Component, type App } from 'obsidian';
 import type { AgentDraft, Agents, AgentsView } from '../../app/agents-contract';
-import type { ModelChoice } from '../../app/store';
+import type { Drafter } from '../../app/agent-drafter';
+import type { ModelChoice, Store } from '../../app/store';
+import type { Voice } from '../../voice/voice';
 
 /** What is open beside the list. `id` is an agent, or a run. */
 export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run'; id: string }
 
 /** Typed but not used yet. Kept when the tab closes, until Obsidian does. */
-export interface AgentDrafts { tasks: Map<string, { task: string; notes: string[] }[]>; forms: Map<string, FormDraft[]> }
+export interface AgentDrafts { tasks: Map<string, { task: string; notes: string[] }[]>; forms: Map<string, FormDraft[]>; wishes: Map<string, Wish[]> }
+/** What the user was about to tell an AI about an agent, and which AI he picked for it. */
+export interface Wish { text: string; provider: string }
 export interface FormDraft { version: number; fields: AgentDraft }
 
 /** What the parts of the tab may ask of it. */
@@ -15,6 +19,8 @@ export interface Desk {
   agents: Agents;
   models(): Promise<ModelChoice[]>;
   drafts: AgentDrafts;
+  /** What it takes to let an AI write a draft of an agent. */
+  help?: { store: Store; voice: Voice; drafter: Drafter };
   /** Shows a place and puts the focus there. Without one, whatever fits best. */
   go(place?: Place): void;
   /** Tells a screen reader, without moving focus. */

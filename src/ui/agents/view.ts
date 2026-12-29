@@ -24,7 +24,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   private scroll = 0;
   private active?: string;
 
-  constructor(leaf: WorkspaceLeaf, readonly agents: Agents, readonly drafts: AgentDrafts, readonly models: Desk['models'], private chats: () => void) { super(leaf); }
+  constructor(leaf: WorkspaceLeaf, readonly agents: Agents, readonly drafts: AgentDrafts, readonly models: Desk['models'], private chats: () => void, readonly help?: Desk['help']) { super(leaf); }
   getViewType() { return AGENTS_VIEW; }
   getIcon() { return AGENTS_ICON; }
   getDisplayText() { return 'Agents'; }
