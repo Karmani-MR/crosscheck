@@ -33,7 +33,7 @@ Other ways in and out:
 
 ## Install by hand
 
-Crosscheck is not in the Obsidian community plugin list. No release has been published yet and the release workflow has never run, so for now [build from source](#build-from-source).
+Crosscheck is not in the Obsidian community plugin list, so you install it by hand.
 
 1. Download `crosscheck.zip` from the [latest release](https://github.com/Karmani-MR/crosscheck/releases/latest).
 2. Extract it into your vault's `.obsidian/plugins/` folder. The `crosscheck` folder should directly contain `main.js`, `manifest.json` and `styles.css`.
