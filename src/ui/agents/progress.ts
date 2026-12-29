@@ -17,6 +17,14 @@ export function icon(parent: HTMLElement, name: string) {
   return el;
 }
 
+export function disclosure(parent: HTMLElement, text: string) {
+  const details = parent.createEl('details', { cls: 'crosscheck-disclosure' });
+  const summary = details.createEl('summary');
+  icon(summary, 'chevron-right');
+  summary.createSpan({ text });
+  return { details, summary };
+}
+
 export function section(parent: HTMLElement, text: string) {
   const el = parent.createEl('section', { cls: 'crosscheck-section' });
   const heading = el.createEl('h2', { text });

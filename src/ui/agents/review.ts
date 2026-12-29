@@ -56,7 +56,7 @@ export class ChangeCard extends Row<Shown> {
   private review(change: AgentChange, noApproval: string) {
     const head = this.el.createDiv({ cls: 'crosscheck-change-head' });
     icon(head, 'circle-alert');
-    head.createEl('strong', { text: pathOf(change) || labelOf(change) });
+    head.createEl('strong', { text: labelOf(change) + ' ' + pathOf(change) });
     const why = this.el.createDiv({ cls: 'crosscheck-change-why' });
     if (change.message) why.createDiv({ text: change.message });
     for (const reason of change.reasons) why.createDiv({ text: reason });

@@ -114,6 +114,29 @@ try {
   await modal.getByRole('button', {name:'Undo', exact:true}).click();
   await until(async () => o.read('Guide/What to bring.md').includes('season: spring'));
   await until(async () => /3 changes were undone/.test(await desk.innerText()));
+  await desk.locator('[data-place="task:' + setup[1].value + '"]:visible').click();
+  assert.equal(await action('run').isDisabled(), true);
+  await desk.locator('[data-field="task"]:visible').fill('Update the guide for summer and make a checklist for the dock.');
+  await until(async () => await action('run').isEnabled());
+  assert.match(await desk.innerText(), /and no notes to Codex/);
+  await press('add-notes');
+  for (const name of ['What to bring', 'First trip']) {
+    const add = desk.locator('[data-note="Guide/' + name + '.md"]:visible');
+    await add.click();
+    assert.equal(await add.count(), 0);
+  }
+  await page.keyboard.press('Escape');
+  await shots('start');
+  await press('agent-tools');
+  await press('edit');
+  await shots('edit');
+  await desk.locator('summary:visible').click();
+  await desk.locator('textarea:visible').fill('Keep the headings and use short sentences.');
+  await shots('more');
+  await press('save');
+  assert.equal(await desk.locator('[data-chosen]:visible').count(), 2);
+  await press('show-text');
+  assert.match(await desk.locator('.crosscheck-exact-text:visible').inputValue(), /Keep the headings/);
   assert.deepEqual(o.errors, []);
   console.log('passed');
 } catch (e) {
