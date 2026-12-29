@@ -1,5 +1,5 @@
 /* One accent, blue. Amber means a challenge and nothing else. All other colours come from the theme. */
-.crosscheck-view, .crosscheck-list, .crosscheck-settings, .crosscheck-modal {
+.crosscheck-view, .crosscheck-list, .crosscheck-settings, .crosscheck-modal, .crosscheck-offer {
   --crosscheck-blue: #0b66c3;
   --crosscheck-on-blue: #fff;
   --crosscheck-amber: #8a5000;
@@ -18,7 +18,7 @@
   --link-external-color-hover: var(--crosscheck-blue);
   --background-modifier-border-focus: var(--crosscheck-blue);
 }
-.theme-dark :is(.crosscheck-view, .crosscheck-list, .crosscheck-settings), .theme-dark .crosscheck-modal {
+.theme-dark :is(.crosscheck-view, .crosscheck-list, .crosscheck-settings), .theme-dark :is(.crosscheck-modal, .crosscheck-offer) {
   --crosscheck-blue: #45b9ff;
   --crosscheck-on-blue: #04121d;
   --crosscheck-amber: #ffbd59;
@@ -68,7 +68,7 @@
   text-align: center;
 }
 .crosscheck-view :is(button, a, select, input, textarea, article, pre, .crosscheck-table, .crosscheck-item):focus-visible,
-.crosscheck-list button:focus-visible {
+.crosscheck-list button:focus-visible, .crosscheck-offer button:focus-visible {
   outline: 2px solid var(--crosscheck-blue);
   outline-offset: 1px;
   box-shadow: none;
@@ -572,6 +572,6 @@
 .crosscheck-provider .setting-item-control { flex-wrap: wrap; justify-content: start; }
 .crosscheck-provider .setting-item-control input { flex: 1 1 200px; width: auto; }
 
-/* In a notice: words whose edit field is gone. */
-.crosscheck-kept { display: grid; gap: 8px; justify-items: start; }
+/* In a notice: a chat that was not opened, and words whose edit field is gone. */
+.crosscheck-offer, .crosscheck-kept { display: grid; gap: 8px; justify-items: start; }
 .crosscheck-kept-words { font-weight: var(--font-medium); overflow-wrap: anywhere; }
