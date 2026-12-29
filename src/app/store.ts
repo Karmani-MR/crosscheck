@@ -106,7 +106,7 @@ export interface TaskNote { path: string; title: string; provider: string }
 
 export interface PageView {
   path: string;
-  /** 'unreadable': show `why` and offer the note. Sending still works and only appends. */
+  /** 'unreadable': show `why` and offer the note. Nothing can be sent or pasted there until it is fixed. */
   status: 'loading' | 'ready' | 'unreadable' | 'missing';
   why: string;
   page: Page | null;
@@ -137,6 +137,8 @@ export interface Packet {
   parts: { label: string; characters: number }[];
   /** Turns left out to keep it short. Say so when it is not zero. */
   omittedTurns: number;
+  /** Turns whose saved text was changed by hand and can't be read safely. Never sent. */
+  damagedTurns: number;
   /** The user edited the last message, and this one is built from the whole page again. It must be seen before it is sent. */
   mustShow: boolean;
 }

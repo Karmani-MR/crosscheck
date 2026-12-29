@@ -64,7 +64,7 @@
   font: 500 10.5px/15px var(--font-interface);
   text-align: center;
 }
-.crosscheck-view :is(button, a, select, input, textarea, article, .crosscheck-item):focus-visible,
+.crosscheck-view :is(button, a, select, input, textarea, article, pre, .crosscheck-table, .crosscheck-item):focus-visible,
 .crosscheck-list button:focus-visible {
   outline: 2px solid var(--crosscheck-blue);
   outline-offset: 1px;
@@ -212,9 +212,33 @@
 .crosscheck-question { margin: 6px 0 0; padding: 8px 12px; border-radius: var(--radius-m); background: var(--background-secondary); line-height: 1.5; overflow-wrap: anywhere; }
 .crosscheck-turn:not(.is-open) .crosscheck-question { margin-top: 2px; padding: 0; background: none; color: var(--text-muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
 .crosscheck-reply { margin-top: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.crosscheck-reply pre { overflow-x: auto; }
-.crosscheck-reply :is(h1, h2, h3, h4, h5, h6) { font-size: 1.05em; margin: 1.1em 0 0.4em; }
-.crosscheck-status { display: flex; flex-direction: column; align-items: start; gap: 8px; margin-top: 10px; line-height: 1.5; color: var(--text-normal); }
+.crosscheck-view .crosscheck-copy { margin: 4px 0 0 -10px; }
+
+/* Text from outside, drawn by our own code. */
+.crosscheck-prose { user-select: text; }
+.crosscheck-prose > :first-child { margin-top: 0; }
+.crosscheck-prose > :last-child { margin-bottom: 0; }
+.crosscheck-prose p { margin: 0 0 0.8em; white-space: pre-wrap; }
+.crosscheck-prose :is(h3, h4, h5, h6) { margin: 1.2em 0 0.4em; font-size: 1em; font-weight: var(--font-semibold); line-height: 1.35; letter-spacing: 0; color: var(--text-normal); }
+.crosscheck-prose h3 { font-size: 1.2em; }
+.crosscheck-prose h4 { font-size: 1.1em; }
+.crosscheck-prose :is(ul, ol) { margin: 0 0 0.8em; padding-inline-start: 1.6em; }
+.crosscheck-prose li { padding-block: 1px; }
+.crosscheck-prose li::marker { color: var(--text-muted); }
+.crosscheck-prose li > :is(p, ul, ol, pre) { margin-bottom: 0.3em; }
+.crosscheck-prose li > :last-child { margin-bottom: 0; }
+.crosscheck-prose code { padding: 0.1em 0.35em; border-radius: var(--radius-s); background: var(--code-background); font: 0.9em var(--font-monospace); }
+.crosscheck-plain { white-space: pre-wrap; }
+.crosscheck-prose pre { margin: 0 0 0.8em; padding: 10px 12px; border-radius: var(--radius-m); background: var(--code-background); color: var(--text-normal); font: 0.88em/1.55 var(--font-monospace); white-space: pre; overflow-x: auto; }
+.crosscheck-code-name { margin-bottom: 3px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.crosscheck-both { font-style: italic; }
+.crosscheck-address { color: var(--text-muted); font-size: 0.9em; }
+.crosscheck-table { margin: 0 0 0.8em; overflow-x: auto; }
+/* A price or a word is never split over two lines. A table that is too wide scrolls. */
+.crosscheck-prose table { margin: 0; overflow-wrap: break-word; border-collapse: collapse; }
+.crosscheck-prose :is(th, td) { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--background-modifier-border); text-align: start; vertical-align: top; font-variant-numeric: tabular-nums; }
+.crosscheck-prose th { font-weight: var(--font-semibold); }
+.crosscheck-status { display: flex; flex-direction: column; align-items: start; gap: 8px; margin-top: 10px; line-height: 1.5; color: var(--text-normal); white-space: pre-wrap; overflow-wrap: anywhere; }
 .crosscheck-status[hidden] { display: none; }
 .crosscheck-turn[data-state='waiting'] .crosscheck-status { color: var(--text-muted); }
 

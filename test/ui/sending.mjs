@@ -1,5 +1,5 @@
 // What the user saw is what is sent, and no run is out of reach. A real Obsidian with a stand-in store.
-// Run with: node test/ui/sending.mjs   (Linux and xvfb, see test/obsidian/harness.mjs)
+// Run with: node test/ui/sending.mjs [late]   (Linux and xvfb, see test/obsidian/harness.mjs)
 // Every case has its own page and all of them run, so one failure does not hide the next.
 import assert from 'node:assert/strict';
 import { open, wait } from '../obsidian/harness.mjs';
@@ -47,6 +47,7 @@ const notices = () => page.locator('.notice').allTextContents();
 const close = () => page.evaluate(() => window.app.workspace.activeLeaf.detach());
 const goal = text => fake((f, [path, text]) => f.edit(path, p => { p.goal = text; }), [path, text]);
 
+await fake((f, late) => { f.late = late; }, process.argv.includes('late'));
 const failed = [];
 let number = 0;
 async function test(name, run) {
@@ -665,6 +666,19 @@ try {
     await cc('send').click();
     await nothingSent();
     await says('You edited the last message');
+  });
+
+  await test('12. after a damaged turn the text is shown before anything goes', async () => {
+    await fake((f, path) => f.edit(path, p => p.turns.push(f.answer(1, 'Codex', '09:14', '', '', [], { damaged: true }))), path);
+    await cc('question').fill('And the paddles?');
+    await keys.press('Enter');
+    await says('The last turn is damaged and left out');
+    await nothingSent();
+    assert.match(await page.locator('.crosscheck-summary:visible').textContent(), /1 damaged turn left out/);
+    await read();
+    await keys.press('Enter');
+    await cc('stop').waitFor();
+    assert.equal((await sent())[0].seen, true);
   });
 
   // A draft belongs to its note. Each case leaves one behind, then puts a new note where the old one was.

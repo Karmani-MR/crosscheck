@@ -1,11 +1,12 @@
 import { ItemView, Keymap, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import type { PageView, Store } from '../app/store';
+import { plain } from '../page/markdown';
 import type { ProposalId } from '../page/model';
 import type { Actions } from './actions';
 import { Belief } from './belief';
 import { drawChallengeLine } from './challenge-line';
 import { Composer, type Draft, type Drafts } from './composer';
-import { button, fill, name, plain, plural } from './dom';
+import { button, fill, name, plural } from './dom';
 import { ICON, type Host } from './host';
 import { drawOrphans } from './orphans';
 import { drawStart } from './start';
@@ -70,7 +71,7 @@ export class CrosscheckPageView extends ItemView {
     this.register(this.store.subscribe(() => { if (!this.path) this.drawStartScreen(); else if (this.view) this.drawBanner(this.view); }));
     this.register(() => this.stopWatching?.());
 
-    // Links in rendered Markdown do nothing in a custom view unless it opens them.
+    // Links in the goal and items do nothing in a custom view unless it opens them.
     const follow = (event: MouseEvent) => {
       const link = (event.target as HTMLElement).closest<HTMLAnchorElement>('a.internal-link');
       if (!link || (event.type === 'auxclick' && event.button !== 1)) return;
@@ -270,7 +271,7 @@ export class CrosscheckPageView extends ItemView {
       } else if (status === 'unreadable') {
         this.banner.createEl('strong', { text: 'This page cannot be read' });
         this.banner.createDiv({ text: why });
-        this.banner.createDiv({ text: 'Fix it in the note and it will show here again. You can still ask questions: each one is added at the end of the note, and nothing else changes.' });
+        this.banner.createDiv({ text: 'Fix it in the note and it will show here again. Until then nothing can be sent or added. What you typed stays here.' });
         button(this.banner.createDiv({ cls: 'crosscheck-actions' }), { text: 'Open note', cls: 'crosscheck-main', run: () => this.store.openNote(this.path) });
       }
       drawOrphans(this.banner, orphans, this.store);
@@ -285,7 +286,9 @@ export class CrosscheckPageView extends ItemView {
     const turn = page.turns.find(t => t.id === before.run!.turn);
     if (!turn) return;
     const challenge = turn.proposals.find(p => p.kind === 'challenge');
-    const words = { answered: `${turn.by} answered.`, failed: `No answer from ${turn.by}. ${plain(turn.message ?? '')}`, stopped: `${turn.by} was stopped.`, interrupted: 'Interrupted.', waiting: '', pasted: '' }[turn.state];
+    const by = plain(turn.by);
+    const words = turn.damaged ? "This turn was changed by hand and can't be read safely."
+      : { answered: `${by} answered.`, failed: `No answer from ${by}. ${turn.message ?? ''}`, stopped: `${by} was stopped.`, interrupted: 'Interrupted.', waiting: '', pasted: '' }[turn.state];
     this.host?.say(`${words}${challenge?.target ? ` It challenges ${name(challenge.target)}.` : ''}${turn.proposals.length ? ` ${plural(turn.proposals.length, 'change')} to settle. Press Escape in the question field to reach them.` : ''}`);
   }
 

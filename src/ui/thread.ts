@@ -2,7 +2,9 @@ import { Notice, setIcon } from 'obsidian';
 import type { PageView } from '../app/store';
 import type { Page, Proposal, Turn } from '../page/model';
 import { answerChallenge, plainKey } from './belief';
-import { Markdown, PagePart, Rows, button, fill, list, name, named, plain, source } from './dom';
+import { plain } from '../page/markdown';
+import { PagePart, Rows, button, fill, list, name, named, source } from './dom';
+import { drawText } from './draw-text';
 import type { Host } from './host';
 
 interface TurnData { turn: Turn; running: boolean; stopping: boolean; page: Page }
@@ -24,10 +26,9 @@ class TurnRow extends PagePart<TurnData> {
   readonly el = createEl('article', { cls: 'crosscheck-turn', attr: { tabindex: '-1' } });
   private head = this.el.createEl('button', { cls: 'crosscheck-turn-head', attr: { type: 'button' } });
   private question = this.el.createDiv({ cls: 'crosscheck-question' });
-  private questionText = this.addChild(new Markdown(this.host, this.question));
   private status = this.el.createDiv({ cls: 'crosscheck-status' });
   private reply = this.el.createDiv({ cls: 'crosscheck-reply' });
-  private replyText = this.addChild(new Markdown(this.host, this.reply));
+  private replyText = this.reply.createDiv();
   private strip = this.el.createDiv({ cls: 'crosscheck-strip' });
   private proposals = this.addChild(new Rows<{ proposal: Proposal; page: Page }>(this.strip, p => p.proposal.id, () => new ProposalRow(this.host)));
   private data?: TurnData;
@@ -35,32 +36,45 @@ class TurnRow extends PagePart<TurnData> {
   constructor(host: Host, private open: boolean) { super(host); }
 
   onload() {
+    button(this.reply, { text: 'Copy text', icon: 'copy', cls: 'crosscheck-quiet crosscheck-copy', run: () => { void this.copy(); } });
     this.head.addEventListener('click', () => { this.open = !this.open; if (this.data) this.draw(this.data); });
   }
 
   gone() { this.proposals.gone(); }
 
+  private async copy() {
+    try {
+      await navigator.clipboard.writeText(this.data!.turn.reply);
+      new Notice('Text copied.');
+    } catch { new Notice('The text could not be copied.'); }
+  }
+
   draw(data: TurnData) {
     this.data = data;
     const { turn, page, running, stopping } = data;
     this.el.dataset.turn = turn.id;
-    this.el.dataset.state = turn.state;
+    // A damaged turn that says it is waiting is not running, so it must not look like it.
+    this.el.dataset.state = turn.damaged ? 'damaged' : turn.state;
     this.el.toggleClass('is-open', this.open);
     this.head.setAttr('aria-expanded', String(this.open));
     fill(this.head, [turn.by, turn.model, turn.at, turn.state === 'pasted'], () => {
       setIcon(this.head.createSpan({ cls: 'crosscheck-fold', attr: { 'aria-hidden': 'true' } }), 'chevron-right');
-      this.head.createSpan({ cls: 'crosscheck-by', text: turn.state === 'pasted' ? `Pasted from ${turn.by}` : turn.by });
-      if (turn.model) this.head.createSpan({ cls: 'crosscheck-model', text: turn.model });
+      this.head.createSpan({ cls: 'crosscheck-by', text: turn.state === 'pasted' ? `Pasted from ${plain(turn.by)}` : plain(turn.by) });
+      if (turn.model) this.head.createSpan({ cls: 'crosscheck-model', text: plain(turn.model) });
       this.head.createEl('time', { cls: 'crosscheck-time', text: shortTime(turn.at) });
     });
     this.question.toggle(!!turn.question);
-    void this.questionText.set(turn.question);
+    drawText(this.question, turn.question);
 
     const words = statusOf(turn, running, stopping);
     this.status.toggle(!!words);
-    fill(this.status, [words, turn.state, turn.question], () => {
+    fill(this.status, [words, turn.state, turn.question, turn.damaged], () => {
       if (!words) return;
-      this.status.createDiv({ text: plain(words) });
+      this.status.createDiv({ text: words });
+      if (turn.damaged) {
+        button(this.status, { text: 'Open note', icon: 'file-text', run: () => this.host.store.openNote(this.host.path) });
+        return;
+      }
       if (turn.question && turn.state !== 'waiting') {
         button(this.status, { text: 'Put the question back', label: 'Put the question back in the box below. Nothing is sent.', run: () => this.host.askAgain(turn.question) });
       }
@@ -69,7 +83,7 @@ class TurnRow extends PagePart<TurnData> {
 
     // Drawing a long history costs time, so closed answers wait until they are opened.
     this.reply.toggle(this.open && !!turn.reply);
-    if (this.open) void this.replyText.set(turn.reply);
+    if (this.open) drawText(this.replyText, turn.reply);
 
     const shown = this.open ? turn.proposals : turn.proposals.filter(p => p.state === 'pending');
     this.strip.toggle(shown.length > 0);
@@ -243,13 +257,16 @@ function keepWords(words: string, why: string) {
 }
 
 function statusOf(turn: Turn, running: boolean, stopping: boolean): string {
+  const by = plain(turn.by);
+  // Whatever else the note says about it can't be relied on.
+  if (turn.damaged) return "This turn was changed by hand and can't be read safely.";
   if (turn.state === 'waiting') {
-    if (running) return stopping ? `Stopping ${turn.by}` : `Waiting for ${turn.by}`;
+    if (running) return stopping ? `Stopping ${by}` : `Waiting for ${by}`;
     const until = turn.run && new Date(turn.run.until);
-    return `${turn.by} may be running on another computer.${until && !Number.isNaN(until.getTime()) ? ` It gives up at ${until.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : ''}`;
+    return `${by} may be running on another computer.${until && !Number.isNaN(until.getTime()) ? ` It gives up at ${until.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : ''}`;
   }
   if (turn.state === 'answered' || turn.state === 'pasted') return '';
-  const what = turn.state === 'failed' ? `No answer from ${turn.by}.` : turn.state === 'stopped' ? `You stopped ${turn.by}.` : 'Interrupted.';
+  const what = turn.state === 'failed' ? `No answer from ${by}.` : turn.state === 'stopped' ? `You stopped ${by}.` : 'Interrupted.';
   // The message for a stop only says the same again.
   return turn.message && turn.state !== 'stopped' && !what.startsWith(turn.message.replace(/\.$/, '')) ? `${what} ${turn.message}` : what;
 }

@@ -264,15 +264,22 @@ export class Composer extends Component {
 
   private get stale() { return !!this.draft.edit && !!this.packet && this.draft.edit.from !== this.packet.text; }
 
+  /** Why this text has to be looked at before it goes. */
+  private get mustShow() {
+    const damaged = this.view?.page?.turns.filter(t => t.state !== 'pasted').at(-1)?.damaged;
+    return `${damaged ? 'The last turn is damaged and left out, and you may have edited what you sent then.' : 'You edited the last message.'} This one is built from the whole page again, so check it before sending.`;
+  }
+
   private drawPacket() {
     const { packet, stale, previewOpen: open, chosen } = this, edited = !!this.draft.edit;
     this.packetBox.toggle(open);
     this.previewButton.setText(open ? 'Hide the text' : 'Show the text');
     this.previewButton.setAttr('aria-expanded', String(open));
     const parts = packet?.parts.filter(p => p.characters).map(p => p.label.toLowerCase()) ?? [];
-    this.summary.setText(this.problem || (!edited ? parts.length ? `Sends ${parts.join(', ')}` : '' : open && !stale ? 'Sends the text as you edited it' : 'Your edited text is kept'));
+    const left = packet?.damagedTurns ? `. ${plural(packet.damagedTurns, 'damaged turn')} left out` : '';
+    this.summary.setText(this.view?.status === 'unreadable' ? 'Nothing can be sent until the note is fixed.' : this.problem || (!edited ? parts.length ? `Sends ${parts.join(', ')}${left}` : '' : open && !stale ? 'Sends the text as you edited it' : 'Your edited text is kept'));
 
-    const words = stale ? STALE : this.why || (packet?.mustShow && !edited ? MUST_SHOW : '');
+    const words = stale ? STALE : this.why || (packet?.mustShow && !edited ? this.mustShow : '');
     this.notice.toggle(!!words);
     fill(this.notice, [words, stale], () => {
       this.noticeName.setText(words);
@@ -344,7 +351,7 @@ export class Composer extends Component {
     const packet = built.value, text = edit?.text ?? packet.text, stale = !!edit && edit.from !== packet.text;
     const why = edit ? (!same(shown, text) ? 'This is the text as you edited it. Check it, then send.' : '')
       : !same(shown ?? seen?.text ?? text, text) ? `The ${whatChanged(seen, { ...ask, text })} changed, so the text did too. Check it, then send.`
-      : packet.mustShow && shown === undefined && !seen ? MUST_SHOW : '';
+      : packet.mustShow && shown === undefined && !seen ? this.mustShow : '';
     if (why || (stale && !asEdited)) {
       const at = this.nowAt();
       if (at) at.look(packet, ask, why); else this.tellAway(why || STALE);
@@ -411,7 +418,6 @@ export class Composer extends Component {
 
 const PAGE_CHANGED = 'The page changed, so the text did too. Check it, then send.';
 const STALE = 'The question, the AI or the page changed after you edited this text. That change is not in it.';
-const MUST_SHOW = 'You edited the last message. This one is built from the whole page again, so check it before sending.';
 
 /** A text field turns every line ending into a plain one. */
 const same = (a: string | undefined, b: string) => a?.replace(/\r\n?/g, '\n') === b.replace(/\r\n?/g, '\n');

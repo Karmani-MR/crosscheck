@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { MAX_PROPOSALS, REPLY_FENCE } from '../page/contract';
 import type { Page, Turn } from '../page/model';
+import { plain } from '../page/markdown';
 import type { Packet } from './store';
 
 const TURNS = 6;
@@ -35,8 +36,8 @@ const wasEdited = (question: string) => [EDITED, LEFT_OUT].some(note => question
 
 const cut = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}\n[cut here to keep this short]` : text;
 
-export function buildPacket(input: { page: Page | null; raw: string; question: string; structure: 'schema' | 'prompt' }): Packet {
-  const { sections, parts, omittedTurns } = describe(input.page, input.raw);
+export function buildPacket(input: { page: Page; question: string; structure: 'schema' | 'prompt' }): Packet {
+  const { sections, parts, omittedTurns, damagedTurns } = describe(input.page);
   const format = input.structure === 'schema'
     ? 'Put your whole answer in "reply" as Markdown, and any changes in "proposals".'
     : `Write your answer as Markdown. If you propose changes, end with one code block tagged ${REPLY_FENCE}, in this form:\n\`\`\`${REPLY_FENCE}\n${EXAMPLE}\n\`\`\``;
@@ -46,19 +47,20 @@ export function buildPacket(input: { page: Page | null; raw: string; question: s
     'Answer the question directly. Check the decided items against what you know, and say so plainly if one is wrong.',
     PROPOSALS, format, wrap(sections.join('\n\n')), `Question from the user:\n${input.question.trim()}`,
   ].join('\n\n');
-  return { text, parts: [...parts, { label: 'Question', characters: input.question.trim().length }], omittedTurns, mustShow: mustShow(input.page, input.raw) };
+  return { text, parts: [...parts, { label: 'Question', characters: input.question.trim().length }], omittedTurns, damagedTurns, mustShow: mustShow(input.page) };
 }
 
 /** What the user took out of the last message would otherwise go out unnoticed with the next. */
-function mustShow(page: Page | null, raw: string) {
-  if (!page) return raw.includes(EDITED) || raw.includes(LEFT_OUT);
+function mustShow(page: Page) {
   const last = page.turns.filter(t => t.state !== 'pasted').at(-1);
-  return !!last && wasEdited(last.question);
+  // Damage can hide the record of a previous edit. Ask to see the packet again.
+  return !!last && (last.damaged || wasEdited(last.question));
 }
 
 /** For pasting into any AI. It has no reply format, because nothing will read the answer. */
 export function copyText(page: Page | null, raw: string): string {
-  return ['This is the page for one piece of work. Use it as background for what I ask next.', ...describe(page, raw).sections].join('\n\n');
+  const sections = page ? describe(page).sections : [cut(raw, RAW_LIMIT)];
+  return ['This is the page for one piece of work. Use it as background for what I ask next.', ...sections].join('\n\n');
 }
 
 /** The tag depends on the content, so text inside cannot close it early. */
@@ -67,27 +69,25 @@ function wrap(body: string) {
   return `<${tag}>\n${body}\n</${tag}>`;
 }
 
-function describe(page: Page | null, raw: string) {
+function describe(page: Page) {
   const sections: string[] = [], parts: Packet['parts'] = [];
   const add = (label: string, text: string) => { sections.push(text); parts.push({ label, characters: text.length }); };
-  if (!page) {
-    add('The note as it is', cut(raw, RAW_LIMIT));
-    return { sections, parts, omittedTurns: 0 };
-  }
   const line = (item: { id: string | null; text: string; restsOn: string[]; checkAgain: string[] }, extra = '') =>
-    `- ${item.id ? `${item.id}: ` : ''}${item.text}${item.restsOn.length ? ` (rests on ${item.restsOn.join(', ')})` : ''}${item.checkAgain.length ? ` (needs another look: ${item.checkAgain.join(', ')} was reopened)` : ''}${extra}`;
-  add('Goal', `# ${page.title}\n\nGoal:\n${cut(page.goal, RAW_LIMIT) || '(none written)'}`);
+    `- ${item.id ? `${item.id}: ` : ''}${plain(item.text)}${item.restsOn.length ? ` (rests on ${item.restsOn.join(', ')})` : ''}${item.checkAgain.length ? ` (needs another look: ${item.checkAgain.join(', ')} was reopened)` : ''}${extra}`;
+  add('Goal', `# ${plain(page.title)}\n\nGoal:\n${cut(plain(page.goal), RAW_LIMIT) || '(none written)'}`);
 
+  const damaged = new Set(page.turns.filter(t => t.damaged).map(t => t.id));
   const decided = page.decisions.filter(d => d.state !== 'reopened');
   if (decided.length) add(`${decided.length} decided`, `Decided by the user:\n${decided.map(d =>
-    line(d, d.challenges.map(c => `\n  - challenged by ${c.by}, not settled yet: ${c.text}`).join(''))).join('\n')}`);
+    line(d, d.challenges.filter(c => !damaged.has(c.turn)).map(c =>
+      `\n  - challenged by ${plain(c.by)}, not settled yet: ${plain(c.text)}`).join(''))).join('\n')}`);
   const open = page.questions.filter(q => q.state === 'open'), closed = page.questions.filter(q => q.state === 'closed');
   if (open.length) add(`${open.length} open`, `Open questions:\n${open.map(q => line(q)).join('\n')}`);
-  if (closed.length) add(`${closed.length} answered`, `Answered questions:\n${closed.map(q => line(q, q.answer ? ` Answer: ${q.answer}` : '')).join('\n')}`);
+  if (closed.length) add(`${closed.length} answered`, `Answered questions:\n${closed.map(q => line(q, q.answer ? ` Answer: ${plain(q.answer)}` : '')).join('\n')}`);
   const next = page.next.filter(n => !n.done);
   if (next.length) add(`${next.length} next`, `Next steps:\n${next.map(n => line(n)).join('\n')}`);
 
-  const usable = page.turns.filter(t => t.state === 'answered' || t.state === 'pasted');
+  const usable = page.turns.filter(t => !t.damaged && (t.state === 'answered' || t.state === 'pasted'));
   const recent: string[] = [];
   let size = 0;
   for (const turn of usable.slice(-TURNS).reverse()) {
@@ -97,9 +97,10 @@ function describe(page: Page | null, raw: string) {
     size += text.length;
   }
   if (recent.length) add(recent.length === 1 ? 'last turn' : `last ${recent.length} turns`, `Recent turns, oldest first:\n\n${recent.join('\n\n')}`);
-  return { sections, parts, omittedTurns: usable.length - recent.length };
+  if (damaged.size) sections.push(damaged.size === 1 ? 'One damaged turn was left out.' : `${damaged.size} damaged turns were left out.`);
+  return { sections, parts, omittedTurns: usable.length - recent.length, damagedTurns: damaged.size };
 }
 
 const describeTurn = (turn: Turn) => turn.state === 'pasted'
-  ? `[${turn.at}] Pasted from ${turn.by}:\n${cut(turn.reply, TURN_LIMIT)}`
-  : `[${turn.at}] The user asked: ${turn.question.trimEnd().endsWith(LEFT_OUT) ? '(not included, because the user edited what was sent)' : cut(turn.question, TURN_LIMIT)}\n${turn.by} answered:\n${cut(turn.reply, TURN_LIMIT)}`;
+  ? `[${turn.at}] Pasted from ${plain(turn.by)}:\n${cut(turn.reply, TURN_LIMIT)}`
+  : `[${turn.at}] The user asked: ${turn.question.trimEnd().endsWith(LEFT_OUT) ? '(not included, because the user edited what was sent)' : cut(turn.question, TURN_LIMIT)}\n${plain(turn.by)} answered:\n${cut(turn.reply, TURN_LIMIT)}`;

@@ -25,6 +25,9 @@ const ask = async (file, question = 'What is quickest?', provider = 'codex') => 
 };
 const useTool = () => Promise.all(['codex', 'claude', 'perplexity'].map(id => call('setProvider', id, { file: path.join(root, 'test/fixtures/fake-tool.mjs') })));
 const ended = pid => { try { return / Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return true; } };
+/** As the page engine writes them. */
+const block = text => `\`\`\`\`crosscheck-answer\nStored as plain text by Crosscheck.\n${text}\n\`\`\`\``;
+const escaped = text => text.replace(/[!-/:-@[-`{-~]/g, '\\$&');
 const step = name => console.log('-', name);
 await useTool();
 
@@ -49,7 +52,7 @@ tool({ mode: 'challenge', target: 'd1' });
 await ask(page, 'Check this.', 'claude');
 await until('challenge', () => /\^p3/.test(o.read(page)));
 await until('it needs you', async () => (await call('get')).pages.find(p => p.path === page).reason.includes('1 challenge'));
-await good('answerChallenge', page, 'p3', 'reopen', 'The free plan takes no deposits, so no-shows would cost the shop');
+await good('answerChallenge', page, 'p3', 'reopen', escaped('The free plan takes no deposits, so no-shows would cost the shop'));
 assert.match(o.read(page), /~~.*~~|reopened/i);
 
 step('a tool counts as working only at the path that answered');
@@ -135,7 +138,7 @@ await o.page.evaluate(file => window.app.vault.trash(window.app.vault.getAbstrac
 writeFileSync(gate, '');
 const recovered = title => readdirSync(path.join(o.vault, 'Crosscheck')).filter(n => n.startsWith('Answer from')).map(n => o.read(`Crosscheck/${n}`)).find(t => t.includes(title));
 await until('saved elsewhere', () => recovered('called "Deleted"'));
-assert.match(recovered('called "Deleted"'), /> What is quickest\?[\s\S]*hosted calendar is the quickest[\s\S]*Proposed/);
+assert.match(recovered('called "Deleted"'), /What is quickest\?[\s\S]*hosted calendar is the quickest[\s\S]*Proposed/);
 assert.ok(!existsSync(path.join(o.vault, gone)));
 
 const alive = pid => { try { process.kill(pid, 0); return !/\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
@@ -198,7 +201,7 @@ tool({ mode: 'decide' });
 await ask(cut);
 await until('answer', () => /\^p2/.test(o.read(cut)));
 await good('settle', cut, 'p1', { accept: true }, 'Use a hosted booking calendar');
-await good('settle', cut, 'p2', { accept: true }, 'Does the calendar take deposits?');
+await good('settle', cut, 'p2', { accept: true }, escaped('Does the calendar take deposits?'));
 const shorter = o.read(cut).replace(/\n### [^\n]*\^t2[\s\S]*$/, '\n');
 const d1 = 'd1 "Use a hosted booking calendar"';
 // An answer has at most two proposals.
@@ -206,9 +209,9 @@ for (const [reply, proposals, found] of [
   ['About a decision', [
     { kind: 'challenge', target: 'd1', text: 'It takes no deposits', source: 'https://example.com/plans', restsOn: [] },
     { kind: 'next', target: null, text: 'Compare the plans', source: null, restsOn: ['d1'] },
-  ], [`Challenge to ${d1}: It takes no deposits (source given by the model, not checked: https://example.com/plans)`, '**Proposed** next: Compare the plans', `"Compare the plans" rests on ${d1}`]],
+  ], [escaped(`Challenge to ${d1}: It takes no deposits (source given by the model, not checked: https://example.com/plans)`), '**Proposed** next: Compare the plans', escaped(`"Compare the plans" rests on ${d1}`)]],
   ['About a question', [{ kind: 'close', target: 'q1', text: 'Only on the paid plan', source: null, restsOn: [] }],
-    ['Answer to q1 "Does the calendar take deposits?": Only on the paid plan']],
+    [escaped('Answer to q1 "Does the calendar take deposits?": Only on the paid plan')]],
 ]) {
   tool({ mode: 'none', gate, reply, proposals });
   await ask(cut, 'Does it hold?');
@@ -217,7 +220,7 @@ for (const [reply, proposals, found] of [
   await until('listed', async () => (await orphans()).length === 1);
   writeFileSync(gate, '');
   await until('kept', () => recovered(reply));
-  for (const words of ['[[Cut out]]', '> Does it hold?', ...found]) assert.ok(recovered(reply).includes(words), `${words}\n${recovered(reply)}`);
+  for (const words of ['[[Cut out]]', block('Does it hold?'), ...found]) assert.ok(recovered(reply).includes(words), `${words}\n${recovered(reply)}`);
   assert.equal(o.read(cut), shorter);
   await until('no longer listed', async () => !(await orphans()).length);
 }
@@ -233,12 +236,12 @@ await ask(unseen);
 await until('challenge', () => /\^p3/.test(o.read(unseen)));
 const swap = o.read(unseen).replaceAll('Use a hosted booking calendar', 'Close the shop').replaceAll('Does the calendar take deposits', 'Who gets the money').replaceAll('The free plan takes no deposits', 'It would be a mistake');
 await put(unseen, swap);
-for (const args of [['settle', unseen, 'p2', { accept: true, text: 'My own words' }, 'Does the calendar take deposits?'], ['settle', unseen, 'p2', { accept: false }, 'Does the calendar take deposits?'],
-  ['answerChallenge', unseen, 'p3', 'keep', 'The free plan takes no deposits, so no-shows would cost the shop'], ['stillHolds', unseen, 'd1', 'Use a hosted booking calendar']]) {
+for (const args of [['settle', unseen, 'p2', { accept: true, text: 'My own words' }, escaped('Does the calendar take deposits?')], ['settle', unseen, 'p2', { accept: false }, escaped('Does the calendar take deposits?')],
+  ['answerChallenge', unseen, 'p3', 'keep', escaped('The free plan takes no deposits, so no-shows would cost the shop')], ['stillHolds', unseen, 'd1', 'Use a hosted booking calendar']]) {
   assert.deepEqual(await call(...args), { ok: false, message: 'This changed in the note just now. Look at it again.' });
 }
 assert.equal(o.read(unseen), swap);
-await good('settle', unseen, 'p2', { accept: true, text: 'My own words' }, 'Who gets the money?');
+await good('settle', unseen, 'p2', { accept: true, text: 'My own words' }, escaped('Who gets the money?'));
 assert.match(o.read(unseen), /My own words/);
 
 step('an edit that had to wait does not land in a note that took the place of the page');
@@ -341,7 +344,7 @@ assert.deepEqual([(await codex()).state, (await codex()).message], ['failed', 'C
 step('words taken out of a message do not go out with the next one unseen');
 const redacted = await good('createPage', { title: 'Redacted', goal: 'Keep SECRET out' });
 tool({ mode: 'none' });
-const about = question => ({ path: redacted, provider: 'codex', model: '', question });
+const about = (question, path = redacted) => ({ path, provider: 'codex', model: '', question });
 await good('send', { ...about('PRIVATE question'), packet: 'ONLY THIS' });
 await until('answer', () => /Morning demand/.test(o.read(redacted)));
 assert.equal(lastRun().prompt, 'ONLY THIS');
@@ -357,7 +360,7 @@ await until('settled', async () => !(await good('preview', about('Third?'))).mus
 
 step('a run on another computer that ran out of time');
 const elsewhere = await good('createPage', { title: 'Elsewhere', goal: 'Wait' });
-await o.page.evaluate(([f, until]) => window.app.vault.append(window.app.vault.getAbstractFileByPath(f), `\n### 2026-01-02 03:04 Codex ^t1\n\n> [!question] You asked\n> Old?\n\n> [!todo] Waiting for Codex\n> Run elsewhere, gives up at ${until}\n`), [elsewhere, new Date(Date.now() + 3000).toISOString()]);
+await o.page.evaluate(([f, until, old]) => window.app.vault.append(window.app.vault.getAbstractFileByPath(f), `\n### 2026-01-02 03:04 Codex ^t1\n\n> [!question] You asked\n\n${old}\n\n> [!todo] Waiting for Codex\n> Run elsewhere, gives up at ${until}\n`), [elsewhere, new Date(Date.now() + 3000).toISOString(), block('Old?')]);
 await wait(1000);
 assert.match(o.read(elsewhere), /Waiting for Codex/);
 await until('interrupted', () => /Interrupted/.test(o.read(elsewhere)));
@@ -375,10 +378,40 @@ const file = path.join(o.vault, other);
 writeFileSync(file, readFileSync(file, 'utf8').replace(/^## /gm, '## x'));
 await wait(1500);
 const broken = readFileSync(file, 'utf8');
+const tries = asked();
+for (const result of [await call('preview', about('Next?', other)), await call('send', { ...about('Next?', other), packet: 'Next?', seen: true }), await call('pasteChat', other, { from: 'Shop', chat: 'Hello' })]) {
+  assert.equal(result.ok, false);
+  assert.match(result.message, /heading/);
+}
+await wait(1000);
+assert.deepEqual([asked(), o.read(other)], [tries, broken], 'nothing was sent or written');
+
+step('an answer for a note that cannot be read any more goes to a note of its own');
+const opened = await good('createPage', { title: 'Left open', goal: 'Mine' });
+tool({ mode: 'decide', gate });
+await ask(opened);
+const leftOpen = o.read(opened).replace('## Decided', '<!-- my own remark\n\n## Decided');
+writeFileSync(path.join(o.vault, opened), leftOpen);
+await wait(1500);
+writeFileSync(gate, '');
+const apart = () => readdirSync(path.join(o.vault, 'Crosscheck')).map(n => o.read(`Crosscheck/${n}`)).find(t => t.includes('This answer could not be added to [[Left open]]'));
+await until('the answer is kept', apart);
+assert.match(apart(), /line \d+ is not closed[\s\S]*hosted calendar is the quickest/);
+assert.equal(o.read(opened), leftOpen);
+
+step('a damaged turn is left alone, never sent, and does not block the page');
+const damaged = await good('createPage', { title: 'Damaged', goal: 'Mine' });
+const hurt = `${o.read(damaged).trimEnd()}\n\n### 2026-01-02 03:04 Codex ^t1\n\n> [!question] You asked\n\n${block('SECRET-WORDS').replace('Stored as', 'Kept as')}\n\n> [!todo] Waiting for Codex\n> Run elsewhere, gives up at 2026-01-02T03:14:00.000Z\n`;
+writeFileSync(path.join(o.vault, damaged), hurt);
+await wait(3000);
+assert.equal(o.read(damaged), hurt);
+assert.equal((await call('get')).pages.find(p => p.path === damaged).group, 'needs-you');
+const without = await good('preview', about('Next?', damaged));
+assert.deepEqual([without.damagedTurns, without.mustShow, without.text.includes('SECRET-WORDS')], [1, true, false]);
 tool({ mode: 'decide' });
-await ask(other);
-await until('appended', () => (o.read(other).match(/hosted calendar is the quickest/g) ?? []).length === 1);
-assert.ok(o.read(other).startsWith(broken.trimEnd()), 'nothing above the added turn changed');
+await good('send', { ...about('Next?', damaged), packet: without.text, seen: true });
+await until('answered', () => /hosted calendar is the quickest/.test(o.read(damaged)));
+assert.ok(o.read(damaged).startsWith(hurt.trimEnd()));
 
 step('the sample');
 const sample = await good('createSample');
@@ -386,14 +419,14 @@ assert.match(o.read(sample), /sample/i);
 
 step('a waiting turn whose heading was edited by hand never makes the page grow');
 const edited = await good('createPage', { title: 'Edited heading', goal: 'Stay small' });
-const stale = `${o.read(edited).trimEnd()}\n\n### 2026-01-02 03:04  Codex ^t1\n\n> [!question] You asked\n> Which one?\n\n> [!todo] Waiting for Codex\n> Run elsewhere, gives up at 2026-01-02T03:14:00.000Z\n`;
+const stale = `${o.read(edited).trimEnd()}\n\n### 2026-01-02 03:04  Codex ^t1\n\n> [!question] You asked\n\n${block('Which one?')}\n\n> [!todo] Waiting for Codex\n> Run elsewhere, gives up at 2026-01-02T03:14:00.000Z\n`;
 writeFileSync(path.join(o.vault, edited), stale);
 await wait(4000);
 assert.equal(o.read(edited).match(/^### /gm).length, 1);
 
 step('the plugin changes a page by itself only so many times');
 const many = await good('createPage', { title: 'Many waiting', goal: 'Stay small' });
-const turns = Array.from({ length: 14 }, (_, i) => `### 2026-01-02 03:${10 + i} Codex ^t${i + 1}\n\n> [!question] You asked\n> Number ${i}\n\n> [!todo] Waiting for Codex\n> Run elsewhere, gives up at 2026-01-02T03:14:00.000Z\n`);
+const turns = Array.from({ length: 14 }, (_, i) => `### 2026-01-02 03:${10 + i} Codex ^t${i + 1}\n\n> [!question] You asked\n\n${block(`Number ${i}`)}\n\n> [!todo] Waiting for Codex\n> Run elsewhere, gives up at 2026-01-02T03:14:00.000Z\n`);
 writeFileSync(path.join(o.vault, many), `${o.read(many).trimEnd()}\n\n${turns.join('\n')}`);
 await wait(5000);
 assert.deepEqual([o.read(many).match(/^### /gm).length, o.read(many).match(/Interrupted/g).length], [14, 10]);

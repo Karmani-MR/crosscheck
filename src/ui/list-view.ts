@@ -1,7 +1,8 @@
 import { ItemView, Keymap, type WorkspaceLeaf } from 'obsidian';
 import type { PageSummary, Snapshot, Store, TaskNote } from '../app/store';
+import { plain } from '../page/markdown';
 import type { Actions } from './actions';
-import { Row, Rows, button, fill, plain } from './dom';
+import { Row, Rows, button, fill } from './dom';
 import { ICON } from './host';
 import { drawOrphans } from './orphans';
 

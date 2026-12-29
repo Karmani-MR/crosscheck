@@ -1,7 +1,7 @@
 import { MAX_PROPOSALS, REPLY_FENCE, REPLY_SCHEMA } from './contract';
 import type { CheckedProposal, CheckedReply, RawProposal, RawReply } from './contract';
 import type { ItemId, Page } from './model';
-import { field, inert, fenceStart, fenceEnd } from './markdown';
+import { newlines, fenceStart, fenceEnd } from './markdown';
 
 function hasKeys(value: unknown, keys: readonly string[]): boolean {
   return !!value && typeof value === 'object' && Object.keys(value).length === keys.length &&
@@ -54,7 +54,7 @@ export function check(page: Page, candidates: (RawProposal | CheckedProposal)[],
   const standing = new Set<string | null>(page.decisions.filter(d => d.state !== 'reopened').map(d => d.id));
   const challenges: CheckedProposal[] = [], others: CheckedProposal[] = [];
   for (const p of candidates) {
-    const text = field(p.text);
+    const text = p.text.trim();
     if (!text) continue;
     let target: ItemId | null = null;
     if (p.kind === 'close' || p.kind === 'challenge') {
@@ -65,7 +65,7 @@ export function check(page: Page, candidates: (RawProposal | CheckedProposal)[],
       target = p.target as ItemId;
     }
     const restsOn = [...new Set<string>(p.restsOn)].filter((id): id is ItemId => ids.has(id));
-    const source = p.source && field(p.source);
+    const source = p.source?.trim();
     const group = p.kind === 'challenge' ? challenges : others;
     group.push({ kind: p.kind, text, target, restsOn, ...(source ? { source } : {}) });
   }
@@ -76,7 +76,7 @@ export function readReply(raw: string, page: Page): CheckedReply {
   const data = unpack(raw);
   const comments: string[] = [];
   if (!data || !Array.isArray(data.proposals) || !data.proposals.every(valid)) {
-    return { format: 'none', reply: inert(raw), proposals: [], comments };
+    return { format: 'none', reply: newlines(raw), proposals: [], comments };
   }
-  return { format: 'ok', reply: inert(data.reply), proposals: check(page, data.proposals, comments), comments };
+  return { format: 'ok', reply: newlines(data.reply), proposals: check(page, data.proposals, comments), comments };
 }

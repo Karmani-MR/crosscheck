@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { engine } from '../../src/page/engine';
+import { store, newlines } from '../../src/page/markdown';
 import type { Edit, RawProposal } from '../../src/page/contract';
 import type { Page } from '../../src/page/model';
 
@@ -97,7 +98,7 @@ function editSequence(seed: number) {
     { kind, target: 'Open', text: 'Check the plans', source: null, restsOn: ['d1', 'q8'] }] }), waiting);
   const marker = '> [!todo] Waiting for Codex' + nl + '> Run dock, gives up at ' + run.until;
   const finished = change(engine.finish(text, 't6', turn, { state: 'answered', answer }),
-    text.replace(marker, '> [!quote] Codex answered' + nl + '> Check the plan.'));
+    text.replace(marker, '> [!quote] Codex answered' + nl + nl + store('Check the plan.').replaceAll('\n', nl)));
   assert.deepEqual(shape(finished), [2, 0, 1, 1, 2]);
   assert.equal(finished.decisions[0]!.state, 'challenged');
   assert.equal(finished.turns[0]!.proposals[1]!.id, 'p11');
@@ -138,11 +139,8 @@ function editSequence(seed: number) {
     text + nl + '~~~~js' + nl + '~~~', text.replaceAll('## Thread', '## Notes')][pick(5)]!;
   const parsed = engine.parse(bad);
   assert.ok(!parsed.ok && parsed.reason === 'unreadable');
-  for (const saved of [ok(engine.begin(bad, turn, run)), ok(engine.finish(bad, 't6', turn, { state: 'answered', answer })),
-    ok(engine.paste(bad, pasted))]) {
-    assert.equal(saved.how, 'appended');
-    assert.ok(saved.text.startsWith(bad + nl));
-  }
+  for (const result of [engine.begin(bad, turn, run), engine.finish(bad, 't6', turn, { state: 'answered', answer }),
+    engine.paste(bad, pasted)]) assert.equal(result.ok, false);
   assert.ok(!engine.settle(bad, 'p10', { accept: false }).ok);
   assert.ok(!engine.stillHolds(bad, 'n1').ok);
   assert.ok(!engine.answerChallenge(bad, 'p10', 'keep').ok);
@@ -180,7 +178,9 @@ function hostileCase(seed: number) {
   assert.equal(p.decisions[0]!.state, 'standing');
   assert.equal(p.turns[0]!.state, 'answered');
   assert.equal(p.turns[1]!.state, 'pasted');
-  assert.doesNotMatch(chat.text, /<%|[\u2028\u2029\u202e\u2067\r\u0085]/);
+  assert.equal(p.turns[0]!.question, newlines(input));
+  assert.equal(p.turns[0]!.reply, newlines(input));
+  assert.equal(p.turns[1]!.reply, newlines(input));
   for (const word of ['fails', 'custom', 'setup']) {
     if (!input.includes(word)) continue;
     for (const saved of [p.title, p.goal, p.turns[0]!.question, p.turns[0]!.reply, p.turns[1]!.reply]) {
@@ -201,16 +201,8 @@ function fenceCase(seed: number) {
   const saved = ok(engine.paste(note, { ...pasted, chat: raw }));
   const p = page(saved.text);
   assert.ok(p.goal.includes('Kayaks'));
-  assert.equal(p.goal, p.turns[0]!.reply);
-  if (/^[ \t]*$/.test(space)) {
-    // A real closer makes the next marker a fresh block. Media and split
-    // inline syntax are then literal code; they must stay inside the fences.
-    const literal = raw.split(nl).slice(4).join('\n');
-    assert.ok(p.goal.endsWith('\n' + marker + '\n' + literal + '\n' + marker));
-  } else {
-    // A false closer makes the next marker the real closer. The rest is prose.
-    assert.doesNotMatch(saved.text, /!\[|<img|`\n(?:> )?\s*\$?=/);
-  }
+  assert.equal(p.turns[0]!.reply, newlines(raw));
+  assert.ok(saved.text.includes(store(raw)));
 }
 
 function shuffledEdits(seed: number) {
@@ -265,15 +257,8 @@ test(cases + ' seeded pages with hand edits, unreadable pages and hostile input'
   }
 });
 
-test('ordinary fenced code stays correct, while prose and unknown languages are made inert', () => {
-  const code = '````python\nif boats < 12:\n    print("![Calendar](plan.png)")\n```\n````';
-  const raw = ['A'.repeat(200000) + ' ^d12', code, '![Calendar](plan.png)', '![[Booking questions]]',
-    '`$= calendar`', '`= calendar`', '%% hidden %%', '<img>', '<% calendar %>', '~~~~dataviewjs', 'calendar'].join('\r');
-  const saved = ok(engine.paste(engine.create({ title: 'Bookings', goal: '', date: '2026-12-29' }), { ...pasted, chat: raw }));
-  const reply = page(saved.text).turns[0]!.reply;
-  assert.ok(reply.includes(code));
-  assert.ok(reply.endsWith('Code: dataviewjs\n~~~~text\ncalendar\n~~~~'));
-  assert.ok(reply.includes(' \\^d12'));
-  assert.ok(reply.includes('[Calendar](plan.png)\n[[Booking questions]]'));
-  assert.doesNotMatch(reply.replace(code, ''), /!\[|<|%%|`\$?=|(?:~{3,}|`{3,})dataviewjs/);
+test('a long pasted chat stays inside its literal block', () => {
+  const chat = 'A'.repeat(200000) + ' ^d12\n```dataviewjs\ncalendar';
+  const saved = ok(engine.paste(engine.create({ title: 'Bookings', goal: '', date: '2026-12-29' }), { ...pasted, chat }));
+  assert.equal(page(saved.text).turns[0]!.reply, chat);
 });

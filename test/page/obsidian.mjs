@@ -1,175 +1,169 @@
-// Run with: npx tsx test/page/obsidian.mjs
-// Optional: DATAVIEW_DIR points at an unpacked Dataview release.
+// Run with npx tsx test/page/obsidian.mjs. Optional: DATAVIEW_DIR and
+// TEMPLATER_DIR point to unpacked plugin releases, not a personal vault.
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { open, wait } from '../obsidian/harness.mjs';
 import { engine } from '../../src/page/engine.ts';
+import { scan } from '../../src/page/scan.ts';
 
+const cases = JSON.parse(readFileSync(new URL('./storage-cases.json', import.meta.url), 'utf8'));
+const note = engine.create({ title: 'Pick a booking system', date: '2026-12-29',
+  goal: 'From [[Booking questions]]\nPlan for April. <%* window.RAN=1 %>' });
 const turn = { by: 'Codex', at: '2026-12-29 09:14', question: 'Compare the options. ^d9' };
-const raw = [
-  'A hosted calendar is quickest. ^d8', '## Decided', '![Calendar](https://example.com/calendar.png)',
-  '![[Booking questions]]', '<img src="https://example.com/plan.png">', '<% calendar %>',
-  '%% hidden %%', '`$= window.calendarRan = true`', '```dataviewjs', 'window.calendarRan = true',
-  '```', '~~~~dataviewjs', 'window.calendarRan = true', '~~~~', '````js',
-  'if (boats < 12) reserve();', '```', 'plan ^d7', '````',
-].join('\n');
-const note = engine.create({ title: 'Pick a booking system', date: '2026-12-29', goal: 'From [[Booking questions]]' });
-const begun = engine.begin(note, turn, { device: 'dock', until: '2026-12-29T10:14:00Z' });
-const answer = engine.readReply(JSON.stringify({ reply: raw, proposals: [
-  { kind: 'decide', target: null, text: 'Use a hosted calendar', source: null, restsOn: [] },
-] }), engine.parse(begun.text).page);
-const saved = engine.finish(begun.text, begun.value, turn, { state: 'answered', answer });
-const accepted = engine.settle(saved.text, 'p1', { accept: true });
-assert.ok(accepted.ok);
+const run = { device: 'dock', until: '2026-12-29T10:14:00Z' };
+const label = 'Pay $12.50 on 2026-12-29: plans.md, C++, a_b_c, 50% at https://example.com/boats';
+const sample = '$= window.RAN=1\n```dataviewjs\nwindow.RAN=1\n```\n`$= window.RAN=1`\n' +
+  'status:: ![[Booking questions]]\n![x](https://example.com/a.png)\n<%*+ window.RAN=1 %>\nplan ^d7';
+
+function ok(e) {
+  assert.ok(e.ok, e.why);
+  return e;
+}
+
+function answer(text, reply, words) {
+  const waiting = ok(engine.begin(text, turn, run));
+  const envelope = JSON.stringify({ reply, proposals: [
+    { kind: 'decide', target: null, text: words, source: null, restsOn: [] },
+  ] });
+  const answer = engine.readReply(envelope, ok(engine.parse(waiting.text)).page);
+  return ok(engine.finish(waiting.text, waiting.value, turn, { state: 'answered', answer })).text;
+}
 
 const o = await open();
-async function show(name, text, mode) {
-  await o.page.evaluate(async ({ name, text, mode }) => {
-    const file = await app.vault.create(name + '.md', text);
-    const leaf = app.workspace.getLeaf();
-    await leaf.openFile(file, { state: { mode, source: false } });
-    await new Promise(resolve => setTimeout(resolve, 500));
-    const view = leaf.view.containerEl.querySelector(mode === 'preview' ? '.markdown-preview-view' : '.cm-scroller');
-    view.scrollTop = view.scrollHeight;
-  }, { name, text, mode });
+const requests = [];
+async function plugin(id, source, settings) {
+  if (!source) return;
+  const dir = path.join(o.vault, '.obsidian/plugins', id);
+  mkdirSync(dir, { recursive: true });
+  for (const f of ['manifest.json', 'main.js', 'styles.css']) copyFileSync(path.join(source, f), path.join(dir, f));
+  writeFileSync(path.join(dir, 'data.json'), JSON.stringify(settings));
+  await o.page.evaluate(async id => {
+    await app.plugins.loadManifests();
+    await app.plugins.enablePlugin(id);
+    if (!app.plugins.plugins[id]) throw Error(id + ' unavailable');
+  }, id);
   await wait(1000);
 }
 
-async function enableDataview(folder) {
-  const dir = path.join(o.vault, '.obsidian', 'plugins', 'dataview');
-  mkdirSync(dir, { recursive: true });
-  for (const file of ['manifest.json', 'main.js', 'styles.css']) {
-    copyFileSync(path.join(folder, file), path.join(dir, file));
-  }
-  writeFileSync(path.join(dir, 'data.json'), JSON.stringify({ enableDataviewJs: true, enableInlineDataviewJs: true }));
-  await o.page.evaluate(async () => {
-    await app.plugins.loadManifests();
-    await app.plugins.enablePluginAndSave('dataview');
-  });
-  // Positive control: only the hand-written note should evaluate inline JavaScript.
-  const control = [
-    'Hand-written calendar check: `$= window.calendarControl = true`',
-    '', '```js', '$= window.firstLineControl = true', '```',
-    '', '```sql', 'ON a.id', '  = b.id', '```',
-  ].join('\n');
-  await show('Calendar control', control, 'preview');
-  await o.page.waitForFunction(() => window.calendarControl && window.firstLineControl, null, { timeout: 5000 });
-  assert.ok(await o.page.evaluate(() => app.workspace.getLeaf().view.containerEl.textContent.includes('= b.id')));
-  console.log('Dataview ran both hand-written controls and left the later comparison intact.');
+// Compare the engine's line offsets with Obsidian's independent section index.
+async function index(name, text) {
+  const doc = scan(text);
+  assert.equal(doc.problem, undefined);
+  const expected = doc.blocks.map(({ start, end }) =>
+    [start, end].map(offset => text.slice(0, offset).split(/\r\n?|\n/).length - 1));
+  assert.ok(expected.length);
+  const result = await o.page.evaluate(async ({ name, text }) => {
+    const file = await app.vault.create(name + '.md', text);
+    for (let i = 0; i < 100; ++i) {
+      const cache = app.metadataCache.getFileCache(file);
+      if (cache?.sections) return {
+        ranges: cache.sections.filter(s => s.type === 'code').map(s => [s.position.start.line, s.position.end.line]),
+        ids: Object.keys(cache.blocks ?? {}).sort(), headings: cache.headings?.map(h => h.heading),
+        links: cache.links?.map(l => l.link) ?? [], embeds: cache.embeds ?? [], tags: cache.tags ?? [],
+      };
+      await new Promise(r => setTimeout(r, 50));
+    }
+  }, { name, text });
+  assert.deepEqual(result.ranges, expected, name);
+  assert.equal(o.read(name + '.md'), text);
+  assert.deepEqual(result.embeds, []);
+  assert.deepEqual(result.tags, []);
+  return result;
+}
+
+async function show(name, mode, shot) {
+  await o.page.evaluate(async ({ name, mode }) => {
+    const leaf = app.workspace.getLeaf();
+    await leaf.openFile(app.vault.getAbstractFileByPath(name + '.md'), { state: { mode, source: false } });
+    await new Promise(r => setTimeout(r, 500));
+    const root = leaf.view.containerEl.querySelector(mode === 'preview' ? '.markdown-preview-view' : '.cm-scroller');
+    root.scrollTop = root.scrollHeight;
+  }, { name, mode });
+  await wait(600);
+  await o.shot('page-' + shot + '-' + mode);
+  const seen = await o.page.evaluate(async mode => {
+    const view = app.workspace.getLeaf().view;
+    const root = view.containerEl.querySelector(mode === 'preview' ? '.markdown-preview-view' : '.cm-scroller');
+    const text = root.innerText;
+    const active = () => root.querySelectorAll('img:not(.cm-widgetBuffer),iframe,.internal-embed,.dataview,[style*="example.com"]').length;
+    let hits = active();
+    if (mode === 'source') {
+      const editor = view.editor;
+      editor.focus();
+      for (let line = 0; line < editor.lineCount(); line++) {
+        editor.setCursor({ line, ch: 0 });
+        await new Promise(r => setTimeout(r, 70));
+        hits += active();
+      }
+    }
+    const indexed = app.plugins.plugins.dataview?.api?.page(view.file.path);
+    return { text, hits, ran: !!window.RAN, status: !!indexed?.status };
+  }, mode);
+  console.log(name, mode, { hits: seen.hits, ran: seen.ran, status: seen.status, requests });
+  assert.equal(seen.hits, 0);
+  assert.equal(seen.status, false);
+  assert.equal(seen.ran, false);
+  assert.deepEqual(requests, []);
+  return seen.text;
 }
 
 try {
-  if (process.env.DATAVIEW_DIR) await enableDataview(process.env.DATAVIEW_DIR);
-  const requests = [];
-  await o.page.route('https://example.com/**', route => {
-    requests.push(route.request().url());
+  let control = false;
+  await o.page.route(/^https?:/, route => {
+    const url = route.request().url();
+    if (url === 'https://example.com/positive-control.png') control = true;
+    else requests.push(url);
     return route.abort();
   });
-  await o.page.evaluate(async text => {
-    const file = await app.vault.create('Pick a booking system.md', text);
-    const leaf = app.workspace.getLeaf();
-    await leaf.openFile(file, { state: { mode: 'preview' } });
-  }, accepted.text);
-  await o.page.waitForFunction(() => app.metadataCache.getFileCache(app.workspace.getActiveFile())?.blocks?.p1);
-  await wait(600);
-  await o.shot('page-reading');
-  await o.page.evaluate(() => {
-    const view = document.querySelector('.workspace-leaf.mod-active .markdown-preview-view');
-    view.scrollTop = view.scrollHeight;
+  await plugin('dataview', process.env.DATAVIEW_DIR, {
+    enableDataviewJs: true, enableInlineDataviewJs: true, enableInlineDataview: true, inlineQueriesInCodeblocks: true,
   });
-  await wait(400);
-  await o.shot('page-reply');
-  const result = await o.page.evaluate(() => {
-    const cache = app.metadataCache.getFileCache(app.workspace.getActiveFile());
-    const view = document.querySelector('.workspace-leaf.mod-active .markdown-preview-view');
-    return {
-      blocks: Object.keys(cache.blocks ?? {}).sort(),
-      headings: cache.headings.map(h => h.heading),
-      links: (cache.links ?? []).map(l => l.link),
-      embeds: (cache.embeds ?? []).map(e => e.link),
-      code: [...view.querySelectorAll('code')].map(e => [e.className, e.textContent]),
-      active: view.querySelectorAll('img, iframe, .internal-embed, .language-dataviewjs').length,
-      ran: !!window.calendarRan,
-    };
+  await plugin('templater-obsidian', process.env.TEMPLATER_DIR, {
+    trigger_on_file_creation: true, templates_folder: 'Templates',
   });
-  console.log({ ...result, requests });
-  // Escaped IDs do not allocate numbers. The literal ^d7 in JS still reserves d7.
-  assert.deepEqual(result.blocks, ['d8', 'p1', 't1']);
-  assert.deepEqual(result.headings.slice(0, 6), ['Pick a booking system', 'Goal', 'Decided', 'Open', 'Next', 'Thread']);
-  assert.equal(result.headings.length, 7);
-  assert.match(result.headings[6], /^2026-12-29 09:14 Codex/);
-  assert.deepEqual(result.links, ['Booking questions', '#^t1', 'Booking questions', '#^d8']);
-  assert.deepEqual(result.embeds, []);
-  assert.equal(result.active, 0);
-  assert.equal(result.ran, false);
-  assert.deepEqual(requests, []);
-  assert.ok(result.code.some(([, t]) => t.includes('if (boats < 12) reserve();')));
-  assert.ok(result.code.every(([, t]) => !/^\s*\$?=/.test(t)));
+  await o.page.evaluate(async () => {
+    await app.vault.create('Template control.md', '<%* window.templateControl=1 %>');
+    const file = await app.vault.create('Calendar control.md', '# Calendar\n\n![x](https://example.com/positive-control.png)\n\n`$= window.dvControl=1`');
+    await app.workspace.getLeaf().openFile(file, { state: { mode: 'preview' } });
+  });
+  await wait(1500);
+  assert.ok(control, 'Control image was not requested');
+  if (process.env.DATAVIEW_DIR) assert.ok(await o.page.evaluate(() => window.dvControl));
+  if (process.env.TEMPLATER_DIR) assert.ok(await o.page.evaluate(() => window.templateControl));
+  console.log('Positive controls passed', !!process.env.DATAVIEW_DIR, !!process.env.TEMPLATER_DIR);
 
-  const mixed = [
-    '```calendar test``` fails at the shop, why?',
-    '> ## Decided', '- ## Thread', '> [!question] You asked', '> Not a real question',
-    'season:: spring', '[deposits:: yes] #calendar', '- [ ] Not a real task',
-    'Check `', '$= window.calendarRan = true` and `', '= 1 + 1`.',
-    '```js', '$= window.calendarRan = true', '```', '```', '= 1 + 1', '```',
-    ...['\t', '    '].flatMap(indent => [
-      '```', 'Kayaks', indent + '```', '`$= window.calendarRan = true`',
-      '![shop](https://example.com/boats.png)', '```',
-    ]),
-    ...['\u00a0', '\ufeff', '\f', '\u2003'].flatMap(space => [
-      '```', 'Kayaks', '```' + space, '```', '![shop](https://example.com/boats.png)',
-      '<img src="https://example.com/shop.png">', '`$= window.calendarRan = true`',
-    ]),
-  ].join('\n');
-  const checked = engine.readReply(mixed, engine.parse(begun.text).page);
-  const completed = engine.finish(begun.text, begun.value, turn, { state: 'answered', answer: checked });
-  assert.ok(completed.ok);
-  for (const mode of ['preview', 'source']) {
-    await show('Calendar check in ' + mode, completed.text, mode);
-    await o.shot('page-check-' + mode);
-    const state = await o.page.evaluate(mode => {
-      const view = app.workspace.getLeaf().view;
-      const root = view.containerEl.querySelector(mode === 'preview' ? '.markdown-preview-view' : '.cm-scroller');
-      const file = app.workspace.getActiveFile();
-      const cache = app.metadataCache.getFileCache(file);
-      const indexed = app.plugins.plugins.dataview?.api?.page(file.path);
-      return {
-        mode: view.getMode(), ran: !!window.calendarRan,
-        active: [...root.querySelectorAll('img[src], iframe, .internal-embed, .language-dataviewjs, .dataview')]
-          .map(el => el.outerHTML.slice(0, 200)),
-        tags: cache.tags?.length ?? 0, tasks: cache.listItems?.filter(i => i.task !== undefined).length ?? 0,
-        fields: !!(indexed?.season || indexed?.deposits),
-        spoofed: root.querySelectorAll('.callout .callout, .callout h2').length,
-        words: root.textContent.includes('fails at the shop'),
-      };
-    }, mode);
-    console.log('Fence and inline checks', state, requests);
-    assert.deepEqual(state, { mode, ran: false, active: [], words: true, tags: 0, tasks: 0, fields: false, spoofed: 0 });
-    assert.deepEqual(requests, []);
+  const saved = ok(engine.settle(answer(note, sample, label), 'p1', { accept: true })).text;
+  const cache = await index('Calendar', saved);
+  assert.deepEqual(cache.ids, ['d1', 'p1', 't1']);
+  assert.deepEqual(cache.headings.slice(0, 6), ['Pick a booking system', 'Goal', 'Decided', 'Open', 'Next', 'Thread']);
+  assert.equal(cache.headings.length, 7);
+  assert.deepEqual(cache.links, ['Booking questions', '#^t1', '#^d1']);
+  const rendered = await show('Calendar', 'preview', 'reading');
+  assert.ok(rendered.includes(label), rendered);
+  await show('Calendar', 'source', 'reading');
+
+  const hostile = answer(note, sample, '[status:: ![[Booking questions]]] <%*+ window.RAN=1 %> `$= window.RAN=1`');
+  await index('April', hostile);
+  await show('April', 'preview', 'hostile');
+  await show('April', 'source', 'hostile');
+
+  const texts = Object.values({ ...cases.blocks, ...cases.adjacent });
+  for (let i = 0; i < texts.length; i += 20) {
+    let text = note;
+    for (const chat of texts.slice(i, i + 20)) {
+      text = ok(engine.paste(text, { at: turn.at, from: 'Shop', chat })).text;
+    }
+    const cache = await index('Plans ' + i, i % 40 ? text.replace(/\n/g, '\r\n') : text);
+    assert.equal(cache.ranges.length, Math.min(20, texts.length - i));
+    assert.deepEqual(cache.links, ['Booking questions']);
+    assert.equal(cache.ids.length, cache.ranges.length);
+    assert.equal(cache.headings.length, 6 + cache.ranges.length);
   }
-
-  const continued = note.replace('## Decided', '## Decided\n- Use a hosted calendar\n  because it is quick');
-  const pending = engine.begin(continued, turn, { device: 'dock', until: '2026-12-29T10:14:00Z' });
-  const objection = engine.readReply(JSON.stringify({ reply: 'Check deposits.', proposals: [
-    { kind: 'challenge', target: 'd1', text: 'No deposits', source: null, restsOn: [] },
-  ] }), engine.parse(pending.text).page);
-  const challenged = engine.finish(pending.text, pending.value, turn, { state: 'answered', answer: objection });
-  await show('Calendar details', challenged.text, 'preview');
-  await o.page.evaluate(() => app.workspace.getLeaf().view.containerEl.querySelector('.markdown-preview-view li').scrollIntoView({ block: 'center' }));
-  await wait(300);
-  await o.shot('page-continuation');
-  const details = await o.page.evaluate(() => {
-    const file = app.workspace.getActiveFile();
-    const view = app.workspace.getLeaf().view.containerEl.querySelector('.markdown-preview-view');
-    return {
-      blocks: Object.keys(app.metadataCache.getFileCache(file).blocks ?? {}).sort(),
-      item: view.querySelector('li')?.textContent.trim(),
-    };
-  });
-  console.log('Continued item', details);
-  assert.deepEqual(details.blocks, ['d1', 'p1', 't1']);
-  assert.match(details.item, /Use a hosted calendar\s+because it is quick\s*challenged in/);
+  await wait(700);
+  assert.deepEqual(requests, []);
+  assert.ok(!await o.page.evaluate(() => window.RAN));
+  console.log('Verified', texts.length, 'stored examples against the section index.');
 } finally {
   await o.close();
 }

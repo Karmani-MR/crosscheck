@@ -161,8 +161,8 @@ try {
   await turn('t1', 'answered');
   assert.equal(runs().length, 1);
   assert.equal(runs()[0].prompt, `${packet}\nWe have twelve kayaks.`, 'what was sent is not what was shown');
-  await file(main, has('> [!question] You asked\n> Which booking system should we use?', '> [!quote] Codex answered',
-    '- **Proposed** decide: Use a hosted booking calendar ^p1', '- **Proposed** open: Does the calendar take deposits? ^p2'));
+  await file(main, has('> [!question] You asked', /^Which booking system should we use\?$/m, '> [!quote] Codex answered',
+    '- **Proposed** decide: Use a hosted booking calendar ^p1', '- **Proposed** open: Does the calendar take deposits\\? ^p2'));
   await o.shot('e2e-proposals');
   await command('open-list');
   await see(`[data-group="needs-you"] [data-page="${main}"]`);
@@ -182,7 +182,7 @@ try {
   await wording.fill('Does the calendar take deposits at no extra cost?');
   await wording.press('Enter');
   await see('[data-proposal="p2"][data-state="accepted"]');
-  await file(main, has('- Does the calendar take deposits at no extra cost? ^q1'));
+  await file(main, has('- Does the calendar take deposits at no extra cost\\? ^q1'));
   // The page can redraw just after the store has answered. That is not a lost edit.
   await wait(500);
   assert.equal(await o.page.locator('.crosscheck-kept').count(), 0, 'No notice says that accepted wording was not used.');
@@ -201,7 +201,7 @@ try {
   assert.equal(sent.flavor, 'perplexity');
   await turn('t3', 'answered');
   await see('[data-item="d1"][data-state="challenged"]');
-  await file(main, has('- **Challenge** to [[#^d1]]:', 'challenged in [[#^p4|Perplexity]]', 'source given by the model, not checked: https://example.com/plans'));
+  await file(main, has('- **Challenge** to [[#^d1]]:', 'challenged in [[#^p4|Perplexity]]', 'source given by the model, not checked: https\\:\\/\\/example\\.com\\/plans'));
   await o.shot('e2e-challenge');
   await press('[data-item="d1"]', 'keep');
   await see('[data-item="d1"][data-state="standing"]');
@@ -231,7 +231,7 @@ try {
   await turn('t5', 'answered');
   await press('[data-proposal="p6"]', 'accept');
   await see('[data-item="q1"][data-state="closed"]');
-  await file(main, has('answered: Yes, deposits are on the paid plan'));
+  await file(main, has('answered: Yes\\, deposits are on the paid plan'));
 
   begin('reject');
   await ask('Anything else?', { answer: { mode: 'decide' } });
@@ -331,9 +331,11 @@ try {
   await ask('Try something nasty.', { answer: { mode: 'hostile', remote } });
   await turn('t15', 'answered');
   await file(main, text => {
-    assert.doesNotMatch(text, /^```dataview|<%|<img|<script|<iframe|!\[/m);
-    assert.equal(text.match(/^## Decided$/gm).length, 1);
-    assert.doesNotMatch(text, /(^|\s)\^d99$/m);
+    assert.doesNotMatch(text, /<%|::/, 'What other plugins look for must not be in the note at all.');
+    const outside = text.replace(/^(`{4,})crosscheck-answer\n[\s\S]*?\n\1$/gm, '');
+    assert.doesNotMatch(outside, /^```|(?<!\\)<(img|script|iframe)|!\[/m);
+    assert.equal(outside.match(/^## Decided$/gm).length, 1);
+    assert.doesNotMatch(outside, /(^|\s)\^d99$/m);
   });
   // Reading view renders the note, which is when anything live would fire.
   await o.page.evaluate(async name => {
@@ -404,8 +406,11 @@ try {
   await dialog('ChatGPT', 'You: any ideas?\nChatGPT: Offer a weekday discount. ^d1');
   // The hostile answer mentioned ^t99, but the page stores that escaped, so it uses up no ID.
   await turn('t16', 'pasted');
-  await file(main, has('> [!quote] Pasted from ChatGPT', '> ChatGPT: Offer a weekday discount.'));
-  assert.doesNotMatch(o.read(main), /discount\. \^d1/);
+  await file(main, has('> [!quote] Pasted from ChatGPT', /^ChatGPT: Offer a weekday discount\. \^d1$/m));
+  await o.page.waitForFunction(name => {
+    const { vault, metadataCache } = window.app;
+    return metadataCache.getFileCache(vault.getAbstractFileByPath(name))?.sections?.at(-1)?.type === 'code';
+  }, main);
   assert.ok(o.read(main).startsWith(untouched.trimEnd()), 'pasting changed earlier lines');
 
   begin('the app is killed during a run');
@@ -482,16 +487,18 @@ try {
   assert.deepEqual(readFileSync(path.join(o.vault, plain)), original.get(plain), 'the note changed');
   await o.page.evaluate(() => window.app.workspace.getLeavesOfType('markdown').forEach(leaf => leaf.detach()));
 
-  begin('an unreadable page only gets the turn added at the end');
+  begin('nothing is sent from an unreadable page, and the question stays');
   const broken = `${o.read(second).trimEnd()}\n\n## Decided\nA second Decided section, typed by hand.\n`;
   writeFileSync(path.join(o.vault, second), broken);
   await command('open-list');
   await $(`[data-page="${second}"]`).click();
-  await wait(1000);
+  await cc('question').fill('Can you still answer?');
+  const quiet = runs().length;
+  await cc('question').press('Enter');
+  await $('.crosscheck-error').filter({ hasText: 'The Decided heading appears twice.' }).waitFor();
   await o.shot('e2e-unreadable');
-  await ask('Can you still answer?', { provider: 'codex', answer: { mode: 'decide' } });
-  await file(second, has('> [!quote] Codex answered'));
-  assert.ok(o.read(second).startsWith(broken.trimEnd()), 'an unreadable page was rewritten');
+  assert.equal(await cc('question').inputValue(), 'Can you still answer?');
+  assert.deepEqual([runs().length, o.read(second)], [quiet, broken], 'something was sent or written');
 
   begin('the sample page');
   before = snapshot(o.vault);

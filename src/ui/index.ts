@@ -1,4 +1,4 @@
-import type { Plugin } from 'obsidian';
+import { TFile, type Plugin } from 'obsidian';
 import type { Store } from '../app/store';
 import { Actions } from './actions';
 import type { Drafts } from './composer';
@@ -23,6 +23,17 @@ export function registerUi(plugin: Plugin, store: Store): void {
   plugin.addCommand({ id: 'open-list', name: 'Show my pages', callback: () => { void actions.openList(); } });
   plugin.addCommand({ id: 'open-page', name: 'Open a page', callback: () => actions.pick() });
   plugin.addCommand({ id: 'sample-page', name: 'Open a sample page', callback: () => { void actions.sample(); } });
+  plugin.addCommand({ id: 'open-note-as-page', name: 'Open this note in Crosscheck', checkCallback: checking => {
+    const path = actions.note();
+    if (!path || !actions.isPage(path)) return false;
+    if (!checking) void actions.openPage(path);
+    return true;
+  } });
+  plugin.registerEvent(plugin.app.workspace.on('file-menu', (menu, file) => {
+    if (!(file instanceof TFile) || !actions.isPage(file.path)) return;
+    // The menu can stay open while the note gets a new name.
+    menu.addItem(item => item.setSection('open').setTitle('Open this note in Crosscheck').setIcon(ICON).onClick(() => { void actions.openPage(file.path); }));
+  }));
   plugin.addCommand({ id: 'start-from-note', name: 'Start a page from this note', checkCallback: checking => {
     const path = actions.note();
     if (!path || actions.current()) return false;

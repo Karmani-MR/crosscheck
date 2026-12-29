@@ -1,6 +1,7 @@
 import { setIcon } from 'obsidian';
 import type { Challenge, DecisionId, ItemId, Page, TurnId } from '../page/model';
-import { Markdown, PagePart, Rows, button, fill, inFront, list, name, plain, source } from './dom';
+import { plain } from '../page/markdown';
+import { Markdown, PagePart, Rows, button, fill, inFront, list, name, source } from './dom';
 import type { Host } from './host';
 
 interface ItemData {
@@ -85,7 +86,7 @@ class ItemRow extends PagePart<ItemData> {
 
   draw(item: ItemData) {
     this.item = item;
-    const { host } = this;
+    const { host } = this, focused = this.el.contains(this.el.doc.activeElement);
     this.el.dataset.item = item.id ?? '';
     this.el.dataset.state = item.state;
     this.el.toggleAttribute('data-flagged', item.checkAgain.length > 0);
@@ -120,12 +121,14 @@ class ItemRow extends PagePart<ItemData> {
     fill(this.challenges, item.challenges, () => {
       for (const challenge of item.challenges) this.challenge(challenge);
     });
+    // The button that was pressed may be gone, and focus would fall back to the top of the window. Another pane may be in front by now.
+    if (focused && inFront(this.el) && this.el.doc.activeElement === this.el.doc.body) this.el.focus({ preventScroll: true });
   }
 
   private challenge(challenge: Challenge) {
     const box = this.challenges.createDiv({ cls: 'crosscheck-challenge', attr: { 'data-challenge': challenge.proposal } });
     const line = box.createDiv();
-    line.createEl('strong', { text: `Challenged by ${challenge.by}` });
+    line.createEl('strong', { text: `Challenged by ${plain(challenge.by)}` });
     box.createDiv({ cls: 'crosscheck-challenge-text', text: plain(challenge.text) });
     if (challenge.source) source(box, challenge.source);
     const actions = box.createDiv({ cls: 'crosscheck-actions' });
@@ -151,11 +154,7 @@ class ItemRow extends PagePart<ItemData> {
     this.busy = false;
     if (!result.ok) { this.error.setText(result.message ?? ''); this.error.show(); }
     else if (said) this.host.say(said);
-    this.keepFocus();
   }
-
-  /** The button that was pressed is gone, and focus would fall back to the top of the window. Another pane may be in front by now. */
-  private keepFocus() { if (inFront(this.el) && this.el.doc.activeElement === this.el.doc.body) this.el.focus({ preventScroll: true }); }
 }
 
 /** Used by the decision itself and by the answer that challenges it. */
@@ -191,7 +190,7 @@ function describe(page: Page): Record<'Decided' | 'Open' | 'Next', ItemData[]> {
     const turn = page.turns.find(t => t.id === item.from);
     return {
       id: item.id, text: item.text, line: item.line, restsOn: item.restsOn, checkAgain: item.checkAgain, shaky: shaky(item),
-      from: turn && { turn: turn.id, by: turn.by }, challenges: [], outcome: '',
+      from: turn && { turn: turn.id, by: plain(turn.by) }, challenges: [], outcome: '',
     };
   };
   return {

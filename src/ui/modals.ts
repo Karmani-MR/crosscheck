@@ -1,6 +1,7 @@
 import { FuzzySuggestModal, Modal, type App } from 'obsidian';
 import type { PageSummary } from '../app/store';
-import { button, plain } from './dom';
+import { plain } from '../page/markdown';
+import { button } from './dom';
 
 /** A small form. `submit` returns a sentence if something went wrong, and nothing the user typed is lost. */
 abstract class FormModal extends Modal {

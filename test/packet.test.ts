@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { asAsked, buildPacket, copyText } from '../src/app/packet';
 import type { Page, Turn } from '../src/page/model';
+import { externalField, field } from '../src/page/markdown';
 
 const turn = (n: number, more: Partial<Turn> = {}): Turn =>
   ({ id: `t${n}`, by: 'Codex', at: '2026-12-29 09:14', question: `question ${n}`, state: 'answered', reply: `reply ${n}`, proposals: [], ...more });
@@ -16,7 +17,7 @@ const page = (more: Partial<Page> = {}): Page => ({
   next: [{ ...item, id: 'n1', text: 'Compare plans', done: false, restsOn: ['d1'], checkAgain: ['d2'] }, { ...item, id: 'n2', text: 'Old step', done: true }],
   turns: [turn(1)], ...more,
 });
-const build = (p: Page | null, structure: 'schema' | 'prompt' = 'schema', raw = '') => buildPacket({ page: p, raw, question: ' Check this. ', structure });
+const build = (p: Page, structure: 'schema' | 'prompt' = 'schema') => buildPacket({ page: p, question: ' Check this. ', structure });
 
 test('The packet carries what is believed now, and says what is in doubt', () => {
   const { text, parts, omittedTurns } = build(page());
@@ -67,17 +68,62 @@ test('Words the user removed do not come back unnoticed', () => {
   // A pasted chat is not a message that was checked, and one that was sent whole is.
   assert.equal(build(page({ turns: [...shortened.turns, turn(2, { state: 'pasted' })] })).mustShow, true);
   assert.equal(build(page({ turns: [...shortened.turns, turn(2)] })).mustShow, false);
-  assert.equal(build(null, 'schema', shortened.turns[0]!.question).mustShow, true);
 });
 
-test('Unfinished turns are left out, and an unreadable page is sent as it is', () => {
+test('Unfinished turns are left out; only manual copying accepts unreadable notes', () => {
   const { text, omittedTurns } = build(page({ turns: [turn(1), turn(2, { state: 'failed', reply: 'half an ans' }), turn(3, { state: 'waiting' })] }));
   assert.ok(!text.includes('half an ans') && !text.includes('question 3'));
   assert.equal(omittedTurns, 0);
-  assert.ok(build(null, 'schema', 'odd **note**').text.includes('odd **note**'));
+  assert.ok(copyText(null, 'odd **note**').endsWith('odd **note**'));
 });
 
 test('Copying a page leaves out the reply format', () => {
   const text = copyText(page(), '');
   assert.ok(text.includes('d1: Use a hosted calendar') && !/proposals|target/.test(text));
+});
+
+test('damage to the last non-pasted turn forces preview even without an edit marker', () => {
+  const damaged = turn(2, { damaged: true, question: '', reply: '' });
+  assert.equal(build(page({ turns: [turn(1), damaged] })).mustShow, true);
+  assert.equal(build(page({ turns: [damaged, turn(3, { state: 'pasted' })] })).mustShow, true);
+  assert.equal(build(page({ turns: [damaged, turn(3)] })).mustShow, false);
+  assert.equal(build(page({ turns: [{ ...damaged, state: 'pasted' }] })).mustShow, false);
+});
+
+test('a damaged turn cannot supply a challenge, recent answer or question', () => {
+  const damaged = turn(2, { by: 'Hidden', damaged: true, question: asAsked('Private', 'Private', 'Changed') });
+  const p = page({ turns: [turn(1), damaged] });
+  const packet = build(p);
+  assert.equal(packet.mustShow, true);
+  assert.equal(packet.omittedTurns, 0);
+  assert.equal(packet.damagedTurns, 1);
+  assert.ok(packet.parts.every(part => part.characters > 0));
+  for (const text of [packet.text, copyText(p, '')]) {
+    assert.doesNotMatch(text, /Hidden|Private|reply 2|no deposits|Perplexity/);
+    assert.match(text, /One damaged turn was left out\./);
+  }
+  p.turns[0]!.question = asAsked('Dates?', 'Dates?', 'Other');
+  assert.equal(build(p).mustShow, true);
+  p.turns[0]!.damaged = true;
+  assert.equal(build(p).damagedTurns, 2);
+  assert.doesNotMatch(build(p).text, /Recent turns/);
+});
+
+test('unescape fields only once and never unescape saved blocks or hand-written code', () => {
+  const raw = 'Show \\&lt; \\! and &lt; now.';
+  const code = 'Use `\\!`\n```js\n\\! &lt;\n```';
+  const p = page({ title: field('Kayaks & <boats>'), goal: code,
+    turns: [turn(1, { by: externalField('A & B'), question: raw, reply: raw }),
+      turn(2, { by: externalField('Plans.md'), state: 'pasted', reply: raw })] });
+  p.decisions[0]!.text = externalField('C++ costs $20.');
+  p.questions[0]!.answer = externalField('50% off!');
+  const challenge = p.decisions[0]!.challenges[0]!;
+  challenge.by = externalField('April.md');
+  challenge.text = externalField('Price: $40?');
+  for (const text of [build(p).text, copyText(p, '')]) {
+    for (const value of ['Kayaks & <boats>', code, 'C++ costs $20.', '50% off!', 'April.md', 'Price: $40?', 'A & B', 'Plans.md']) {
+      assert.ok(text.includes(value), value);
+    }
+    assert.equal(text.split(raw).length, 4);
+  }
 });

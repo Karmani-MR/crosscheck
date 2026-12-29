@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { engine } from '../../src/page/engine';
-import { inert } from '../../src/page/markdown';
+import { store, firstLine } from '../../src/page/markdown';
 
 const T = { by: 'Codex', at: '2026-12-29 09:14', question: 'Why?' };
 const R = { device: 'dock', until: '2026-12-29T10:14:00Z' };
@@ -28,16 +28,15 @@ test('2 a tab after the bullet does not hide the headings that follow', () => {
   const page = read(S('-\t```js\n\tx\n\t```\n- real ^d1', '- q ^q1', '- ```js\n  y\n  ```'));
   assert.deepEqual([page.decisions.some(d => d.id === 'd1'), page.questions.length], [true, 1]);
 });
-test('2 a list code block ends with its item, as in Obsidian', () => {
-  assert.equal(read(S('- ```js\n  x', '- q ^q1', '- ```js\n  y\n  ```')).questions.length, 1);
+test('2 refuse a list fence left open, even if a later item contains a fence', () => {
+  assert.equal(engine.parse(S('- ```js\n  x', '- q ^q1', '- ```js\n  y\n  ```')).ok, false);
 });
 test('3 a maths block in a list item leaves the page readable', () => {
   assert.equal(read(S('- Formula ^d1\n- $$\n  x\n  $$', '- q ^q1')).questions.length, 1);
 });
 test('4 text after a code block that starts on a list marker is not turned into code', () => {
-  const out = inert('1. ```bash\n   npm i\n   ```\n2. Then **edit** the file').split('\n');
-  const at = out.findIndex(l => l.startsWith('2. Then'));
-  assert.equal(out.slice(0, at).filter(l => /^\s*(?:\d+\. )?`{3,}/.test(l)).length % 2, 0);
+  const input = '1. ```bash\n   npm i\n   ```\n2. Then **edit** the file';
+  assert.equal(saved(input), input);
 });
 test('5 a note the user adds to an answer title keeps the answer', () => {
   const b = engine.begin(S(), T, R); assert.ok(b.ok);
@@ -51,4 +50,6 @@ test('7 a generated ID does not differ from the user\'s ID only by case', () => 
   const r = engine.begin(S('- first ^D1\n- second'), T, R); assert.ok(r.ok);
   assert.doesNotMatch(r.text, /\^d1\b/);
 });
-test('8 a code block starting with == does not start with a Dataview prefix', () => assert.doesNotMatch(inert('```js\n==1\n```'), /js\n=/));
+test('8 a code block starting with == is stored after the fixed first line', () => {
+  assert.equal(store('==1').split('\n')[1], firstLine);
+});

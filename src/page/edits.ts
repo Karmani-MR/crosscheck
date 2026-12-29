@@ -13,7 +13,10 @@ export class Edits {
   constructor(private text: string, private doc: Document) {
     this.newline = /\r\n?|\n/.exec(text)?.[0] ?? '\n';
     // Reserve even unusually long IDs, but never turn arbitrary prose into huge counters.
+    let block = 0;
     for (const match of text.matchAll(/(?<!\\)\^([tpdqn])(\d+)\b/gi)) {
+      while (doc.blocks[block] && doc.blocks[block]!.end <= match.index!) block++;
+      if (doc.blocks[block] && doc.blocks[block]!.start <= match.index!) continue;
       const prefix = match[1]!.toLowerCase(), digits = match[2]!;
       if (digits.length > 9) this.reserved.add(prefix + digits);
       else if (+digits > (this.highest.get(prefix) ?? 0)) this.highest.set(prefix, +digits);
@@ -43,10 +46,7 @@ export class Edits {
 
   add(section: string, value: string) {
     const last = this.doc.sections.get(section);
-    if (this.doc.problem) {
-      const end = this.text.length;
-      this.change(end, end, this.text.endsWith(this.newline) ? '\n' + value + '\n' : '\n\n' + value);
-    } else if (last) {
+    if (last) {
       // A blank line ends an HTML block, even if its last line was plain text.
       const separate = section === 'Thread' || !/^(?:## |[ \t]*(?:[-*+]|\d+[.)])[ \t]+)/.test(last.text);
       this.after(last, (separate ? '\n' : '') + value);
@@ -69,6 +69,6 @@ export class Edits {
       result += this.text.slice(pos, change.start) + change.value;
       pos = change.end;
     }
-    return { ok: true, text: result + this.text.slice(pos), value, how: this.doc.problem ? 'appended' : 'edited' };
+    return { ok: true, text: result + this.text.slice(pos), value };
   }
 }

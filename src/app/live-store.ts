@@ -1,6 +1,7 @@
 import { FileSystemAdapter, Notice, TFile, TFolder, normalizePath, type Plugin } from 'obsidian';
 import { REPLY_SCHEMA, type CheckedReply, type Edit, type NewTurn, type TurnResult } from '../page/contract';
 import { engine } from '../page/engine';
+import { plain } from '../page/markdown';
 import type { ItemId, Page, ProposalId, RunMark, TurnId } from '../page/model';
 import { providers } from '../providers';
 import type { Outcome, Provider } from '../providers/types';
@@ -193,8 +194,8 @@ export class LiveStore implements Store {
     const raw = await this.contents(file, true);
     if (raw === undefined) return no(UNREAD);
     const parsed = engine.parse(raw);
-    if (!parsed.ok && parsed.reason === 'not-ours') return no(parsed.why);
-    return ok(buildPacket({ page: parsed.ok ? parsed.page : null, raw, question: ask.question, structure: provider.structure }));
+    if (!parsed.ok) return no(parsed.why);
+    return ok(buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure }));
   }
 
   async send(ask: Ask & { packet: string; seen?: boolean }): Promise<Result<TurnId>> {
@@ -214,9 +215,10 @@ export class LiveStore implements Store {
     const turn: NewTurn = { by: provider.name, model: ask.model || undefined, at: minute(), question: ask.question.trim() };
     const begun = await this.edit(ask.path, text => {
       const parsed = engine.parse(text);
-      if (parsed.ok) active.page = parsed.page;
-      const built = buildPacket({ page: parsed.ok ? parsed.page : null, raw: text, question: ask.question, structure: provider.structure });
-      if (built.mustShow && !ask.seen) return { ok: false, why: 'You edited the last message before sending it. Look at the text of this one first.' };
+      if (!parsed.ok) return parsed;
+      active.page = parsed.page;
+      const built = buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure });
+      if (built.mustShow && !ask.seen) return { ok: false, why: 'The last message was edited or its turn is damaged. Look at the text of this one first.' };
       turn.question = asAsked(ask.question, built.text, ask.packet);
       return engine.begin(text, turn, mark);
     });
@@ -477,7 +479,8 @@ export class LiveStore implements Store {
     for (const turn of page.turns) {
       const written = () => this.automatic.get(file) ?? 0;
       if (written() >= MAX_AUTOMATIC) return;
-      if (turn.state !== 'waiting' || !turn.run) continue;
+      // A damaged turn is left exactly as it is.
+      if (turn.state !== 'waiting' || !turn.run || turn.damaged) continue;
       if (turn.run.device !== this.device && Date.now() < Date.parse(turn.run.until)) continue;
       const cloud = providers.find(p => p.name === turn.by)?.runsIn === 'cloud';
       await this.edit(file.path, text => {
@@ -521,7 +524,7 @@ export class LiveStore implements Store {
     const proposals = last?.proposals.filter(p => p.state === 'pending' && p.kind !== 'challenge').length ?? 0;
     const why = [
       challenged && plural(challenged, 'challenge'), flagged && `${flagged} to check again`, proposals && plural(proposals, 'proposal'),
-      last?.state === 'interrupted' && 'Interrupted', last?.state === 'failed' && 'No answer',
+      last?.damaged ? 'Damaged turn' : last?.state === 'interrupted' ? 'Interrupted' : last?.state === 'failed' && 'No answer',
     ].filter(Boolean);
     if (why.length) return { ...base, group: 'needs-you', reason: why.join(', ') };
     if (last?.state === 'waiting') return { ...base, group: 'running', reason: 'May be running on another computer' };
@@ -640,7 +643,7 @@ function unlessChanged<T>(text: string, id: ItemId | ProposalId, seen: string, a
 /** For a note that does not have the items an answer speaks of: what it says about them, in words. */
 function apart(answer: CheckedReply, page: Page): CheckedReply {
   const items = [...page.decisions, ...page.questions, ...page.next];
-  const called = (id: ItemId) => `${id} "${items.find(item => item.id === id)?.text ?? ''}"`;
+  const called = (id: ItemId) => `${id} "${plain(items.find(item => item.id === id)?.text ?? '')}"`;
   const comments = [...answer.comments];
   for (const { kind, target, text, source, restsOn } of answer.proposals) {
     if (target) comments.push(`${kind === 'challenge' ? 'Challenge to' : 'Answer to'} ${called(target)}: ${text}${source ? ` (source given by the model, not checked: ${source})` : ''}`);

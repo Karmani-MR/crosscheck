@@ -1,11 +1,11 @@
 // The UI in a real Obsidian, with a stand-in store, worked by keyboard alone.
-// Run with: node test/ui/ui.mjs   (Linux and xvfb, see test/obsidian/harness.mjs)
+// Run with: node test/ui/ui.mjs [light] [late]   (Linux and xvfb, see test/obsidian/harness.mjs)
 import assert from 'node:assert/strict';
 import { open, wait } from '../obsidian/harness.mjs';
 
 const MAIN = 'Crosscheck/Pick a booking system.md';
 const step = name => console.log('-', name);
-const o = await open({ entry: 'test/ui/main.ts', dark: process.argv[2] !== 'light' });
+const o = await open({ entry: 'test/ui/main.ts', dark: !process.argv.includes('light') });
 const { page } = o, keys = page.keyboard;
 
 /** Runs `fn(fake, arg)` against the stand-in store. */
@@ -21,6 +21,7 @@ const question = () => page.locator('[data-cc="question"]:visible').inputValue()
 const tabTo = async want => { for (let i = 0; i < 40; i++) { if (await focus() === want) return; await keys.press('Tab'); } assert.fail(`Tab never reached ${want}, stopped at ${await focus()}`); };
 
 try {
+  await fake((f, late) => { f.late = late; }, process.argv.includes('late'));
   step('open a page from the list');
   await command('open-list');
   await see('[data-page]');

@@ -1,4 +1,5 @@
 import { Component, MarkdownRenderer, setIcon } from 'obsidian';
+import { plain } from '../page/markdown';
 import type { Host } from './host';
 
 /** One entry in a list. `draw` may run at any time, so it must leave focus, selection and scrolling alone. */
@@ -53,7 +54,7 @@ export function fill(el: HTMLElement, value: unknown, build: () => void) {
   build();
 }
 
-/** Markdown that is drawn off screen first, so a change does not flash. */
+/** The goal and items, which are ordinary Markdown in the note. Drawn off screen first, so a change does not flash. */
 export class Markdown extends Component {
   private text = '';
   private drawn?: Component;
@@ -105,9 +106,6 @@ export function named(el: HTMLElement, text: string) {
   el.setAttr('aria-labelledby', label.id);
   return label;
 }
-
-/** Single lines are kept in the page with their Markdown escaped. Text that is not rendered has to undo that. */
-export const plain = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/g, '$1').replace(/&lt;/g, '<');
 
 /** Only real web addresses become links, and nothing is loaded until one is clicked. */
 export function source(parent: HTMLElement, stored: string) {

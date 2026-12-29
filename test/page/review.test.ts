@@ -22,12 +22,17 @@ test('1 words after three backticks on one line are kept', () => {
     for (const word of question.match(/[a-z]{3,}/g)!)
       assert.ok(ok(engine.begin(S(), { ...T, question }, R)).text.split('## Thread')[1]!.includes(word), word);
 });
-test('2 a closing fence followed by a non-breaking space does not switch cleaning off', () => {
-  for (const space of ['\u00a0', '\ufeff', '\f', '\u2003'])
-    assert.doesNotMatch(ask(S(), '```\ncode\n```' + space + '\n```\n![x](https://example.com/a.png)\n<img src="https://example.com/b.png">'), /!\[|<img/);
+test('2 false closing fences do not expose media', () => {
+  for (const space of ['\u00a0', '\ufeff', '\f', '\u2003']) {
+    const text = '```\ncode\n```' + space + '\n```\n![x](https://example.com/a.png)\n<img src="https://example.com/b.png">';
+    const saved = ask(S(), text);
+    assert.ok(saved.includes('````crosscheck-answer\nStored as plain text by Crosscheck.\n' + text + '\n````'));
+    assert.equal(page(saved).turns[0]!.reply, text);
+  }
 });
-test('3 inline code broken over two lines does not start with = for Dataview', () => {
-  assert.doesNotMatch(ask(S(), 'see `\n$= alert(1)` and `\n= 1 + 1`'), /`\n> \s*\$?=/);
+test('3 inline code broken over two lines stays inside the stored block', () => {
+  const text = 'see `\n$= alert(1)` and `\n= 1 + 1`';
+  assert.ok(ask(S(), text).includes('Stored as plain text by Crosscheck.\n' + text + '\n````'));
 });
 test('4 finishing a waiting turn always ends that turn, or the store marks it interrupted again for ever', () => {
   const b = ok(engine.begin(S(), T, R)).text.replace('Codex ^t1', 'Codex  ^t1');
@@ -97,7 +102,7 @@ test('18 an item moved to another section by hand is still on the page', () => {
 });
 test('19 a code block cannot start with a Dataview prefix', () => {
   // Dataview 0.5.68 ran this in real Obsidian, although the language is only "js".
-  assert.doesNotMatch(ask(S(), '```js\n$= alert(1)\n```'), /```js\n> \$=/);
+  assert.ok(ask(S(), '```js\n$= alert(1)\n```').includes('Stored as plain text by Crosscheck.\n```js\n$= alert(1)\n```\n````'));
 });
 test('20 a quotation the user adds above the waiting line does not block the answer', () => {
   const b = ok(engine.begin(S(), T, R)).text.replace('> [!todo]', '> [!quote] From the shop\n> 12 kayaks\n\n> [!todo]');

@@ -2,7 +2,7 @@ import type {
   Decision, DecisionId, ItemId, Next, NextId, Page, Proposal, ProposalId,
   Question, QuestionId, Turn, TurnId, TurnState,
 } from './model';
-import { bullet, columns, continuation, fenceEnd, fenceStart } from './markdown';
+import { bullet, columns, continuation, fenceEnd, fenceStart, language, plain, restore } from './markdown';
 
 export interface Line {
   text: string;
@@ -16,7 +16,13 @@ interface Detail { body: string; line: Line }
 interface Row { line: Line; details: Detail[] }
 interface ItemRow extends Row { last: Line; start: number; end: number }
 interface Suggestion extends Row { proposal: Proposal; turn: Turn }
-interface Entry { turn: Turn; outcome?: Line; mark?: Line }
+interface Entry {
+  turn: Turn;
+  outcome?: Line;
+  mark?: Line;
+  expect?: 'question' | 'reply' | 'message';
+  questionRead?: boolean;
+}
 
 export interface Document {
   page: Page;
@@ -27,6 +33,7 @@ export interface Document {
   items: Map<Item, ItemRow>;
   proposals: Map<ProposalId, Suggestion>;
   turns: Map<TurnId, Entry>;
+  blocks: { start: number; end: number }[];
 }
 
 const known = ['Goal', 'Decided', 'Open', 'Next', 'Thread'];
@@ -99,37 +106,16 @@ function outcome(header: string): TurnState | undefined {
   if (header === '[!warning] Interrupted') return 'interrupted';
 }
 
-function callout(entry: Entry, rows: Line[], line: Line, claim: (text: string) => void): number {
+function callout(entry: Entry, rows: Line[], line: Line) {
   const header = line.text.slice(2).trimEnd();
-  const body: string[] = [];
-  let fence: string | undefined;
-  let indent = 0;
-  let i = line.number + 1;
-  while (i < rows.length && /^>(?: |$)/.test(rows[i]!.text)) {
-    const value = rows[i++]!.text.slice(2);
-    body.push(value);
-    let inner = continuation(value, indent);
-    if (inner === undefined) {
-      indent = 0;
-      fence = undefined;
-      inner = value;
-    }
-    if (fence) {
-      if (fenceEnd(inner, fence)) fence = undefined;
-    } else {
-      const list = bullet.exec(value)?.[0];
-      if (list) {
-        indent = columns(list);
-        inner = value.slice(list.length);
-      }
-      fence = fenceStart(inner);
-      if (!fence) claim(value);
-    }
-  }
   const { turn } = entry;
   const state = outcome(header);
-  if (header === '[!question] You asked') turn.question = body.join('\n');
-  if (state && !entry.outcome) {
+  if (entry.expect && (state || header === '[!question] You asked' || header === '[!quote] Partial answer')) {
+    turn.damaged = true;
+  }
+  if (header === '[!question] You asked') entry.expect = 'question';
+  else if (header === '[!quote] Partial answer') entry.expect = 'reply';
+  else if (state && !entry.outcome) {
     entry.outcome = line;
     turn.state = state;
     if (turn.model && header.includes(turn.by + ' (' + turn.model + ')')) {
@@ -137,17 +123,40 @@ function callout(entry: Entry, rows: Line[], line: Line, claim: (text: string) =
       delete turn.model;
     }
     if (state === 'waiting') {
-      const m = /^Run (.+), gives up at (\S+)$/.exec(body[0] ?? '');
+      const m = /^> Run (.+), gives up at (\S+)$/.exec(rows[line.number + 1]?.text ?? '');
       if (m) {
         entry.mark = rows[line.number + 1];
         turn.run = { device: m[1]!, until: m[2]! };
       }
-    } else {
-      if (state !== 'answered' && state !== 'pasted') turn.message = body.shift() ?? '';
-      turn.reply = body.join('\n');
-    }
+    } else entry.expect = state === 'answered' || state === 'pasted' ? 'reply' : 'message';
   }
-  return i - 1;
+}
+
+// Raw HTML, comments and display math can swallow a later block. Return the
+// first delimiter still open at the end of this line, including mid-line $$.
+const closers: Record<string, string> = {
+  '<pre': '</pre>', '<style': '</style>', '<script': '</script>', '<textarea': '</textarea>',
+  '<!--': '-->', '<?': '?>', '<![cdata[': ']]>', '<!': '>', '%%': '%%', '$$': '$$',
+};
+
+function unclosed(value: string, end?: string) {
+  const input = value.toLowerCase();
+  const opening = /<(?:pre|style|script|textarea)(?=[\s>]|$)|<!--|<\?|<!\[cdata\[|<!|%%|\$\$/g;
+  let at = 0;
+  while (at < input.length) {
+    if (!end) {
+      opening.lastIndex = at;
+      const found = opening.exec(input);
+      if (!found) break;
+      end = closers[found[0]]!;
+      at = opening.lastIndex;
+    }
+    const close = input.indexOf(end, at);
+    if (close < 0) break;
+    at = close + end.length;
+    end = undefined;
+  }
+  return end;
 }
 
 function proposalLine(text: string): Proposal | undefined {
@@ -231,7 +240,7 @@ function resolve(doc: Document) {
 
 export function scan(text: string): Document {
   const page: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
-  const doc: Document = { page, ours: false, items: new Map(), proposals: new Map(), turns: new Map(), sections: new Map() };
+  const doc: Document = { page, ours: false, items: new Map(), proposals: new Map(), turns: new Map(), sections: new Map(), blocks: [] };
   const rows: Line[] = [];
   for (const match of text.matchAll(/([^\r\n]*)(?:\r\n?|\n|$)/g)) {
     const start = match.index!, value = match[1]!;
@@ -255,15 +264,27 @@ export function scan(text: string): Document {
   }
   let section = '', fence: string | undefined;
   let commentEnd: string | undefined;
+  let opened = 0;
+  const refuse = () => {
+    doc.problem = 'A block started on line ' + opened + ' is not closed. Close it before adding more text.';
+    return doc;
+  };
   let listIndent = 0;
   let entry: Entry | undefined, current: Row | undefined;
   for (let i = end + 1; i < rows.length; i++) {
     const line = rows[i]!, value = line.text;
+    if (!value) {
+      if (section === 'Goal') goal.push(value);
+      continue;
+    }
+    const saved = /^`{3,}crosscheck-answer[ \t]*$/.test(value);
+    // A callout's '>' must not double as the end of an HTML declaration.
+    if ((saved || value.startsWith('> [!')) && (fence || commentEnd)) return refuse();
     let inner = continuation(value, listIndent);
     if (inner === undefined) {
-      // A block within a list cannot swallow the next item or section.
+      // An unclosed list fence still affects Live Preview outside the list.
+      if (fence) return refuse();
       listIndent = 0;
-      fence = commentEnd = undefined;
       inner = value;
     }
     if (fence) {
@@ -272,19 +293,48 @@ export function scan(text: string): Document {
       if (fenceEnd(inner, fence)) fence = undefined;
       continue;
     }
+    if (saved && section === 'Thread' && entry) {
+      const mark = value.slice(0, value.indexOf(language));
+      const start = i;
+      opened = start + 1;
+      while (++i < rows.length && !fenceEnd(rows[i]!.text, mark)) {
+        // Never borrow the next block's closing fence. A literal example
+        // inside this block would have a shorter run of backticks.
+        const inner = rows[i]!.text;
+        if (inner.startsWith(mark) && /^`+crosscheck-answer[ \t]*$/.test(inner)) return refuse();
+      }
+      if (i === rows.length) return refuse();
+      const body = restore(rows.slice(start, i + 1).map(row => row.text));
+      doc.blocks.push({ start: line.start, end: rows[i]!.end });
+      doc.sections.set(section, rows[i]!);
+      if (body === undefined || !entry.expect || rows[start - 1]?.text.trim()) entry.turn.damaged = true;
+      else {
+        entry.turn[entry.expect] = body;
+        if (entry.expect === 'question') entry.questionRead = true;
+      }
+      entry.expect = undefined;
+      current = undefined;
+      continue;
+    }
     const list = !commentEnd && bullet.exec(value);
     if (list) {
       listIndent = columns(list[0]);
       inner = value.slice(list[0].length);
       current = undefined;
     }
-    const comment = /^ {0,3}(<!--|%%|\$\$)/.exec(inner);
-    if (commentEnd || comment) {
+    // Live Preview also follows a fence on an indented or nested list marker.
+    const nested = !commentEnd && /^([ \t]+(?:[-*+]|\d+[.)])[ \t]+)/.exec(value);
+    const nestedFence = nested && fenceStart(value.slice(nested[0].length));
+    if (nestedFence && nested) listIndent = columns(nested[0]);
+    const started = !commentEnd && (nestedFence || fenceStart(inner));
+    const wasOpen = !!commentEnd;
+    if (!started && (wasOpen || (/[<%$]/.test(value) && !/^(?: {4}|\t)/.test(inner)))) {
+      commentEnd = unclosed(value, commentEnd);
+      if (!wasOpen && commentEnd) opened = i + 1;
+    }
+    if (wasOpen || commentEnd || /^ {0,3}(<!--|%%|\$\$)/.test(inner)) {
       if (section) doc.sections.set(section, line);
       if (section === 'Goal') goal.push(value);
-      const offset = commentEnd ? 0 : comment![0].length;
-      commentEnd ??= comment![1] === '<!--' ? '-->' : comment![1]!;
-      if (inner.includes(commentEnd, offset)) commentEnd = undefined;
       continue;
     }
     if (/^#(?:[ \t]|$)/.test(value)) {
@@ -306,8 +356,12 @@ export function scan(text: string): Document {
     }
     if (value.trim() && section) doc.sections.set(section, line);
     if (section === 'Goal') goal.push(value);
-    fence = fenceStart(inner);
-    if (fence) { current = undefined; continue; }
+    fence = started || undefined;
+    if (fence) {
+      opened = i + 1;
+      if (!listIndent) current = undefined;
+      continue;
+    }
     const d = detail.exec(value);
     if (d && current) {
       current.details.push({ line, body: d[1]! });
@@ -323,11 +377,10 @@ export function scan(text: string): Document {
           page.turns.push(entry.turn);
         }
       } else if (entry && value.startsWith('> ')) {
-        i = callout(entry, rows, line, claim);
-        doc.sections.set(section, rows[i]!);
+        callout(entry, rows, line);
       } else if (entry && value.startsWith('- **Comment** ')) {
         // Comments are part of the displayed reply, not actionable proposals.
-        entry.turn.reply += (entry.turn.reply ? '\n\n' : '') + value.slice(2);
+        entry.turn.reply += (entry.turn.reply ? '\n\n' : '') + '**Comment** ' + plain(value.slice('- **Comment** '.length));
       } else if (entry && value.startsWith('- **')) {
         const proposal = proposalLine(value);
         if (proposal) {
@@ -341,9 +394,14 @@ export function scan(text: string): Document {
       if (item) current = item;
     }
   }
+  if (fence || commentEnd) return refuse();
   if (!doc.sections.has('Thread')) doc.problem = 'The Thread heading is missing.';
-  if (fence && !listIndent) doc.problem = 'A code block has no closing fence.';
-  if (commentEnd && !listIndent) doc.problem = commentEnd === '$$' ? 'A maths block is not closed.' : 'A comment is not closed.';
+  for (const { turn, expect, questionRead } of doc.turns.values()) {
+    if (turn.damaged || expect || (!questionRead && turn.state !== 'pasted')) {
+      turn.damaged = true;
+      turn.question = turn.reply = turn.message = '';
+    }
+  }
   page.goal = goal.join('\n').trim();
   resolve(doc);
   return doc;

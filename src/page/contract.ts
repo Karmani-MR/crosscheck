@@ -38,7 +38,7 @@ export const REPLY_FENCE = 'crosscheck';
 
 export type CheckedProposal = Omit<Proposal, 'id' | 'state' | 'became'>;
 export interface CheckedReply {
-  /** Safe to save: see "Making text inert" in docs/PAGE_FORMAT.md. */
+  /** Plain text. Save only through the page engine, never as live Markdown. */
   reply: string;
   /** At most MAX_PROPOSALS, each naming only IDs that exist and are in the right state. */
   proposals: CheckedProposal[];
@@ -60,9 +60,7 @@ export type TurnResult =
   | { state: 'failed' | 'stopped' | 'interrupted'; message: string; partial: string };
 
 export type Edit<T = undefined> =
-  | { ok: true; text: string; value: T;
-      /** 'appended': the page could not be read, so the turn was added at the end and nothing else changed. */
-      how: 'edited' | 'appended' }
+  | { ok: true; text: string; value: T }
   /** Nothing to write. `why` is a sentence for the user. */
   | { ok: false; why: string };
 

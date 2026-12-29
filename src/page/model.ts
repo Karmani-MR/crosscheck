@@ -73,8 +73,10 @@ export interface Turn {
   at: string;
   question: string;
   state: TurnState;
-  /** The answer, already made inert. For unfinished turns, whatever arrived. */
+  /** Decoded plain text. For unfinished turns, whatever arrived. */
   reply: string;
+  /** At least one stored block is damaged. Do not send this turn. */
+  damaged?: boolean;
   /** Why there is no answer. */
   message?: string;
   proposals: Proposal[];

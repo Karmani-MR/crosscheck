@@ -88,8 +88,10 @@ export class Actions {
     const view = this.app.workspace.getActiveViewOfType(CrosscheckPageView);
     if (view) return view.path || undefined;
     const path = this.note();
-    return this.store.get().pages.find(page => page.path === path)?.path;
+    return path && this.isPage(path) ? path : undefined;
   }
+
+  isPage(path: string) { return this.store.get().pages.some(page => page.path === path); }
 
   note() { return this.app.workspace.getActiveViewOfType(MarkdownView)?.file?.path; }
 }

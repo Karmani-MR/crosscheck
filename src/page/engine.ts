@@ -1,55 +1,56 @@
 import type { NewTurn, PageEngine, TurnResult } from './contract';
 import type { DecisionId, ItemId, Page, ProposalId, TurnId } from './model';
 import { Edits } from './edits';
-import { field, inert } from './markdown';
+import { externalField, field, newlines, plain, store } from './markdown';
 import { check, readReply } from './reply';
 import { blockId, challenged, flag, scan } from './scan';
 import type { Document } from './scan';
 
 const notOurs = 'This note does not have the Crosscheck property.';
 const no = (why: string) => ({ ok: false as const, why });
-const quote = (text: string) => text.split('\n').map(line => '> ' + line).join('\n');
 const link = (id: string, by?: string) => '[[#^' + id + (by ? '|' + field(by).replace(/[\]|]/g, '') : '') + ']]';
 const rests = (ids: ItemId[]) => ids.length ? '\n  - rests on ' + ids.map(id => link(id)).join(', ') : '';
 
-function heading(turn: Omit<NewTurn, 'question'>, id: TurnId) {
+function heading(turn: Omit<NewTurn, 'question'>, id: TurnId, by = field(turn.by)) {
   const model = turn.model ? ' (' + field(turn.model) + ')' : '';
-  return '### ' + field(turn.at) + ' ' + field(turn.by) + model + ' ^' + id + '\n\n';
+  return '### ' + field(turn.at) + ' ' + by + model + ' ^' + id + '\n\n';
 }
 
 function question(turn: NewTurn, id: TurnId) {
-  return heading(turn, id) + '> [!question] You asked\n' + quote(inert(turn.question)) + '\n\n';
+  return heading(turn, id) + '> [!question] You asked\n\n' + store(turn.question) + '\n\n';
 }
 
 function outcome(result: TurnResult, by: string): string {
   if (result.state === 'answered') {
-    return '> [!quote] ' + by + ' answered\n' + quote(inert(result.answer.reply));
+    return '> [!quote] ' + by + ' answered\n\n' + store(result.answer.reply);
   }
   const title = result.state === 'failed' ? '[!failure] No answer from ' + by
     : result.state === 'stopped' ? '[!failure] You stopped ' + by : '[!warning] Interrupted';
-  return '> ' + title + '\n> ' + field(result.message) + (result.partial ? '\n' + quote(inert(result.partial)) : '');
+  return '> ' + title + '\n\n' + store(result.message) +
+    (result.partial ? '\n\n> [!quote] Partial answer\n\n' + store(result.partial) : '');
 }
 
 function suggestions(doc: Document, edits: Edits, result: TurnResult, by: string, ids: ProposalId[]) {
   if (result.state !== 'answered') return '';
-  const comments = result.answer.comments.map(field);
+  const comments = [...result.answer.comments];
   const candidates = check(doc.page, result.answer.proposals, comments);
   const rows = candidates.map(p => {
     const id = edits.next('p');
+    const labelText = externalField(p.text);
     ids.push(id);
     let label = '**Proposed** ' + p.kind;
     if (p.kind === 'challenge') {
       label = '**Challenge** to';
       const decision = doc.page.decisions.find(d => d.id === p.target);
-      if (decision && !doc.problem) {
-        edits.after(doc.items.get(decision)!.last, '  - challenged in ' + link(id, by) + ': ' + p.text);
+      if (decision) {
+        edits.after(doc.items.get(decision)!.last, '  - challenged in ' + link(id, by) + ': ' + labelText);
       }
     }
     const target = p.target ? ' ' + link(p.target) : '';
-    const source = p.source ? '\n  - source given by the model, not checked: ' + p.source : '';
-    return '- ' + label + target + ': ' + p.text + ' ^' + id + rests(p.restsOn) + source;
+    const source = p.source ? '\n  - source given by the model, not checked: ' + externalField(p.source) : '';
+    return '- ' + label + target + ': ' + labelText + ' ^' + id + rests(p.restsOn) + source;
   });
-  for (const comment of comments) rows.push('- **Comment** ' + comment);
+  for (const comment of comments) rows.push('- **Comment** ' + externalField(comment));
   return rows.length ? '\n\n' + rows.join('\n') : '';
 }
 
@@ -91,7 +92,7 @@ export const engine: PageEngine = {
 
   create({ title, date, goal, sample }) {
     return ['---', 'crosscheck: 1', 'created: ' + field(date), ...(sample ? ['sample: true'] : []),
-      '---', '# ' + field(title), '', '## Goal', inert(goal), '', '## Decided', '', '## Open', '',
+      '---', '# ' + field(title), '', '## Goal', newlines(goal).split('\n').map(field).join('\n'), '', '## Decided', '', '## Open', '',
       '## Next', '', '## Thread', ''].join('\n');
   },
 
@@ -105,13 +106,12 @@ export const engine: PageEngine = {
   begin(text, turn, run) {
     const doc = scan(text);
     if (!doc.ours) return no(notOurs);
+    if (doc.problem) return no(doc.problem);
     const edits = new Edits(text, doc);
-    if (!doc.problem) {
-      for (const [item, { line, last }] of doc.items) {
-        if (item.id || blockId.test(line.text) || blockId.test(last.text)) continue;
-        const prefix = 'challenges' in item ? 'd' : 'done' in item ? 'n' : 'q';
-        edits.change(last.end, last.end, ' ^' + edits.next(prefix));
-      }
+    for (const [item, { line, last }] of doc.items) {
+      if (item.id || blockId.test(line.text) || blockId.test(last.text)) continue;
+      const prefix = 'challenges' in item ? 'd' : 'done' in item ? 'n' : 'q';
+      edits.change(last.end, last.end, ' ^' + edits.next(prefix));
     }
     const id = edits.next('t');
     edits.add('Thread', question(turn, id) + '> [!todo] Waiting for ' + field(turn.by) +
@@ -122,13 +122,15 @@ export const engine: PageEngine = {
   finish(text, id, turn, result, run) {
     const doc = scan(text);
     if (!doc.ours) return no(notOurs);
+    if (doc.problem) return no(doc.problem);
     const edits = new Edits(text, doc);
-    const found = doc.problem ? undefined : doc.turns.get(id);
+    const found = doc.turns.get(id);
     // After deletion a new turn can have the same ID. Don't overwrite that run.
     const mark = found?.turn.run;
     const sameRun = !run || !mark || (mark.device === run.device && mark.until === run.until);
     const entry = sameRun && found?.turn.at === turn.at && (found.turn.by === turn.by || found.turn.by === field(turn.by))
       ? found : undefined;
+    if (entry?.turn.damaged) return no('The saved question is damaged. Its text was not changed.');
     if (entry?.outcome && entry.turn.state !== 'waiting') return no('This turn is no longer waiting.');
     const proposals: ProposalId[] = [];
     const by = field(turn.by);
@@ -154,8 +156,10 @@ export const engine: PageEngine = {
   paste(text, { from, at, chat }) {
     const doc = scan(text);
     if (!doc.ours) return no(notOurs);
+    if (doc.problem) return no(doc.problem);
     const edits = new Edits(text, doc), id = edits.next('t');
-    edits.add('Thread', heading({ at, by: from }, id) + '> [!quote] Pasted from ' + field(from) + '\n' + quote(inert(chat)));
+    const by = externalField(from) || 'another chat';
+    edits.add('Thread', heading({ at, by: from }, id, by) + '> [!quote] Pasted from ' + by + '\n\n' + store(chat));
     return edits.done(id);
   },
 
@@ -169,7 +173,7 @@ export const engine: PageEngine = {
     const edits = new Edits(text, doc);
     edits.status(line, 'Proposed', choice.accept ? 'Accepted' : 'Rejected');
     if (!choice.accept) return edits.done(null);
-    const label = field(choice.text ?? proposal.text);
+    const label = externalField(choice.text ?? plain(proposal.text));
     if (!label) return no('Enter some text before accepting.');
     let became: ItemId;
     if (proposal.kind === 'close') {
@@ -221,7 +225,7 @@ export const engine: PageEngine = {
       edits.change(start, start + Number(startsTilde), startsTilde ? '~~&#126;' : '~~');
       edits.change(end - Number(endsTilde), end, endsTilde ? '&#126;~~' : '~~');
       edits.after(last, '  - reopened as ' + link(question));
-      edits.add('Open', '- ' + field(label) + (label.endsWith('?') ? '' : '?') + ' ^' + question +
+      edits.add('Open', '- ' + field(plain(label)) + (label.endsWith('?') ? '' : '?') + ' ^' + question +
         '\n  - from ' + link(decision.id));
       const affected = new Set(restingOn(doc.page, decision.id));
       for (const [item, { last }] of doc.items) {

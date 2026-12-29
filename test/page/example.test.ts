@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { externalField } from '../../src/page/markdown';
 import { engine } from '../../src/page/engine';
 import type { Edit, RawProposal } from '../../src/page/contract';
 
@@ -34,8 +35,10 @@ function answer(text: string, ...proposals: RawProposal[]) {
 }
 
 test('the documented example still parses as written', () => {
-  const example = readFileSync('docs/PAGE_FORMAT.md', 'utf8').split('```markdown\n')[1]!.split('\n```')[0]!;
+  const example = readFileSync('docs/PAGE_FORMAT.md', 'utf8').split('~~~~markdown\n')[1]!.split('\n~~~~')[0]!;
   const p = page(example);
+  assert.equal(p.turns[0]!.question, 'Compare the options.');
+  assert.equal(p.turns[1]!.reply, 'The free plan has no deposits.');
   assert.equal(p.decisions[0]!.challenges[0]!.source, challenge.source);
   assert.equal(p.decisions[1]!.reopenedAs, 'q2');
   assert.equal(p.questions[0]!.answer, 'only on the paid plan');
@@ -59,29 +62,20 @@ test('fenced code comes back byte for byte in questions and answers, even with n
     const result = ok(engine.finish(waiting.text, waiting.value, request, { state: 'answered', answer: reply }));
     const t = page(result.text).turns[0]!;
     for (const text of [t.question, t.reply]) {
-      if (['calendar-lang', 'dataviewjs', 'python title="p.py"'].includes(lang)) {
-        assert.equal(text, 'Code: ' + lang + '\n```text\n' + body + '\n```');
-      } else assert.equal(text, block, lang);
+      assert.equal(text, block, lang);
     }
   }
 });
 
-test('simple inline comparisons and types survive; active prefixes and template tags do not', () => {
-  const sql = 'Why does `List<T>` and `<div>` work, and WHERE `id` = 1?';
-  assert.equal(engine.readReply(sql, page(fresh)).reply, sql);
-  const code = '```sql\n \n  = 1\n= 2\n<% plan %>\n```';
-  assert.equal(engine.readReply(code, page(fresh)).reply, '```sql\n \n  \\= 1\n= 2\n< % plan %>\n```');
-});
-
-test('a list block ends before the next step, and nested code keeps its relative indent', () => {
-  const steps = '1. Install:\n\n    ```python\n    def boats():\n        return 12\n    ```\n2. Reserve';
-  const answer = engine.readReply(steps, page(fresh));
-  assert.equal(answer.reply, '1. Install:\n\n   ```python\n   def boats():\n       return 12\n   ```\n2. Reserve');
-  const numbered = '1. ```text\n   Calendar ^t1\n   ```\n2. Reserve';
-  const saved = ok(engine.begin(fresh, { ...turn, question: numbered }, run));
-  assert.equal(page(saved.text).turns[0]!.question, numbered);
-  const plan = fresh.replace('## Decided', () => '## Decided\n- $$\n\tx\n\t$$\n- $$\n  y\n  $$\n- Use the calendar');
-  assert.equal(page(ok(engine.begin(plan, turn, run)).text).decisions.length, 1);
+test('inline code, list and indented examples retain all punctuation and indentation', () => {
+  for (const text of [
+    'Run this: `npm test`', 'Use `a` and `b`.', '1. Open `main.ts`: it holds the entry point.',
+    'Use `List<T>` and `vec![1]`', '- ```python\n def boats():\n   return 12\n  ```',
+    '- Run:\n\n      make 100%% vec![1] <a>\n- Next', '1. ```text\n   Calendar ^t1\n   ```\n2. Reserve',
+  ]) {
+    const waiting = ok(engine.begin(fresh, { ...turn, question: text }, run));
+    assert.equal(page(waiting.text).turns[0]!.question, text);
+  }
 });
 
 test('an item after a multiline HTML block starts a new paragraph', () => {
@@ -105,14 +99,14 @@ test('choose a booking system, edit one suggestion, then have another provider c
     ...turn, id: 't1', state: 'answered', reply: 'A hosted calendar is quickest.',
     proposals: [
       { kind: 'decide', target: null, text: calendar.text, restsOn: [], id: 'p1', state: 'pending' },
-      { kind: 'open', target: null, text: deposits.text, restsOn: [], id: 'p2', state: 'pending' },
+      { kind: 'open', target: null, text: externalField(deposits.text), restsOn: [], id: 'p2', state: 'pending' },
     ],
   });
   const decided = ok(engine.settle(first, 'p1', { accept: true })).text;
   assert.equal(engine.settle(decided, 'p1', { accept: true }).ok, false);
   const asked = ok(engine.settle(decided, 'p2', { accept: true, text: 'Can it take a deposit?' })).text;
-  assert.equal(page(asked).questions[0]!.text, 'Can it take a deposit?');
-  assert.equal(page(asked).turns[0]!.proposals[1]!.text, deposits.text);
+  assert.equal(page(asked).questions[0]!.text, externalField('Can it take a deposit?'));
+  assert.equal(page(asked).turns[0]!.proposals[1]!.text, externalField(deposits.text));
   const review = { by: 'Perplexity', question: 'Check this.', at: '2026-12-29 09:20' };
   const waiting = ok(engine.begin(asked, review, run));
   assert.deepEqual(page(waiting.text).turns[1]!.run, run);
@@ -124,14 +118,14 @@ test('choose a booking system, edit one suggestion, then have another provider c
   const decision = page(reviewed.text).decisions[0]!;
   assert.equal(decision.state, 'challenged');
   assert.deepEqual(decision.challenges, [
-    { proposal: 'p3', turn: 't2', by: review.by, text: challenge.text, source: challenge.source },
+    { proposal: 'p3', turn: 't2', by: review.by, text: externalField(challenge.text), source: externalField(challenge.source!) },
   ]);
   assert.ok(!engine.settle(reviewed.text, 'p3', { accept: false }).ok);
   const kept = ok(engine.answerChallenge(reviewed.text, 'p3', 'keep')).text;
   assert.equal(page(kept).decisions[0]!.state, 'standing');
   assert.ok(kept.includes('kept after [[#^p3|Perplexity]]'));
   const closed = ok(engine.settle(kept, 'p4', { accept: true })).text;
-  assert.equal(page(closed).questions[0]!.answer, close.text);
+  assert.equal(page(closed).questions[0]!.answer, externalField(close.text));
   assert.equal(page(closed).turns[1]!.proposals[1]!.became, 'q1');
   assert.equal(engine.answerChallenge(closed, 'p3', 'reopen').ok, false);
 });
@@ -164,7 +158,7 @@ test('changes made while waiting take precedence; the answer survives a deleted 
     .replace('Compare the options.', 'What about deposits?').replace('> Run', '> My own comment\n> Run');
   const finished = ok(engine.finish(changed, waiting.value, turn, result));
   assert.ok(finished.text.includes('> My own comment'));
-  assert.ok(finished.text.includes('**Comment** ' + challenge.text));
+  assert.ok(finished.text.includes('**Comment** ' + externalField(challenge.text)));
   assert.ok(page(finished.text).turns[0]!.reply.includes('**Comment** ' + challenge.text));
   assert.equal(page(finished.text).turns[0]!.question, 'What about deposits?');
   assert.deepEqual(finished.value.proposals, []);
@@ -201,7 +195,7 @@ test('a reused ID cannot replace a different run, and a hand-written status line
   assert.ok(finished.text.includes('Waiting for Perplexity until the shop opens.'));
   assert.equal(page(finished.text).turns[0]!.state, 'interrupted');
   const duplicate = engine.parse(finished.text.replace('Compare the options.', 'Shop note ^t1'));
-  assert.ok(!duplicate.ok && duplicate.reason === 'unreadable');
+  assert.ok(duplicate.ok && duplicate.page.turns[0]!.question === 'Shop note ^t1');
 });
 
 test('recovery always ends the parsed turn, even after hand edits to a provider heading', () => {
