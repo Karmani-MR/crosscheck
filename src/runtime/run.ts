@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { FailureReason, Model, Outcome, Provider, ProviderEvent, Session } from '../providers/types';
-import type { Leftovers } from './leftovers';
+import { RUN_FOLDER, type Leftovers } from './leftovers';
 import { envFor, host, locate, type Host } from './locate';
 import { exec, signalTree, start } from './process';
 
@@ -79,7 +79,7 @@ export async function run(input: RunInput): Promise<Outcome> {
   if (signal?.aborted) return early('stopped', 'Stopped before it started.');
 
   // An empty folder, so tools do not pick up instruction files from the vault.
-  const cwd = await mkdtemp(path.join(tmpdir(), 'ai-run-'));
+  const cwd = await mkdtemp(path.join(tmpdir(), RUN_FOLDER));
   try {
     const schemaFile = input.schema && provider.structure === 'schema' ? path.join(cwd, 'reply.schema.json') : undefined;
     if (schemaFile) await writeFile(schemaFile, JSON.stringify(input.schema));
@@ -105,7 +105,7 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
     let why: 'stopped' | 'timed-out' | 'flooded' | undefined;
 
     const pid = child.pid;
-    if (pid) { live.add(pid); void input.leftovers?.add(pid); }
+    if (pid) { live.add(pid); void input.leftovers?.add(pid, cwd); }
 
     const stop = (reason: NonNullable<typeof why>) => {
       if (why || settled) return;

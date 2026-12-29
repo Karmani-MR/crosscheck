@@ -144,6 +144,15 @@ test('Cloud work that was not confirmed stopped is reported as possibly running'
 
 test('Error text is stripped of keys, and working folders are removed', async () => {
   assert.equal(tidy('\u001b[31mBearer abcdef123 in /home/x/a sk-abcdefghijk', '/home/x'), 'Bearer [hidden] in ~/a [hidden]');
-  await go('echo');
-  assert.deepEqual(readdirSync(tmpdir()).filter(name => name.startsWith('ai-run-')), []);
+  const own = mkdtempSync(path.join(box, 'tmp-')), before = process.env.TMPDIR;
+  process.env.TMPDIR = own;
+  try {
+    await go('echo');
+    assert.deepEqual(readdirSync(own), []);
+    // After a crash the next start removes the folder, and only that kind of folder.
+    for (const name of ['crosscheck-run-a', 'mine']) mkdirSync(path.join(own, name));
+    let saved: Entry[] = ['crosscheck-run-a', 'mine', '..'].map(name => ({ pid: 0, started: '', folder: path.join(own, name) }));
+    await new Leftovers({ load: () => saved, save: entries => { saved = entries; } }).clean();
+    assert.deepEqual(readdirSync(own), ['mine']);
+  } finally { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; }
 });

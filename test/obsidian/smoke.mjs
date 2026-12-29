@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fakeCli, manifest, open, wait } from './harness.mjs';
 
 const alive = pid => { try { return !/\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
@@ -24,9 +26,9 @@ assert.deepEqual(o.errors, []);
 await o.close();
 
 // 3. The app crashes during a run. The next start must clean up.
-const pids = '/tmp/fake-pids';
-rmSync(pids, { force: true });
-o = await open({ env: { FAKE_MODE: 'stubborn', FAKE_PIDS: pids }, dark: false });
+const box = mkdtempSync(path.join(tmpdir(), 'smoke-'));
+const pids = path.join(box, 'pids');
+o = await open({ env: { FAKE_MODE: 'stubborn', FAKE_PIDS: pids, TMPDIR: box }, dark: false });
 await o.openSettings();
 await useFake(o, 'codex');
 await row(o, 'codex').getByRole('button', { name: 'Send test question' }).click();
@@ -36,9 +38,11 @@ const running = readFileSync(pids, 'utf8').split(' ').map(Number);
 await o.shot('settings-light-running');
 await o.close({ kill: true, keep: true });
 console.log('after crash, still running:', running.map(alive));
-o = await open({ vault: o.vault });
+o = await open({ vault: o.vault, env: { TMPDIR: box } });
 await wait(1500);
 console.log('after restart, still running:', running.map(alive));
 assert.ok(running.every(pid => !alive(pid)));
+assert.deepEqual(readdirSync(box).filter(name => name.startsWith('crosscheck-')), []);
 await o.close();
+rmSync(box, { recursive: true, force: true });
 console.log('ok');
