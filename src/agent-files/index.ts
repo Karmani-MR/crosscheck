@@ -378,6 +378,8 @@ export class FileGate {
     check(Array.isArray(alwaysAllow), 'Choose only the properties offered for this review.');
     const names = [...new Set(alwaysAllow)];
     check(names.every(n => offered.has(n) && canRemember(n)), 'Choose only the properties offered for this review.');
+    // The user may have opened a note to review it. Keep the whole selection retryable.
+    for (const entry of held) for (const step of entry.steps) check(!this.host.busy(pathOf(step)), openNote);
     const result = await this.execute(run, control, 'approve', false, chosen);
     if (names.length && permitted(control)) {
       const applied = new Set(held.filter(e => e.state === 'applied').flatMap(e => e.allowProperties ?? []));
