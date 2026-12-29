@@ -64,7 +64,7 @@ try {
     await page.locator(`[data-folder="${folder}"] select`).selectOption(access);
   }
   assert.match(await text(), /Not available yet\s+Search the web\s+Run commands on this computer\s+Work in the cloud/);
-  assert.equal(await pane('input[type="checkbox"], .checkbox-container').count(), 0, 'no switches for what is not there');
+  assert.equal(await pane(':is(input[type="checkbox"], .checkbox-container)').count(), 0, 'no switches for what is not there');
   await noOverflow();
   await shot('form');
   await press('save');
@@ -309,6 +309,7 @@ try {
   assert.match(await text(), /Cut off[\s\S]*closed before Codex answered\. No notes were changed/);
   assert.equal(await pane('[data-action="stop"]:visible').count(), 0);
   assert.equal(asked().length, count + 1);
+  assert.match(await page.locator('.crosscheck-desk-list').innerText(), /Keep the harbor notes up to date[\s\S]*Reader/, 'the agents are as they were left');
   await shot('cut-off');
   await page.locator('[data-place^="run:"]').nth(2).click();
 
