@@ -11,7 +11,8 @@ const box = mkdtempSync(path.join(tmpdir(), 'agent-screens-'));
 const script = path.join(box, 'script.json'), gate = path.join(box, 'gate'), log = path.join(box, 'log');
 const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: path.join(box, 'state') };
 const tool = value => { rmSync(gate, { force: true }); writeFileSync(script, JSON.stringify(value)); };
-const asked = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
+// What comes after the last line break is still being written.
+const asked = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1).map(l => JSON.parse(l)) : [];
 const step = name => console.log('-', name);
 const PLAN = 'Harbor/Kayak rental plan.md', FLEET = 'Harbor/Fleet.md', OPENING = 'Harbor/Season opening.md', BOOKING = 'Notes/Booking questions.md';
 
@@ -211,6 +212,37 @@ try {
   await shot('open-note');
   await closeNotes();
   await until('it is sent again', async () => { const t = await text(); return /It may change .*Harbor\/Fleet\.md/.test(t) && !/Not sent/.test(t); });
+
+  step('the list of notes follows the vault, and the task, the ticks and the focus stay');
+  const change = (how, from, to) => page.evaluate(async ([how, from, to]) => {
+    const { vault } = window.app;
+    if (how === 'create') await vault.create(from, 'New');
+    else await vault[how](vault.getFileByPath(from), to);
+  }, [how, from, to]);
+  const choice = note => pane(`[data-note="${note}"]`);
+  const held = () => page.evaluate(() => document.activeElement.dataset.note ?? document.activeElement.dataset.field ?? document.activeElement.className);
+  const kept = async () => { assert.equal(await pane('[data-field="task"]').inputValue(), 'Tidy the harbor notes.'); assert.equal(await choice(PLAN).isChecked(), true); };
+  await choice(PLAN).focus();
+  await change('create', 'Harbor/Extra.md');
+  await choice('Harbor/Extra.md').waitFor();
+  assert.equal(await held(), PLAN);
+  await change('rename', FLEET, 'Harbor/Boats.md');
+  await choice('Harbor/Boats.md').waitFor();
+  assert.equal(await choice(FLEET).count(), 0);
+  assert.equal(await choice('Harbor/Boats.md').isChecked(), false, 'another name is not chosen by itself');
+  assert.match(await text(), /Not sent: Harbor\/Fleet\.md/);
+  assert.equal(await held(), PLAN);
+  await kept();
+  await shot('renamed-note');
+  await change('rename', 'Harbor/Boats.md', FLEET);
+  await choice(FLEET).waitFor();
+  await choice('Harbor/Extra.md').focus();
+  await change('delete', 'Harbor/Extra.md');
+  await until('it is gone', async () => await choice('Harbor/Extra.md').count() === 0);
+  assert.ok(await inPane(), 'the focus is not lost with its note');
+  assert.equal(await choice(FLEET).isChecked(), true);
+  await until('all of it is sent again', async () => !/Not sent/.test(await text()));
+  await kept();
 
   step('an update leaves typing, the selection and the focus alone');
   const draft = { name: 'Reader', job: 'Second agent', instructions: '', model: '', enabled: true, folders: [{ path: 'Notes', edit: false, create: false }] };

@@ -42,6 +42,7 @@ test('a note too large to compare is shown whole', () => {
 
 test('a changed kind of line break counts as a change', () => {
   assert.deepEqual(show(compare('a\nb\n', 'a\r\nb\n')), ['-a', '+a', ' b']);
+  assert.ok(compare('a b  \n', 'a b  \r\n').every(l => !l.mark), 'no word differs, so none is marked');
 });
 
 test('unchanged lines are gathered only away from a change', () => {

@@ -59,8 +59,12 @@ export class TaskPane extends Pane {
     const bar = el.createDiv({ cls: 'crosscheck-run-bar' });
     this.where = bar.createDiv({ cls: 'crosscheck-faint' });
     this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
-    // A note that is open can't be used, so opening or closing one changes what can be sent.
-    this.registerEvent(this.desk.app.workspace.on('layout-change', () => this.later()));
+    // A note that is open can't be used, so opening or closing one changes what can be sent. So does a note that comes, goes or gets another name.
+    const { workspace, vault } = this.desk.app, again = () => this.later();
+    this.registerEvent(workspace.on('layout-change', again));
+    this.registerEvent(vault.on('create', again));
+    this.registerEvent(vault.on('delete', again));
+    this.registerEvent(vault.on('rename', again));
     this.register(() => window.clearTimeout(this.timer));
   }
 
@@ -124,7 +128,16 @@ export class TaskPane extends Pane {
     window.clearTimeout(this.timer);
     this.plan = undefined;
     this.error.setText('');
-    this.timer = window.setTimeout(() => this.prepare(), 250);
+    this.timer = window.setTimeout(() => this.refresh(), 250);
+  }
+
+  /** The vault may have changed on its own, so the place in the list of notes is kept. */
+  private refresh() {
+    const { notes } = this, top = notes.scrollTop, had = notes.contains(notes.doc.activeElement) && (notes.doc.activeElement as HTMLElement).dataset.note;
+    this.drawNotes();
+    notes.scrollTop = top;
+    if (had && !notes.contains(notes.doc.activeElement)) (notes.findAll('input').find(t => t.dataset.note === had) ?? this.search).focus({ preventScroll: true });
+    this.prepare();
   }
 
   private prepare() {

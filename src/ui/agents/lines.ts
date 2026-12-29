@@ -56,8 +56,8 @@ function mark(a: Line, b: Line) {
   const start = size(old.slice(0, from)), rest = size(old.slice(old.length - till));
   // Two lines with little in common are simply two lines.
   if ((start + rest) * 3 < Math.min(a.text.length, b.text.length)) return;
-  a.mark = [start, a.text.length - rest];
-  b.mark = [start, b.text.length - rest];
+  // Nothing to mark where only words were put in, or only the line break changed.
+  for (const line of [a, b]) if (line.text.length - rest > start) line.mark = [start, line.text.length - rest];
 }
 
 /** Unchanged lines away from any change are put together, for a button that shows them. */
