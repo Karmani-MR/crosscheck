@@ -44,7 +44,7 @@ The answer to a question you spoke is read aloud, if you can see the chat. **Sto
 
 Talking needs a Mac with macOS 26 or later, permission for Obsidian to use the microphone, and [yap](https://github.com/finnvoor/yap), a free tool that uses the speech recognition built into macOS: `brew install yap`. It needs no key. Everything else works without it.
 
-The whole flow ran once on one Mac (macOS 26.6.2, Obsidian 1.16.2, yap 1.2.2) with an older version of the voice code, a made-up recording and one real Claude Haiku answer. A person speaking into a real microphone, and the current code, have not been tried on a Mac. The other tests ran on Linux with stand-ins for yap and the voices.
+On one Mac (macOS 26.6.2, Obsidian 1.16.2, yap 1.2.2), a build from before the last voice changes took a made-up recording through the whole flow, with one real Claude Haiku answer read aloud. Eleven recordings were written down; the first took 21 seconds and the others 0.4 to 3. A person speaking into a real microphone has not been tried, nor has the question macOS asks before an app may use the microphone. The automated tests ran on Linux with stand-ins for yap and the voices.
 
 Where your voice goes:
 
