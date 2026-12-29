@@ -412,7 +412,7 @@ try {
   assert.ok(links[1].includes(`(${evil})`), links[1]);
   assert.ok(links[2].includes('(https://evil.example/a)'), links[2]);
   assert.equal(links[3], '12https://bank.example(https://evil.example/)orhttps://bank.example/pay');
-  assert.deepEqual(await o.page.locator('.crosscheck-reply li:visible').evaluateAll(all => all.map(li => li.value)), [0, 3], 'the second item is not number 3');
+  assert.deepEqual(await o.page.locator('.crosscheck-reply li > .crosscheck-marker:visible').allInnerTexts(), ['1.', '3.'], 'the list does not show the numbers as they were written');
   await ask('Any other place?', { answer: { reply: 'Two more.', proposals: sources('https://google.com\\@evil.example', 'https://example.com/plans') } });
   await turn('t2', 'answered');
   assert.deepEqual((await onScreen('.crosscheck-source')).map(text => text.replace(/^.*?notchecked:/, '')), [
