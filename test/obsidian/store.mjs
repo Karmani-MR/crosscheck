@@ -396,7 +396,7 @@ await wait(1500);
 writeFileSync(gate, '');
 const apart = () => readdirSync(path.join(o.vault, 'Crosscheck')).map(n => o.read(`Crosscheck/${n}`)).find(t => t.includes('This answer could not be added to [[Left open]]'));
 await until('the answer is kept', apart);
-assert.match(apart(), /line \d+ is not closed[\s\S]*hosted calendar is the quickest/);
+assert.match(apart(), /marks on line \d+ could hide the thread[\s\S]*hosted calendar is the quickest/);
 assert.equal(o.read(opened), leftOpen);
 
 step('a damaged turn is left alone, never sent, and does not block the page');
