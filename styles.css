@@ -614,6 +614,8 @@
 .crosscheck-pending + .crosscheck-pending, .crosscheck-change + .crosscheck-change { border-top: 1px solid var(--background-modifier-border); }
 .crosscheck-pending > .crosscheck-faint { margin-bottom: 8px; }
 .crosscheck-clean .crosscheck-section:not(:has([data-action="review"][aria-expanded="true"])) .crosscheck-pending:first-child [data-action="review"] { background: var(--crosscheck-primary); color: var(--text-on-accent); }
+.crosscheck-clean .crosscheck-change:first-child [data-action="approve"]:enabled,
+.crosscheck-clean :nth-child(1 of .crosscheck-pending:has([data-action="review"][aria-expanded="true"])) [data-action="approve"]:enabled { background: var(--crosscheck-primary); color: var(--text-on-accent); }
 .crosscheck-result:not(:empty) { margin-top: 24px; }
 .crosscheck-change { scroll-margin-top: 12px; }
 .crosscheck-change[data-state="held"] { margin-block: 10px; padding: 16px; border-radius: 9px; background: var(--background-secondary); border: none; }
