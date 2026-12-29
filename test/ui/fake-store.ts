@@ -237,8 +237,13 @@ export class FakeStore implements Store {
     return page && [...page.decisions, ...page.questions, ...page.next, ...page.turns.flatMap(t => t.proposals)].find(it => it.id === id)?.text;
   }
 
-  async settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }, seen: string): Promise<Result> {
-    if (this.text(path, id) !== seen) return no(CHANGED);
+  private about(path: string, id: ProposalId) {
+    const target = this.pages.get(path)!.view.page?.turns.flatMap(t => t.proposals).find(p => p.id === id)?.target;
+    return (target && this.text(path, target)) ?? '';
+  }
+
+  async settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }, seen: string, about: string): Promise<Result> {
+    if (this.text(path, id) !== seen || this.about(path, id) !== about) return no(CHANGED);
     this.calls.push(['settle', id, choice]);
     this.edit(path, page => {
       const turn = page.turns.find(t => t.proposals.some(p => p.id === id))!, p = turn.proposals.find(p => p.id === id)!;
@@ -253,8 +258,8 @@ export class FakeStore implements Store {
     });
     return ok(undefined);
   }
-  async answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen', seen: string): Promise<Result<{ flagged: ItemId[] }>> {
-    if (this.text(path, id) !== seen) return no(CHANGED);
+  async answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen', seen: string, about: string): Promise<Result<{ flagged: ItemId[] }>> {
+    if (this.text(path, id) !== seen || this.about(path, id) !== about) return no(CHANGED);
     this.calls.push(['answerChallenge', id, answer]);
     const flagged: ItemId[] = [];
     this.edit(path, page => {

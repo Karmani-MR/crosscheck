@@ -13,10 +13,16 @@ const box = mkdtempSync(path.join(tmpdir(), 'store-test-'));
 const script = path.join(box, 'script.json'), gate = path.join(box, 'gate'), log = path.join(box, 'log');
 const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log };
 const tool = (value) => { rmSync(gate, { force: true }); writeFileSync(script, JSON.stringify(value)); };
-const asked = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').length : 0;
+// The last line can still be on its way into the file.
+const asked = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0;
 
 let o = await open({ env });
-const call = (name, ...args) => o.page.evaluate(([id, name, args]) => window.app.plugins.plugins[id].store[name](...args), [manifest.id, name, args]);
+// Held in the page, so an answer that never comes is a time-out with a name, not a lost promise.
+const call = (name, ...args) => o.page.evaluate(([id, name, args]) => {
+  const work = Promise.resolve(window.app.plugins.plugins[id].store[name](...args)), held = window.crosscheckCalls ??= new Set();
+  held.add(work);
+  return Promise.race([work, new Promise((_, reject) => { setTimeout(() => reject(new Error(`${name} never finished`)), 60000); })]).finally(() => held.delete(work));
+}, [manifest.id, name, args]);
 const good = async (name, ...args) => { const r = await call(name, ...args); assert.ok(r.ok, `${name}: ${r.message}`); return r.value; };
 const until = async (what, test) => { for (let i = 0; i < 100; i++) { if (await test()) return; await wait(100); } throw new Error(`Timed out: ${what}`); };
 const ask = async (file, question = 'What is quickest?', provider = 'codex') => {
@@ -57,6 +63,15 @@ assert.equal(o.read(task), before);
 const target = link => o.page.evaluate(([l, from]) => window.app.metadataCache.getFirstLinkpathDest(l, from)?.path, [link, started.path]);
 assert.equal(await target(path.basename(task, '.md')), task, "the user's links to the task note still reach it");
 
+step('task notes at the top of the vault, and one with empty properties');
+writeFileSync(path.join(o.vault, 'Top task.md'), before);
+await call('setSettings', { taskFolder: '/' });
+await until('it is listed', async () => (await call('get')).tasks.some(t => t.path === 'Top task.md'));
+rmSync(path.join(o.vault, 'Top task.md'));
+await call('setSettings', { taskFolder: 'Tasks' });
+await o.page.evaluate(async () => { await window.app.vault.create('Empty properties.md', '---\n---\nWhich one?'); });
+assert.doesNotMatch(o.read((await good('startFromNote', 'Empty properties.md')).path).split('## Goal')[1].split('\n## ')[0], /---/);
+
 step('a page that only mentions a task note does not hide the task');
 writeFileSync(path.join(o.vault, 'Tasks/Mentioned.md'), before);
 const listed = async () => (await call('get')).tasks.some(t => t.path === 'Tasks/Mentioned.md');
@@ -93,7 +108,7 @@ tool({ mode: 'challenge', target: 'd1' });
 await ask(page, 'Check this.', 'claude');
 await until('challenge', () => /\^p3/.test(o.read(page)));
 await until('it needs you', async () => (await call('get')).pages.find(p => p.path === page).reason.includes('1 challenge'));
-await good('answerChallenge', page, 'p3', 'reopen', 'The free plan takes no deposits, so no-shows would cost the shop');
+await good('answerChallenge', page, 'p3', 'reopen', 'The free plan takes no deposits, so no-shows would cost the shop', 'Use a hosted booking calendar');
 assert.match(o.read(page), /~~.*~~|reopened/i);
 assert.deepEqual(turnsOf(page).map(t => t.state), ['answered', 'answered']);
 assert.ok(!o.read(page).includes('hosted calendar is the quickest'), 'the answer itself stays out of the note');
@@ -126,6 +141,31 @@ assert.equal((await codex()).state, 'testing', 'the check that a new path starts
 writeFileSync(gate, '');
 await until('the test answers', async () => (await codex()).state === 'answered');
 await useTool();
+
+step('a test question that cannot even start does not stay on "testing"');
+const temporary = await o.page.evaluate(() => { const before = process.env.TMPDIR; process.env.TMPDIR = '/no/such/folder'; return before; });
+await call('testProvider', 'codex');
+assert.equal((await codex()).state, 'failed');
+await o.page.evaluate(before => { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; }, temporary);
+await call('testProvider', 'codex');
+assert.equal((await codex()).state, 'answered');
+
+step('a list of models that could not be read once is asked for again');
+await call('checkProvider', 'codex');
+tool({ mode: 'none', noModels: true });
+assert.deepEqual(await call('models', 'codex'), []);
+tool({ mode: 'none' });
+assert.equal((await call('models', 'codex')).length, 2);
+
+step('a tool that says a lot about what it is doing does not redraw the page each time');
+const busy = await good('createPage', { title: 'Busy', goal: 'Stay quick' });
+tool({ mode: 'none', activity: 20000 });
+await o.page.evaluate(id => { const { store } = window.app.plugins.plugins[id], { changed } = store; window.crosscheckDrawn = 0; store.changed = function (...args) { window.crosscheckDrawn++; return changed.apply(this, args); }; }, manifest.id);
+await ask(busy);
+await until('answer', () => state(busy, 't1') === 'answered');
+await o.page.evaluate(id => { delete window.app.plugins.plugins[id].store.changed; }, manifest.id);
+const drawn = await o.page.evaluate(() => window.crosscheckDrawn);
+assert.ok(drawn < 100, `drawn ${drawn} times`);
 
 step('an added program and an added server answer in one chat, next to a built-in tool');
 const program = path.join(root, 'test/fixtures/fake-program.mjs'), server = await fakeServer();
@@ -172,7 +212,8 @@ await call('stop', mixed);
 await until('stopped', () => state(mixed, 't4') === 'stopped');
 
 step('a chat keeps the name of an AI that was removed, and goes on with another');
-await good('removeOwn', localId);
+// The note says so a moment before the run itself is over.
+await until('it can be removed', async () => (await call('removeOwn', localId)).ok);
 assert.equal(await ai(localId), undefined);
 assert.equal((await view(mixed)).page.turns[1].by, 'Local (added)');
 assert.equal((await call('preview', input)).ok, false);
@@ -396,6 +437,14 @@ await good('settle', unseen, 'p1', { accept: true }, 'Use a hosted booking calen
 tool({ mode: 'challenge', target: 'd1' });
 await ask(unseen);
 await until('challenge', () => /\^p3/.test(o.read(unseen)));
+// The same challenge, but the decision it is about says something else by now.
+const reworded = o.read(unseen), objection = 'The free plan takes no deposits, so no-shows would cost the shop';
+await put(unseen, reworded.replace('Use a hosted booking calendar', 'Take bookings by phone'));
+for (const choice of ['keep', 'reopen']) {
+  assert.deepEqual(await call('answerChallenge', unseen, 'p3', choice, objection, 'Use a hosted booking calendar'), { ok: false, message: 'This changed in the note just now. Look at it again.' });
+}
+assert.equal(o.read(unseen), reworded.replace('Use a hosted booking calendar', 'Take bookings by phone'));
+await put(unseen, reworded);
 let swap = o.read(unseen).replaceAll('Use a hosted booking calendar', 'Close the shop');
 for (const name of names(unseen)) {
   const body = readFileSync(answerFile(name), 'utf8').replaceAll('Does the calendar take deposits', 'Who gets the money').replaceAll('The free plan takes no deposits', 'It would be a mistake');
@@ -489,6 +538,24 @@ writeFileSync(gate, '');
 await until('answer', () => /Back where it belongs/.test(full(back)));
 assert.equal((await call('get')).pages.filter(p => p.path === back).length, 1);
 assert.ok(!recovered('Back where it belongs'));
+
+step('a run without a page is gone from the list when it ends, also when the tool was changed meanwhile');
+const unlisted = await good('createPage', { title: 'Unlisted', goal: 'Leave the list' });
+tool({ mode: 'blank', gate });
+await ask(unlisted);
+await trash(unlisted);
+await until('listed', async () => (await orphans()).length === 1);
+await call('setProvider', 'codex', { file: moved });
+await until('the new path is checked', async () => (await codex()).state !== 'checking');
+writeFileSync(gate, '');
+await until('not listed', async () => !(await orphans()).length);
+await useTool();
+
+step('a page that is renamed to something else than a note leaves the list');
+const turned = await good('createPage', { title: 'Turned', goal: 'Not a note' });
+await until('listed', async () => (await call('get')).pages.some(p => p.title === 'Turned'));
+await o.page.evaluate(async f => { await window.app.vault.rename(window.app.vault.getAbstractFileByPath(f), f.replace(/md$/, 'txt')); }, turned);
+await until('not listed', async () => !(await call('get')).pages.some(p => p.title === 'Turned'));
 
 step('a run without a page can be stopped');
 const lost = await good('createPage', { title: 'Lost', goal: 'Stop me' });
@@ -683,6 +750,14 @@ assert.deepEqual([o.read('Late elsewhere.md'), asked()], [hiddenBefore, hiddenAs
 assert.ok(!existsSync(path.join(o.vault, '.hidden')));
 await inApp('Old answers', ANSWERS);
 await call('setSettings', { answers: ANSWERS });
+
+step('a question that is too long to keep, or an empty message, is refused and not sent');
+const lengthy = await good('createPage', { title: 'Lengthy', goal: 'Short' }), lengthyBefore = o.read(lengthy), lengthyAsked = asked();
+const tooLong = { ...about1(lengthy), question: 'x'.repeat(4 * 1024 * 1024) };
+assert.match((await call('send', { ...tooLong, packet: (await good('preview', tooLong)).text })).message, /too long to keep/);
+assert.equal((await call('send', { ...about1(lengthy), packet: '', seen: true })).ok, false);
+await wait(500);
+assert.deepEqual([o.read(lengthy), asked()], [lengthyBefore, lengthyAsked]);
 
 step('an answer that is saved but cannot go into the note is not lost');
 const locked = await good('createPage', { title: 'Locked', goal: 'Mine' });

@@ -73,8 +73,8 @@ export interface RunOptions {
 export type FailureReason = 'signed-out' | 'needs-you' | 'failed';
 export type ProviderEvent =
   | ({ type: 'session' } & Session)
-  /** The whole answer so far, not a delta. */
-  | { type: 'answer'; text: string }
+  /** The whole answer so far, or with `part` the whole of one part of it. Parts are put together once, at the end. */
+  | { type: 'answer'; text: string; part?: string }
   | { type: 'activity'; label: string }
   /** The provider confirmed that nothing is left running in the cloud, however it ended. */
   | { type: 'remote-ended' }

@@ -623,6 +623,17 @@ try {
     });
   }
 
+  for (const name of ['keep, on the answer', 'keep, on the decision', 'reopen, on the answer', 'reopen, on the decision']) {
+    await test(`11. ${name}: a decision that has just changed in the note is not judged unseen`, async () => {
+      await alike([path]);
+      await page.locator(`${row}:visible`).waitFor();
+      const before = await fake((f, path) => { const { page } = f.pages.get(path).view; page.decisions[0].text += ' UNSEEN'; return JSON.stringify(page); }, path);
+      await page.locator(`${actions[name][0]}:visible`).click();
+      await page.locator('.crosscheck-error:visible').getByText('This changed in the note just now. Look at it again.').waitFor();
+      assert.equal(await fake((f, path) => JSON.stringify(f.pages.get(path).view.page), path), before);
+    });
+  }
+
   for (const [name, change] of Object.entries({
     'removed from the note': p => { p.turns = []; },
     'settled elsewhere': p => { p.turns[0].proposals[0].state = 'rejected'; },

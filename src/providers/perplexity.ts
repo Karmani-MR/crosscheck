@@ -37,7 +37,6 @@ export const perplexity: Provider = {
   ],
   parser() {
     // One turn can hold several answer blocks, and each is resent as it grows.
-    const answers = new Map<string, string>();
     let ended = false;
     return line => {
       const event = json(line);
@@ -58,8 +57,7 @@ export const perplexity: Provider = {
       }
       const item = event.item;
       if (item?.kind === 'answer_markdown' && typeof item.markdown === 'string') {
-        answers.set(String(item.id), item.markdown);
-        return [{ type: 'answer', text: [...answers.values()].join('\n\n') }];
+        return [{ type: 'answer', text: item.markdown, part: String(item.id) }];
       }
       if (item?.kind === 'step' && item.title) return [{ type: 'activity', label: String(item.title) }];
       return [];
@@ -68,5 +66,5 @@ export const perplexity: Provider = {
 };
 
 function safeUrl(value: unknown) {
-  return typeof value === 'string' && value.startsWith('https://') ? value : undefined;
+  return typeof value === 'string' && /^https:\/\/[^\s/]\S*$/.test(value) ? value : undefined;
 }

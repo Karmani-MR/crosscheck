@@ -28,6 +28,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # The path is read from the user's own login shell, so the tests try the common ones.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fish tcsh zsh
       - run: npx tsc --noEmit
       - run: npm test
       - run: npm run build

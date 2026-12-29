@@ -43,8 +43,18 @@ export function signalTree(pid: number | undefined, signal: NodeJS.Signals) {
   } catch { /* already gone */ }
 }
 
-/** For short status commands. Always resolves, and never outlives its time limit. */
-export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, ms: number): Promise<ExecResult> {
+/** What `work` gives, or undefined as soon as the user stops it. */
+export function unlessStopped<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const stopped = () => resolve(undefined);
+    if (signal.aborted) stopped(); else signal.addEventListener('abort', stopped, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stopped));
+  });
+}
+
+/** For short status commands. Always resolves, and never outlives its time limit or a stop. */
+export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, ms: number, signal?: AbortSignal): Promise<ExecResult> {
   return new Promise(resolve => {
     let child: ChildProcess;
     const out = { stdout: '', stderr: '' };
@@ -53,9 +63,11 @@ export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: 
     let done = false, exited = false;
     // Once it has exited, its number may belong to another program.
     const kill = () => { if (!exited) signalTree(child.pid, 'SIGKILL'); };
+    const stopped = () => finish(null);
     const finish = (code: number | null) => {
       if (done) return;
       done = true;
+      signal?.removeEventListener('abort', stopped);
       clearTimeout(timer);
       kill();
       resolve({ code, ...out });
@@ -69,6 +81,8 @@ export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: 
     child.stdin!.end();
     child.on('error', error => { out.stderr += error.message; finish(null); });
     child.on('close', finish);
+    signal?.addEventListener('abort', stopped);
+    if (signal?.aborted) stopped();
     // A background helper can hold the pipes open after the command itself is done.
     child.on('exit', code => { kill(); exited = true; setTimeout(() => finish(code), 300); });
   });

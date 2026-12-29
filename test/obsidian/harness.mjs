@@ -104,8 +104,10 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
   if (await trust.isVisible({ timeout: 3000 }).catch(() => false)) await trust.click();
   await page.waitForFunction(id => window.app.plugins.plugins[id], manifest.id, { timeout: 15000 });
   await wait(300);
+  // Closing a window can drop what the main one is waiting for (electron/electron#52964), this very call too, so it is over first.
+  const closeSettings = async () => { await page.evaluate(() => { setTimeout(() => window.app.setting.close(), 100); }); await wait(1000); };
   // Trusting the vault opens the settings, in a window of their own from 1.16 on.
-  await page.evaluate(() => window.app.setting.close());
+  await closeSettings();
   const [w, h] = size.split('x').map(Number);
   await page.evaluate(([w, h]) => { window.resizeTo(w, h); window.moveTo(0, 0); }, [w, h]);
 
@@ -125,8 +127,7 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
           if (await p.locator('.crosscheck-provider').count().catch(() => 0)) return p;
       throw new Error('Settings did not open');
     },
-    /** Closing a window can drop what the main one is waiting for (electron/electron#52964), so nothing is asked of it just after. */
-    closeSettings: async () => { await page.evaluate(() => window.app.setting.close()); await wait(1000); },
+    closeSettings,
     /** `kill` imitates a crash: no cleanup code runs in the app. */
     close: async ({ kill = false, keep = false } = {}) => {
       if (!kill) await page.evaluate(() => window.close()).catch(() => {});

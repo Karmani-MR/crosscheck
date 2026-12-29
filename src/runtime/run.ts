@@ -8,7 +8,7 @@ import { isModelName, type FailureReason, type Model, type Outcome, type Provide
 import { RUN_FOLDER, type Leftovers } from './leftovers';
 import { NO_CONTACT, type Vault } from './key';
 import { envFor, host, locate, runnable, type Host } from './locate';
-import { exec, signalTree, start } from './process';
+import { exec, signalTree, start, unlessStopped } from './process';
 import { askServer, reachServer } from './server';
 import { MAX_ANSWER, tidy } from './text';
 
@@ -34,7 +34,8 @@ export interface RunInput {
   graceMs?: number;
 }
 
-const MAX_LINE = 8 * 1024 * 1024;
+/** Everything a tool may print in one run, in characters. An answer can be sent again and again as it grows, so this is far above its own limit. */
+const MAX_PRINTED = 32 * 1024 * 1024;
 
 export type Health =
   | { state: 'missing' | 'bad-setting' | 'signed-out' | 'broken' | 'failed'; message: string; file?: string }
@@ -87,6 +88,8 @@ export async function listModels(provider: AnyAi, setting = '', on: Host = host)
 
 const noProgram = ({ name, file }: { name: string; file: string }) => `The path set for ${name} is not a program that can run: ${file}`;
 
+const TOO_EARLY = 'Stopped before it started.';
+
 const signInMessage = (provider: Provider) =>
   `${provider.name} is signed out. Run "${provider.signInCommand}" in a terminal, then check again.`;
 
@@ -104,22 +107,24 @@ export async function run(input: RunInput): Promise<Outcome> {
     file = provider.file;
     if (!runnable(file)) return early('missing', noProgram(provider));
   } else {
-    const located = await locate(provider, input.file, on);
+    const located = await unlessStopped(locate(provider, input.file, on), signal);
+    if (!located) return early('stopped', TOO_EARLY);
     if (!located.found) return early('missing', located.message);
     file = located.file;
   }
-  const env = await envFor(file, on);
-  if (signal?.aborted) return early('stopped', 'Stopped before it started.');
+  const env = await unlessStopped(envFor(file, on), signal);
+  if (!env || signal?.aborted) return early('stopped', TOO_EARLY);
   if (provider.kind === 'built-in') {
-    const auth = provider.auth.read(await exec(file, provider.auth.args, env, tmpdir(), 15000));
-    if (auth === 'signed-out') return early('signed-out', signInMessage(provider));
-    if (signal?.aborted) return early('stopped', 'Stopped before it started.');
+    const said = await exec(file, provider.auth.args, env, tmpdir(), 15000, signal);
+    if (signal?.aborted) return early('stopped', TOO_EARLY);
+    if (provider.auth.read(said) === 'signed-out') return early('signed-out', signInMessage(provider));
   }
 
-  const folder = await mkdtemp(path.join(tmpdir(), RUN_FOLDER));
-  // An empty folder, so tools do not pick up instruction files from the vault.
-  let cwd = folder, args: string[], out: string | undefined;
+  let folder: string | undefined;
   try {
+    folder = await mkdtemp(path.join(tmpdir(), RUN_FOLDER));
+    // An empty folder, so tools do not pick up instruction files from the vault.
+    let cwd = folder, args: string[], out: string | undefined;
     if (provider.kind === 'program') {
       cwd = path.join(folder, 'work');
       out = path.join(folder, 'answer');
@@ -131,12 +136,12 @@ export async function run(input: RunInput): Promise<Outcome> {
       args = provider.args({ model: input.model, timeoutSeconds: input.timeoutSeconds, memory: input.memory, schemaFile });
     }
     // Nothing may be waited for between this check and the start.
-    if (signal?.aborted) return early('stopped', 'Stopped before it started.');
+    if (signal?.aborted) return early('stopped', TOO_EARLY);
     return await supervise(input, { file, args, env, cwd, folder, out });
   }
   catch (error) { return early('failed', `${provider.name} could not start. ${tidy(String(error))}`); }
   // Not waited for: Electron can drop a pending callback when any Obsidian window closes (electron/electron#52964), and the answer with it.
-  finally { try { rmSync(folder, { recursive: true, force: true }); } catch { /* tried again after a crash, and otherwise left to the system */ } }
+  finally { try { if (folder) rmSync(folder, { recursive: true, force: true }); } catch { /* tried again after a crash, and otherwise left to the system */ } }
 }
 
 /** Why nothing can be sent with this model name, or an empty text. */
@@ -162,7 +167,9 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, out }: Job):
     const decoder = new StringDecoder('utf8');
     const timers: ReturnType<typeof setTimeout>[] = [];
     const after = (ms: number, act: () => void) => { timers.push(setTimeout(act, ms)); };
-    let buffer = '', stderr = '', answer = '';
+    let buffer = '', stderr = '', answer = '', printed = 0, length = 0;
+    // Put together once, at the end. Doing it for every line would freeze Obsidian when there are many.
+    const parts = new Map<string, string>();
     let session: Session | undefined;
     let end: Extract<ProviderEvent, { type: 'end' }> | undefined;
     let remoteEnded = false, settled = false, exited = false;
@@ -191,7 +198,13 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, out }: Job):
     };
     const take = (line: string) => {
       for (const event of read(line)) {
-        if (event.type === 'answer') answer = event.text;
+        if (event.type === 'answer') {
+          if (event.part === undefined) { parts.clear(); length = 0; }
+          const part = event.part ?? '';
+          length += event.text.length - (parts.get(part)?.length ?? 0);
+          parts.set(part, event.text);
+          if (length > MAX_ANSWER) stop('flooded');
+        }
         if (event.type === 'session') session = { id: event.id, url: event.url, shortLived: event.shortLived };
         if (event.type === 'remote-ended') remoteEnded = true;
         if (event.type === 'end' && !end) {
@@ -214,6 +227,7 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, out }: Job):
       signal?.removeEventListener('abort', aborted);
       kill('SIGKILL');
       clearInterval(watch);
+      answer = [...parts.values()].join('\n\n');
       if (out !== undefined) {
         const { text, whole } = readOutput(out);
         answer = text;
@@ -225,8 +239,10 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, out }: Job):
       const fail = (status: Exclude<Outcome['status'], 'answered'>, message: string) => resolve({
         status, message, partial: answer, session, mayStillBeRunning,
       });
+      const long = answer.length > MAX_ANSWER;
+      if (long) { answer = answer.slice(0, MAX_ANSWER); why = 'flooded'; }
       // A finished answer wins over a stop that arrived a moment too late.
-      if (end?.ok && answer.trim()) return resolve({ status: 'answered', text: answer, session });
+      if (end?.ok && answer.trim() && !long) return resolve({ status: 'answered', text: answer, session });
       if (why === 'stopped') return fail('stopped', mayStillBeRunning ? 'You stopped waiting for this answer.' : 'You stopped this run.');
       if (why === 'timed-out' || (code === 124 && !out)) return fail('timed-out', `${provider.name} did not finish in ${input.timeoutSeconds} seconds.`);
       if (why === 'flooded') return fail('failed', `${provider.name} sent more output than can be handled.`);
@@ -243,11 +259,15 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, out }: Job):
     child.on('error', error => { if (pid) finish(null); else { settled = true; clearInterval(watch); timers.forEach(clearTimeout); reject(error); } });
     child.stdout?.on('data', (chunk: Buffer) => {
       if (settled) return;
-      buffer += decoder.write(chunk);
-      const lines = buffer.split('\n');
+      // After a flood nothing more is read, so what is left cannot freeze Obsidian either.
+      if (why === 'flooded') return;
+      const text = decoder.write(chunk);
+      printed += text.length;
+      const lines = text.split('\n');
+      lines[0] = buffer + lines[0]!;
       buffer = lines.pop()!;
-      lines.forEach(take);
-      if (buffer.length > MAX_LINE) { buffer = ''; stop('flooded'); }
+      lines.some(line => { take(line); return why === 'flooded'; });
+      if (printed > MAX_PRINTED) { buffer = ''; stop('flooded'); }
     });
     child.stderr!.setEncoding('utf8');
     child.stderr!.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-4000); });

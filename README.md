@@ -215,6 +215,7 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - If Obsidian is killed at the exact moment an answer is being saved, the answer can be in the answers folder while its page says "Interrupted".
 - A fault in Electron, which Obsidian is built on, can break off work when a second Obsidian window closes. Settings is one from Obsidian 1.16. If you close it again and again while an answer arrives, that answer can get stuck or be cut short. Crosscheck then doesn't call it answered. Press Stop, and what had arrived is kept. The fault is [fixed in Electron 42.10.0](https://releases.electronjs.org/release/v42.10.0).
 - If the answers folder can't be written to when an answer arrives, that answer is lost. A notice says so.
+- An answer is cut at half a million characters and then counts as failed. A question that would take more than 4 MB to keep is refused.
 - When a tool sends text and then fails without saying that it was done, the page says there was no answer, and then shows the text it kept.
 - Invisible characters in a note you use as a goal are sent to the AI along with the rest, and nothing on screen shows them.
 - If a note's name has signs that could run code, such as `$`, `<` or `&`, a page started from it gives the name without a link. If it is a task note, it also stays in the list after you start it.

@@ -11,7 +11,7 @@ import { Leftovers } from '../runtime/leftovers';
 import { NO_STORE, type Vault } from '../runtime/key';
 import { findProgram, forgetShell } from '../runtime/locate';
 import { stopAllNow } from '../runtime/process';
-import { check, listModels, modelProblem, run } from '../runtime/run';
+import { check, listModels, modelProblem, run, type RunInput } from '../runtime/run';
 import { stay } from '../notice';
 import { Answers, isAnswer } from './answers';
 import { crashFile } from './crash-file';
@@ -210,8 +210,8 @@ export class LiveStore implements Store {
     if (!note) return no('That note no longer exists.');
     const text = await this.contents(note);
     if (text === undefined) return no(UNREAD);
-    const body = text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim();
-    const link = this.linkTo(note, normalizePath(`${this.settings.folder}/page.md`));
+    const body = text.replace(/^\uFEFF?---\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/, '').trim();
+    const link = this.linkTo(note, normalizePath(`${this.settings.folder.trim()}/page.md`));
     const goal = body.length > NOTE_LIMIT ? `${body.slice(0, NOTE_LIMIT)}\n\n(The rest of the note was left out.)` : body;
     const made = await this.newPage(note.basename, goal, link);
     return made.ok ? ok({ path: made.value, provider: this.addressee(note)?.id }) : made;
@@ -236,6 +236,7 @@ export class LiveStore implements Store {
     if (!file) return no('This page no longer exists.');
     if (!provider) return no('Choose an AI first.');
     if (!ask.question.trim()) return no('Write a question first.');
+    if (!ask.packet.trim()) return no('There is no text to send. Show the text and look at it again.');
     const problem = modelProblem(provider, ask.model);
     if (problem) return no(problem);
     if (this.closed) return no('Crosscheck is closing.');
@@ -276,11 +277,18 @@ export class LiveStore implements Store {
     if (this.closed) return;
     const { live, mark, control } = active;
     const { file: tool, memory } = this.prefs(provider);
-    const outcome = await run({
+    // A tool can name what it is doing thousands of times a second.
+    let due = 0;
+    const outcome = await this.ask({
       provider, prompt: ask.packet, schema: REPLY_SCHEMA, model: ask.model || undefined, memory, file: tool,
-      timeoutSeconds: RUN_SECONDS, signal: control.signal, leftovers: this.leftovers, vault: this.vault,
-      onEvent: event => { if (event.type === 'activity' && live.activity !== event.label) { live.activity = event.label; this.changed(active.file); } },
-    }).catch((error): Outcome => ({ status: 'failed', message: `Something went wrong. ${reason(error)}`, partial: '', mayStillBeRunning: false }));
+      timeoutSeconds: RUN_SECONDS, signal: control.signal,
+      onEvent: event => {
+        if (event.type !== 'activity') return;
+        live.activity = event.label;
+        due ||= window.setTimeout(() => { due = 0; this.changed(active.file); }, 200);
+      },
+    });
+    window.clearTimeout(due);
     // The app is closing. Killing the tool looks like a failure, but the next start will call it interrupted.
     if (this.closed) return;
 
@@ -294,8 +302,15 @@ export class LiveStore implements Store {
     if (!saved.ok) await this.rescue(active, saved.message, turn, provider, outcome);
     this.runs.delete(active);
     this.learn(provider, tool, outcome, active.page);
+    this.emit();
     const now = this.file(path);
     if (now) await this.read(now); else this.changed(active.file);
+  }
+
+  /** An error of our own, such as a temporary folder that cannot be made, is an outcome like any other. */
+  private ask(input: RunInput) {
+    return run({ ...input, leftovers: this.leftovers, vault: this.vault })
+      .catch((error): Outcome => ({ status: 'failed', message: `Something went wrong. ${reason(error)}`, partial: '', mayStillBeRunning: false }));
   }
 
   /** The page is gone or cannot be written. What arrived is kept in a new page of its own, with the question. */
@@ -346,11 +361,11 @@ export class LiveStore implements Store {
 
   // Settling
 
-  settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }, seen: string): Promise<Result> {
-    return this.quiet(path, (text, records) => unlessChanged(text, records, id, seen, () => engine.settle(text, id, choice, records)));
+  settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }, seen: string, about: string): Promise<Result> {
+    return this.quiet(path, (text, records) => unlessChanged(text, records, id, seen, () => engine.settle(text, id, choice, records), about));
   }
-  answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen', seen: string): Promise<Result<{ flagged: ItemId[] }>> {
-    return this.edit(path, (text, records) => unlessChanged(text, records, id, seen, () => engine.answerChallenge(text, id, answer, records)));
+  answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen', seen: string, about: string): Promise<Result<{ flagged: ItemId[] }>> {
+    return this.edit(path, (text, records) => unlessChanged(text, records, id, seen, () => engine.answerChallenge(text, id, answer, records), about));
   }
   stillHolds(path: string, item: ItemId, seen: string): Promise<Result> {
     return this.quiet(path, (text, records) => unlessChanged(text, records, item, seen, () => engine.stillHolds(text, item)));
@@ -414,9 +429,9 @@ export class LiveStore implements Store {
     this.probe(provider);
     this.show(provider, 'testing', 'Waiting for an answer...');
     const { file, model, memory } = this.prefs(provider);
-    this.learn(provider, file, await run({
+    this.learn(provider, file, await this.ask({
       provider, prompt: 'Reply with the single word: ready', model: model || undefined, memory, file,
-      timeoutSeconds: TEST_SECONDS, leftovers: this.leftovers, vault: this.vault,
+      timeoutSeconds: TEST_SECONDS,
     }));
   }
 
@@ -447,7 +462,12 @@ export class LiveStore implements Store {
     const provider = this.provider(id);
     if (!provider) return Promise.resolve([]);
     let list = this.modelLists.get(id);
-    if (!list) this.modelLists.set(id, list = listModels(provider, this.prefs(provider).file).then(found => [...found, ...(this.prefs(provider).listed ?? []).map(id => ({ id, name: id }))], () => []));
+    if (!list) {
+      const mine = list = listModels(provider, this.prefs(provider).file).then(found => [...found, ...(this.prefs(provider).listed ?? []).map(id => ({ id, name: id }))], () => []);
+      this.modelLists.set(id, mine);
+      // Asking may only have failed this once.
+      void mine.then(found => { if (!found.length && this.modelLists.get(id) === mine) this.modelLists.delete(id); });
+    }
     // Names typed before are offered again.
     return list.then(found => [...found, ...(this.prefs(provider).typed ?? []).filter(id => !found.some(m => m.id === id)).map(id => ({ id, name: id }))]);
   }
@@ -561,7 +581,7 @@ export class LiveStore implements Store {
 
   /** Reads a note that changed, updates the list and tells open views. */
   private async read(file: TFile, text?: string) {
-    if (file.extension !== 'md') return;
+    if (file.extension !== 'md') { if (this.pages.delete(file)) this.emit(); this.needs.delete(file); return; }
     if (text === undefined && !this.file(file.path)) return;
     const turn = (this.reads.get(file) ?? 0) + 1;
     this.reads.set(file, turn);
@@ -753,11 +773,11 @@ export class LiveStore implements Store {
   /** Pending notes no page has been started from yet. The "From" line at the top of a page's goal is the record. */
   private tasks(): TaskNote[] {
     if (!this.settings.taskFolder.trim()) return [];
-    const folder = normalizePath(this.settings.taskFolder.trim());
+    const folder = normalizePath(this.settings.taskFolder.trim()), inside = folder === '/' ? '' : `${folder}/`;
     const { metadataCache, vault } = this.app;
     const started = new Set([...this.pages.keys()].map(page => this.startedFrom(page)));
     return vault.getMarkdownFiles()
-      .filter(file => file.path.startsWith(`${folder}/`) && !started.has(file.path) && this.addressee(file)
+      .filter(file => file.path.startsWith(inside) && !started.has(file.path) && this.addressee(file)
         && String(metadataCache.getFileCache(file)?.frontmatter?.status ?? '').trim().toLowerCase() === 'pending')
       .map(file => ({ path: file.path, title: file.basename, provider: this.addressee(file)!.id }));
   }
@@ -802,12 +822,14 @@ const holds = (text: string, active: Active) => {
 };
 
 /** The note can change between what the user saw and the click. The same ID may then stand for something else. */
-function unlessChanged<T>(text: string, records: Records, id: ItemId | ProposalId, seen: string, act: () => Edit<T>): Edit<T> {
+function unlessChanged<T>(text: string, records: Records, id: ItemId | ProposalId, seen: string, act: () => Edit<T>, about?: string): Edit<T> {
   const parsed = engine.parse(text, records);
   if (!parsed.ok) return act();
   const { decisions, questions, next, turns } = parsed.page;
   const found = [...decisions, ...questions, ...next, ...turns.flatMap(t => t.proposals)].find(it => it.id === id);
-  return found && found.text !== seen ? { ok: false, why: 'This changed in the note just now. Look at it again.' } : act();
+  // A proposal is about a decision or question, and its answer lands there.
+  const target = found && 'target' in found ? [...decisions, ...questions].find(it => it.id === found.target)?.text ?? '' : '';
+  return found && (found.text !== seen || (about !== undefined && target !== about)) ? { ok: false, why: 'This changed in the note just now. Look at it again.' } : act();
 }
 
 /** For a note that does not have the items an answer speaks of: what it says about them, in words. */

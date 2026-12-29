@@ -7,6 +7,7 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 const answer = text => { emit({ type: 'item.completed', item: { type: 'agent_message', text } }); };
 const done = () => emit({ type: 'turn.completed', usage: {} });
 const forever = () => setInterval(() => {}, 1000);
+if (mode === 'slow-sign-in' && args[1] === 'status') { writeFileSync(process.env.FAKE_PIDS, String(process.pid)); await new Promise(r => setTimeout(r, 12000)); }
 if (args[0] === '--version') { console.log('codex-cli 0.0.0 stand-in'); process.exit(0); }
 if (args[0] === 'login' || args[1] === 'status') { console.log(mode === 'signed-out' ? 'Not logged in' : 'Logged in'); process.exit(mode === 'signed-out' ? 1 : 0); }
 let prompt = '';
@@ -30,6 +31,15 @@ if (mode === 'split') {
   for (const byte of bytes) { process.stdout.write(Buffer.from([byte])); if (byte > 127) await new Promise(r => setTimeout(r, 3)); }
 }
 if (mode === 'flood') { process.on('SIGINT', () => process.exit(1)); const c = 'x'.repeat(1 << 20); const more = () => process.stdout.write(c, more); more(); }
+if (mode === 'lines') { process.on('SIGINT', () => process.exit(1)); answer('so far'); const c = '{"type":"x"}\n'.repeat(1 << 16); const more = () => process.stdout.write(c, more); more(); }
+if (mode === 'long') { answer('x'.repeat(600000)); done(); }
+if (mode === 'blocks') {
+  // The Perplexity event format: one answer in many blocks, then the last one again.
+  const block = i => ({ type: 'item.updated', item: { id: `b${i}`, kind: 'answer_markdown', markdown: `${i} ${'words '.repeat(5)}` } });
+  process.stdout.write(Array.from({ length: 12000 }, (_, i) => JSON.stringify(block(i)) + '\n').join(''));
+  emit(block(11999)); done();
+}
+if (mode === 'afterthought') { emit({ type: 'result', subtype: 'success', is_error: false, result: 'The answer' }); emit({ type: 'assistant', message: { content: [{ type: 'text', text: 'Something else' }] } }); }
 if (mode === 'stubborn') {
   for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => {});
   const helper = spawn(process.execPath, ['-e', "for(const s of ['SIGINT','SIGTERM'])process.on(s,()=>{});setInterval(()=>{},1e3)"], { stdio: 'inherit' });

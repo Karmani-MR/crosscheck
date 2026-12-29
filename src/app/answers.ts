@@ -40,6 +40,8 @@ export class Answers {
   /** Written and read back before any note points to it. */
   async save({ name, body }: AnswerFile): Promise<AnswerFile> {
     const path = this.path(name), folder = path.slice(0, -name.length - 1);
+    // One that is too long to be read again is not kept, so nobody may be told that it was.
+    if (Buffer.byteLength(body) > MAX_RECORD_BYTES) throw new Error('It is too long to keep.');
     if (folder.split('/').some(part => part.startsWith('.'))) throw new Error('The answers folder cannot be a hidden folder. Change it in the settings.');
     const made = () => !folder || this.vault.getAbstractFileByPath(folder) instanceof TFolder;
     // Two pages can need it at the same moment.

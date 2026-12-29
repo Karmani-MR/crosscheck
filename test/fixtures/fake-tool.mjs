@@ -8,6 +8,8 @@
 //   target   the decision or question ID that next, challenge and close name
 //   reply, proposals   replace the built-in wording
 //   delayMs, gate      wait this long, or until the gate file exists, before answering
+//   activity           names this many things it is doing, one after another (only as Codex)
+//   noModels           fails to list its models
 //   remote             an address that hostile content tries to load
 //   signInMs           how long the sign-in check takes. Its process ID goes to FAKE_TOOL_LOG.sign-in
 // FAKE_TOOL_LOG names a file that gets one JSON line per question asked.
@@ -33,6 +35,7 @@ if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in'); pro
 if (args[0] === 'computer' && args[1] === 'status') { console.log('Signed in'); process.exit(0); }
 if (args[0] === 'auth' && args[1] === 'status') { print({ loggedIn: true }); process.exit(0); }
 if (args[0] === 'debug' && args[1] === 'models') {
+  if (script.noModels) process.exit(1);
   print({ models: ['large', 'small'].map(size => ({ slug: `stand-in-${size}`, display_name: `Stand-in ${size}`, visibility: 'list' })) });
   process.exit(0);
 }
@@ -128,6 +131,8 @@ if (mode === 'failing') {
   say('Half of an answer before it went wrong.');
   fail();
 }
+
+for (let i = 1; i <= (script.activity ?? 0); i++) print({ type: 'error', message: `Step ${i}` });
 
 const delay = script.delayMs ?? (mode === 'slow' ? 60000 : 0);
 const until = Date.now() + delay;

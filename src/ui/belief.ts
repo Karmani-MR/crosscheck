@@ -140,8 +140,8 @@ class ItemRow extends PagePart<ItemData> {
   }
 
   private answer(challenge: Challenge, answer: 'keep' | 'reopen') {
-    const item = this.item?.id;
-    return this.act(() => answerChallenge(this.host, challenge, answer, item));
+    const { id, text } = this.item!;
+    return this.act(() => answerChallenge(this.host, challenge, answer, text, id));
   }
 
   private async still() {
@@ -161,9 +161,9 @@ class ItemRow extends PagePart<ItemData> {
 }
 
 /** Used by the decision itself and by the answer that challenges it. */
-export async function answerChallenge(host: Host, challenge: Pick<Challenge, 'proposal' | 'text'>, answer: 'keep' | 'reopen', item?: string | null) {
+export async function answerChallenge(host: Host, challenge: Pick<Challenge, 'proposal' | 'text'>, answer: 'keep' | 'reopen', about: string, item?: string | null) {
   const label = item ? name(item) : 'The decision';
-  const result = await host.store.answerChallenge(host.path, challenge.proposal, answer, challenge.text);
+  const result = await host.store.answerChallenge(host.path, challenge.proposal, answer, challenge.text, about);
   if (!result.ok) return result;
   if (answer === 'keep') host.say(`${label} is kept.`);
   else host.say(`${label} is open again.${result.value.flagged.length ? ` Look again at ${list(result.value.flagged.map(name))}.` : ''}`);

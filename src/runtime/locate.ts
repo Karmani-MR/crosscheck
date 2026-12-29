@@ -34,8 +34,10 @@ export async function readShell(name: string, env: NodeJS.ProcessEnv, home: stri
   const shell = env.SHELL;
   if (!posix || !shell || !path.isAbsolute(shell) || !/^[A-Z_][A-Z0-9_]*$/.test(name)) return '';
   // Only the checked name is added to the script. Markers skip anything the user's startup files print.
-  const { stdout } = await exec(shell, ['-ilc', `printf "\\n<<VALUE:%s:VALUE>>\\n" "$${name}"`], childEnv(env, []), home, 5000);
-  return /<<VALUE:(.*):VALUE>>/.exec(stdout)?.[1] ?? '';
+  // `printenv` gives what programs get, however this shell writes and joins its variables. csh takes -l only on its own.
+  const flags = /csh$/.test(shell) ? '-ic' : '-ilc';
+  const { stdout } = await exec(shell, [flags, `echo "<<VALUE"; /usr/bin/printenv ${name}; echo "VALUE>>"`], childEnv(env, []), home, 5000);
+  return /<<VALUE\r?\n(.*)\r?\nVALUE>>/.exec(stdout)?.[1] ?? '';
 }
 
 export function childEnv(env: NodeJS.ProcessEnv, folders: string[]): NodeJS.ProcessEnv {

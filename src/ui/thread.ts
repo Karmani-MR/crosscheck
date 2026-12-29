@@ -153,9 +153,14 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   /** Where the keyboard lands. The keys work anywhere inside. */
   focus() { this.el.focus(); }
 
+  /** The decision or question it is about, as it reads now. */
+  private get about() {
+    const { target } = this.proposal!;
+    return (target && [...this.page!.decisions, ...this.page!.questions].find(item => item.id === target)?.text) ?? '';
+  }
+
   private show() {
-    const proposal = this.proposal!, { kind, state, target, became } = proposal, text = proposal.text;
-    const about = (target && [...this.page!.decisions, ...this.page!.questions].find(item => item.id === target)?.text) ?? '';
+    const proposal = this.proposal!, { kind, state, target, became } = proposal, { text } = proposal, { about } = this;
     this.label.setText(`${VERB[kind]}${target ? ` ${name(target)}` : ''}: ${text}`);
     fill(this.body, [proposal, about], () => {
       const words = this.body.createDiv({ cls: 'crosscheck-proposal-words' });
@@ -221,13 +226,13 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   private settle(choice: { accept: true; text?: string } | { accept: false }) {
     if (!this.editsThis) return this.failed(REPLACED);
     if ('text' in choice && !choice.text) return this.failed('Write something first, or cancel.');
-    const { id, text } = this.editing ?? this.proposal!;
-    return this.act(() => this.host.store.settle(this.host.path, id, choice, text), choice.accept ? 'Accepted.' : 'Rejected.');
+    const { id, text } = this.editing ?? this.proposal!, { about } = this;
+    return this.act(() => this.host.store.settle(this.host.path, id, choice, text, about), choice.accept ? 'Accepted.' : 'Rejected.');
   }
 
   private answer(answer: 'keep' | 'reopen') {
-    const { id, text, target } = this.proposal!;
-    return this.act(() => answerChallenge(this.host, { proposal: id, text }, answer, target));
+    const { id, text, target } = this.proposal!, { about } = this;
+    return this.act(() => answerChallenge(this.host, { proposal: id, text }, answer, about, target));
   }
 
   private async act(run: () => Promise<{ ok: boolean; message?: string }>, said?: string) {

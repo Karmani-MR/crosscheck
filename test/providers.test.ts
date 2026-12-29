@@ -29,8 +29,9 @@ test('Perplexity: documented events, repeated blocks, and links that are not htt
   assert.deepEqual(read(perplexity, [
     { type: 'session.started', thread_id: 't', web_url: 'javascript:alert(1)' }, block('a', 'On'), block('a', 'One'), block('b', 'Two'), { type: 'turn.completed' },
   ]), [
-    { type: 'session', id: 't', url: undefined }, { type: 'answer', text: 'On' }, { type: 'answer', text: 'One' }, { type: 'answer', text: 'One\n\nTwo' }, { type: 'remote-ended' }, { type: 'end', ok: true },
+    { type: 'session', id: 't', url: undefined }, { type: 'answer', text: 'On', part: 'a' }, { type: 'answer', text: 'One', part: 'a' }, { type: 'answer', text: 'Two', part: 'b' }, { type: 'remote-ended' }, { type: 'end', ok: true },
   ]);
+  for (const web_url of ['https://', 'https://a.example/1\nFake line']) assert.equal((read(perplexity, [{ type: 'session.started', thread_id: 't', web_url }])[0] as { url?: string }).url, undefined);
   const code = (c: string) => (read(perplexity, [{ type: 'error', code: c, error: 'x' }]).at(-1) as { reason: string }).reason;
   assert.deepEqual([code('sign_in_required'), code('interaction_required'), code('other')], ['signed-out', 'needs-you', 'failed']);
 });

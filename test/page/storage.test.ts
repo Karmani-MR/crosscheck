@@ -5,6 +5,7 @@ import test from 'node:test';
 import { MAX_RECORD_BYTES } from '../../src/page/contract';
 import type { AnswerFile, Records, TurnResult } from '../../src/page/contract';
 import { engine } from '../../src/page/engine';
+import { MAX_ANSWER } from '../../src/runtime/text';
 import { memory } from './memory';
 
 const examples: Record<'blocks' | 'adjacent' | 'fields', Record<string, string>> =
@@ -30,6 +31,18 @@ function answer(kind: string, target: string | null, source: string | null = nul
     { kind, text: 'Secret wording', target, source, restsOn: ['d1'] },
   ] }), read(note));
 }
+
+test('the longest answer that is taken fits in an answer file, whatever is in it', () => {
+  for (const sign of ['\u0001', '\u754c', '"', 'a\n']) {
+    const reply = sign.repeat(MAX_ANSWER / sign.length);
+    for (const result of [{ state: 'answered', answer: engine.readReply(reply, read(note)) }, { state: 'failed', message: 'Cut off.', partial: reply }] as const) {
+      const e = finish(result);
+      assert.ok(Buffer.byteLength(e.record!.body) <= MAX_RECORD_BYTES);
+      const turn = read(e.text, files(e.record!)).turns[0]!;
+      assert.equal(turn.state, result.state, JSON.stringify(sign));
+    }
+  }
+});
 
 test('every checked reply kind, with or without source, survives finish; comments and failures stay out of the note', () => {
   for (const kind of ['decide', 'open', 'next', 'close', 'challenge']) {

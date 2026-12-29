@@ -93,6 +93,44 @@ test('Endless output is cut off, and a run aborted beforehand never starts', pos
   assert.equal((await go('echo', { signal: control.signal })).status, 'stopped');
 });
 
+test('Many short lines are cut off too, and many blocks do not take ever longer', posixOnly, async () => {
+  const cut = await go('lines') as { status: string; message: string; partial: string };
+  assert.deepEqual([cut.status, cut.partial], ['failed', 'so far']);
+  assert.match(cut.message, /more output/);
+  const { text } = await go('blocks', { provider: perplexity }) as { text: string };
+  assert.equal(text.split('\n\n').length, 12000);
+  // Reading them must leave the rest of the app room to work.
+  const parse = perplexity.parser(), started = performance.now();
+  for (let i = 0; i < 12000; i++) parse(JSON.stringify({ type: 'item.updated', item: { id: `b${i}`, kind: 'answer_markdown', markdown: 'words '.repeat(5) } }));
+  assert.ok(performance.now() - started < 1000);
+});
+
+test('An answer that is too long to keep is cut, and does not count as answered', posixOnly, async () => {
+  const long = await go('long') as { status: string; message: string; partial: string };
+  assert.deepEqual([long.status, long.partial.length], ['failed', 512 * 1024]);
+  assert.match(long.message, /more output/);
+});
+
+test('What a tool says after its answer does not replace it', posixOnly, async () => {
+  assert.equal((await go('afterthought', { provider: claude }) as { text: string }).text, 'The answer');
+});
+
+test('Stop also ends the sign-in check and the wait for the login shell', posixOnly, async () => {
+  const pids = path.join(box, 'sign-in'), control = new AbortController();
+  const checking = go('slow-sign-in', { signal: control.signal }, { FAKE_PIDS: pids });
+  for (let i = 0; i < 100 && !existsSync(pids); i++) await wait(50);
+  const pressed = Date.now();
+  control.abort();
+  assert.equal((await checking).status, 'stopped');
+  assert.ok(Date.now() - pressed < 2000);
+  assert.ok(await gone(Number(readFileSync(pids, 'utf8'))));
+  const other = new AbortController();
+  const looking = go('echo', { signal: other.signal, host: { ...on('echo'), shellPath: () => new Promise(() => {}) } });
+  await wait(200);
+  other.abort();
+  assert.equal(await Promise.race([looking.then(r => r.status), wait(2000)]), 'stopped');
+});
+
 test('Missing, wrong and signed-out tools are told apart', posixOnly, async () => {
   const absent = { ...codex, binaries: ['no-such-tool-here'] };
   assert.equal((await check(absent, '', on('echo'))).state, 'missing');
@@ -135,6 +173,20 @@ test('The login shell is read past noisy startup files and a hanging one is aban
   const took = Date.now() - started;
   assert.ok(took >= 4900 && took < 7000, `waited ${took} ms`);
 });
+
+// macOS has zsh, tcsh and csh. fish is there only when it was installed.
+for (const name of ['bash', 'zsh', 'fish', 'tcsh', 'csh']) {
+  const shell = (process.env.PATH ?? '').split(path.delimiter).map(folder => path.join(folder, name)).find(file => existsSync(file));
+  test(`The whole PATH is read from ${name}`, { skip: posixOnly.skip || (!shell && 'not installed') }, async () => {
+    const home = path.join(box, name);
+    mkdirSync(path.join(home, '.config/fish'), { recursive: true });
+    for (const file of ['.profile', '.zshenv']) writeFileSync(path.join(home, file), 'export PATH="$PATH:/special one:/special/two"\n');
+    writeFileSync(path.join(home, '.cshrc'), 'setenv PATH "${PATH}:/special one:/special/two"\n');
+    writeFileSync(path.join(home, '.config/fish/config.fish'), "echo welcome\nset -gx PATH $PATH '/special one' /special/two\n");
+    const found = await readShell('PATH', { SHELL: shell, HOME: home, PATH: '/usr/bin:/bin' }, home);
+    assert.match(found, /^(?=.*\/usr\/bin(:|$)).*:\/special one:\/special\/two$/);
+  });
+}
 
 test('The login shell is asked once, and only for a script or a tool that is nowhere else', posixOnly, async () => {
   let asked = 0;
@@ -234,6 +286,7 @@ test('The process is on record before it can have read the question', posixOnly,
 
 test('Error text is stripped of keys, and working folders are removed', posixOnly, async () => {
   assert.equal(tidy('\u001b[31mBearer abcdef123 in /home/x/a sk-abcdefghijk', '/home/x'), 'Bearer [hidden] in ~/a [hidden]');
+  for (const home of ['', '/']) assert.equal(tidy('/usr/bin/codex failed', home), '/usr/bin/codex failed');
   const own = mkdtempSync(path.join(box, 'tmp-')), before = process.env.TMPDIR;
   process.env.TMPDIR = own;
   try {

@@ -31,8 +31,8 @@ export interface Store {
   stopOrphan(id: string): void;
 
   /** For these three, `seen` is the text that was on screen under that ID. If the note says something else by now, nothing is changed. */
-  settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }, seen: string): Promise<Result>;
-  answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen', seen: string): Promise<Result<{ flagged: ItemId[] }>>;
+  settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }, seen: string, about: string): Promise<Result>;
+  answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen', seen: string, about: string): Promise<Result<{ flagged: ItemId[] }>>;
   stillHolds(path: string, item: ItemId, seen: string): Promise<Result>;
 
   copyPage(path: string): Promise<Result>;

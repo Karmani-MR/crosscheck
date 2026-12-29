@@ -13,7 +13,8 @@ const box = mkdtempSync(path.join(tmpdir(), 'cc-e2e-'));
 const scriptFile = path.join(box, 'script.json'), logFile = path.join(box, 'log.jsonl');
 const env = { FAKE_TOOL_SCRIPT: scriptFile, FAKE_TOOL_LOG: logFile, TMPDIR: box };
 const script = value => writeFileSync(scriptFile, JSON.stringify(value));
-const runs = () => existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+// The last line can still be on its way into the file.
+const runs = () => existsSync(logFile) ? readFileSync(logFile, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [];
 const alive = pid => { try { return !/\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
 
 // Anything that loads from here was not made inert.

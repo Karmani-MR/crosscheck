@@ -4,7 +4,7 @@ import type { LookupFunction } from 'node:net';
 import { readAnswer, readModels, type OwnAi } from '../providers/own';
 import type { Model, Outcome } from '../providers/types';
 import { forgetKey, readKey, type Vault } from './key';
-import { whileOpen } from './process';
+import { unlessStopped, whileOpen } from './process';
 import { MAX_ANSWER, tidy } from './text';
 
 type Server = Extract<OwnAi, { kind: 'server' }>;
@@ -22,7 +22,9 @@ const lookup: LookupFunction = (_name, options, done) => {
 /** Always resolves. Redirects are not followed, so the text and the key go to the address in the settings and nowhere else. */
 async function call(server: Server, path: string, body: string | undefined, seconds: number, vault?: Vault, signal?: AbortSignal): Promise<Reply> {
   if (!server.key) return send(server, path, body, seconds, undefined, signal);
-  const key = await readKey(server.key, vault);
+  // Reading it can mean waiting for a login shell.
+  const key = await unlessStopped(readKey(server.key, vault), signal);
+  if (!key) return { problem: 'stopped', message: 'Stopped before it started.' };
   if (!key.ok) return { problem: 'no-key', message: key.message };
   const reply = await send(server, path, body, seconds, key.value, signal), clean = (text: string) => text.split(key.value).join('[hidden]');
   if ('problem' in reply) return { ...reply, message: clean(reply.message) };

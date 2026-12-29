@@ -30,19 +30,19 @@ export const claude: Provider = {
     ...(model ? ['--model', model] : []),
   ],
   parser() {
-    let text = '';
+    let parts = 0, ended = false;
     return line => {
       const event = json(line);
-      if (!event) return [];
+      if (!event || ended) return [];
       if (event.type === 'system' && event.subtype === 'init') return [{ type: 'session', id: String(event.session_id) }];
       if (event.type === 'assistant' && !event.isApiErrorMessage && event.message?.model !== '<synthetic>') {
         const added = (Array.isArray(event.message?.content) ? event.message.content : [])
           .filter((b: any) => b?.type === 'text' && typeof b.text === 'string').map((b: any) => b.text).join('');
         if (!added) return [];
-        text = text ? `${text}\n\n${added}` : added;
-        return [{ type: 'answer', text }];
+        return [{ type: 'answer', text: added, part: String(++parts) }];
       }
       if (event.type === 'result') {
+        ended = true;
         // A signed-out run says subtype "success" with is_error true.
         if (event.is_error || event.subtype !== 'success') {
           const message = String(event.result ?? event.subtype ?? 'Claude reported a failure.');
