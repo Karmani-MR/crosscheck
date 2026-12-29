@@ -9,7 +9,7 @@
     "dev": "esbuild src/main.ts --bundle --platform=node --external:obsidian --external:electron --format=cjs --target=es2022 --outfile=main.js --watch",
     "test": "tsx --test test/*.test.ts test/*/*.test.ts",
     "test:codex": "tsx test/codex-tools.mts",
-    "test:obsidian": "node test/obsidian/smoke.mjs"
+    "test:obsidian": "node test/obsidian/smoke.mjs && node test/obsidian/store.mjs"
   },
   "devDependencies": {
     "@types/node": "20.19.43",

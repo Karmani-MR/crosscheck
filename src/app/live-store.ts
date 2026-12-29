@@ -65,6 +65,8 @@ export class LiveStore implements Store {
 
     const { vault, metadataCache, workspace } = this.app;
     this.plugin.registerEvent(metadataCache.on('changed', (file, text) => { void this.read(file, text); }));
+    // Links are indexed after 'changed', and decide which task notes were already started.
+    this.plugin.registerEvent(metadataCache.on('resolved', () => this.emit()));
     this.plugin.registerEvent(vault.on('delete', file => {
       if (!(file instanceof TFile)) return;
       this.pages.delete(file);
@@ -160,7 +162,7 @@ export class LiveStore implements Store {
     const note = this.file(path);
     if (!note) return no('That note no longer exists.');
     const body = (await this.app.vault.cachedRead(note)).replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim();
-    const link = this.app.fileManager.generateMarkdownLink(note, normalizePath(this.settings.folder || '/'));
+    const link = this.app.fileManager.generateMarkdownLink(note, normalizePath(`${this.settings.folder}/page.md`));
     const goal = `From ${link}\n\n${body.length > NOTE_LIMIT ? `${body.slice(0, NOTE_LIMIT)}\n\n(The rest of the note was left out.)` : body}`;
     const made = await this.createPage({ title: note.basename, goal });
     return made.ok ? ok({ path: made.value, provider: this.addressee(note)?.id }) : made;
@@ -445,13 +447,14 @@ export class LiveStore implements Store {
     return done.ok ? ok(undefined) : done;
   }
 
+  /** A name no other note has. A second note of the same name could take over the user's [[links]] to the first. */
   private async freePath(title: string) {
     const folder = normalizePath(this.settings.folder.trim() || '/');
     if (folder !== '/' && !(this.app.vault.getAbstractFileByPath(folder) instanceof TFolder)) await this.app.vault.createFolder(folder);
     const name = title.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '').slice(0, 100).trim() || 'Untitled page';
     for (let i = 1; ; i++) {
-      const path = normalizePath(`${folder}/${name}${i > 1 ? ` ${i}` : ''}.md`);
-      if (!await this.app.vault.adapter.exists(path)) return path;
+      const free = `${name}${i > 1 ? ` ${i}` : ''}`, path = normalizePath(`${folder}/${free}.md`);
+      if (!this.app.metadataCache.getFirstLinkpathDest(free, '') && !await this.app.vault.adapter.exists(path)) return path;
     }
   }
 
