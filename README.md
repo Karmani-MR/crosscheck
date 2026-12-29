@@ -127,7 +127,7 @@ This is a pilot:
 - Use it only in a separate vault on your own disk that does not sync, and keep a copy of that vault. Crosscheck cannot tell that a folder is synced.
 - Agents do not work on Windows yet.
 - They are built for macOS and Linux. The automated tests use a stand-in for Codex, and agents have not been run with a real Codex on Linux.
-- An earlier build was tried on one Mac, a copy of a test vault, made-up notes, with macOS 26.6.2, Obsidian 1.16.2 and a real Codex with its default model. These passed: a run that added a line, made a note and left a deletion waiting; **Leave out**; the run still there after restarting Obsidian; Undo of one note and of the whole run, with the new note going to the Mac's Trash; Undo refusing a note edited later; and **Stop** with nothing changed. Not tried on a Mac: **Approve** on a waiting change, moves, more than one folder, a crash in the middle of a run, and a restart of the Mac.
+- An earlier build was tried on one Mac, a copy of a test vault, made-up notes (macOS 26.6.2, Obsidian 1.16.2, a real Codex with its default model). These passed: a run that added a line, made a note and left a deletion waiting; **Leave out**; the run still there after restarting Obsidian; Undo of one note and of the whole run, with the new note going to the Mac's Trash; Undo refusing a note edited later; and **Stop** with nothing changed. Not tried on a Mac: **Approve** on a waiting change, moves, more than one folder, a crash in the middle of a run, and a restart of the Mac.
 
 ### Run an agent
 
