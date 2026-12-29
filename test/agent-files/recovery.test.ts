@@ -4,9 +4,8 @@ import {
   chmodSync, lstatSync, readFileSync, readdirSync, renameSync, truncateSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
 import { FileGate, type Control, type RecoveryControl } from '../../src/agent-files';
-import { fixture, monday, op, reply, text } from './fixture';
+import { fixture, monday, op, reply, test, text } from './fixture';
 
 test('store run IDs survive restart and cannot overwrite any existing receipt', async t => {
   const f = fixture(t);

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
 import { CHANGE_SCHEMA, FileGate } from '../../src/agent-files';
-import { fixture, monday, op, reply, text } from './fixture';
+import { fixture, monday, op, reply, test, text } from './fixture';
 
 test('strict schema and all-or-nothing validation, including duplicate or escaped keys', async t => {
   const f = fixture(t);

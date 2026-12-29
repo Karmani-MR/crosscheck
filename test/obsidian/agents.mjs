@@ -10,7 +10,8 @@ const box = mkdtempSync(path.join(tmpdir(), 'agents-test-'));
 const script = path.join(box, 'script.json'), gate = path.join(box, 'gate'), log = path.join(box, 'log'), state = path.join(box, 'state');
 const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: state };
 const tool = value => { rmSync(gate, { force: true }); writeFileSync(script, JSON.stringify(value)); };
-const asked = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
+// What comes after the last line break is still being written.
+const asked = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1).map(l => JSON.parse(l)) : [];
 const ended = pid => { try { return / Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return true; } };
 
 let o = await open({ env });

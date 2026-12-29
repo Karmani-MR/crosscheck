@@ -2,12 +2,12 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import type { TestContext } from 'node:test';
 import { FileGate } from '../src/agent-files';
 import { AgentRuns, type Around } from '../src/app/agents';
 import type { AgentRun } from '../src/app/agents-contract';
 import { run } from '../src/runtime/run';
-import { fixture, monday, op, reply, text } from './agent-files/fixture';
+import { fixture, monday, op, reply, test, text } from './agent-files/fixture';
 
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 const value = <T>(result: { ok: true; value: T } | { ok: false; message: string }): T => { assert.ok(result.ok, result.ok ? '' : result.message); return result.value; };
@@ -218,6 +218,23 @@ test('Closed after an undo and before its change was marked: the run says undone
   assert.equal(run.changes[0]!.state, 'undone');
   assert.equal(run.changes[0]!.canUndo, false);
   assert.equal(run.message, 'Created 1 note. 1 change was undone.');
+});
+
+test('Closed in the middle of an undo, and the note edited since: undoing the run does not say that all is undone', async t => {
+  const s = setup(t, both), { runId, run } = await s.go(), process = s.host.process;
+  let hangs = false;
+  s.host.process = () => { hangs = true; return new Promise(() => {}); };
+  void s.agents.undo(runId, run.version, { trash: true });
+  await s.until(() => hangs, 'the undo to begin');
+  s.host.process = process;
+  const mine = `${s.read(monday)}- My own words.\n`;
+  s.write(monday, mine);
+  const again = s.reopen();
+  assert.equal(s.last(again).state, 'interrupted');
+  refused(await again.undo(runId, s.last(again).version, { trash: true }), /Not everything could be undone/);
+  assert.equal(s.read(monday), mine);
+  assert.equal(s.exists('Shop/Handoff.md'), false);
+  assert.ok(s.last(again).changes[0]!.message);
 });
 
 test('A note, agent or path of Codex that changed after the text was shown stops the press', t => {

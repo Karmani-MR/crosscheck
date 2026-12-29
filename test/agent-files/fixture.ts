@@ -3,7 +3,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { TestContext } from 'node:test';
+import nodeTest, { type TestContext } from 'node:test';
 import { FileGate, type Control, type Host, type Operation, type RecoveryControl } from '../../src/agent-files';
 
 export const monday = 'Shop/Monday.md';
@@ -11,6 +11,10 @@ export const text = '# Monday\n- Check for closures.\n';
 export const op = (kind: Operation['kind'], fields: Partial<Operation> = {}): Operation =>
   ({ kind, file: null, name: null, folder: null, text: null, removeProperties: [], ...fields });
 export const reply = (...operations: Operation[]) => JSON.stringify({ operations });
+
+/** The file gate checks who owns its history, which Windows cannot answer. Agents are refused there, so their tests are skipped. */
+export const test = (name: string, work: (t: TestContext) => void | Promise<void>) =>
+  nodeTest(name, { skip: !process.getuid && 'agents need a POSIX system' }, work);
 
 export function fixture(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'crosscheck-file-test-')));

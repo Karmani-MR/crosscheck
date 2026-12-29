@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
 import { FileGate } from '../../src/agent-files';
 import { prepare } from '../../src/agent-files/prose';
-import { fixture, monday, op, reply } from './fixture';
+import { fixture, monday, op, reply, test } from './fixture';
 
 const waits = (before: string, after: string) => {
   assert.ok(prepare(before, 'replace', after, []).reasons.length, after);
