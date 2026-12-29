@@ -38,7 +38,7 @@ Other ways in and out:
 
 **Crosscheck: Open the assistant** shows a chat in a narrow panel beside your notes, with the AI and model, a microphone and a send button. The full chat has the same microphone.
 
-Press the microphone (**Talk**), talk, and press it again. What you said appears in the question field, where you can change it. Then you send it as usual. Nothing is ever sent or accepted by voice.
+Press the microphone (**Talk**), talk, and press it again. Your words appear only then, not while you speak. They are in the question field, where you can change them. Then you send it as usual. Nothing is ever sent or accepted by voice.
 
 The answer to a question you spoke is read aloud, if you can see the chat. **Stop** ends the reading, and **Voice options** in the panel can turn it off. Other answers have a **Read aloud** button.
 
@@ -46,7 +46,7 @@ Talking needs a Mac with macOS 26 or later, permission for Obsidian to use the m
 
 On one Mac (macOS 26.6.2, Obsidian 1.16.2, yap 1.2.2), an earlier build took a made-up recording through the whole flow, with one real Claude Haiku answer read aloud. Eleven recordings were written down; the first took 21 seconds and the others 0.4 to 3. In a later build, Obsidian was started fresh five times, and each time the first made-up recording was written down in 0.8 to 1.0 seconds. **Cancel** followed at once by quitting left no recording in three tries, and the console showed no errors. Don't expect that speed every time: in the full flow afterwards, the first recording took 2.6 seconds and the ten that followed 2.2 to 2.6, because each time the first yap gave no answer and a second one did. We don't know why.
 
-A person speaking into a real microphone has not been tried, nor has the question macOS asks before an app may use the microphone.
+One person has used it with a real microphone, on one Mac. The question macOS asks before an app may use the microphone has not been tried.
 
 The automated tests ran on Linux with stand-ins for yap and the voices.
 
