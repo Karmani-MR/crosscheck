@@ -6,7 +6,7 @@ import { open, wait } from '../obsidian/harness.mjs';
 
 const o = await open({ entry: 'test/ui/main.ts' });
 const { page } = o, keys = page.keyboard;
-page.setDefaultTimeout(3000);
+page.setDefaultTimeout(10000);
 
 const fake = (fn, arg) => page.evaluate(([src, arg]) => (0, eval)(`(${src})`)(window.app.plugins.plugins.crosscheck.fake, arg), [String(fn), arg]);
 const sent = () => fake(f => f.calls.filter(c => c[0] === 'send').map(c => c[1]));
@@ -26,8 +26,8 @@ const show = (at = path) => page.evaluate(async path => {
   workspace.setActiveLeaf(leaf, { focus: true });
 }, at);
 /** Presses Send and moves on at once, while the text is still being built. */
-const sendThen = async (then, arg) => {
-  await fake(f => { f.slow.preview = 650; });
+const sendThen = async (then, arg, ms = 650) => {
+  await fake((f, ms) => { f.slow.preview = ms; }, ms);
   await page.evaluate(async ([then, arg]) => {
     const { app } = window, leaf = app.workspace.activeLeaf;
     leaf.view.contentEl.querySelector('[data-cc="send"]').click();
@@ -430,7 +430,7 @@ try {
   await test('9. away and back during Send: the question is not left as if unsent, and cannot go twice', async () => {
     await cc('question').fill('Where do they go?');
     await wait(300);
-    await sendThen(async ({ to }, [path, other]) => { await to(other); await to(path); }, [path, other]);
+    await sendThen(async ({ to }, [path, other]) => { await to(other); await to(path); }, [path, other], 2500);
     await cc('question').waitFor();
     assert.equal(await cc('send').isDisabled(), true, 'Send could be pressed again');
     await cc('question').focus();

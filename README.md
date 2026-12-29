@@ -43,7 +43,7 @@ To update, replace those three files and keep `data.json`. To check that a downl
 
 ### Build from source
 
-With Node.js 24 and npm:
+With Node.js 20 or newer and npm:
 
 ```sh
 git clone https://github.com/Karmani-MR/crosscheck.git
@@ -61,11 +61,11 @@ Crosscheck has no account, server or API key of its own. For these three it star
 
 | Tool | Sign in with | Where it runs | What has been tested with the real tool |
 | --- | --- | --- | --- |
-| [Codex](https://github.com/openai/codex) | `codex login` | On your computer, asking OpenAI's models | It answered three real questions inside Obsidian on one Mac, with two models |
-| [Claude Code](https://code.claude.com/docs) | `claude auth login` | On your computer, asking Anthropic's models | Real answers have not been tested |
-| [Perplexity CLI](https://github.com/perplexityai/perplexity) | `perplexity login` | In Perplexity's cloud. Needs a plan with access to Computer | Real answers have not been tested |
+| [Codex](https://github.com/openai/codex) | `codex login` | On your computer, asking OpenAI's models | It gave a real answer on a page in 0.1.0 on one Mac |
+| [Claude Code](https://code.claude.com/docs) | `claude auth login` | On your computer, asking Anthropic's models | Version 2.1.353 gave a real answer on a page in 0.1.0 on one Mac, used a made-up fact that was only on that page, and challenged a decision. Stop has not been tested |
+| [Perplexity CLI](https://github.com/perplexityai/perplexity) | `perplexity login` | In Perplexity's cloud. Needs a plan with access to Computer | It gave a real answer on a page in 0.1.0 on one Mac, and used a made-up fact that was only on that page. Stop, and running incognito, have not been tested |
 
-The automated tests use a stand-in program in place of all three.
+That was with macOS 26.6.2 and Obsidian 1.16.2, on one page for all three. The automated tests use a stand-in program in their place.
 
 On a Mac, Crosscheck also finds the Codex that comes with the ChatGPT app. It uses that copy only if no other is installed. If Crosscheck cannot find a tool, enter its full path in the settings. Settings shows a tool as signed in when its own status command says so, and as having answered only after it has really answered. On Windows, only `.exe` programs are started, so a tool installed as a `.cmd` script is not found.
 
@@ -107,7 +107,7 @@ If you edit a message before sending it, the page says so. The next message on t
 
 The plugin collects no analytics and connects to nothing on the internet itself. It makes network requests only to a server you added, and that has to be on this computer: `localhost`, `127.0.0.1` or `[::1]`. It asks that server for its list of models when Obsidian starts and when you check it, which sends no text of yours, and it sends a question only when you press send. It does not follow redirects.
 
-For a tool or program, the plugin starts it without a shell, in an empty temporary folder, with the question on standard input. It inherits your environment variables, as it would in a terminal. If a tool is not in a usual place, Crosscheck runs your login shell once to read its `PATH`.
+For a tool or program, the plugin starts it without a shell, in an empty temporary folder, with the question on standard input. It gets the environment variables Obsidian has, except Electron's own and `NODE_OPTIONS`. An Obsidian started from the Dock does not have those you set in a terminal's startup file, such as a proxy, so a tool that needs one can fail here and work there. Only `PATH` is read from your terminal: if a tool is not in a usual place, or is a script that starts other programs, Crosscheck runs your login shell to read it. It does so once while Obsidian is open, and again only when you check a tool that was missing or did not start, or when a program you add was not found.
 
 ### What each tool can still reach
 
@@ -115,14 +115,14 @@ These are the settings Crosscheck passes. They depend on the tool honouring them
 
 | Tool | What Crosscheck sets | What to keep in mind |
 | --- | --- | --- |
-| Codex | The shell, image viewing, web search, apps, plugins and sub-agents off. Your Codex config, rules, MCP servers and skills not used. Any tool that is left may read only the empty folder the run starts in, and write nowhere | Codex still sends your global `AGENTS.md`, from your Codex folder, with every question. It has no switch for that |
+| Codex | The shell, image viewing, web search, apps, plugins and sub-agents off. Your Codex config, rules, MCP servers and skills not used. What is left may read only the empty folder the run starts in, and write nowhere | Codex 0.170.0 still offers most models a tool that runs scripts, with tools inside it to edit a file and to read from MCP servers, and none of your servers is connected. In our check they could reach nothing outside that folder. Codex also sends your global `AGENTS.md`, from your Codex folder, with every question. It has no switch for that |
 | Claude | Its tools, connected MCP servers, skills and custom commands turned off at the start, safe mode, and a request not to save a session you can resume | It is a program on your computer with your user's access. It may still write some session files to disk |
 | Perplexity | Runs in the cloud, with no project, no saved assets, and failing rather than waiting when it wants your approval | We found no read-only switch. It may use services connected to your account |
 | One you added | Nothing. A program gets an empty folder to start in, and that is all | It has whatever access it has |
 
 We checked the Codex settings with Codex 0.170.0 on Linux, with a local stand-in for the model and all 11 models it listed: attempts to read or write a file outside that folder failed. The same check passed on one Mac with Codex 0.180.0-alpha.5.1 and the 12 models it listed. It has not been run on Windows. `npm run test:codex` runs the check on your own installation.
 
-For Claude, we have only seen these settings take effect in the start message of a signed-out Claude.
+For Claude, we have only seen these settings take effect in the start message of a signed-out Claude. It has answered real questions with them on, but nobody has tried to make it break them.
 
 ### Memory a tool keeps by itself
 
@@ -209,15 +209,15 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - If Obsidian is killed at the exact moment an answer is being saved, the answer can be in the answers folder while its page says "Interrupted".
 - A fault in Electron, which Obsidian is built on, can break off work when a second Obsidian window closes. Settings is one from Obsidian 1.16. If you close it again and again while an answer arrives, that answer can get stuck or be cut short. Crosscheck then doesn't call it answered. Press Stop, and what had arrived is kept. The fault is [fixed in Electron 42.10.0](https://releases.electronjs.org/release/v42.10.0).
 - If the answers folder can't be written to when an answer arrives, that answer is lost. A notice says so.
-- When a tool fails after its answer arrived, the page says there was no answer, and then shows the text it kept.
+- When a tool sends text and then fails without saying that it was done, the page says there was no answer, and then shows the text it kept.
 - Invisible characters in a note you use as a goal are sent to the AI along with the rest, and nothing on screen shows them.
 - If a note's name has signs that could run code, such as `$`, `<` or `&`, a page started from it gives the name without a link. If it is a task note, it also stays in the list after you start it.
-- Checked with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
+- Every change is tested with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
 - Some formatters put a space into an ID, as in `^d 1`. Crosscheck names the line and the repair on the page, and does not give the line a new ID.
 - A question you have not sent is cleared when its page is deleted. It is also lost if another program renames the note, or when Obsidian closes.
 - If a page is deleted or replaced while you are editing a proposal on it, the wording you typed is lost.
 - If you remove `crosscheck: 2` from the top of a note while an answer is on its way, the run has no Stop button until it ends. The answer is then saved in a new note.
-- Most testing was on Linux. On macOS, the unit tests and a short run with Codex passed on one Mac with Obsidian 1.16.2. On Windows, the unit tests pass, but those that start and stop a tool are skipped there, and the plugin has never been used on it.
+- Most testing was on Linux. On macOS, the unit tests passed on one Mac, and so did a run of 0.1.0 with all three tools: ask, edit and reject a proposal, stop, rename a page, paste a chat and start from a note. Copying a page was not tried there. On Windows, the unit tests pass, but those that start and stop a tool are skipped there, and the plugin has never been used on it.
 - On Windows, a tool left running by a crash of Obsidian is not cleaned up at the next start.
 
 ## Add a provider to the code

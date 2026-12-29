@@ -1,4 +1,4 @@
-import { accessSync, constants, readdirSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, openSync, readSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { Provider } from '../providers/types';
@@ -15,6 +15,7 @@ export interface Host {
   shellPath(): Promise<string>;
 }
 
+/** The shell runs the user's startup files, so it is asked once and only when `PATH` is needed. */
 let cached: Promise<string> | undefined;
 export const host: Host = {
   env: process.env,
@@ -110,7 +111,15 @@ export async function findProgram(typed: string, on: Host = host): Promise<strin
   return found.found ? found.file : undefined;
 }
 
-/** Script launchers such as `#!/usr/bin/env node` need the terminal's PATH as well. */
+function isScript(file: string): boolean {
+  try {
+    const from = openSync(file, 'r'), start = Buffer.alloc(2);
+    try { readSync(from, start, 0, 2, 0); } finally { closeSync(from); }
+    return start.toString('latin1') === '#!';
+  } catch { return false; }
+}
+
+/** A script such as `#!/usr/bin/env node` starts other programs, so it needs the terminal's PATH as well. */
 export async function envFor(file: string, on: Host = host): Promise<NodeJS.ProcessEnv> {
-  return childEnv(on.env, [path.dirname(file), ...split(await on.shellPath()), ...commonFolders(on.home, on.env)]);
+  return childEnv(on.env, [path.dirname(file), ...split(isScript(file) ? await on.shellPath() : ''), ...commonFolders(on.home, on.env)]);
 }

@@ -11,7 +11,7 @@ import { codex } from '../src/providers/codex';
 import { perplexity } from '../src/providers/perplexity';
 import type { Provider } from '../src/providers/types';
 import { Leftovers, startedAt, type Entry } from '../src/runtime/leftovers';
-import { childEnv, locate, readShellPath, type Host } from '../src/runtime/locate';
+import { childEnv, envFor, forgetShellPath, locate, readShellPath, type Host } from '../src/runtime/locate';
 import { start } from '../src/runtime/process';
 import { check, run, type RunInput } from '../src/runtime/run';
 import { tidy } from '../src/runtime/text';
@@ -134,6 +134,26 @@ test('The login shell is read past noisy startup files and a hanging one is aban
   assert.equal(await readShellPath({ SHELL: shell }, box), '');
   const took = Date.now() - started;
   assert.ok(took >= 4900 && took < 7000, `waited ${took} ms`);
+});
+
+test('The login shell is asked once, and only for a script or a tool that is nowhere else', posixOnly, async () => {
+  let asked = 0;
+  const on: Host = { env: { PATH: '/usr/bin:/bin' }, home: box, shellPath: async () => { asked++; return '/special/bin'; } };
+  const script = path.join(box, 'a-script');
+  writeFileSync(script, '#!/usr/bin/env node\n'); chmodSync(script, 0o755);
+  assert.equal((await locate({ name: 'env', binaries: ['env'] }, '', on)).found, true);
+  assert.doesNotMatch((await envFor(process.execPath, on)).PATH!, /special/);
+  assert.equal(asked, 0);
+  assert.match((await envFor(script, on)).PATH!, /special/);
+  assert.equal(asked, 1);
+  const shell = path.join(box, 'counted'), count = path.join(box, 'count'), before = process.env.SHELL;
+  writeFileSync(shell, `#!/bin/sh\necho x >>'${count}'; eval "$2"\n`); chmodSync(shell, 0o755);
+  process.env.SHELL = shell;
+  try {
+    forgetShellPath();
+    await Promise.all([envFor(script), envFor(script)]); await envFor(script);
+    assert.equal(readFileSync(count, 'utf8'), 'x\n');
+  } finally { process.env.SHELL = before; forgetShellPath(); }
 });
 
 test('Obsidian internals are not passed to the tool', () => {

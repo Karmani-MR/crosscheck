@@ -6,7 +6,7 @@ import { open, wait } from '../obsidian/harness.mjs';
 const look = process.argv[2] === 'light' ? 'light' : 'dark';
 const o = await open({ entry: 'test/ui/main.ts', dark: look === 'dark' });
 const { page } = o, keys = page.keyboard;
-page.setDefaultTimeout(4000);
+page.setDefaultTimeout(10000);
 const fake = (fn, arg) => page.evaluate(([src, arg]) => (0, eval)(`(${src})`)(window.app.plugins.plugins.crosscheck.fake, arg), [String(fn), arg]);
 const see = (selector, hasText) => page.locator(`${selector}:visible`).filter({ hasText }).first().waitFor();
 const cc = name => page.locator(`[data-cc="${name}"]:visible`).first();

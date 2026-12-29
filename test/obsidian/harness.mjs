@@ -2,6 +2,7 @@
 // Linux only. Needs xvfb. OBSIDIAN_VERSION picks another version. Set OBSIDIAN_APP to an unpacked
 // app's executable to skip the download.
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -34,6 +35,23 @@ function app() {
   rmSync(image); rmSync(code);
   renameSync(making, cache);
   return file;
+}
+
+const PLUGINS = {
+  dataview: ['blacksmithgu/obsidian-dataview/releases/download/0.5.68', '794e9eaede73920bb8d54b0eda4f5de2182d698cc638774500f24f14bcd4da0b'],
+  'templater-obsidian': ['SilentVoid13/Templater/releases/download/2.16.4', '72faa43509a4a371c322125c827f1a22c9051c06a80b5155df77424d7eed3616'],
+};
+/** The folder of another plugin's own release, downloaded for testing and never shipped. It must be exactly the one we tested. */
+export function released(id) {
+  const [from, sum] = PLUGINS[id], folder = path.join(root, '.cache/plugins', id);
+  mkdirSync(folder, { recursive: true });
+  for (const name of ['manifest.json', 'main.js']) {
+    const file = path.join(folder, name);
+    if (!existsSync(file)) execFileSync('curl', ['-fsSL', '--retry', '3', '-o', file, `https://github.com/${from}/${name}`]);
+  }
+  if (createHash('sha256').update(readFileSync(path.join(folder, 'main.js'))).digest('hex') === sum) return folder;
+  rmSync(folder, { recursive: true });
+  throw new Error(`The release of ${id} is not the one we tested.`);
 }
 
 // A test that throws or is told to stop must not leave its own Obsidian running.

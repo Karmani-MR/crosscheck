@@ -387,8 +387,9 @@ export class LiveStore implements Store {
 
   private async look(provider: AnyAi) {
     const newest = this.probe(provider);
+    // It may have been installed since the login shell was asked.
+    if (['missing', 'broken'].includes(this.views.get(provider.id)?.state ?? '')) forgetShellPath();
     this.show(provider, 'checking', 'Looking for it...');
-    forgetShellPath();
     this.modelLists.delete(provider.id);
     const health = await check(provider, this.prefs(provider).file);
     if (!newest() || this.closed) return;
@@ -465,6 +466,8 @@ export class LiveStore implements Store {
     const now = checked.value;
     if (now.kind === 'program') {
       const file = await findProgram(now.file);
+      // The next try reads the terminal's PATH again.
+      if (!file) forgetShellPath();
       if (!file) return no(now.file.trim() ? 'No program that can run was found there. Type its full path.' : 'Type the path to the program.');
       now.file = file;
     }

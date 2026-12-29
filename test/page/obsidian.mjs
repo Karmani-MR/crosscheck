@@ -1,9 +1,8 @@
-// Run with npx tsx test/page/obsidian.mjs. Optional: DATAVIEW_DIR and
-// TEMPLATER_DIR point to unpacked plugin releases, not a personal vault.
+// Run with npx tsx test/page/obsidian.mjs. Checks stored text with Dataview and Templater really running.
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { open, wait } from '../obsidian/harness.mjs';
+import { open, released, wait } from '../obsidian/harness.mjs';
 import { memory } from './memory.ts';
 import { noteLine } from '../../src/page/markdown.ts';
 
@@ -33,11 +32,10 @@ function answer(text, reply, words) {
 
 const o = await open();
 const requests = [];
-async function plugin(id, source, settings) {
-  if (!source) return;
-  const dir = path.join(o.vault, '.obsidian/plugins', id);
+async function plugin(id, settings) {
+  const source = released(id), dir = path.join(o.vault, '.obsidian/plugins', id);
   mkdirSync(dir, { recursive: true });
-  for (const f of ['manifest.json', 'main.js', 'styles.css']) copyFileSync(path.join(source, f), path.join(dir, f));
+  for (const f of ['manifest.json', 'main.js']) copyFileSync(path.join(source, f), path.join(dir, f));
   writeFileSync(path.join(dir, 'data.json'), JSON.stringify(settings));
   await o.page.evaluate(async id => {
     await app.plugins.loadManifests();
@@ -120,10 +118,10 @@ try {
     else requests.push(url);
     return route.abort();
   });
-  await plugin('dataview', process.env.DATAVIEW_DIR, {
+  await plugin('dataview', {
     enableDataviewJs: true, enableInlineDataviewJs: true, enableInlineDataview: true, inlineQueriesInCodeblocks: true,
   });
-  await plugin('templater-obsidian', process.env.TEMPLATER_DIR, {
+  await plugin('templater-obsidian', {
     trigger_on_file_creation: true, templates_folder: 'Templates',
   });
   await o.page.evaluate(async () => {
@@ -133,9 +131,9 @@ try {
   });
   await wait(1500);
   assert.ok(control, 'Control image was not requested');
-  if (process.env.DATAVIEW_DIR) assert.ok(await o.page.evaluate(() => window.dvControl));
-  if (process.env.TEMPLATER_DIR) assert.ok(await o.page.evaluate(() => window.templateControl));
-  console.log('Positive controls passed', !!process.env.DATAVIEW_DIR, !!process.env.TEMPLATER_DIR);
+  assert.ok(await o.page.evaluate(() => window.dvControl));
+  assert.ok(await o.page.evaluate(() => window.templateControl));
+  console.log('Dataview, Templater and image controls ran');
 
   const saved = ok(engine.settle(answer(note, sample, label), 'p1', { accept: true })).text;
   const cache = await index('Calendar', saved);

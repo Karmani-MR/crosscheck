@@ -146,6 +146,7 @@ const next = async (provider, model, question) => {
 };
 await next(mineId, 'typed-by-hand', 'What is quickest?');
 assert.deepEqual(JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1)).args, ['--model', 'typed-by-hand']);
+await o.page.evaluate(([id, mine]) => { window.app.plugins.plugins[id].store.setProvider(mine, { model: 'typed-by-hand' }); }, [manifest.id, mineId]);
 assert.ok((await call('models', mineId)).some(m => m.id === 'typed-by-hand'), 'a typed name is offered again');
 await good('settle', mixed, 'p1', { accept: true }, 'Use a hosted booking calendar');
 server.next = `I doubt it.\n\n\`\`\`crosscheck\n${JSON.stringify({ proposals: [{ kind: 'challenge', target: 'd1', text: 'It takes no deposits', source: null, restsOn: [] }] })}\n\`\`\``;
