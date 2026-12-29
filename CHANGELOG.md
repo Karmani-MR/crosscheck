@@ -2,12 +2,17 @@
 
 ## Unreleased
 
-- Agents, a pilot that is off unless you turn it on: Codex may change notes in folders you choose. Simple changes are made at once and can be undone, and moves, deletions and removed lines wait for you. Use a separate vault that does not sync.
-## Next (unreleased)
-
 - **Open the assistant** shows a chat in a panel beside your notes, with the AI, the model and a microphone.
-- Talk instead of typing, on a Mac with macOS 26 and [yap](https://github.com/finnvoor/yap). Your words appear in the question for you to check. The sound stays on your computer and is deleted once it is written down.
+- Talk instead of typing, on a Mac with macOS 26 and [yap](https://github.com/finnvoor/yap). Your words appear in the question for you to check, and nothing is sent by voice.
 - The answer to a spoken question is read aloud. Any other answer has a **Read aloud** button.
+- Agents, a pilot that is off unless you turn it on. An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes, see the exact text, and press run. You choose its Codex model from the same menu as in chats, or type a name.
+- Added lines, changed lines, simple properties and new notes are made at once, where you allowed it, and can be undone. Moves, deletions, removed lines and anything the check is unsure of wait for you.
+- Use agents only in a separate vault that does not sync, and keep a copy of it.
+- Agents do not work on Windows yet. They have been tried only in part on a Mac with a real Codex.
+- If you move or rename the vault's folder, agents start there with no agents and an empty history.
+- A folder that agents must not touch stays protected when the setting spells its name with the other sharp s (ẞ or ß).
+- Fixed: after you changed the path of Perplexity, names from the earlier list could still be used.
+- Fixed: a very long, empty or malformed name in Perplexity's list is replaced by the model's ID.
 
 ## 0.2.1 (2026-12-29)
 

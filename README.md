@@ -8,7 +8,7 @@ The kayak shop and the answers in these pictures are made up. No real AI was ask
 
 A challenge names one of your decisions and gives a reason. The decision turns amber until you keep it or reopen it. Reopening strikes it through, adds it to the open questions and flags whatever rested on it. Nothing is deleted.
 
-That is how chats work: an answer in a chat never changes a note without your press. [Agents](#agents-pilot) are a separate pilot, off unless you turn it on, in which Codex may change notes in folders you choose.
+That is how chats work: an answer proposes changes, and none is made without your press. [Agents](#agents-pilot) are a separate pilot, off unless you turn it on, in which Codex may change notes in folders you choose.
 
 ![The same chat after reopening. The decision is struck through, it is listed under Open, and the step that rested on it asks whether it still holds.](images/reopened-dark.png)
 
@@ -38,15 +38,20 @@ Other ways in and out:
 
 **Crosscheck: Open the assistant** shows a chat in a narrow panel beside your notes, with the AI and model, a microphone and a send button. The full chat has the same microphone.
 
-Press the microphone, talk, and press it again. What you said appears in the question field, where you can read and change it before you send it. The answer to a question you spoke is also read aloud. **Stop** ends the reading, and **Voice options** in the panel can turn it off. Talking never sends anything by itself, and it never accepts a proposed change.
+Press the microphone (**Talk**), talk, and press it again. What you said appears in the question field, where you can change it. Then you send it as usual. Nothing is ever sent or accepted by voice.
 
-Talking needs macOS 26 or later and [yap](https://github.com/finnvoor/yap), a free tool around the speech recognition built into macOS: `brew install yap`. Everything else works without it. We have tested talking and reading aloud only on Linux, with stand-ins for yap and for the voice. They have not been run on a Mac yet.
+The answer to a question you spoke is read aloud, if you can see the chat. **Stop** ends the reading, and **Voice options** in the panel can turn it off. Other answers have a **Read aloud** button.
 
-Where the sound goes:
+Talking needs a Mac with macOS 26 or later, permission for Obsidian to use the microphone, and [yap](https://github.com/finnvoor/yap), a free tool that uses the speech recognition built into macOS: `brew install yap`. It needs no key. Before yap gets a recording, its `yap --help` has to say that it transcribes. Everything else works without it.
 
-- The microphone is off until you press it. While it is on, the panel says **Listening** and shows the time. It turns off when you press the button again, press **Cancel**, hide or close the chat, close Obsidian, or after five minutes.
-- The recording stays in memory until you finish. It is then saved as a temporary file that only your user account can read, and yap turns it into text. The file is deleted right after that, also if you cancel or close Obsidian. If Obsidian crashes in that moment, the file is deleted the next time Crosscheck starts.
-- Crosscheck sends the sound nowhere. yap hands the file to Apple's speech recognition, which [does not send it to Apple's servers](https://developer.apple.com/documentation/speech/asking-permission-to-use-speech-recognition). The first time, macOS may download a language model for it.
+On one Mac (macOS 26.6.2, Obsidian 1.16.2, yap 1.2.2), a build from before the last voice changes took a made-up recording through the whole flow, with one real Claude Haiku answer read aloud. Eleven recordings were written down; the first took 21 seconds and the others 0.4 to 3. A person speaking into a real microphone has not been tried, nor has the question macOS asks before an app may use the microphone. The automated tests ran on Linux with stand-ins for yap and the voices.
+
+Where your voice goes:
+
+- The microphone is off until you press it. While it is on, the panel says **Listening** and shows the time.
+- It turns off when you press it again, hide or close the chat, or after five minutes. What you said is then written down. **Cancel**, turning the plugin off and quitting Obsidian turn it off and throw the recording away.
+- While you talk, the sound is in memory. It is then written to a temporary file that only your user account can read. The file is deleted once no yap is reading it: after the words are written down, or after you cancel. When you quit Obsidian or turn the plugin off, yap is stopped and every recording still on disk is deleted right away, also one you just cancelled. After a crash it is normally deleted the next time Crosscheck starts.
+- Crosscheck gives the file only to yap, on your computer. Apple says that the kind of speech recognition yap uses [does not send audio to Apple's servers](https://developer.apple.com/documentation/speech/asking-permission-to-use-speech-recognition). We have not checked network traffic. The first time, macOS may download a language model.
 - Only the text goes to the AI, and only when you send it.
 - Answers are read aloud by a voice that the system lists as installed on your computer. If it lists only online voices, nothing is read.
 
@@ -114,35 +119,78 @@ Tested with a stand-in program and a stand-in server. `llm` 0.38 was also run on
 
 ## Agents (pilot)
 
-An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes. Codex sends back a list of changes, and Crosscheck checks them and makes them. Codex is the only AI that agents can use. Crosscheck turns its tools off and sends it no path, only the text you were shown. This does not take every tool away: Codex 0.170.0 still offers most models a tool that runs scripts. See [What each tool can still reach](#what-each-tool-can-still-reach).
+An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes. Codex sends back a list of changes, and Crosscheck checks them and makes them. Codex is the only AI that agents can use.
 
-This is a pilot. Use it only in a separate vault on your own disk that does not sync, and keep a copy of that vault. It is off until you turn on **Settings → Crosscheck → Agents (pilot)**, for one vault on one computer. It works on macOS and Linux.
+This is a pilot:
 
-What is sent: the agent's name, job and instructions, your task, the full text and file names of the notes you picked, the names of folders where it may make notes, and fixed rules with a reply format. You see this text before you press run, and exactly that is sent, once. If a picked note changed since, nothing is sent and you look again. The path of a note is not sent. Codex adds your global `AGENTS.md`, if you have one, and its own memory is always off for agents.
+- It is off until you turn it on, for one vault on one computer.
+- Use it only in a separate vault on your own disk that does not sync, and keep a copy of that vault. Crosscheck cannot tell that a folder is synced.
+- Agents do not work on Windows yet.
+- They are built for macOS and Linux. The automated tests use a stand-in for Codex, and agents have not been run with a real Codex on Linux.
+- An earlier build was tried on one Mac, a copy of a test vault, made-up notes (macOS 26.6.2, Obsidian 1.16.2, a real Codex with its default model). These passed: a run that added a line, made a note and left a deletion waiting; **Leave out**; the run still there after restarting Obsidian; Undo of one note and of the whole run, with the new note going to the Mac's Trash; Undo refusing a note edited later; and **Stop** with nothing changed. Not tried on a Mac: **Approve** on a waiting change, moves, more than one folder, a crash in the middle of a run, and a restart of the Mac.
 
-What happens without asking you:
+### Run an agent
+
+1. Turn on **Settings → Crosscheck → Agents (pilot) → Let agents change notes in this vault**.
+2. Run **Crosscheck: Open agents (pilot)**, or press **Agents** above the list of chats.
+3. Press **New agent**. Give it a name, a job and instructions. Add each folder it may use with **Add a folder**, choose **Read only**, **Read and edit** or **Read, edit and make new notes**, and press **Save**. A folder includes the folders inside it. Under **Model**, keep the default of Codex, pick one from the list, or choose **Another model…** and type a name. You can save while the list is still loading. To read the list, Crosscheck starts Codex, which may contact OpenAI. That sends no text of yours.
+4. Write the **Task** and tick the notes under **Notes it gets**.
+5. **Show the exact text** shows what will be sent. Then press **Run**, which carries the agent's name.
+6. Read what changed. Under **Needs you**, press **Approve** or **Leave out** for each change that waits. **Undo this file** and **Undo the whole run** take changes back.
+
+An agent runs only when you press run, one at a time, for up to ten minutes. There are no schedules. A run takes up to 32 notes of 128 KB each, 512 KB together. It can make at most 24 changes, one per note. An agent has up to 32 folders, and cannot make folders.
+
+### What an agent sends
+
+The agent's name, job and instructions, your task, fixed rules, and the full text and file name of each note you picked, with whether it may be edited. For folders where it may make notes, only the folder's own name is sent. Crosscheck sends no paths. That text is sent once, when you press run. If a picked note changed since you looked, nothing is sent and you look again.
+
+Codex gets a fixed reply format with it, and adds its own instructions, your global `AGENTS.md`, if you have one, and [some details of its own](#what-is-sent-where). Its memory is always off for agents. Codex runs with the same settings as for a chat, so the same limits apply: see [What each tool can still reach](#what-each-tool-can-still-reach).
+
+### What changes without asking
 
 - Adding text at the end of a picked note, or changing lines and simple properties in it, if you allowed editing in that folder.
 - Making a new note, if you allowed that in that folder.
 
-Changes like these can still be wrong. A changed line can have another amount, name or meaning. The run shows the text before and after each change, and each change can be undone.
+Changes like these can still be wrong. A changed line can have another amount, name or meaning. The run shows the text before and after each change.
 
-What waits for you: moving or deleting a note, removing lines, and anything that could run, load or hide something, as far as the check can tell. You approve or leave out each one. Approving works only while the note has the text you were shown, and is closed in every tab. The check is cautious, so ordinary edits sometimes wait too. The details are in [docs/AGENT_FILES.md](docs/AGENT_FILES.md).
+### What waits for you
 
-What is never changed: chats and answer files, hidden folders, your template folders, files that instruct agents such as `AGENTS.md`, files that are not Markdown, notes that are open, and anything outside the folders you chose.
+- Moving or deleting a note, or writing over one. Moving a note does not update links to it.
+- Removing lines, emptying a note, reordering lines, or rewriting a line so much that it no longer matches the old one.
+- Anything that could run, load, hide, share or publish something, as far as the check can tell. This includes some Markdown and properties.
+- Removing a property or its value, changing what type it is, or adding or changing one that the check does not know. For some, you can tick **Always allow this property**.
+- Long or complex Markdown.
 
-- One agent runs at a time, with a ten-minute limit, and only when you press run. There are no schedules.
+The check is cautious, so ordinary edits sometimes wait too. The details are in [docs/AGENT_FILES.md](docs/AGENT_FILES.md).
+
+Approving works only while the note has the text you were shown, and is closed in every tab. If the note is open, close it and press **Approve** again. If its text has changed when you press **Approve**, that change is refused for good: putting the text back does not bring it back, so run the agent again. Undo is different: there, putting the text back helps.
+
+### What is never changed
+
+Chats and answer files, hidden folders, your template folders, files that instruct agents such as `AGENTS.md` and `CLAUDE.md`, files that are not Markdown, links to files elsewhere, and anything outside the folders you chose. A note with unusual characters in its name is refused. A note that is open in an Obsidian editor or canvas is not changed. Crosscheck cannot see that a note is open in another app or in another plugin's own editor.
+
+### Stop and undo
+
 - **Stop** before Codex has answered: no note is changed. **Stop** while notes are being changed: the step under way finishes, and nothing after it starts. A stopped move can leave the note in both places. What was changed stays, is shown, and can be undone. Text already sent stays with OpenAI.
 - If Obsidian closes during a run, the run is marked as cut off at the next start. Nothing is resumed or sent again.
-- **Undo** works only while the note has the text the agent left, and is closed in every tab. If you changed the text and put it back, Undo works again, unless Obsidian was cut off in the middle of an Undo of that note. Undoing a new note moves it to your system's trash, after you agree. Undo puts back the text. Finder tags and other extended attributes stay on a changed note, but not on a moved note, and a note that Undo has to make again, after a deletion or a move, does not get them back.
+- **Undo** works only while the note has the text the agent left, and is closed in every tab. If you changed the text and put it back, Undo works again, unless Obsidian was cut off in the middle of an Undo of that note. Undo puts back the text. Finder tags and other extended attributes stay on a changed note, but not on a moved note, and a note that Undo has to make again, after a deletion or a move, does not get them back. Undoing a move removes the new copy only if the original is back in its place.
+- A note that an agent deletes, or that Undo removes because the agent made it, goes to your system's trash. If that fails, Obsidian puts it in the vault's `.trash` folder. Undo asks before it removes a note.
 - If you change an agent, or the path of Codex, what still waits in its earlier runs can only be left out. Undo keeps working.
-- To undo changes, Crosscheck keeps the text of changed notes before and after, unencrypted, in a private folder outside the vault: `~/Library/Application Support/Crosscheck` on a Mac, `~/.local/state/crosscheck` on Linux. It does not sync, stays when you remove the plugin, and is never cleared by itself. When it holds 32 MB, agents stop until you make room. If you delete it, nothing in it can be undone.
-- Your agents and the switch are in that private folder too. If you move or rename the vault's folder, agents are off there, with no agents and an empty history. The old ones stay in the private folder.
-- Other plugins can react to a changed note, for example by running something in it.
+- While agents are off, you cannot see earlier runs or undo them.
+
+### What agents keep on your computer
+
+Agents keep a private folder outside the vault: `~/Library/Application Support/Crosscheck` on a Mac, and `~/.local/state/crosscheck` on Linux, or `crosscheck` inside `XDG_STATE_HOME` if you set it. It holds the switch, your agents, their instructions and folders, your tasks, and the text of changed notes before and after. None of this is encrypted. It does not sync, and it stays when you remove the plugin.
+
+- If you move or rename the vault's folder, agents are off there, with no agents and an empty history. The old ones stay in the private folder.
+- If the number your computer gives the disk changes, agents stay off and earlier runs cannot be undone. macOS may do this after a restart.
+- The history of changes holds at most 32 MB and is never cleared by itself. When it is full, a run still sends your text to Codex but changes no note. There is no button to make room: you delete history yourself, and what you delete cannot be undone.
+
+Other plugins can react to a changed note, for example by running something in it.
 
 ## What is sent where
 
-Nothing is sent until you press the send button (**Send to Codex**, for example), **Send test question** or, for an agent, run. This section is about chats. What an agent sends is [above](#agents-pilot). The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity. An AI you added gets the same text at the address or program you set. The line under the text says where the AI runs.
+Nothing is sent until you press the send button (**Send to Codex**, for example), **Send test question** or, for an agent, run. This section is about chats. What an agent sends is [above](#agents-pilot), and [Talk to a chat](#talk-to-a-chat) says where your voice goes. The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity. An AI you added gets the same text at the address or program you set. The line under the text says where the AI runs.
 
 The text of a message in a chat contains:
 
@@ -154,9 +202,11 @@ The text of a message in a chat contains:
 
 Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you have one. A goal started from a note holds a copy of that note, so it is sent with the chat. A turn that is damaged or not on this device is left out, and a chat that cannot be read is not sent. **Show the text** shows the text of the message before it goes. The tool may add its own instructions, and Codex also gets a fixed reply format, which holds field names and nothing from your notes.
 
+Codex also adds the path of the empty folder it runs in, your shell, the date, the time zone and its own IDs, both in chats and for agents. We saw this with Codex 0.170.0 on Linux and a stand-in model. No path of the vault was in it.
+
 If you edit a message before sending it, the chat says so. The next message in that chat is built from the whole chat again, so Crosscheck shows it to you before it can go out.
 
-The plugin collects no analytics. It makes network requests only to servers and services you added, and does not follow redirects. [Talk to a chat](#talk-to-a-chat) says where your voice goes. The servers and services:
+The plugin collects no analytics. It makes network requests only to servers and services you added, and does not follow redirects:
 
 - **A server on this computer** (`localhost`, `127.0.0.1` or `[::1]`). It is asked for its list of models when Obsidian starts, when you check it, and when a chat shows its models and the list isn't known yet. That sends no text of yours. It gets a question only when you press send or **Send test question**.
 - **A service online.** It is contacted only when you press send, **Send test question** or **Check**, always over `https`, and only if its certificate is valid. The key goes with each of these requests, to the host shown in the settings and nowhere else. Check asks for its list of models. The system's proxy settings are not used.
@@ -245,11 +295,14 @@ If Obsidian closes during a run, the question is already saved. The next start m
 
 Disable Crosscheck under **Settings → Community plugins**, then delete `.obsidian/plugins/crosscheck`. Your chats stay as ordinary Markdown notes, and your answer files stay beside them. If you used agents, they and their history also stay, in the private folder named [above](#agents-pilot). It holds the text of notes they changed, so delete it yourself if you no longer need to undo anything.
 
-The plugin keeps the folder names and the last-used provider in `data.json`, which is deleted with its folder. Program paths, the AIs you added, model choices, memory switches and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
+The plugin keeps the folder names, the last-used provider and whether answers are read aloud in `data.json`, which is deleted with its folder. Program paths, the AIs you added, model choices, memory switches and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
 
 ## Limits
 
 - Desktop only. There is no mobile version.
+- Talking works only on a Mac with macOS 26 or later. Elsewhere the microphone button says so, and typing works.
+- Writing down what you said can be slow. If there is no answer after 1.5 seconds plus a tenth of the recording's length, another yap is started beside the first, three at most. The first answer counts and the others are stopped. All are stopped after 10 minutes.
+- If the same chat is open in two tabs with different questions you have not sent, closing the tab you did not type in last loses its text.
 - One run at a time in each chat, with a ten-minute limit.
 - Answers appear when they are finished. While you wait you see the elapsed time and whatever the tool reports.
 - No boards, schedules or automatic runs. No built-in tool edits your files itself. With agents on, Crosscheck makes the changes that Codex proposes.
@@ -267,7 +320,7 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - When a tool sends text and then fails without saying that it was done, the chat says there was no answer, and then shows the text it kept.
 - Invisible characters in a note you use as a goal are sent to the AI along with the rest, and nothing on screen shows them.
 - If a note's name has signs that could run code, such as `$`, `<` or `&`, a chat started from it gives the name without a link. If it is a task note, it also stays in the list after you start it.
-- Every change is tested with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
+- Changes to chats are tested with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
 - Some formatters put a space into an ID, as in `^d 1`. Crosscheck names the line and the repair in the chat, and does not give the line a new ID.
 - A question you have not sent is cleared when its chat is deleted. It is also lost if another program renames the note, or when Obsidian closes.
 - If a chat is deleted or replaced while you are editing a proposal in it, the wording you typed is lost.
@@ -275,8 +328,11 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - Editing any part of a goal makes the whole goal use the note's wording, so code can lose its indentation and some signs may be wider.
 - Keep each item on one line, strike out only whole decisions, don't use comments to hide items, and use **Show the text** to check for ambiguous or shortened messages.
 - If you remove `crosscheck: 2` from the top of a note while an answer is on its way, the run has no Stop button until it ends. The answer is then saved in a new note.
-- Most testing was on Linux. On macOS, the unit tests passed on one Mac, and so did a run of 0.1.0 with all three tools: ask, edit and reject a proposal, stop, rename a page, paste a chat and start from a note. Copying a page was not tried there. On Windows, the unit tests pass, but those that start and stop a tool are skipped there, and the plugin has never been used on it.
+- Most testing was on Linux. Agents have been tried only in part on a Mac ([what was run](#agents-pilot)), and do not work on Windows. On macOS, the unit tests passed on one Mac, and so did a run of 0.1.0 with all three tools: ask, edit and reject a proposal, stop, rename a page, paste a chat and start from a note. Copying a page was not tried there. On Windows, unit tests that start and stop a tool are skipped, and so are the agent tests of file changes, because agents are refused there. The other unit tests passed there before agents were added. The plugin has never been used on Windows.
 - On Windows, a tool left running by a crash of Obsidian is not cleaned up at the next start.
+- Sending never waits for Perplexity's list of models. If you send before the list has loaded, or the program cannot list its models, the chat shows the ID of the model you picked instead of its readable name. The ID sent to the program is the same.
+- When the agents' history is full, a run still uses Codex and changes nothing. There is no button to clear the history.
+- On a slow or busy computer, a simple change by an agent can wait for your approval with "Check long or complex Markdown.", because the check gives up after 0.3 seconds. Nothing is lost by that.
 
 ## Add a provider to the code
 
