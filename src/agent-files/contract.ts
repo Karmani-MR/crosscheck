@@ -38,6 +38,7 @@ export interface Control {
 }
 
 export interface Host {
+  parseYaml(text: string): unknown;
   busy(path: string): boolean;
   process(path: string, compare: (before: string) => string): Promise<void>;
   trash(path: string, verify: () => void): Promise<void>;
@@ -57,6 +58,8 @@ export interface Entry {
   kind: Operation['kind'];
   steps: Step[];
   reasons: string[];
+  /** Only these unknown, plain property names may be allowed on this device. */
+  allowProperties?: string[];
   state: 'ready' | 'held' | 'applied' | 'conflict' | 'stopped' | 'undone' | 'interrupted';
   message?: string;
 }

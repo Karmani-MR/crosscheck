@@ -16,9 +16,11 @@ interface Plugins {
 export function templateFolders(app: App) {
   const { internalPlugins, plugins } = app as App & Plugins;
   const core = internalPlugins.plugins.templates;
-  const folder = core?.instance?.options?.folder;
+  const options = core?.instance?.options;
+  const folder = options?.folder;
   const templater = plugins.plugins['templater-obsidian']?.settings?.templates_folder;
-  check(!core?.enabled || typeof folder === 'string', 'Cannot verify the Templates folder.');
+  check(!core?.enabled || (options && typeof options === 'object' && !Array.isArray(options) &&
+    (folder === undefined || typeof folder === 'string')), 'Cannot verify the Templates folder.');
   check(!plugins.enabledPlugins.has('templater-obsidian') || typeof templater === 'string',
     'Cannot verify the Templater folder.');
   return [folder, templater].filter((s): s is string => !!s);
@@ -43,6 +45,7 @@ export function obsidianFiles(app: App, history: string, localPilot: boolean, pr
     root, history, localPilot,
     excluded: () => [vault.configDir, ...templateFolders(app), ...protectedPaths()],
     host: {
+      parseYaml: (require('obsidian') as typeof import('obsidian')).parseYaml,
       busy(path) {
         verify(path);
         let open = false;
@@ -61,6 +64,10 @@ export function obsidianFiles(app: App, history: string, localPilot: boolean, pr
         });
       },
       async trash(path, recheck) {
+        // Exclusive creates reach the filesystem before the vault watcher.
+        for (let i = 0; i < 40 && !vault.getFileByPath(path); i++) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
         const target = file(path);
         recheck();
         await vault.trash(target, true);

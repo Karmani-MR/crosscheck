@@ -16,6 +16,7 @@ test('compare inside process and never write over a concurrent user edit', async
   };
   const receipt = await f.apply(f.append, f.create);
   assert.equal(receipt.entries[0]!.state, 'conflict');
+  assert.doesNotMatch(receipt.entries[0]!.message!, /interrupted/);
   assert.equal(f.read(monday), 'New text');
   assert.equal(f.read('Shop/Handoff.md'), f.create.text);
 });
@@ -75,6 +76,7 @@ test('Undo restores only the agent post-image and refuses even a replacement wit
     const before = f.read(monday);
     f.write('Shop/Handoff.md', 'My handoff');
     const undo = await f.gate.undo(run, f.control, true);
+    if (change === 'opened') assert.match(undo.entries[0]!.message!, /Close the note/);
     assert.ok(undo.entries.every(e => e.state !== 'undone'));
     assert.equal(f.read(monday), before);
     assert.equal(f.read('Shop/Handoff.md'), 'My handoff');
@@ -170,7 +172,8 @@ test('history is owner-only and tampered local records and forged receipts do no
   tampered.entries[0]!.steps[0]!.before!.text = 'Forged';
   await assert.rejects(f.gate.undo(tampered, f.control));
   chmodSync(path, 0o644);
-  assert.throws(() => f.gate.history(), /Undo is not available/);
+  assert.deepEqual(f.gate.history(), []);
+  assert.ok(f.gate.historyProblems[0]?.includes(run.id + '.json'));
   assert.equal(f.read(monday), text + f.append.text);
 });
 

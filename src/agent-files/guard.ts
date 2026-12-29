@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readSync,
+  closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readSync,
   realpathSync, writeFileSync, type BigIntStats,
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -24,6 +24,7 @@ export interface Image {
   text: string;
   hash: string;
   stamp: string;
+  mode: number;
 }
 
 function physical(s: BigIntStats) {
@@ -38,9 +39,12 @@ function stamp(s: BigIntStats) {
 
 function component(name: string) {
   check(typeof name === 'string' && name.length > 0 && Buffer.byteLength(name) <= 200 &&
-    /^[\p{L}\p{N}()][\p{L}\p{M}\p{N} ()'_.-]*$/u.test(name) && !/[ .]$/.test(name) &&
+    /^[\p{L}\p{N}\p{Extended_Pictographic}()][\p{L}\p{M}\p{N}\p{Extended_Pictographic} &!,()'_.-]*$/u.test(name) && !/[ .]$/.test(name) &&
     !name.includes('..') && name.normalize('NFKC') === name, 'Use an unambiguous visible name.');
-  check(!['agents.md', 'claude.md', 'crosscheck answers'].includes(fold(name)),
+  const key = fold(name);
+  check(key !== 'crosscheck answers' &&
+    !/^(?:agents?|claude|gemini|skills?|copilot|codex|cursor|windsurf|clinerules|instructions?|rules)(?:[._-].+)?\.md$/.test(key) &&
+    !/[._-](?:instructions?|agents?|rules|skills?)(?:[._-].+)?\.md$/.test(key),
     'This name is reserved for configuration or instructions.');
 }
 
@@ -80,7 +84,9 @@ export class Guard {
   private allowed(path: string) {
     const key = fold(path);
     for (const raw of this.excluded()) {
-      const prefix = fold(raw.replace(/\/+$/, ''));
+      const parts = raw.replace(/\\/g, '/').split('/').map(s => s.trim()).filter(Boolean);
+      check(parts.every(s => s !== '.' && s !== '..'), 'Check the protected folder settings.');
+      const prefix = fold(parts.join('/'));
       check(prefix && key !== prefix && !key.startsWith(prefix + '/'), 'That path is protected.');
     }
   }
@@ -103,7 +109,7 @@ export class Guard {
 
   verify(grant: Grant) {
     check(this.bind(grant.path, grant.edit, grant.create).identity === grant.identity,
-      'The folder has changed. Set up access again.');
+      'The folder or disk identifier changed. Check the volume and set up access again.');
   }
 
   // Bind every intervening folder, not just the top-level grant. Replacing a
@@ -147,18 +153,20 @@ export class Guard {
         this.locate(grant, name).mark === mark, 'The file changed while reading.');
       const text = bytes.toString('utf8');
       check(Buffer.from(text).equals(bytes) && !text.includes('\0'), 'A UTF-8 text note is required.');
-      return { text, hash: digest(text), stamp: mark };
+      return { text, hash: digest(text), stamp: mark, mode: Number(s.mode & 0o777n) };
     } finally { closeSync(fd); }
   }
 
-  create(grant: Grant, name: string, text: string, restoring: boolean) {
+  create(grant: Grant, name: string, text: string, restoring: boolean, mode?: number) {
     const { path, mark } = this.locate(grant, name);
     check(mark === null && (grant.create || restoring) && grant.edit, 'Creation is not allowed here.');
-    const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      mode === undefined ? 0o666 : 0o600);
     try {
       const s = fstatSync(fd, { bigint: true });
       check(stamp(s) === this.locate(grant, name).mark, 'The new file changed.');
       writeFileSync(fd, text);
+      if (mode !== undefined) fchmodSync(fd, mode & 0o777);
       fsyncSync(fd);
     } finally { closeSync(fd); }
   }

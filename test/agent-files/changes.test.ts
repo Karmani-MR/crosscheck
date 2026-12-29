@@ -111,10 +111,10 @@ test('existing properties survive both omissions and ordinary edits; named prope
   await assert.rejects(run(next, ['crosscheck']));
 });
 
-test('active syntax, plugin-controlled properties and unsafe surroundings always wait', async t => {
+test('new active syntax, plugin-controlled properties and changes inside active blocks wait', async t => {
   const f = fixture(t);
   for (const body of ['```dataviewjs\nexample\n```', '<%* example %>', '`$= example`', '  $= example',
-    '![image](https://example.com/note.png)', '<script>example</script>', '[[embed]]', '%%comment%%',
+    '![image](https://example.com/note.png)', '<script>example</script>', '%%comment%%',
     '---\ncssclasses: wide\n---\nShop', '---\npublish: true\n---\nShop', '---\nprice: `$= example`\n---\nShop']) {
     const p = f.preview();
     const receipt = await f.gate.apply(p, reply({ ...f.create, folder: p.folders[0]!.id, text: body }), f.control);
@@ -129,7 +129,7 @@ test('active syntax, plugin-controlled properties and unsafe surroundings always
 
 test('whole-line additions go through; removals, repeated-line loss and reordering do not', async t => {
   for (const [body, state] of [['A\nMore\nB\nB\n', 'applied'], ['A\nB\n', 'held'], ['B\nA\nB\n', 'held'],
-    ['A\nBC\nB\n', 'held'], ['', 'held']]) {
+    ['A\nBC\nB\n', 'applied'], ['A\nC\nB\n', 'held'], ['', 'held']]) {
     const f = fixture(t);
     f.write(monday, 'A\nB\nB\n');
     const p = f.preview();

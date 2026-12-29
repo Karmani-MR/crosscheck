@@ -30,6 +30,22 @@ export function fixture(t: TestContext) {
   const busy = new Set<string>();
   const trashed: string[] = [];
   const host: Host = {
+    // Stand-in for these small fixtures only. The adapter suite uses Obsidian's reader.
+    parseYaml(source) {
+      const result: Record<string, unknown> = {};
+      let key = '';
+      for (const line of source.trimEnd().split(/\r?\n/)) {
+        const item = /^\s*-\s+(.+)$/.exec(line);
+        if (item) { ((result[key] ??= []) as string[]).push(item[1]!); continue; }
+        const part = /^([^:]+):\s*(.*)$/.exec(line);
+        if (!part || /:\s|^[-?]\s|^!|^['"][^'"]*$/.test(part[2]!)) throw new Error('Bad fixture.');
+        key = part[1]!.trim();
+        const raw = part[2]!.trim();
+        result[key] = raw.startsWith('[') ? raw.slice(1, -1).split(',').map(s => s.trim())
+          : raw ? raw.replace(/^(['"])(.*)\1$/, '$2') : null;
+      }
+      return result;
+    },
     busy: s => busy.has(s),
     async process(s, compare) { write(s, compare(read(s))); },
     async trash(s, verify) {

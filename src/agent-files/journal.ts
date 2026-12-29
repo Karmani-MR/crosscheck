@@ -28,6 +28,14 @@ export class Journal {
     if (!readdirSync(dir).length) this.write('key', randomBytes(32));
     this.key = this.read('key');
     check(this.key.length === 32, lost);
+    // macOS can renumber a disk. Do not mistake all receipts for damaged
+    // ones, or silently trust a different volume mounted at the same path.
+    const marker = 'vault';
+    const binding = this.sign('vault identity');
+    if (readdirSync(dir).includes(marker)) {
+      check(this.read(marker).toString() === binding,
+        'The vault, disk identifier or private history key changed. Check the volume before setting up access again. Keep the original history for recovery.');
+    } else this.write(marker, Buffer.from(binding));
   }
 
   private directory() {
@@ -67,6 +75,22 @@ export class Journal {
 
   private sign(body: string) {
     return createHmac('sha256', this.key).update(this.vault + '\n' + body).digest('hex');
+  }
+
+  properties(): string[] {
+    check(this.directory() === this.identity && this.read('key').equals(this.key), lost);
+    if (!readdirSync(this.dir).includes('properties')) return [];
+    const data = this.read('properties').toString('utf8'), body = data.slice(65);
+    check(data.slice(0, 65) === this.sign('properties\n' + body) + '\n', lost);
+    const names = JSON.parse(body);
+    check(Array.isArray(names) && names.every(n => typeof n === 'string'), lost);
+    return names;
+  }
+
+  allow(names: string[]) {
+    const body = JSON.stringify([...new Set([...this.properties(), ...names])]);
+    check(Buffer.byteLength(body) <= 8192, 'The local property list is full.');
+    this.write('properties', Buffer.from(this.sign('properties\n' + body) + '\n' + body));
   }
 
   save(run: Receipt) {
