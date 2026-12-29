@@ -76,7 +76,7 @@ export function gather(lines: Line[], around = 2): (Line | Line[])[] {
   return out;
 }
 
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Zl}\p{Zp}\p{Zs}\u115f\u1160\u2800\u3164\uffa0\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+const UNSEEN = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Zl}\p{Zp}\p{Zs}\u115f\u1160\u2800\u3164\uffa0\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
 /** Cuts a text where it has a character that does not show, or that turns text around, so it can be named. An emoji may need some of them. */
 export function reveal(text: string): { text: string; code?: string }[] {
   const out: { text: string; code?: string }[] = [], all = [...text], picture = (s = '') => /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]/u.test(s);
