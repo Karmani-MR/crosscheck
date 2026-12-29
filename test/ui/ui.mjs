@@ -371,7 +371,7 @@ try {
   const field = name => form.locator(`[data-own="${name}"]`);
   await form.getByRole('button', { name: 'Add an AI' }).click();
   assert.equal(await field('url').inputValue(), 'http://localhost:11434/v1');
-  await form.locator('select').selectOption({ label: 'Another program' });
+  await form.locator('select:not(.is-measuring)').selectOption({ label: 'Another program' });
   await form.getByText('Never use a shell here').waitFor();
   await field('name').fill('Mine');
   await field('file').fill('/opt/mine');

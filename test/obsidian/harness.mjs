@@ -107,7 +107,8 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
           if (await p.locator('.crosscheck-provider').count().catch(() => 0)) return p;
       throw new Error('Settings did not open');
     },
-    closeSettings: () => page.evaluate(() => window.app.setting.close()),
+    /** Closing a window can drop what the main one is waiting for (electron/electron#52964), so nothing is asked of it just after. */
+    closeSettings: async () => { await page.evaluate(() => window.app.setting.close()); await wait(1000); },
     /** `kill` imitates a crash: no cleanup code runs in the app. */
     close: async ({ kill = false, keep = false } = {}) => {
       if (!kill) await page.evaluate(() => window.close()).catch(() => {});
