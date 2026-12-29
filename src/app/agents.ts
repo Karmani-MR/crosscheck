@@ -347,7 +347,7 @@ export class AgentRuns implements Agents {
     const receipt = active ? undefined : this.receipts.get(run.id), entries = receipt?.entries ?? [];
     const waits = entries.some(e => e.state === 'held');
     const state: AgentRun['state'] = active ? run.stage === 'changing' ? 'changing' : 'working'
-      : run.stage === 'interrupted' || entries.some(e => e.state === 'interrupted') ? 'interrupted'
+      : run.stage === 'interrupted' || entries.some(e => stateOf(e) === 'interrupted') ? 'interrupted'
       : waits ? 'needs-you' : run.stage === 'answered' ? 'done' : run.stage === 'stopped' ? 'stopped' : 'failed';
     return {
       id: run.id, agent: run.agent, task: run.task, model: run.model, startedAt: run.started, state,
@@ -360,18 +360,22 @@ export class AgentRuns implements Agents {
 
 const versionOf = (receipt: Receipt) => createHash('sha256').update(JSON.stringify(receipt)).digest('hex').slice(0, 24);
 
+/** A crash can come after a step was undone and before its change was marked so. The steps are right. */
+const stateOf = ({ state, steps }: Entry) => state !== 'applied' || !steps.some(s => s.state === 'undone') ? state : steps.every(s => s.state === 'undone') ? 'undone' : 'interrupted';
+
 function changeOf(entry: Entry): AgentChange {
   const done = entry.steps.filter(s => s.state === 'done'), pathOf = (s: Entry['steps'][number]) => `${s.grant.path}/${s.name}`;
   const canUndo = done.length > 0 && !entry.steps.some(s => s.state === 'uncertain');
   return {
-    kind: entry.kind, state: entry.state, reasons: [...entry.reasons], message: entry.message ?? '',
+    kind: entry.kind, state: stateOf(entry), reasons: [...entry.reasons], message: entry.message ?? '',
     steps: entry.steps.map(s => ({ path: pathOf(s), before: s.before?.text ?? null, after: s.after?.text ?? null, state: s.state })),
     allowProperties: [...entry.allowProperties ?? []], canUndo, trashes: canUndo ? done.filter(s => !s.before).map(pathOf) : [],
   };
 }
 
 /** Counts what the record says, and nothing else. */
-function summary({ entries }: Receipt, stopped: boolean) {
+function summary(receipt: Receipt, stopped: boolean) {
+  const entries = receipt.entries.map(e => ({ ...e, state: stateOf(e) }));
   const count = (test: (entry: Entry) => boolean) => entries.filter(test).length;
   const applied = (...kinds: Entry['kind'][]) => count(e => e.state === 'applied' && kinds.includes(e.kind));
   const say = (n: number, one: string, many: string) => n ? n === 1 ? one : many.replace('#', String(n)) : '';

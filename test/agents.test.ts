@@ -198,6 +198,16 @@ test('Closed between two notes: the next start shows what was written, and it ca
   assert.equal(s.read(monday), text);
 });
 
+test('Closed after an undo and before its change was marked: the run says undone', async t => {
+  const s = setup(t, both), { runId, run: done } = await s.go(), gate = s.around.gate;
+  value(await s.agents.undo(runId, done.version, { change: 0 }));
+  s.around.gate = history => { const made = gate(history), read = made.history.bind(made); made.history = () => read().map(r => ({ ...r, entries: r.entries.map((e, i) => i ? e : { ...e, state: 'applied' }) })); return made; };
+  const run = s.last(s.reopen());
+  assert.equal(run.changes[0]!.state, 'undone');
+  assert.equal(run.changes[0]!.canUndo, false);
+  assert.equal(run.message, 'Created 1 note. 1 change was undone.');
+});
+
 test('A note, agent or path of Codex that changed after the text was shown stops the press', t => {
   const s = setup(t), id = s.on(), plan = () => value(s.agents.prepare({ agent: id, task: 'x', notes: [monday] }));
   const first = plan();
