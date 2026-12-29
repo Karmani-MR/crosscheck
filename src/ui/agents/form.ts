@@ -95,12 +95,12 @@ export class AgentForm extends Pane {
     what.value = draft.instructions;
     what.addEventListener('input', () => { draft.instructions = what.value; this.describe(); this.error.hide(); });
     this.model(more);
-    if (kind === 'edit') {
+    if (kind !== 'new') {
       const box = more.createEl('label', { cls: 'crosscheck-tick' }), on = box.createEl('input', { type: 'checkbox' });
       on.checked = draft.enabled;
       on.addEventListener('change', () => { draft.enabled = on.checked; this.describe(); this.error.hide(); });
       box.createSpan({ text: 'This agent may be run' });
-      form.createDiv({ cls: 'crosscheck-faint', text: 'If you save a change, what still waits in its earlier runs can only be left out.' });
+      if (kind === 'edit') form.createDiv({ cls: 'crosscheck-faint', text: 'If you save a change, what still waits in its earlier runs can only be left out.' });
     }
     more.createDiv({ cls: 'crosscheck-faint', text: 'Agents run with Codex. Web search, commands and cloud are not available yet.' });
     this.describe();
