@@ -8,13 +8,33 @@ on:
 permissions: {}
 
 jobs:
+  # The full CI may have passed on main for this very commit. Then it is not repeated.
+  # No such run, or no answer from GitHub, means that it runs here.
+  tested:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      passed: ${{ steps.look.outputs.passed }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&status=success" --jq .total_count) || runs=0
+          if [ "$runs" -gt 0 ]; then echo passed=true; else echo passed=false; fi | tee -a "$GITHUB_OUTPUT"
+
   test:
+    needs: tested
+    if: needs.tested.outputs.passed == 'false'
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
 
   build:
-    needs: test
+    needs: [tested, test]
+    if: ${{ !cancelled() && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.tested.outputs.passed == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -51,6 +71,8 @@ jobs:
   # Only this job may write to the repository, and it runs no code from it.
   publish:
     needs: build
+    # Without this, a skipped test would skip this job too.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
