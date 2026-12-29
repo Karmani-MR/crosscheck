@@ -52,7 +52,8 @@ export function obsidianFiles(app: App, history: string, localPilot: boolean, pr
       parseYaml: (require('obsidian') as typeof import('obsidian')).parseYaml,
       busy(path) {
         verify(path);
-        let open = false;
+        // A card being edited in a canvas has no tab of its own.
+        let open = workspace.activeEditor?.file?.path === path;
         const { TextFileView } = require('obsidian') as typeof import('obsidian');
         workspace.iterateAllLeaves(leaf => {
           // Only an editor can hold unsaved text. Sidebar panes, such as Outgoing links, keep naming a note after it is closed.

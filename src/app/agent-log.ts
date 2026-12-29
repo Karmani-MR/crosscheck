@@ -58,7 +58,7 @@ export function saveFile(file: string, value: unknown) {
     writeFileSync(next, JSON.stringify(value), { mode: 0o600, flag: 'wx', flush: true });
     renameSync(next, file);
   } catch (error) {
-    rmSync(next, { force: true });
+    try { rmSync(next, { force: true }); } catch { /* The first problem is the one to report. */ }
     // Without the path, which means nothing to the user: "EACCES: permission denied, open '/...'".
     throw new Error(`${(error as Error).message.split(', ')[0]}.`);
   }
