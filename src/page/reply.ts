@@ -26,7 +26,8 @@ function unpack(raw: string): RawReply | undefined {
     const data = json(content);
     if (data) return hasKeys(data, REPLY_SCHEMA.required) && typeof data.reply === 'string' ? data : undefined;
   }
-  const rows = raw.trimEnd().split(/\r\n?|\n/);
+  const rows = raw.split(/\r\n?|\n/);
+  while (rows.length && /^[ \t]*$/.test(rows.at(-1)!)) rows.pop();
   let fence: string | undefined;
   let start = 0;
   for (const [i, row] of rows.entries()) {
@@ -58,7 +59,7 @@ export function check(page: Page, candidates: (RawProposal | CheckedProposal)[],
     let target: ItemId | null = null;
     if (p.kind === 'close' || p.kind === 'challenge') {
       if (!p.target || !(p.kind === 'close' ? open : standing).has(p.target)) {
-        if (p.kind === 'challenge') comments.push(text);
+        if (p.kind === 'challenge' && comments.length < MAX_PROPOSALS) comments.push(text);
         continue;
       }
       target = p.target as ItemId;

@@ -6,25 +6,30 @@ type Prefix = 't' | 'p' | 'd' | 'q' | 'n';
 /** All offsets refer to the original string. No edit shifts a later edit's target. */
 export class Edits {
   private changes: { start: number; end: number; value: string }[] = [];
-  private highest = new Map<string, bigint>();
+  private highest = new Map<string, number>();
+  private reserved = new Set<string>();
   private newline: string;
 
   constructor(private text: string, private doc: Document) {
     this.newline = /\r\n?|\n/.exec(text)?.[0] ?? '\n';
-    for (const match of text.matchAll(/\^([tpdqn])(\d+)\b/g)) {
-      const prefix = match[1]!, number = BigInt(match[2]!);
-      if (number > (this.highest.get(prefix) ?? 0n)) this.highest.set(prefix, number);
+    // Reserve even unusually long IDs, but never turn arbitrary prose into huge counters.
+    for (const match of text.matchAll(/(?<!\\)\^([tpdqn])(\d+)\b/g)) {
+      const prefix = match[1]!, digits = match[2]!;
+      if (digits.length > 9) this.reserved.add(prefix + digits);
+      else if (+digits > (this.highest.get(prefix) ?? 0)) this.highest.set(prefix, +digits);
     }
   }
 
   next<P extends Prefix>(prefix: P): `${P}${number}` {
-    const id = (this.highest.get(prefix) ?? 0n) + 1n;
+    let id = (this.highest.get(prefix) ?? 0) + 1;
+    while (this.reserved.has(prefix + id)) id++;
     this.highest.set(prefix, id);
     return (prefix + id) as `${P}${number}`;
   }
 
   change(start: number, end: number, value: string) {
-    this.changes.push({ start, end, value: value.replace(/\n/g, this.newline) });
+    const local = /^(?:\r\n?|\n)/.exec(this.text.slice(end, end + 2))?.[0] ?? this.newline;
+    this.changes.push({ start, end, value: value.replace(/\n/g, local) });
   }
 
   after(line: Line, value: string) {
@@ -42,7 +47,8 @@ export class Edits {
       const end = this.text.length;
       this.change(end, end, this.text.endsWith(this.newline) ? '\n' + value + '\n' : '\n\n' + value);
     } else if (last) {
-      this.after(last, (section === 'Thread' ? '\n' : '') + value);
+      const separate = section === 'Thread' || /^\s*</.test(last.text) || />\s*$/.test(last.text);
+      this.after(last, (separate ? '\n' : '') + value);
     } else {
       const pos = this.doc.threadStart!;
       this.change(pos, pos, '## ' + section + '\n' + value + '\n\n');

@@ -59,16 +59,17 @@ Choose one before April.
 
 ## Rules
 
-- Never rebuild a page from parsed data. Every edit inserts or replaces the smallest possible span of the current text. All other bytes stay the same: spacing, line endings, unknown lines, extra sections, extra properties.
+- Read the current note for each edit. Insert or replace only the affected spans. Preserve other bytes, including a byte order mark, mixed line endings, tabs, unknown lines, extra sections and properties.
 - Only notes with `crosscheck: 1` in their properties are ever changed. A sample page also has `sample: true`.
-- A section starts at an unindented `## ` heading outside a code fence. Goal, Decided, Open, Next and Thread may be in any order and users may add others. If Decided, Open or Next is missing, add its heading when something first needs it.
-- An item is an unindented list line in Decided, Open or Next. Its ID is the last thing on the line. Details are indented list lines under it. Keep unknown details as they are.
-- Items typed by hand have no ID. `begin` adds one at the end of the line and changes nothing else on it.
-- New IDs are one more than the highest ever seen anywhere in the file, including in links, so an ID is never reused after a deletion.
+- A section starts at an unindented `## ` heading and ends at the next unindented level-one or level-two heading or the end of the file. Goal, Decided, Open, Next and Thread may be in any order. Other sections are allowed. A missing Decided, Open or Next is inserted before Thread when an item first needs it.
+- Ignore headings and lists inside fenced blocks (including a fence on a list marker), and inside blocks beginning with `<!--`, `%%` or `$$`. This is a line-based format, not a full Markdown parser.
+- An item is an unindented list entry in Decided, Open or Next, not a horizontal rule. Indent continuation lines. Put the ID at the end of the paragraph, before indented list details. Unknown details are kept. A new detail goes after the last line of text.
+- When a turn begins, an item without a block ID gets one: `^d` for Decided, `^q` for Open or `^n` for Next, followed by a number. An item with a personal ID or an ID from another section still appears in its current section with `id: null`. It keeps the old anchor and cannot be targeted by proposals.
+- Number each prefix separately, including turns (`t`) and proposals (`p`). Count unescaped IDs and references in the current file, including links and literal examples in code. Start above the highest number with up to nine digits and skip any longer IDs already present. A number can be reused if all traces of it are deleted.
 - An open item is closed by an `answered:` detail or a ticked checkbox. The plugin writes no checkbox there, because Obsidian strikes through the answer under a ticked item. Next uses checkboxes.
-- Reopening strikes through the decision and adds an open question. Nothing is deleted and links keep working.
-- Keeping a challenged decision changes `challenged in` to `kept after` on that detail.
-- Reopening adds `check again:` to every item that rests on the decision, directly or through others. It never rewrites their text.
+- Keeping a decision resolves only the selected challenge. Its detail changes from `challenged in` to `kept after`.
+- Reopening strikes through the decision, keeps its ID and links it to one new question with `reopened as`. All pending challenges on the decision change to `Reopened`, gain a `became` link to that question, and their details change to `reopened after`. The new question copies the decision as cleaned, single-line text. Give an empty decision some text first.
+- Reopening adds `check again:` to items that rest on the decision, directly or through others. The same check runs when a proposal is accepted later. Confirming an item removes its check-again details, not its dependencies.
 
 ## Turns
 
@@ -83,21 +84,24 @@ A turn is a `### ` heading, one question callout, one outcome callout, then its 
 | `[!warning] Interrupted` | interrupted |
 | `[!quote] Pasted from ChatGPT` | pasted. There is no question callout |
 
-Questions, answers and pasted chats always have `> ` before every line, so nothing in them can become a section, item or turn.
+Each line of a question, answer or pasted chat starts with `> `. The engine does not read headings or lists inside the quotation as page structure. The first recognized outcome sets the state; unrelated quotations are not outcomes.
 
-Proposal lines start with `**Proposed**`, `**Accepted**`, `**Rejected**`, or `**Challenge** to`, `**Reopened**`, `**Kept**` for challenges. A challenge that names no real decision becomes a `**Comment**` line without an ID.
+Finishing a turn matches the ID, minute and provider. When both sides have a run marker, the device and deadline must match too. If a marker is missing or unreadable, use the other checks. A deleted or replaced turn gets a new copy of the question and answer; an already finished turn is not overwritten. On a match, replace the waiting lines, not the question or nearby notes.
+
+Proposal lines start with `**Proposed**`, `**Accepted**` or `**Rejected**`. Accepting adds a `became` link. A close proposal names its open question, for example `- **Proposed** close [[#^q1]]: Only on the paid plan ^p4`. Challenges use `**Challenge** to`, `**Reopened**` or `**Kept**`. A valid challenge adds a `challenged in` detail on the decision. Keep at most two proposals, challenges first, plus up to two invalid challenges as `**Comment**` lines without IDs.
 
 ## Making text inert
 
-Text from a model or a pasted chat is changed before it is saved:
+The engine cleans incoming text before saving it, including titles, goals, questions, model output and pasted chats. It does not clean the existing note in place.
 
-- Block IDs are escaped. Obsidian registers `^d1` even inside a quotation, so a reply could otherwise hijack a link.
-- Code fences keep their language only if it is on a short list of ordinary programming languages. Others become `text`, because plugins run `dataviewjs` and similar blocks.
-- Inline code that starts with `=` or `$=` is changed so Dataview does not evaluate it. Templater tags (`<%`) are broken up.
-- HTML outside code is escaped. `%%` comments are escaped so text cannot hide.
-- Images become links, and `![[embeds]]` become plain links, so opening a page never loads anything from the internet.
-- Text in a proposal is reduced to one line without a block ID.
+- Escape trailing block IDs in prose, even inside quotations. Literal IDs in ordinary programming blocks can remain as code.
+- Keep a short list of ordinary programming languages. For an unknown language or extra fence attributes, use `text` and keep the original opening-line information as the first line of the example. Close unfinished blocks and lengthen delimiters when needed.
+- Neutralize Dataview's default inline prefixes (`=` and `$=`), including after line breaks and at the start of code blocks. Break up Templater tags (`<%`). These precautions can change literal code.
+- Escape HTML and `%%` in prose, including inline code. Turn Markdown images and Obsidian embeds into links. Guard against remote media and active HTML in fenced examples too.
+- Reduce proposal fields to a single line. Escape common heading, callout, task, tag and field syntax in prose.
+
+The result is still Markdown. Links can be clickable, and other plugins can interpret or index text differently. These rules are not a sandbox or a guarantee that any combination of plugins will make no network requests.
 
 ## When a page cannot be read
 
-Unreadable means `crosscheck: 1` is present but Thread is missing or repeated, another known section is repeated, an ID is used twice, or a code fence outside a quotation is never closed. Then `begin`, `finish` and `paste` add the turn at the end of the file and change nothing else. The other edits refuse with a sentence that says why.
+If Thread is missing, a known section or block ID is repeated, or a detected fence, comment or display math block outside a quotation is left open, the page is unreadable. With `crosscheck: 1` present, `begin`, `finish` and `paste` then append at the end of the file and change nothing else. The other edits refuse with a sentence that says why.

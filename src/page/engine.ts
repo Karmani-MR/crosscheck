@@ -3,7 +3,7 @@ import type { DecisionId, ItemId, Page, ProposalId, TurnId } from './model';
 import { Edits } from './edits';
 import { field, inert } from './markdown';
 import { check, readReply } from './reply';
-import { challenged, flag, scan } from './scan';
+import { blockId, challenged, flag, scan } from './scan';
 import type { Document } from './scan';
 
 const notOurs = 'This note does not have the Crosscheck property.';
@@ -42,7 +42,7 @@ function suggestions(doc: Document, edits: Edits, result: TurnResult, by: string
       label = '**Challenge** to';
       const decision = doc.page.decisions.find(d => d.id === p.target);
       if (decision && !doc.problem) {
-        edits.after(doc.items.get(decision)!.line, '  - challenged in ' + link(id, by) + ': ' + p.text);
+        edits.after(doc.items.get(decision)!.last, '  - challenged in ' + link(id, by) + ': ' + p.text);
       }
     }
     const target = p.target ? ' ' + link(p.target) : '';
@@ -69,6 +69,23 @@ function restingOn(page: Page, id: DecisionId): ItemId[] {
   return [...seen].slice(1);
 }
 
+// A pending proposal may outlive a dependency. Check at acceptance, not just at reopening.
+function dependencies(page: Page, ids: ItemId[], flagged: DecisionId[] = []) {
+  let details = rests(ids);
+  if (!ids.length) return details;
+  const items = new Map([...page.decisions, ...page.questions, ...page.next].map(item => [item.id, item]));
+  const seen = new Set(ids);
+  for (const id of seen) {
+    const item = items.get(id);
+    if (!item) continue;
+    if ('challenges' in item && item.state === 'reopened' && item.id && !flagged.includes(item.id)) {
+      details += '\n  - check again: ' + link(item.id) + ' was reopened';
+    }
+    for (const parent of item.restsOn) seen.add(parent);
+  }
+  return details;
+}
+
 export const engine: PageEngine = {
   readReply, restingOn,
 
@@ -90,10 +107,10 @@ export const engine: PageEngine = {
     if (!doc.ours) return no(notOurs);
     const edits = new Edits(text, doc);
     if (!doc.problem) {
-      for (const [item, { line }] of doc.items) {
-        if (item.id) continue;
+      for (const [item, { line, last }] of doc.items) {
+        if (item.id || blockId.test(line.text) || blockId.test(last.text)) continue;
         const prefix = 'challenges' in item ? 'd' : 'done' in item ? 'n' : 'q';
-        edits.change(line.end, line.end, ' ^' + edits.next(prefix));
+        edits.change(last.end, last.end, ' ^' + edits.next(prefix));
       }
     }
     const id = edits.next('t');
@@ -102,13 +119,16 @@ export const engine: PageEngine = {
     return edits.done(id);
   },
 
-  finish(text, id, turn, result) {
+  finish(text, id, turn, result, run) {
     const doc = scan(text);
     if (!doc.ours) return no(notOurs);
     const edits = new Edits(text, doc);
     const found = doc.problem ? undefined : doc.turns.get(id);
     // After deletion a new turn can have the same ID. Don't overwrite that run.
-    const entry = found?.turn.at === turn.at && found.turn.by === field(turn.by) ? found : undefined;
+    const mark = found?.turn.run;
+    const sameRun = !run || !mark || (mark.device === run.device && mark.until === run.until);
+    const entry = sameRun && found?.turn.at === turn.at && (found.turn.by === turn.by || found.turn.by === field(turn.by))
+      ? found : undefined;
     if (entry?.outcome && entry.turn.state !== 'waiting') return no('This turn is no longer waiting.');
     const proposals: ProposalId[] = [];
     const by = field(turn.by);
@@ -116,7 +136,10 @@ export const engine: PageEngine = {
     if (entry?.outcome) {
       // Only our two lines, not the entire turn: the question may have been edited.
       if (entry.outcome.text === '> [!todo] Waiting for ' + by) {
-        edits.change(entry.outcome.start, (entry.mark ?? entry.outcome).end, content);
+        const end = (entry.mark ?? entry.outcome).end;
+        // Keep adjacent user quotations separate from the new answer.
+        const gap = /^(?:\r\n?|\n)>/.test(text.slice(end, end + 3)) ? '\n' : '';
+        edits.change(entry.outcome.start, end, content + gap);
       } else {
         // The user wrote on the status line itself. Keep the whole line.
         edits.change(entry.outcome.start, entry.outcome.start, content + '\n\n');
@@ -153,13 +176,14 @@ export const engine: PageEngine = {
       const q = doc.page.questions.find(q => q.id === proposal.target);
       if (!q?.id || q.state !== 'open') return no('This question is gone or already answered.');
       became = q.id;
-      edits.after(doc.items.get(q)!.line, '  - answered: ' + label + rests(proposal.restsOn));
+      edits.after(doc.items.get(q)!.last, '  - answered: ' + label + dependencies(doc.page, proposal.restsOn, q.checkAgain));
     } else {
       const [section, prefix] = proposal.kind === 'decide' ? ['Decided', 'd'] as const
         : proposal.kind === 'open' ? ['Open', 'q'] as const : ['Next', 'n'] as const;
       became = edits.next(prefix);
       const bullet = prefix === 'n' ? '- [ ] ' : '- ';
-      edits.add(section, bullet + label + ' ^' + became + '\n  - from ' + link(turn.id, turn.by) + rests(proposal.restsOn));
+      edits.add(section, bullet + label + ' ^' + became + '\n  - from ' + link(turn.id, turn.by) +
+        dependencies(doc.page, proposal.restsOn));
     }
     edits.after(line, '  - became ' + link(became));
     return edits.done(became);
@@ -172,27 +196,38 @@ export const engine: PageEngine = {
     const decision = doc.page.decisions.find(d => d.challenges.some(c => c.proposal === id));
     if (!row || !decision?.id) return no('This challenge is gone or has already been settled.');
     const edits = new Edits(text, doc);
-    const { line, details } = doc.items.get(decision)!;
-    const marker = details.find(d => challenged(d.body) === id)!.line;
-    const start = marker.start + marker.text.indexOf('challenged in');
+    const { last, start, end, details } = doc.items.get(decision)!;
     const keep = answer === 'keep';
-    edits.change(start, start + 'challenged in'.length, keep ? 'kept after' : 'reopened after');
-    edits.status(row.line, 'Challenge', keep ? 'Kept' : 'Reopened');
+    // Keeping addresses one objection. Reopening resolves all with the same new question.
+    const question = keep ? undefined : edits.next('q');
+    const resolved = new Set(keep ? [id] : decision.challenges.map(c => c.proposal));
+    for (const proposal of resolved) {
+      const suggestion = doc.proposals.get(proposal)!;
+      edits.status(suggestion.line, 'Challenge', keep ? 'Kept' : 'Reopened');
+      if (question) edits.after(suggestion.line, '  - became ' + link(question));
+    }
+    for (const detail of details) {
+      const proposal = challenged(detail.body);
+      if (!proposal || !resolved.has(proposal)) continue;
+      const start = detail.line.start + detail.line.text.indexOf('challenged in');
+      edits.change(start, start + 'challenged in'.length, keep ? 'kept after' : 'reopened after');
+    }
     const flagged: ItemId[] = [];
-    if (!keep) {
-      const question = edits.next('q');
+    if (question) {
       const label = decision.text;
-      const pos = line.start + line.text.lastIndexOf(label, line.text.lastIndexOf('^') - label.length);
-      edits.change(pos, pos + label.length, '~~' + label + '~~');
-      edits.after(line, '  - reopened as ' + link(question));
-      edits.after(row.line, '  - became ' + link(question));
+      if (!label) return no('Give the decision some text before reopening it.');
+      const startsTilde = text[start] === '~';
+      const endsTilde = text[end - 1] === '~' && end - start > 1;
+      edits.change(start, start + Number(startsTilde), startsTilde ? '~~&#126;' : '~~');
+      edits.change(end - Number(endsTilde), end, endsTilde ? '&#126;~~' : '~~');
+      edits.after(last, '  - reopened as ' + link(question));
       edits.add('Open', '- ' + field(label) + (label.endsWith('?') ? '' : '?') + ' ^' + question +
         '\n  - from ' + link(decision.id));
       const affected = new Set(restingOn(doc.page, decision.id));
-      for (const [item, { line }] of doc.items) {
+      for (const [item, { last }] of doc.items) {
         if (!item.id || !affected.has(item.id) || item.checkAgain.includes(decision.id)) continue;
         flagged.push(item.id);
-        edits.after(line, '  - check again: ' + link(decision.id) + ' was reopened');
+        edits.after(last, '  - check again: ' + link(decision.id) + ' was reopened');
       }
     }
     return edits.done({ flagged });

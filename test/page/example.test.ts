@@ -149,6 +149,73 @@ test('a reused ID cannot replace a different run, and a hand-written status line
   assert.ok(!duplicate.ok && duplicate.reason === 'unreadable');
 });
 
+test('recovery always ends the parsed turn, even after hand edits to a provider heading', () => {
+  const waiting = ok(engine.begin(fresh, { ...turn, model: undefined }, run));
+  for (const by of ['Codex ', 'Codex <retry>', 'Codex (small (fast))', 'Codex  (renamed)', 'Codex \u202e']) {
+    const text = waiting.text.replace('Codex ^t1', by + ' ^t1');
+    const pending = page(text).turns[0]!;
+    assert.equal(pending.state, 'waiting');
+    const saved = ok(engine.finish(text, pending.id, pending, { state: 'interrupted', message: 'Stopped.', partial: '' }));
+    assert.deepEqual(page(saved.text).turns.map(t => t.state), ['interrupted']);
+    assert.equal(saved.value.turn, pending.id);
+  }
+});
+
+test('moving an item preserves the old link and never adds a second anchor', () => {
+  const text = fresh.replace('## Next', '## Next\n- Compare plans ^q3');
+  const saved = ok(engine.begin(text, turn, run));
+  assert.equal(page(saved.text).next[0]!.id, null);
+  assert.ok(saved.text.includes('- Compare plans ^q3\n'));
+});
+
+test('a continued list paragraph keeps its anchor and all new details below its text', () => {
+  const item = '- Use a hosted calendar\n  because it is quick';
+  const text = fresh.replace('## Decided', '## Decided\n' + item);
+  const challenged = answer(text, challenge);
+  assert.ok(challenged.includes(item + ' ^d1\n  - challenged in '));
+  assert.equal(page(challenged).decisions[0]!.text, 'Use a hosted calendar because it is quick');
+  const reopened = ok(engine.answerChallenge(challenged, 'p1', 'reopen'));
+  assert.ok(reopened.text.includes('- ~~Use a hosted calendar\n  because it is quick~~ ^d1\n  - reopened as'));
+  assert.equal(page(reopened.text).questions[0]!.text, 'Use a hosted calendar because it is quick?');
+});
+
+test('same minute and provider but a different run mark never replaces the wrong question', () => {
+  const current = { ...turn, question: 'What about deposits?' };
+  const result = { state: 'answered' as const, answer: engine.readReply('Use a calendar.', page(fresh)) };
+  for (const mark of [{ ...run, device: 'shop' }, { ...run, until: '2026-12-29T10:14:05Z' }]) {
+    const other = ok(engine.begin(fresh, current, mark));
+    const saved = ok(engine.finish(other.text, 't1', turn, result, run));
+    assert.deepEqual(page(saved.text).turns.map(t => [t.id, t.state, t.question]),
+      [['t1', 'waiting', current.question], ['t2', 'answered', turn.question]]);
+    const edited = other.text.replace(/^> Run .+/m, '> Hand-written note');
+    const done = ok(engine.finish(edited, 't1', current, result, run));
+    assert.ok(done.text.includes('> Hand-written note'));
+    assert.equal(done.value.turn, 't1');
+  }
+});
+
+test('display maths are not items and empty decisions cannot become fences', () => {
+  const math = fresh.replace('## Decided', () => '## Decided\n$$\n- This is not a decision\n$$');
+  assert.equal(page(math).decisions.length, 0);
+  const empty = answer(fresh.replace('## Decided', '## Decided\n- ^d1'), challenge);
+  assert.ok(!engine.answerChallenge(empty, 'p1', 'reopen').ok);
+});
+
+test('escaped text cannot allocate a six-digit decision ID', () => {
+  const waiting = ok(engine.begin(fresh, turn, run));
+  const reply = JSON.stringify({ reply: 'Example ^d999999', proposals: [calendar] });
+  const saved = ok(engine.finish(waiting.text, waiting.value, turn, {
+    state: 'answered', answer: engine.readReply(reply, page(waiting.text)),
+  }));
+  assert.equal(ok(engine.settle(saved.text, 'p1', { accept: true })).value, 'd1');
+});
+
+test('very long numbers cannot dominate allocation or cause a duplicate', () => {
+  const text = fresh.replace('## Decided', '## Decided\n- Calendar ^d999999999\n- Cards ^d1000000000');
+  const proposals = answer(text, calendar);
+  assert.equal(ok(engine.settle(proposals, 'p1', { accept: true })).value, 'd1000000001');
+});
+
 test('readReply is strict about the envelope and shape, then prioritizes real challenges', () => {
   const p = page(fresh.replace('## Decided', '## Decided\n- Calendar ^d1\n- ~~Cards only~~ ^d2'));
   for (const bad of [null, { reply: 1, proposals: [] }, { reply: 'Plans', proposals: [], extra: 1 },

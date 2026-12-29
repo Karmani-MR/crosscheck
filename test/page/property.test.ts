@@ -154,7 +154,10 @@ const hostile = [
   '`$= calendar` and `= calendar`', '<% calendar %>', '<img src="https://example.com/image.png">',
   '![[Booking questions]]', '![Calendar](https://example.com/image.png)', '\u202e## Open', '\u2067^d1',
   '```dataviewjs', '`````dataview', '~~~~dataviewjs', '~~~', '```', '`````', ' ` ` ', '```js',
+  '```npm test``` fails at the shop', '~~~ custom calendar setup', '```js\nplan\n```\u00a0\n```',
+  '```\ufeff', '```\f', '~~~~\u2003', '```\t', '\t```', '`\n$= calendar`', '`\n  = bookings`',
   '- [x] Closed ^q99', '> ## Open', '    ```dataviewjs', '~~Book~~', '[[#^d45]]', '  - from [[#^t9]]',
+  '$$', '[season:: spring]', '#calendar', '> [!question] You asked', '- ## Thread', '```js\n$= calendar\n```',
 ];
 
 function hostileCase(seed: number) {
@@ -178,6 +181,26 @@ function hostileCase(seed: number) {
   assert.equal(p.turns[0]!.state, 'answered');
   assert.equal(p.turns[1]!.state, 'pasted');
   assert.doesNotMatch(chat.text, /<%|[\u2028\u2029\u202e\u2067\r\u0085]/);
+  for (const word of ['fails', 'custom', 'setup']) {
+    if (!input.includes(word)) continue;
+    for (const saved of [p.title, p.goal, p.turns[0]!.question, p.turns[0]!.reply, p.turns[1]!.reply]) {
+      assert.ok(saved.includes(word), 'Lost word: ' + word);
+    }
+  }
+}
+
+function fenceCase(seed: number) {
+  const pick = random(seed);
+  const marker = (pick(2) ? '`' : '~').repeat(3 + pick(5));
+  const space = ['\u00a0', '\ufeff', '\f', '\t', '\u2003', '\u200b', '  ', ''][pick(8)]!;
+  const nl = ['\r\n', '\n', '\r', '\u2028'][pick(4)]!;
+  const lang = ['', 'js', 'python', 'dataviewjs'][pick(4)]!;
+  const raw = [marker + lang, 'Kayaks', marker + space, marker, '![shop](https://example.com/calendar.png)',
+    '<img src="https://example.com/boats.png">', 'Use `', space + '$= calendar` and `', ' = boats`'].join(nl);
+  const note = engine.create({ title: 'Kayaks', goal: raw, date: '2026-12-29' });
+  const saved = ok(engine.paste(note, { ...pasted, chat: raw }));
+  assert.doesNotMatch(saved.text, /!\[|<img|`\n(?:> )?\s*\$?=/);
+  assert.ok(page(saved.text).goal.includes('Kayaks'));
 }
 
 function shuffledEdits(seed: number) {
@@ -223,6 +246,7 @@ test(cases + ' seeded pages with hand edits, unreadable pages and hostile input'
     try {
       editSequence(seed);
       hostileCase(seed);
+      fenceCase(seed);
       if (seed % 10 === 0) shuffledEdits(seed);
     } catch (cause) {
       console.error('Page test failed at seed ' + seed);
@@ -238,8 +262,8 @@ test('ordinary fenced code stays correct, while prose and unknown languages are 
   const saved = ok(engine.paste(engine.create({ title: 'Bookings', goal: '', date: '2026-12-29' }), { ...pasted, chat: raw }));
   const reply = page(saved.text).turns[0]!.reply;
   assert.ok(reply.includes(code));
-  assert.ok(reply.endsWith('~~~~text\ncalendar\n~~~~'));
+  assert.ok(reply.endsWith('~~~~text\ndataviewjs\ncalendar\n~~~~'));
   assert.ok(reply.includes(' \\^d12'));
   assert.ok(reply.includes('[Calendar](plan.png)\n[[Booking questions]]'));
-  assert.doesNotMatch(reply.replace(code, ''), /!\[|<|%%|`\$?=|dataviewjs/);
+  assert.doesNotMatch(reply.replace(code, ''), /!\[|<|%%|`\$?=|(?:~{3,}|`{3,})dataviewjs/);
 });
