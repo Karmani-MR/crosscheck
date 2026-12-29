@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import promises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
@@ -59,6 +61,14 @@ test('Only a non-empty answer with an end signal counts as answered', posixOnly,
 test('Characters split across chunks survive', posixOnly, async () => {
   const result = await go('split') as { text: string };
   assert.equal(result.text, 'café 🌊 été');
+});
+
+test('A finished answer does not wait for the temporary folder to be removed', posixOnly, async () => {
+  const { rm } = promises;
+  promises.rm = () => new Promise(() => {});
+  syncBuiltinESMExports();
+  try { assert.equal(await Promise.race([go('echo').then(r => r.status), wait(5000).then(() => 'still waiting')]), 'answered'); }
+  finally { promises.rm = rm; syncBuiltinESMExports(); }
 });
 
 test('Stop and timeout also end a tool that ignores signals, with its helper', posixOnly, async () => {

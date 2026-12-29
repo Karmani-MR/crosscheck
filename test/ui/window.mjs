@@ -94,6 +94,7 @@ try {
     await until('the button is gone', async () => !await count(own, '.crosscheck-away'));
     await scrollTo(600);
     await see(own, '.crosscheck-away');
+    assert.equal(await count(own, '.crosscheck-away.is-below'), 0);
     await own.evaluate(() => document.querySelector('.crosscheck-away').click());
     await focused(own, 'd1');
   });
@@ -173,7 +174,8 @@ try {
     await see(page, '.crosscheck-line');
     assert.equal(await page.locator('[data-cc="question"]:visible').inputValue(), 'Typed after the move');
     await page.evaluate(() => { document.querySelector('.crosscheck-frame .crosscheck-belief').style.paddingTop = '900px'; });
-    await see(page, '.crosscheck-away');
+    // Pushed down here, so the arrow has to point down.
+    await see(page, '.crosscheck-away.is-below');
   });
 
   await step('wording that was not used is kept, also when the window that says so is closed', async () => {

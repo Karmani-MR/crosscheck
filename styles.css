@@ -311,6 +311,8 @@
   background: var(--background-primary);
   color: var(--crosscheck-amber);
 }
+/* The arrow points to where the decision is. */
+.crosscheck-away.is-below .crosscheck-icon { transform: rotate(180deg); }
 
 /* Motion: a line from a new challenge to its decision, which turns amber as the line lands. */
 

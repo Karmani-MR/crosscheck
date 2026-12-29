@@ -171,6 +171,8 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - If a sync tool or another program changes a page at the same instant as Crosscheck, one of the two edits can be lost. Obsidian gives plugins no way to rule that out.
 - When you edit a page by hand, indent the lines that continue an item, and use `#` headings, because `===` underlines don't end a section.
 - If Obsidian is killed at the exact moment an answer is being saved, the answer can be in the answers folder while its page says "Interrupted".
+- A fault in Electron, which Obsidian is built on, can break off work when a second Obsidian window closes. Settings is one from Obsidian 1.16. If you close it again and again while an answer arrives, that answer can get stuck or be cut short. Crosscheck then doesn't call it answered. Press Stop, and what had arrived is kept. The fault is [fixed in Electron 42](https://github.com/electron/electron/pull/52964).
+- If a note's name has signs that could run code, such as `$`, `<` or `&`, a page started from it gives the name without a link. If it is a task note, it also stays in the list after you start it.
 - Checked with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
 - Some formatters put a space into an ID, as in `^d 1`. Crosscheck names the line and the repair on the page, and does not give the line a new ID.
 - A question you have not sent is cleared when its page is deleted. It is also lost if another program renames the note, or when Obsidian closes.

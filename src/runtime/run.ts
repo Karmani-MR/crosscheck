@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -90,7 +91,8 @@ export async function run(input: RunInput): Promise<Outcome> {
     return await supervise(input, located.file, env, cwd, schemaFile);
   }
   catch (error) { return early('failed', `${provider.name} could not start. ${tidy(String(error))}`); }
-  finally { await rm(cwd, { recursive: true, force: true }).catch(() => {}); }
+  // Not waited for: Electron can drop a pending callback when any Obsidian window closes (electron/electron#52964), and the answer with it.
+  finally { try { rmSync(cwd, { recursive: true, force: true }); } catch { /* only an empty folder is left behind */ } }
 }
 
 function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: string, schemaFile?: string): Promise<Outcome> {

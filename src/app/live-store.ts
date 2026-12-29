@@ -1,6 +1,7 @@
 import { FileSystemAdapter, type TAbstractFile, TFile, TFolder, normalizePath, type Plugin } from 'obsidian';
 import { REPLY_SCHEMA, type CheckedReply, type Edit, type NewTurn, type Prepared, type Records, type TurnResult } from '../page/contract';
 import { engine } from '../page/engine';
+import { noteLine } from '../page/markdown';
 import type { ItemId, Page, ProposalId, RunMark, TurnId } from '../page/model';
 import { providers } from '../providers';
 import type { Outcome, Provider } from '../providers/types';
@@ -60,6 +61,8 @@ export class LiveStore implements Store {
   private device = '';
   private leftovers: Leftovers;
   private answers: Answers;
+  /** Names of notes being made. Obsidian would write a second one over the first. */
+  private taken = new Set<string>();
 
   constructor(private plugin: Plugin) {
     const adapter = this.app.vault.adapter;
@@ -150,7 +153,7 @@ export class LiveStore implements Store {
     try {
       const made = engine.create({ title: name, goal: goal.trim(), date: day(), from });
       if (made.record) await this.answers.save(made.record);
-      const file = await this.app.vault.create(await this.freePath(name), made.text);
+      const file = await this.newNote(name, () => made.text);
       await this.read(file);
       return ok(file.path);
     } catch (error) { return no(`The page could not be created. ${reason(error)}`); }
@@ -190,7 +193,7 @@ export class LiveStore implements Store {
         ],
       });
       for (const name of engine.parse(text).names) await this.answers.save({ name, body: records.get(name)! });
-      const file = await this.app.vault.create(await this.freePath(SAMPLE), text);
+      const file = await this.newNote(SAMPLE, () => text);
       await this.read(file);
       return ok(file.path);
     } catch (error) { return no(`The sample could not be created. ${reason(error)}`); }
@@ -202,7 +205,7 @@ export class LiveStore implements Store {
     const text = await this.contents(note);
     if (text === undefined) return no(UNREAD);
     const body = text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim();
-    const link = this.app.fileManager.generateMarkdownLink(note, normalizePath(`${this.settings.folder}/page.md`));
+    const link = this.linkTo(note, normalizePath(`${this.settings.folder}/page.md`));
     const goal = body.length > NOTE_LIMIT ? `${body.slice(0, NOTE_LIMIT)}\n\n(The rest of the note was left out.)` : body;
     const made = await this.newPage(note.basename, goal, link);
     return made.ok ? ok({ path: made.value, provider: this.addressee(note)?.id }) : made;
@@ -297,13 +300,13 @@ export class LiveStore implements Store {
       : `The page for this answer was deleted or replaced before it arrived. It was called "${page.basename}".`;
     let saved = '';
     try {
-      const path = await this.freePath(`Answer from ${provider.name} ${turn.at.replace(':', '.')}`);
-      const title = path.slice(path.lastIndexOf('/') + 1, -3);
-      const made = engine.rescue({ title, goal, date: day(), ...(here ? { from: this.app.fileManager.generateMarkdownLink(page, path) } : {}) }, turn, kept);
-      saved = this.answers.path((await this.answers.save(made.record)).name);
-      if (made.exact) await this.answers.save(made.exact);
-      await this.app.vault.create(path, made.text);
-      stay(() => `${provider.name}'s answer could not go into its page. It is in "${title}".`);
+      const { basename } = await this.newNote(`Answer from ${provider.name} ${turn.at.replace(':', '.')}`, async (path, title) => {
+        const made = engine.rescue({ title, goal, date: day(), ...(here ? { from: this.linkTo(page, path) } : {}) }, turn, kept);
+        saved = this.answers.path((await this.answers.save(made.record)).name);
+        if (made.exact) await this.answers.save(made.exact);
+        return made.text;
+      });
+      stay(() => `${provider.name}'s answer could not go into its page. It is in "${basename}".`);
     } catch (error) {
       stay(() => saved
         ? `${provider.name}'s answer to a question on "${page.basename}" is in the file "${saved}", but no page could be made for it. ${reason(error)}`
@@ -633,15 +636,32 @@ export class LiveStore implements Store {
     return done.ok ? ok(undefined) : done;
   }
 
+  private async newNote(name: string, text: (path: string, title: string) => string | Promise<string>): Promise<TFile> {
+    const path = await this.freePath(name);
+    try { return await this.app.vault.create(path, await text(path, path.slice(path.lastIndexOf('/') + 1, -3))); }
+    finally { this.taken.delete(path); }
+  }
+
   /** A name no other note has. A second note of the same name could take over the user's [[links]] to the first. */
   private async freePath(title: string) {
     const folder = normalizePath(this.settings.folder.trim() || '/');
-    if (folder !== '/' && !(this.app.vault.getAbstractFileByPath(folder) instanceof TFolder)) await this.app.vault.createFolder(folder);
+    const made = () => folder === '/' || this.app.vault.getAbstractFileByPath(folder) instanceof TFolder;
+    if (!made()) await this.app.vault.createFolder(folder).catch(error => { if (!made()) throw error; });
     const name = title.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '').slice(0, 100).trim() || 'Untitled page';
     for (let i = 1; ; i++) {
       const free = `${name}${i > 1 ? ` ${i}` : ''}`, path = normalizePath(`${folder}/${free}.md`);
+      if (this.taken.has(path)) continue;
+      this.taken.add(path);
       if (!this.app.metadataCache.getFirstLinkpathDest(free, '') && !await this.app.vault.adapter.exists(path)) return path;
+      this.taken.delete(path);
     }
+  }
+
+  /** A note's name can come from a web page. One with signs that could run something in this note is written as plain words. */
+  private linkTo(note: TFile, from: string) {
+    // These three cannot do that inside a link, and are common in names.
+    const name = note.path.replace(/[_@!]/g, '-');
+    return noteLine(name, true) === name ? this.app.fileManager.generateMarkdownLink(note, from) : noteLine(note.basename, true);
   }
 
   // Task notes

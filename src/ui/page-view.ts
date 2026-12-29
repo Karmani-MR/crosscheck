@@ -354,12 +354,13 @@ export class CrosscheckPageView extends ItemView {
     const last = this.frame.findAll('.crosscheck-proposal[data-state="pending"]').at(-1);
     this.composer?.wayInEl.toggleClass('is-below', !!last && last.getBoundingClientRect().bottom > this.scroller().getBoundingClientRect().bottom + 1);
     const hidden = this.frame.findAll('.crosscheck-item[data-state="challenged"]').filter(el => !this.inSight(el));
-    const id = hidden[0]?.dataset.item;
+    const first = hidden[0], id = first?.dataset.item;
     if (id) {
       this.away.dataset.target = id;
       this.away.find('span:last-child').setText(`${name(id)} is challenged`);
     }
     this.showAway(!!id);
+    this.away.toggleClass('is-below', !!first && first.getBoundingClientRect().top > this.away.getBoundingClientRect().top);
   }
 
   /** The button has a row of its own, so it covers nothing. What is being read stays where it is when the row comes or goes. */

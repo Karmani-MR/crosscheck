@@ -55,6 +55,20 @@ assert.equal(o.read(task), before);
 const target = link => o.page.evaluate(([l, from]) => window.app.metadataCache.getFirstLinkpathDest(l, from)?.path, [link, started.path]);
 assert.equal(await target(path.basename(task, '.md')), task, "the user's links to the task note still reach it");
 
+step("a note's name cannot put code into the page made from it");
+for (const markdown of [false, true]) {
+  await o.page.evaluate(on => window.app.vault.setConfig('useMarkdownLinks', on), markdown);
+  for (const [name, linked] of [["`$= x = ('y')` Ten tools", false], ["<%* x = ('y') %> Ten tools", false], ["&lt;%+ x = ('y') %&gt; Ten tools", false], ['1. My_notes (May), done!', true]]) {
+    const file = `${name}${markdown ? ' b' : ''}.md`;
+    await o.page.evaluate(async f => { await window.app.vault.create(f, 'Which one?'); }, file);
+    const made = (await good('startFromNote', file)).path, from = o.read(made).split('\n').find(l => l.startsWith('From '));
+    if (linked) await until('the page links to the note', () => o.page.evaluate(([a, b]) => !!window.app.metadataCache.resolvedLinks[a]?.[b], [made, file]));
+    else assert.doesNotMatch(from, /[`$<>&*=[\]]/);
+    assert.match(from, linked ? /My_notes/ : /Ten tools/);
+  }
+}
+await o.page.evaluate(() => window.app.vault.setConfig('useMarkdownLinks', false));
+
 step('a full round with two tools');
 const page = started.path;
 tool({ mode: 'decide' });
@@ -161,6 +175,25 @@ const alive = pid => { try { process.kill(pid, 0); return !/\) Z/.test(readFileS
 const lastRun = () => JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1));
 const trash = file => o.page.evaluate(f => window.app.vault.trash(window.app.vault.getAbstractFileByPath(f), false), file);
 const orphans = async () => (await call('get')).orphans.map(r => [r.title, r.stopping]);
+
+step('notes made at the same moment never replace each other');
+const twins = await o.page.evaluate(async () => {
+  const { store } = window.app.plugins.plugins.crosscheck, { folder } = store.get().settings;
+  // The folder is new too, so all three find it missing.
+  await store.setSettings({ folder: 'New folder' });
+  try { return (await Promise.all(['one', 'two', 'three'].map(goal => store.createPage({ title: 'Twins', goal: `Goal ${goal}` })))).map(r => r.value ?? r.message); }
+  finally { await store.setSettings({ folder }); }
+});
+assert.deepEqual(twins.map(p => /Goal \w+/.exec(o.read(p))[0]), ['Goal one', 'Goal two', 'Goal three']);
+const both = [];
+for (const n of ['one', 'two']) {
+  both.push(await good('createPage', { title: `Both deleted ${n}`, goal: 'Delete me' }));
+  tool({ mode: 'none', gate, reply: `Reply number ${n}` });
+  await ask(both.at(-1));
+}
+for (const file of both) await trash(file);
+writeFileSync(gate, '');
+for (const n of ['one', 'two']) await until(`the answer for ${n} is kept`, () => new RegExp(`Reply number ${n}`).test(recovered(`called "Both deleted ${n}"`) ?? ''));
 
 step('another page with the same name never gets the answer');
 const first = await good('createPage', { title: 'Same name', goal: 'The first page' });

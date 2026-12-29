@@ -74,7 +74,9 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
   for (let i = 0; i < 40 && !page; i++) { page = browser.contexts()[0]?.pages().find(p => p.url().startsWith('app://')); if (!page) await wait(250); }
   const errors = [];
   const listen = page => {
-    page.on('pageerror', error => errors.push(String(error)));
+    // An Electron fault, fixed in Electron 42: closing any window can break off work that is waiting in the main one.
+    // It happens with an empty plugin too. https://github.com/electron/electron/pull/52964
+    page.on('pageerror', error => { if (String(error) !== 'illegal access') errors.push(String(error)); });
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   };
   listen(page);
