@@ -18,6 +18,10 @@ export interface Draft {
   sending?: boolean;
   /** Some of it was spoken, so the answer is read aloud. */
   spoken?: boolean;
+  /** The view the user spoke in. */
+  speaker?: Composer;
+  /** The text of that view if it closed before the words were there. The next one that opens goes on with it. */
+  left?: string;
   /** Where it is on screen: nowhere after its tab closed or moved on, twice if the page is open twice. */
   shownBy?: Set<Composer>;
 }
@@ -74,7 +78,12 @@ export class Composer extends Component {
   /** `file` is the page this was made for. Its tab may show another page by the time something has been waited for. */
   constructor(private host: Host, private file: TFile | null, private draft: Draft, private enterStrip: () => void) {
     super();
-    this.mic = this.addChild(new Mic(host, this.bar, text => this.said(text)));
+    this.mic = this.addChild(new Mic(host, this.bar, {
+      about: draft,
+      began: () => { draft.speaker = this; },
+      visible: () => this.mic.visible(),
+      words: text => this.said(text),
+    }));
     this.send.before(this.mic.button);
   }
 
@@ -90,8 +99,19 @@ export class Composer extends Component {
     this.question.before(this.mic.line);
     // What went wrong before is no longer the point.
     this.mic.button.addEventListener('click', () => this.error.hide());
+    if (this.draft.left !== undefined) {
+      const { left, question, speaker } = this.draft, others = [...this.draft.shownBy ?? []];
+      // Text typed in another view since is kept too, if that view is closed as well.
+      this.draft.question = others.some(it => it.question.value === question) ? left : [left, question].filter(text => text.trim()).join('\n');
+      this.draft.left = undefined;
+      if (!speaker || !others.includes(speaker)) this.draft.speaker = this;
+    }
     this.question.value = this.draft.question;
-    this.question.addEventListener('input', () => { this.draft.question = this.question.value; if (!this.draft.question) this.draft.spoken = false; this.changed(this.previewOpen ? 0 : 150); });
+    this.question.addEventListener('input', () => {
+      this.draft.question = this.question.value;
+      if (!this.question.value) this.draft.spoken = false;
+      this.changed(this.previewOpen ? 0 : 150);
+    });
     this.question.addEventListener('keydown', event => {
       if (event.isComposing) return;
       if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (!event.repeat) void this.submit(); }
@@ -102,7 +122,7 @@ export class Composer extends Component {
       this.draft.model = undefined;
       void this.host.store.setSettings({ provider: this.provider.value });
       this.drawProviders();
-      this.changed();
+      for (const composer of this.draft.shownBy ?? []) composer.changed();
     });
     this.packetText.addEventListener('input', () => {
       this.draft.edit = { text: this.packetText.value, from: this.draft.edit?.from ?? this.draft.seen?.text ?? '' };
@@ -110,7 +130,15 @@ export class Composer extends Component {
     });
     const on = this.draft.shownBy ??= new Set();
     on.add(this);
-    this.register(() => { on.delete(this); window.clearTimeout(this.pending); window.clearTimeout(this.wake); });
+    this.register(() => {
+      on.delete(this);
+      if (this.draft.speaker === this && this.mic.busy) {
+        this.draft.left = this.question.value;
+        if (this.draft.question === this.draft.left) this.draft.question = '';
+      }
+      window.clearTimeout(this.pending);
+      window.clearTimeout(this.wake);
+    });
     this.startClock();
     this.register(this.el.onWindowMigrated(() => this.startClock()));
     this.register(() => this.stopClock?.());
@@ -165,17 +193,19 @@ export class Composer extends Component {
     this.focus();
   }
 
-  /** Spoken words go where the question is by now, after what is already there. */
+  /** Spoken words go only to the view they were spoken in, after what is there by now. Another view keeps its own text. */
   private said(words: string) {
-    const { draft } = this, at = this.nowAt();
+    const { draft } = this, at = draft.speaker;
+    const add = (text = '') => [text.trimEnd(), words].filter(Boolean).join(' ');
     draft.spoken = true;
-    draft.question = [draft.question.trimEnd(), words].filter(Boolean).join(' ');
-    // Its tab is closed. The words wait there.
-    if (!at) return;
-    for (const composer of draft.shownBy!) { composer.question.value = draft.question; composer.changed(); }
+    if (!at || !draft.shownBy?.has(at)) {
+      draft.left = add(draft.left);
+      new Notice(`What you said is kept. It is in the question field when you open "${this.file?.basename}" again.`);
+      return;
+    }
+    draft.question = at.question.value = add(at.question.value);
+    at.changed();
     if (inFront(at.el)) at.focus();
-    at.question.setSelectionRange(draft.question.length, draft.question.length);
-    if (this.host.store.get().settings.sendSpoken) void at.submit();
   }
 
   warn(message: string) { this.error.setText(message); this.error.show(); }
@@ -418,10 +448,8 @@ export class Composer extends Component {
     }
   }
 
-  private get waiting() { return !!this.draft.sending || (this.previewOpen && this.reading) || this.talking; }
-
-  /** The question is not finished before its words are written down. Another tab may be the one that listens. */
-  private get talking() { return [...this.draft.shownBy ?? []].some(it => it.mic.busy); }
+  /** The question is not finished before its spoken words are written down. */
+  private get waiting() { return !!this.draft.sending || (this.previewOpen && this.reading) || this.mic.busy; }
 
   private async submit(asEdited = false) {
     if (this.send.disabled || this.waiting || this.view?.run) return;

@@ -8,7 +8,7 @@ const BARS = 5;
 const SLOW_MS = 6000;
 
 /** The microphone button, and a line that says what it is doing. The same line shows an answer that is being read aloud. */
-export class Mic extends Component implements Speech {
+export class Mic extends Component {
   readonly button: HTMLElement;
   readonly line = createDiv({ cls: 'crosscheck-voice' });
   private time?: HTMLElement;
@@ -16,7 +16,7 @@ export class Mic extends Component implements Speech {
   private slow?: HTMLElement;
   private stopClock?: () => void;
 
-  constructor(private host: Host, bar: HTMLElement, private got: (text: string) => void) {
+  constructor(private host: Host, bar: HTMLElement, private speech: Speech) {
     super();
     this.button = button(bar, { text: '', icon: 'mic', cls: 'crosscheck-mic', run: () => this.press() });
     this.button.dataset.cc = 'mic';
@@ -24,25 +24,21 @@ export class Mic extends Component implements Speech {
 
   onload() {
     this.register(this.host.voice.subscribe(() => this.draw()));
-    this.register(() => {
-      this.stopClock?.();
-      // The tab closed or moved on. What was said so far is kept with the question.
-      if (this.mine) void this.host.voice.finish();
-    });
+    this.register(() => this.stopClock?.());
     this.draw();
   }
 
   visible() { return this.line.isConnected && !!this.line.parentElement?.isShown(); }
-  words(text: string) { this.got(text); }
 
   /** From the press until the words are there. */
   get busy() { return this.mine && this.host.voice.step !== 'idle'; }
 
-  private get mine() { return this.host.voice.speech === this; }
+  /** Every tab that shows this chat can stop or cancel it. */
+  private get mine() { return this.host.voice.speech?.about === this.speech.about; }
 
   private press() {
     const { voice } = this.host;
-    if (voice.step === 'listening') void voice.finish(); else void voice.start(this);
+    if (this.mine && voice.step === 'listening') void voice.finish(); else void voice.start(this.speech);
   }
 
   private draw() {
@@ -57,7 +53,8 @@ export class Mic extends Component implements Speech {
 
     this.line.toggle(step !== 'idle' || !!problem || !!reading);
     this.line.dataset.step = problem ? 'problem' : reading || step;
-    fill(this.line, [step, problem, reading], () => {
+    const again = step === 'writing' && voice.again;
+    fill(this.line, [step, problem, reading, again], () => {
       this.time = this.meter = this.slow = undefined;
       if (problem) { this.drawProblem(problem.message, problem.command); return; }
       const mark = this.line.createSpan({ cls: 'crosscheck-voice-mark', attr: { 'aria-hidden': 'true' } });
@@ -75,14 +72,14 @@ export class Mic extends Component implements Speech {
         this.time = this.line.createSpan({ cls: 'crosscheck-elapsed' });
       } else {
         mark.addClass('crosscheck-ring');
-        words.createDiv({ text: step === 'writing' ? 'Writing down what you said' : 'Turning the microphone on' });
-        if (step === 'writing') this.slow = words.createDiv({ cls: 'crosscheck-faint', text: 'The first time, macOS may have to download its language model. That can take a few minutes.' });
-        this.slow?.hide();
+        words.createDiv({ text: again ? 'Trying again to write down what you said' : step === 'writing' ? 'Writing down what you said' : 'Turning the microphone on' });
+        if (step === 'writing') this.slow = words.createDiv({ cls: 'crosscheck-faint', text: `${again ? 'The first try got stuck, so it was stopped.' : 'The first time,'} macOS may have to download its language model. That can take a few minutes.` });
+        this.slow?.toggle(again);
       }
       button(this.line, { text: 'Cancel', label: 'Cancel. What you said is thrown away.', run: () => { voice.cancel(); this.button.focus(); } }).dataset.cc = 'cancel-voice';
     });
     if (this.mine && step !== 'idle') this.startClock(); else this.stopClock?.();
-    if (this.mine) this.host.say(problem?.message ?? { idle: '', starting: '', listening: 'Listening.', writing: 'Writing down what you said.' }[step]);
+    if (this.mine) this.host.say(problem?.message ?? { idle: '', starting: '', listening: 'Listening.', writing: again ? 'It got stuck. Trying again to write down what you said.' : 'Writing down what you said.' }[step]);
   }
 
   private drawProblem(message: string, command?: string) {

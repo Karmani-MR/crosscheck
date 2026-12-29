@@ -36,7 +36,7 @@ Other ways in and out:
 
 **Crosscheck: Open the assistant** shows a chat in a narrow panel beside your notes, with the AI and model, a microphone and a send button. The full chat has the same microphone.
 
-Press the microphone, talk, and press it again. What you said appears in the question field, where you can read and change it before you send it. The answer to a question you spoke is also read aloud. **Stop** ends the reading, and **Voice options** in the panel can turn it off. There you can also choose **Send as soon as I stop talking**, which is off at first and sends your words before you have read them. Talking never accepts a proposed change.
+Press the microphone, talk, and press it again. What you said appears in the question field, where you can read and change it before you send it. The answer to a question you spoke is also read aloud. **Stop** ends the reading, and **Voice options** in the panel can turn it off. Talking never sends anything by itself, and it never accepts a proposed change.
 
 Talking needs macOS 26 or later and [yap](https://github.com/finnvoor/yap), a free tool around the speech recognition built into macOS: `brew install yap`. Everything else works without it. We have tested talking and reading aloud only on Linux, with stand-ins for yap and for the voice. They have not been run on a Mac yet.
 
@@ -45,7 +45,7 @@ Where the sound goes:
 - The microphone is off until you press it. While it is on, the panel says **Listening** and shows the time. It turns off when you press the button again, press **Cancel**, hide or close the chat, close Obsidian, or after five minutes.
 - The recording stays in memory until you finish. It is then saved as a temporary file that only your user account can read, and yap turns it into text. The file is deleted right after that, also if you cancel or close Obsidian. If Obsidian crashes in that moment, the file is deleted the next time Crosscheck starts.
 - Crosscheck sends the sound nowhere. yap hands the file to Apple's speech recognition, which [does not send it to Apple's servers](https://developer.apple.com/documentation/speech/asking-permission-to-use-speech-recognition). The first time, macOS may download a language model for it.
-- Only the text goes to the AI, and only when it is sent.
+- Only the text goes to the AI, and only when you send it.
 - Answers are read aloud by a voice that the system lists as installed on your computer. If it lists only online voices, nothing is read.
 
 ## Install by hand
@@ -112,7 +112,7 @@ Tested with a stand-in program and a stand-in server. `llm` 0.38 was also run on
 
 ## What is sent where
 
-Nothing is sent until you press the send button (**Send to Codex**, for example) or **Send test question**. The one exception is **Send as soon as I stop talking**, if you turn it on. The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity. An AI you added gets the same text at the address or program you set. The line under the text says where the AI runs.
+Nothing is sent until you press the send button (**Send to Codex**, for example) or **Send test question**. The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity. An AI you added gets the same text at the address or program you set. The line under the text says where the AI runs.
 
 It contains:
 

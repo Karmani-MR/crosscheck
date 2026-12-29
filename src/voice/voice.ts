@@ -8,8 +8,11 @@ const MOST_MS = 5 * 60 * 1000;
 const SILENT = 0.003;
 const NOTHING = 'Nothing was heard, so nothing was written down. Check which microphone is chosen in the sound settings, and that Obsidian may use it.';
 
-/** Whoever pressed the microphone. */
+/** A question that is spoken. More than one tab can show its chat, and the one that began can be closed. */
 export interface Speech {
+  about: object;
+  /** The user pressed to talk. */
+  began(): void;
   /** Recording never goes on out of sight. */
   visible(): boolean;
   /** Can come after its tab was closed. */
@@ -28,7 +31,10 @@ export class Voice {
   /** The turn each spoken question became, by its note. Its answer is read aloud. */
   readonly asked = new WeakMap<object, string>();
   private recording?: Recording;
+  /** Raised when the first try to write it down got stuck. */
+  again = false;
   private file?: SoundFile;
+  private work?: AbortController;
   private listeners = new Set<() => void>();
   private timer = 0;
   /** Raised when what was going on no longer counts. */
@@ -52,6 +58,7 @@ export class Voice {
     const attempt = ++this.attempt;
     this.problem = undefined;
     this.speech = speech;
+    speech.began();
     this.go('starting');
     const problem = await this.engine.check();
     if (attempt !== this.attempt) return;
@@ -72,6 +79,7 @@ export class Voice {
     if (this.step !== 'listening' || !recording) return;
     this.recording = undefined;
     window.clearInterval(this.timer);
+    const { signal } = this.work = new AbortController();
     this.go('writing');
     let result: { text: string } | { problem: Problem };
     try {
@@ -80,11 +88,11 @@ export class Voice {
       if (peak < SILENT) result = { text: '' };
       else {
         const file = this.file = new SoundFile(wav(samples));
-        try { result = await this.engine.transcribe(file.path); } finally { file.remove(); }
+        try { result = await this.engine.transcribe(file.path, signal, () => { if (attempt === this.attempt) { this.again = true; this.tell(); } }); } finally { file.remove(); }
       }
     } catch { result = { problem: { message: 'The recording could not be used. Try again.' } }; }
     if (attempt !== this.attempt) return;
-    this.file = undefined;
+    this.file = this.work = undefined;
     if ('problem' in result) { this.fail(result.problem); return; }
     if (!result.text) { this.fail({ message: NOTHING }); return; }
     this.speech = undefined;
@@ -98,6 +106,8 @@ export class Voice {
     window.clearInterval(this.timer);
     this.recording?.drop();
     this.recording = undefined;
+    this.work?.abort();
+    this.work = undefined;
     this.file?.remove();
     this.file = undefined;
     this.speech = this.problem = undefined;
@@ -112,7 +122,7 @@ export class Voice {
   }
 
   private fail(problem: Problem) { this.problem = problem; this.go('idle'); }
-  private go(step: Voice['step']) { this.step = step; this.since = Date.now(); this.tell(); }
+  private go(step: Voice['step']) { this.step = step; this.again = false; this.since = Date.now(); this.tell(); }
   private tell() { for (const changed of [...this.listeners]) changed(); }
 }
 

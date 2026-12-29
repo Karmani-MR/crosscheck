@@ -43,7 +43,7 @@ async function start(options = {}) {
     });
     window.endSpeech = () => { for (const part of waiting.splice(0)) part.dispatchEvent(new Event('end')); };
     const { mediaDevices } = navigator, real = mediaDevices.getUserMedia.bind(mediaDevices);
-    window.real = window.microphone = real;
+    window.real = window.microphone = real; window.realRecorder = window.MediaRecorder; window.realContext = window.AudioContext; window.realNow = Date.now;
     mediaDevices.getUserMedia = async what => { const stream = await window.microphone(what); window.streams.push(stream); return stream; };
   });
   await panel();
@@ -58,11 +58,11 @@ async function test(name, run) {
   try {
     await plugin(async (p, path) => {
       p.fake.calls = []; p.engine.files = [];
-      Object.assign(p.engine, { missing: false, text: 'What should the shop do when it rains?', wait: 300, fail: '' });
-      await p.fake.setSettings({ mute: false, sendSpoken: false });
+      Object.assign(p.engine, { missing: false, text: 'What should the shop do when it rains?', wait: 300, fail: '', stuck: false, aborted: 0 });
+      await p.fake.setSettings({ mute: false });
       await p.fake.add(path, { title: 'New chat', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] });
     }, PATH);
-    await page.evaluate(() => { window.spoken.length = 0; window.microphone = window.real; });
+    await page.evaluate(() => { window.spoken.length = 0; window.microphone = window.real; window.MediaRecorder = window.realRecorder; window.AudioContext = window.realContext; Date.now = window.realNow; });
     await cc('question').fill('');
     await run();
     await wait(100);
@@ -134,16 +134,6 @@ try {
     assert.equal(await question(), 'About rain. What should the shop do when it rains?');
   });
 
-  await test('it is sent at once only when that is turned on', async () => {
-    await cc('voice-options').click();
-    await page.locator('.menu-item', { hasText: 'Send as soon as I stop talking' }).click();
-    await talk();
-    await cc('mic').click();
-    await cc('stop').waitFor();
-    assert.deepEqual(await sent(), ['What should the shop do when it rains?']);
-    await finish({ reply: 'Refund the trip.' });
-  });
-
   await test('a spoken question gets a spoken answer once, by a voice of this computer, and nothing is accepted', async () => {
     await talk();
     await cc('mic').click();
@@ -212,6 +202,7 @@ try {
     assert.equal(mine().length, 1);
     await cc('cancel-voice').click();
     assert.deepEqual(mine(), []);
+    assert.equal(await plugin(p => p.engine.aborted), 1, 'yap goes on');
     await wait(3200);
     assert.equal(await question(), 'Mine.');
   });
@@ -270,6 +261,224 @@ try {
     await words.waitFor({ timeout: 8000 });
     await o.shot(`voice-slow-${look}`);
     await cc('cancel-voice').click();
+  });
+
+  await test('a stuck yap is tried again, and the panel says so', async () => {
+    await engine({ stuck: true, wait: 2500 });
+    await talk();
+    await cc('mic').click();
+    await line('Trying again to write down what you said');
+    await page.locator('.crosscheck-assistant').getByText('The first try got stuck, so it was stopped.').waitFor();
+    await o.shot(`voice-again-${look}`);
+    await quiet();
+    assert.equal(await question(), 'What should the shop do when it rains?');
+  });
+
+  /** Makes the recorder fail. `press` clicks the microphone or Cancel and counts what is still on right after. */
+  const broken = how => page.evaluate(how => {
+    const fail = () => { throw new Error('made up'); };
+    if (how === 'sound') window.AudioContext = class { constructor() { fail(); } };
+    window.MediaRecorder = class extends window.realRecorder {
+      constructor(stream) { if (how === 'constructor') fail(); super(stream); window.recorder = this; }
+      start() { if (how === 'start') fail(); super.start(); }
+      stop() { if (how === 'stop') fail(); if (how !== 'silent') super.stop(); }
+      addEventListener(type, ...rest) { if (how !== 'silent' || type !== 'stop') super.addEventListener(type, ...rest); }
+    };
+  }, how);
+  const press = name => page.evaluate(name => {
+    document.querySelector(`.crosscheck-assistant [data-cc="${name}"]`).click();
+    return window.streams.flatMap(s => s.getTracks()).filter(t => t.readyState === 'live').length;
+  }, name);
+
+  for (const how of ['sound', 'constructor', 'start']) await test(`the microphone is off after a failure at the start: ${how}`, async () => {
+    await broken(how);
+    const before = await page.evaluate(() => window.streams.length);
+    await cc('mic').click();
+    await line('The microphone could not be turned on');
+    assert.equal(await page.evaluate(() => window.streams.length), before + 1);
+    assert.equal(await microphones(), 0);
+    await cc('close-voice').click();
+  });
+
+  for (const how of ['', 'stop', 'silent']) await test(`the microphone is off at once when it is stopped or canceled: ${how || 'nothing fails'}`, async () => {
+    await broken(how);
+    await talk();
+    assert.equal(await microphones(), 1);
+    assert.equal(await press('cancel-voice'), 0);
+    await quiet();
+    await talk();
+    assert.equal(await press('mic'), 0);
+    if (!how) { await quiet(); return; }
+    if (how === 'silent') { await line('Writing down'); await cc('cancel-voice').click(); await quiet(); await talk(); assert.equal(await press('mic'), 0); }
+    await line('The recording could not be used. Try again.');
+    await cc('close-voice').click();
+  });
+
+  await test('a recorder that ends by itself ends the recording', async () => {
+    await broken('');
+    await talk();
+    await page.evaluate(() => { window.recorder.dispatchEvent(new Event('error')); window.realRecorder.prototype.stop.call(window.recorder); });
+    await quiet();
+    assert.equal(await question(), 'What should the shop do when it rains?');
+    assert.deepEqual(await sent(), []);
+  });
+
+  // Whatever ends the recording, only a press on Send or Enter sends the words.
+  const words = 'What should the shop do when it rains?';
+  const waits = (name, run, expected = words) => test(`nothing is sent by itself: ${name}`, async () => {
+    await engine({ wait: 900 });
+    await run();
+    await wait(1500);
+    assert.deepEqual(await sent(), []);
+    assert.equal(await question(), expected);
+    await plugin(p => p.fake.setSettings({ provider: 'codex' }));
+  });
+  const writing = async () => { await cc('mic').click(); await line('Writing down'); };
+  await waits('the field was empty and the microphone was pressed', async () => { await talk(); await writing(); });
+  await waits('there was text before', async () => { await cc('question').fill('Half a'); await talk(); await writing(); }, `Half a ${words}`);
+  await waits('text was typed meanwhile', async () => { await talk(); await writing(); await cc('question').fill('Private'); }, `Private ${words}`);
+  await waits('text was typed and removed', async () => { await talk(); await cc('question').fill('x'); await cc('question').fill(''); await writing(); });
+  await waits('the AI was changed', async () => {
+    await talk();
+    await writing();
+    const other = await plugin(p => p.fake.get().providers.find(p => p.id !== 'codex').id);
+    await cc('provider').selectOption(other);
+  });
+  await waits('the time was up', async () => { await talk(); await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 301000; }); await line('Writing down'); });
+  await waits('the panel was hidden', async () => {
+    await talk();
+    await page.evaluate(() => window.app.workspace.rightSplit.collapse());
+    await wait(2000);
+    await panel();
+    await cc('question').waitFor();
+  });
+  const closePanel = () => page.evaluate(() => window.app.workspace.getLeavesOfType('crosscheck-assistant')[0].detach());
+  await waits('the panel was closed while it was written down', async () => {
+    await talk();
+    await writing();
+    await closePanel();
+    await wait(1500);
+    await panel();
+    await cc('question').waitFor();
+  });
+
+  await test('a panel that is closed and opened again still shows the work, and half a question is not sent', async () => {
+    await cc('question').fill('Half a');
+    await engine({ wait: 2500 });
+    await talk();
+    await writing();
+    await closePanel();
+    await panel();
+    await line('Writing down');
+    assert.equal(await cc('send').getAttribute('aria-disabled'), 'true');
+    await cc('question').press('Enter');
+    await quiet();
+    assert.equal(await question(), `Half a ${words}`);
+    assert.deepEqual(await sent(), []);
+    await engine({ wait: 2500 });
+    await talk();
+    await writing();
+    await closePanel();
+    await panel();
+    await cc('cancel-voice').click();
+    await wait(2700);
+    assert.equal(await question(), `Half a ${words}`);
+  });
+
+  const full = name => page.locator(`.mod-root [data-cc="${name}"]:visible`).first();
+  const openFull = path => page.evaluate(path => window.app.workspace.getLeaf('tab').setViewState({ type: 'crosscheck-page', state: { path }, active: true }), path);
+  const closeFull = () => page.evaluate(() => window.app.workspace.detachLeavesOfType('crosscheck-page'));
+  await test('spoken words go only to the view they were spoken in, and the other keeps its own text', async () => {
+    await openFull(PATH);
+    await full('question').fill('Written in full.');
+    await cc('question').fill('Written in the panel.');
+    await engine({ wait: 1500 });
+    await talk();
+    await writing();
+    await full('question').fill('Edited in full.');
+    assert.equal(await full('send').getAttribute('aria-disabled'), 'true');
+    await full('question').press('Enter');
+    await o.shot(`voice-both-${look}`);
+    await quiet();
+    const both = async () => [await question(), await full('question').inputValue()];
+    assert.deepEqual(await both(), [`Written in the panel. ${words}`, 'Edited in full.']);
+    // The other way round, with a field that is empty in the panel.
+    await cc('question').fill('');
+    await full('question').fill('Private');
+    await full('mic').click();
+    await wait(1200);
+    await full('mic').click();
+    await quiet();
+    await wait(1600);
+    assert.deepEqual(await both(), ['', `Private ${words}`]);
+
+    // Its view is closed: the recording ends, the full chat can cancel, and the words never land there.
+    await cc('question').fill('Half a');
+    await engine({ wait: 1500 });
+    await talk();
+    await closePanel();
+    await wait(600);
+    assert.equal(await microphones(), 0);
+    await full('cancel-voice').waitFor();
+    await wait(2500);
+    assert.equal(await full('question').inputValue(), `Private ${words}`);
+    await panel();
+    await cc('question').waitFor();
+    assert.deepEqual(await both(), [`Half a ${words}`, `Private ${words}`]);
+    assert.deepEqual(await sent(), []);
+
+    // The same, canceled from the full chat: what was typed is still there.
+    await cc('question').fill('Half a');
+    await talk();
+    await closePanel();
+    await wait(600);
+    await full('cancel-voice').click();
+    await wait(1600);
+    await panel();
+    await cc('question').waitFor();
+    assert.deepEqual(await both(), ['Half a', `Private ${words}`]);
+
+    // Text typed in the full chat after that is not lost when it closes too.
+    await talk();
+    await closePanel();
+    await wait(2700);
+    await full('question').fill('Typed later');
+    await closeFull();
+    await panel();
+    await cc('question').waitFor();
+    assert.equal(await question(), `Half a ${words}\nTyped later`);
+    // Text left behind does not take the words away from the view that is spoken in now.
+    await openFull(PATH);
+    await cc('question').fill('Left behind');
+    await talk();
+    await closePanel();
+    await wait(600);
+    await full('cancel-voice').click();
+    await full('question').fill('');
+    await full('mic').click();
+    await wait(1200);
+    await panel();
+    await cc('question').waitFor();
+    await full('mic').click();
+    await wait(2000);
+    await quiet();
+    assert.deepEqual(await both(), ['Left behind', words]);
+    await closeFull();
+  });
+
+  await test('the microphone of another chat does not end this recording', async () => {
+    const other = 'Crosscheck/Another chat.md';
+    await plugin((p, path) => p.fake.add(path, { title: 'Another chat', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] }), other);
+    await openFull(other);
+    await talk();
+    assert.equal(await full('mic').getAttribute('aria-disabled'), 'true');
+    await full('mic').click({ force: true });
+    await wait(500);
+    await line('Listening');
+    assert.equal(await microphones(), 1);
+    assert.deepEqual(await sent(), []);
+    await cc('cancel-voice').click();
+    await closeFull();
   });
 
   await test('hiding the panel ends the recording, and the words wait in the question', async () => {
@@ -351,6 +560,21 @@ try {
   await start({ vault });
   assert.deepEqual(mine(), []);
   console.log('ok   after a crash, the next start removes it');
+
+  // The plugin is turned off while it listens, and while yap works.
+  for (const step of ['Listening', 'Writing down']) {
+    await engine({ wait: 20000 });
+    await talk(500);
+    if (step !== 'Listening') { await cc('mic').click(); for (let i = 0; i < 30 && !mine().length; i++) await wait(100); }
+    const aborted = await page.evaluate(async () => { const { plugins } = window.app, { engine } = plugins.plugins.crosscheck; await plugins.disablePlugin('crosscheck'); return engine.aborted; });
+    assert.equal(aborted, step === 'Listening' ? 0 : 1);
+    assert.equal(await microphones(), 0);
+    assert.deepEqual(mine(), []);
+    await page.evaluate(() => window.app.plugins.enablePlugin('crosscheck'));
+    await panel();
+    await cc('question').waitFor();
+  }
+  console.log('ok   turning the plugin off ends the microphone and yap');
 
   assert.deepEqual(o.errors, []);
   assert.deepEqual(failed, []);

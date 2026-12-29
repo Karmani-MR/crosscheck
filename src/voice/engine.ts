@@ -5,6 +5,9 @@ export interface Problem { message: string; command?: string }
 export interface SpeechEngine {
   /** Asked before the microphone is opened, so nobody talks to a tool that is not there. */
   check(): Promise<Problem | undefined>;
-  /** `file` is a WAV file, deleted by the caller afterwards. The text is empty when no words were found. */
-  transcribe(file: string): Promise<{ text: string } | { problem: Problem }>;
+  /**
+   * `file` is a WAV file, deleted by the caller afterwards. The text is empty when no words were found.
+   * `signal` ends the work at once, and `again` is called when the first try got stuck and another begins.
+   */
+  transcribe(file: string, signal: AbortSignal, again: () => void): Promise<{ text: string } | { problem: Problem }>;
 }

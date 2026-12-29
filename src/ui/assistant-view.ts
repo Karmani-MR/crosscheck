@@ -46,7 +46,6 @@ export class CrosscheckAssistantView extends CrosscheckPageView {
       if (!settings.mute) this.voice.speaker.stop();
       void this.store.setSettings({ mute: !settings.mute });
     }));
-    menu.addItem(item => item.setTitle('Send as soon as I stop talking').setIcon('send').setChecked(settings.sendSpoken).onClick(() => { void this.store.setSettings({ sendSpoken: !settings.sendSpoken }); }));
     const { left, bottom } = (event.currentTarget as HTMLElement).getBoundingClientRect();
     menu.showAtPosition({ x: left, y: bottom + 4 }, this.contentEl.doc);
   }

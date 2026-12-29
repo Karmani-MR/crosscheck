@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { spokenLines } from '../../src/ui/spoken';
 import { wav } from '../../src/voice/recorder';
 import { SoundFile, removeLeftovers } from '../../src/voice/sound-file';
-import { yap } from '../../src/voice/yap';
+import { yap, yapWithin } from '../../src/voice/yap';
 
 const box = mkdtempSync(path.join(tmpdir(), 'voice-test-')), PATH = process.env.PATH;
 after(() => { process.env.PATH = PATH; rmSync(box, { recursive: true, force: true }); });
@@ -49,10 +49,10 @@ test('files from a crash are removed at the next start, but not those of another
 test('yap is asked for plain text, and its words come back on one line', async () => {
   standIn("printf 'What should the shop do\\n when it rains?\\n'");
   assert.equal(await yap.check(), undefined);
-  assert.deepEqual(await yap.transcribe('/tmp/speech.wav'), { text: 'What should the shop do when it rains?' });
-  assert.equal(await import('node:fs').then(fs => fs.readFileSync(path.join(box, 'arguments'), 'utf8')), 'transcribe\n/tmp/speech.wav\n--txt\n');
+  assert.deepEqual(await yap.transcribe('/tmp/speech.wav', new AbortController().signal, () => assert.fail('it did not get stuck')), { text: 'What should the shop do when it rains?' });
+  assert.equal(readFileSync(path.join(box, 'arguments'), 'utf8'), 'transcribe\n/tmp/speech.wav\n--txt\n');
   standIn('printf "\\n"');
-  assert.deepEqual(await yap.transcribe('/tmp/speech.wav'), { text: '' });
+  assert.deepEqual(await yap.transcribe('/tmp/speech.wav', new AbortController().signal, () => assert.fail('it did not get stuck')), { text: '' });
 });
 
 test('what goes wrong in yap is said plainly', async () => {
@@ -63,9 +63,40 @@ test('what goes wrong in yap is said plainly', async () => {
     ['The disk is full.', /could not be written down\. yap says: The disk is full\.$/],
   ] as const) {
     standIn(`echo 'Error: ${says}' >&2; exit 1`);
-    const result = await yap.transcribe('/tmp/speech.wav');
+    const result = await yap.transcribe('/tmp/speech.wav', new AbortController().signal, () => assert.fail('it did not get stuck'));
     assert.match('problem' in result ? result.problem.message : '', expected);
   }
+});
+
+const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+const until = async (done: () => boolean) => { for (let i = 0; i < 200 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 50)); assert.ok(done()); };
+
+test('a yap that is stuck is stopped, and tried once more on the same recording', async () => {
+  const first = path.join(box, 'first');
+  standIn(`if [ -e '${first}' ]; then echo 'Refund the trip.'; else echo $$ > '${first}'; sleep 60; fi`);
+  let again = 0;
+  assert.deepEqual(await yapWithin(2000).transcribe('/tmp/speech.wav', new AbortController().signal, () => { again++; }), { text: 'Refund the trip.' });
+  assert.equal(again, 1);
+  await until(() => gone(Number(readFileSync(first, 'utf8'))));
+  assert.match(readFileSync(path.join(box, 'arguments'), 'utf8'), /speech\.wav/);
+});
+
+test('stopping ends yap at once, in the first try and in the second', async () => {
+  for (const tries of [1, 2]) {
+    const pids = path.join(box, `pids-${tries}`), stop = new AbortController();
+    standIn(`echo $$ >> '${pids}'; sleep 60`);
+    const started = () => existsSync(pids) ? readFileSync(pids, 'utf8').split('\n').filter(Boolean).map(Number) : [];
+    const work = yapWithin(tries === 1 ? 60000 : 1500).transcribe('/tmp/speech.wav', stop.signal, () => {});
+    await until(() => started().length === tries);
+    stop.abort();
+    assert.deepEqual(await work, { text: '' });
+    await until(() => started().every(gone));
+  }
+  standIn(`touch '${box}/late'`);
+  const stop = new AbortController();
+  stop.abort();
+  await yap.transcribe('/tmp/speech.wav', stop.signal, () => {});
+  assert.equal(existsSync(path.join(box, 'late')), false, 'nothing starts after it was stopped');
 });
 
 test('an answer sounds like sentences, without marks, code and addresses', () => {

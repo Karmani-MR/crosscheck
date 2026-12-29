@@ -83,8 +83,6 @@ export interface Settings {
   provider: string;
   /** Answers to spoken questions are read aloud unless this is on. */
   mute: boolean;
-  /** Off: spoken words wait in the question field until Send is pressed. */
-  sendSpoken: boolean;
 }
 
 export interface ProviderView {
