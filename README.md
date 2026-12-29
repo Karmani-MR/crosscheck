@@ -44,7 +44,11 @@ The answer to a question you spoke is read aloud, if you can see the chat. **Sto
 
 Talking needs a Mac with macOS 26 or later, permission for Obsidian to use the microphone, and [yap](https://github.com/finnvoor/yap), a free tool that uses the speech recognition built into macOS: `brew install yap`. It needs no key. Before yap gets a recording, its `yap --help` has to say that it transcribes. Everything else works without it.
 
-On one Mac (macOS 26.6.2, Obsidian 1.16.2, yap 1.2.2), a build from before the last voice changes took a made-up recording through the whole flow, with one real Claude Haiku answer read aloud. Eleven recordings were written down; the first took 21 seconds and the others 0.4 to 3. A person speaking into a real microphone has not been tried, nor has the question macOS asks before an app may use the microphone. The automated tests ran on Linux with stand-ins for yap and the voices.
+On one Mac (macOS 26.6.2, Obsidian 1.16.2, yap 1.2.2), a build from before the last voice changes took a made-up recording through the whole flow, with one real Claude Haiku answer read aloud. Eleven recordings were written down; the first took 21 seconds and the others 0.4 to 3. With the last voice changes, Obsidian was started fresh five times, and each time the first made-up recording was written down in 0.8 to 1.0 seconds. **Cancel** followed at once by quitting left no recording in three tries, and the console showed no errors.
+
+A person speaking into a real microphone has not been tried, nor has the question macOS asks before an app may use the microphone.
+
+The automated tests ran on Linux with stand-ins for yap and the voices.
 
 Where your voice goes:
 
@@ -127,7 +131,7 @@ This is a pilot:
 - Use it only in a separate vault on your own disk that does not sync, and keep a copy of that vault. Crosscheck cannot tell that a folder is synced.
 - Agents do not work on Windows yet.
 - They are built for macOS and Linux. The automated tests use a stand-in for Codex, and agents have not been run with a real Codex on Linux.
-- An earlier build was tried on one Mac, a copy of a test vault, made-up notes (macOS 26.6.2, Obsidian 1.16.2, a real Codex with its default model). These passed: a run that added a line, made a note and left a deletion waiting; **Leave out**; the run still there after restarting Obsidian; Undo of one note and of the whole run, with the new note going to the Mac's Trash; Undo refusing a note edited later; and **Stop** with nothing changed. Not tried on a Mac: **Approve** on a waiting change, moves, more than one folder, a crash in the middle of a run, and a restart of the Mac.
+- Earlier builds were tried on one Mac with a real Codex, a copy of a test vault and made-up notes. In one run (macOS 26.6.2, Obsidian 1.16.2, Codex's default model) these passed: a run that added a line, made a note and left a deletion waiting; **Leave out**; the run still there after restarting Obsidian; Undo of one note and of the whole run, with the new note going to the Mac's Trash; Undo refusing a note edited later; and **Stop** with nothing changed. In a later one these passed: **Approve** on a waiting deletion after the note got a Finder tag and was saved again with the same text; Undo of that whole run after a restart, which brought the note back; and **Approve** refusing a deletion after the note's text had changed. Not tried on a Mac: moves, more than one folder, a crash in the middle of a run, a restart of the Mac, and the same agent open in two tabs.
 
 ### Run an agent
 
@@ -137,6 +141,8 @@ This is a pilot:
 4. Write the **Task** and tick the notes under **Notes it gets**.
 5. **Show the exact text** shows what will be sent. Then press **Run**, which carries the agent's name.
 6. Read what changed. Under **Needs you**, press **Approve** or **Leave out** for each change that waits. **Undo this file** and **Undo the whole run** take changes back.
+
+If an agent was changed in another tab, an older form says so, and its first **Save** writes nothing. It lists which folder rights would change and whether the agent would be turned on or off, and offers **Load the saved version** or **Save anyway**, which replaces the whole saved agent with what is in the form, instructions included. An out-of-date draft from a closed tab is not loaded by itself: the form offers **Open older draft**.
 
 An agent runs only when you press run, one at a time, for up to ten minutes. There are no schedules. A run takes up to 32 notes of 128 KB each, 512 KB together. It can make at most 24 changes, one per note. An agent has up to 32 folders, and cannot make folders.
 
