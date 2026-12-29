@@ -42,7 +42,7 @@ export interface CheckedReply {
   reply: string;
   /** At most MAX_PROPOSALS, each naming only IDs that exist and are in the right state. */
   proposals: CheckedProposal[];
-  /** Challenges that named no real standing decision. Shown as text, with no buttons. */
+  /** Every other proposal, in words: over the limit, or about an item that is not there or not open. Shown as text, with no buttons. */
   comments: string[];
   /** 'none' also covers a reply whose format could not be read. The reply is still shown. */
   format: 'ok' | 'none';

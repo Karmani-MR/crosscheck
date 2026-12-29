@@ -20,7 +20,7 @@ You need Obsidian 1.10.6 or newer on a desktop computer and at least one of [Cod
 2. Open **Settings → Crosscheck** and check that your tool is found. **Send test question** asks it one tiny question, which counts against your plan.
 3. Run **Crosscheck: New page**. Give it a title and a goal, such as "Pick a booking system" and "Choose one before April".
 4. Ask a question. **Show the text** shows the text of the message, and you can edit it. The tool may add its own instructions. Then press the send button, which names the AI, such as **Send to Codex**.
-5. When the answer arrives, accept, edit or reject each proposed change. An answer proposes at most two, and often none.
+5. When the answer arrives, accept, edit or reject each proposed change. An answer proposes at most two, and often none. Anything beyond that, or about something that isn't open any more, stays in the answer as text.
 6. Pick another AI, or another model of the same one, and ask it to check what you decided.
 
 Other ways in and out:
@@ -174,7 +174,7 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - Checked with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
 - Some formatters put a space into an ID, as in `^d 1`. Crosscheck names the line and the repair on the page, and does not give the line a new ID.
 - A question you have not sent is cleared when its page is deleted. It is also lost if another program renames the note, or when Obsidian closes.
-- Most testing was on Linux. On macOS, the unit tests and a short run with Codex passed on one Mac with Obsidian 1.16.2. Crosscheck has not been tested on Windows.
+- Most testing was on Linux. On macOS, the unit tests and a short run with Codex passed on one Mac with Obsidian 1.16.2. On Windows, the unit tests pass, but those that start and stop a tool are skipped there, and the plugin has never been used on it.
 - On Windows, a tool left running by a crash of Obsidian is not cleaned up at the next start.
 
 ## Add a provider

@@ -352,7 +352,7 @@ export class LiveStore implements Store {
     const raw = await this.contents(file, true);
     if (raw === undefined) return no(UNREAD);
     const { parsed } = await this.parse(raw, true);
-    try { await navigator.clipboard.writeText(copyText(parsed.ok ? parsed.page : null, raw)); }
+    try { await activeWindow.navigator.clipboard.writeText(copyText(parsed.ok ? parsed.page : null, raw)); }
     catch { return no('The clipboard is not available.'); }
     return ok(undefined);
   }
@@ -730,7 +730,7 @@ function result(provider: Provider, outcome: Outcome, page: Page): TurnResult {
   }
   // Half of a JSON reply is not worth showing.
   const partial = outcome.partial && !(provider.structure === 'schema' && outcome.partial.trimStart().startsWith('{'))
-    ? engine.readReply(outcome.partial, page).reply : '';
+    ? outcome.partial : '';
   // "You stopped it" is only said when it is known to have stopped.
   return { state: outcome.status === 'stopped' && !outcome.mayStillBeRunning ? 'stopped' : 'failed', message: explain(outcome), partial };
 }

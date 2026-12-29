@@ -49,7 +49,7 @@ test('every checked reply kind, with or without source, survives finish; comment
     const e = finish({ state: 'answered', answer: result });
     const t = read(e.text, files(e.record!)).turns[0]!;
     assert.deepEqual(t.proposals, []);
-    assert.equal(t.reply, result.reply + (result.comments.length ? '\n\n**Comment** Secret wording' : ''));
+    assert.equal(t.reply, result.reply + (result.comments.length ? '\n\n**Comment** Challenge to d9: Secret wording' : ''));
     assert.doesNotMatch(e.text, /Secret|plain text/);
   }
   for (const state of ['failed', 'stopped', 'interrupted'] as const) for (const partial of ['', 'Secret part']) {

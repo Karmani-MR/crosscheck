@@ -177,7 +177,10 @@ test('changes made while waiting take precedence; the answer survives a deleted 
   const finished = ok(engine.finish(changed, waiting.value, turn, result));
   assert.ok(finished.text.includes('> My own comment'));
   assert.ok(!finished.text.includes(challenge.text));
-  assert.ok(page(finished.text).turns[0]!.reply.includes('**Comment** ' + challenge.text));
+  assert.match(page(finished.text).turns[0]!.reply, /\*\*Comment\*\* Challenge to d1: /);
+  assert.ok(page(finished.text).turns[0]!.reply.includes(challenge.text));
+  // The question was closed meanwhile, so the answer to it is kept as text.
+  assert.ok(page(finished.text).turns[0]!.reply.includes('Answer to q1: ' + close.text));
   assert.equal(page(finished.text).turns[0]!.question, turn.question);
   assert.deepEqual(finished.value.proposals, []);
   assert.ok(!engine.finish(finished.text, waiting.value, turn, result).ok);
@@ -275,7 +278,23 @@ test('readReply is strict about the envelope and shape, then prioritizes real ch
   ] }), p);
   assert.deepEqual(checked.proposals.map(p => p.kind), ['challenge', 'decide']);
   assert.deepEqual(checked.proposals[1]!.restsOn, ['d1']);
-  assert.deepEqual(checked.comments, [challenge.text]);
+  // Over the limit, not open, not standing: kept as text, in full.
+  assert.deepEqual(checked.comments, [`Answer to q1: ${close.text}`, `Challenge to d2: ${challenge.text}`, `Question: ${deposits.text}`]
+    .map((text, i) => { const { source } = [close, challenge, deposits][i]!; return source ? `${text} (source given by the model, not checked: ${source})` : text; }));
+});
+
+test('nothing in an answer is dropped, however many changes it proposes', () => {
+  const words = Array.from({ length: 12 }, (_, i) => `Wording number ${i}.`);
+  const kinds = ['decide', 'open', 'close', 'next', 'challenge'] as const;
+  for (const target of [null, 'd1', 'd9', 'q1']) {
+    const plan = fresh.replace('## Decided', '## Decided\n- Calendar ^d1').replace('## Open', '## Open\n- Deposit? ^q1');
+    const waiting = ok(engine.begin(plan, turn, run));
+    const raw = JSON.stringify({ reply: '', proposals: words.map((text, i) => ({ kind: kinds[i % 5], text, target, restsOn: [], source: `Source ${i}` })) });
+    const saved = page(ok(engine.finish(waiting.text, waiting.value, turn, { state: 'answered', answer: engine.readReply(raw, page(plan)) })).text).turns[0]!;
+    assert.equal(saved.proposals.length, 2);
+    const shown = [saved.reply, ...saved.proposals.map(p => `${p.text} ${p.source}`)].join('\n');
+    assert.deepEqual(words.filter((text, i) => shown.split(text).length !== 2 || !shown.includes(`Source ${i}`)), []);
+  }
 });
 
 test('failure states and pasted chats are preserved and never parsed for proposals', () => {
