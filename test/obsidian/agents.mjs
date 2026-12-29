@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { ATTRIBUTES, canMark, mark, marks } from '../fixtures/attributes.mjs';
 import { manifest, open, root, wait } from './harness.mjs';
 
 const box = mkdtempSync(path.join(tmpdir(), 'agents-test-'));
@@ -140,8 +141,13 @@ try {
   assert.match(JSON.stringify([await agents('undo', first.id, (await now()).version, { change: 0 }), await now()]), /changed after this run/);
   assert.equal(o.read(PLAN), left + 'Mine\n');
   await save(left);
+  // A Mac adds these when the note is tagged or opened outside Obsidian. They change the file, not its text, and stay.
+  const plan = path.join(o.vault, PLAN), tagged = canMark(plan) ? Object.values(ATTRIBUTES) : [];
+  for (const name of tagged) mark(plan, name);
   await good('undo', first.id, (await now()).version, { change: 0 });
   assert.equal(o.read(PLAN), before);
+  assert.deepEqual(marks(plan), tagged);
+  if (!tagged.length) console.log('  not tested here: extended attributes');
   // An open note is left alone. Closed, it is free, even while the Outgoing links pane still names it.
   const made = 'Harbor/Handoff.md';
   const naming = () => o.page.evaluate(file => { const types = []; window.app.workspace.iterateAllLeaves(l => { if (l.getViewState().state?.file === file) types.push(l.view.getViewType()); }); return types; }, made);

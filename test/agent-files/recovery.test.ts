@@ -5,6 +5,8 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { FileGate, type Control, type RecoveryControl } from '../../src/agent-files';
+// @ts-expect-error The Obsidian tests share this plain JavaScript file.
+import { ATTRIBUTES, canMark, mark, marks } from '../fixtures/attributes.mjs';
 import { fixture, monday, op, reply, test, text } from './fixture';
 
 test('store run IDs survive restart and cannot overwrite any existing receipt', async t => {
@@ -160,6 +162,21 @@ test('Undo works again once the note holds the text the agent left', async t => 
     assert.deepEqual(undo.entries.map(e => e.state), ['undone', 'undone']);
     assert.equal(f.read(monday), text);
     assert.deepEqual(f.trashed, ['Shop/Handoff.md']);
+  }
+});
+
+test('Undo works after a Finder tag or a new "last opened" date, and leaves both on the note', async t => {
+  for (const name of Object.values<string>(ATTRIBUTES)) {
+    const f = fixture(t);
+    if (!canMark(f.path('Other/Other.md'))) { t.skip('this disk or computer has no extended attributes'); return; }
+    const run = await f.apply(f.append);
+    const before = lstatSync(f.path(monday), { bigint: true }).ctimeNs;
+    mark(f.path(monday), name);
+    assert.notEqual(lstatSync(f.path(monday), { bigint: true }).ctimeNs, before);
+    const undo = await f.gate.undo(run, f.recovery);
+    assert.equal(undo.entries[0]!.state, 'undone', name);
+    assert.equal(f.read(monday), text);
+    assert.deepEqual(marks(f.path(monday)), [name]);
   }
 });
 
