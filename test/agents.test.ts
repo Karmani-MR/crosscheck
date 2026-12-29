@@ -1,6 +1,6 @@
 // One agent run from the text to the notes, with the real gate, the real process code and a stand-in for Codex.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { FileGate } from '../src/agent-files';
@@ -347,7 +347,8 @@ test('An agent, a folder taken away and the switch are on the disk at once, and 
   // A folder in place of the file: it cannot be replaced.
   const kept = readFileSync(s.file, 'utf8');
   rmSync(s.file); mkdirSync(s.file);
-  refused(s.agents.saveAgent(s.draft, id), /could not be saved, so nothing about it changed/);
+  refused(s.agents.saveAgent(s.draft, id), /^The agent could not be saved, so nothing about it changed\. [^/]+\.$/);
+  assert.deepEqual(readdirSync(s.dir).filter(name => name.startsWith('agents.json.')), []);
   refused(s.agents.saveAgent({ ...s.draft, name: 'Other' }), /could not be saved/);
   refused(s.agents.removeAgent(id), /could not be removed/);
   assert.deepEqual(s.agents.get().agents.map(a => a.folders), [less.folders]);

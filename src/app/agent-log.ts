@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -54,8 +54,14 @@ export function readFile(file: string, unreadable: string, none: unknown): unkno
 /** Whole or not at all, and on the disk when it returns. */
 export function saveFile(file: string, value: unknown) {
   const next = `${file}.${randomUUID()}`;
-  writeFileSync(next, JSON.stringify(value), { mode: 0o600, flag: 'wx', flush: true });
-  renameSync(next, file);
+  try {
+    writeFileSync(next, JSON.stringify(value), { mode: 0o600, flag: 'wx', flush: true });
+    renameSync(next, file);
+  } catch (error) {
+    rmSync(next, { force: true });
+    // Without the path, which means nothing to the user: "EACCES: permission denied, open '/...'".
+    throw new Error(`${(error as Error).message.split(', ')[0]}.`);
+  }
 }
 
 const UNREADABLE = 'The list of earlier agent runs on this computer cannot be read, so agents stay off. Nothing in it was changed.';
