@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-29)
 
 - **New chat** replaces New page. It opens at once with the cursor in the question field, without a title or a goal to fill in first.
 - A new chat is named after its first question, in the note and as the file name, without asking an AI. A name you gave stays.
