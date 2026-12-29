@@ -140,6 +140,13 @@ step('the sample');
 const sample = await good('createSample');
 assert.match(o.read(sample), /sample/i);
 
+step('a waiting turn whose heading was edited by hand never makes the page grow');
+const edited = await good('createPage', { title: 'Edited heading', goal: 'Stay small' });
+const stale = `${o.read(edited).trimEnd()}\n\n### 2026-01-02 03:04  Codex ^t1\n\n> [!question] You asked\n> Which one?\n\n> [!todo] Waiting for Codex\n> Run elsewhere, gives up at 2026-01-02T03:14:00.000Z\n`;
+writeFileSync(path.join(o.vault, edited), stale);
+await wait(4000);
+assert.equal(o.read(edited).match(/^### /gm).length, 1);
+
 step('a crash during a run');
 const crashed = await good('createPage', { title: 'Crashed', goal: 'Crash me' });
 tool({ mode: 'slow' });

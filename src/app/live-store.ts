@@ -404,10 +404,15 @@ export class LiveStore implements Store {
         const now = engine.parse(text);
         // It may have been answered or started again since it was read.
         if (this.runs.has(file) || !now.ok || !now.page.turns.some(t => t.id === turn.id && t.state === 'waiting')) return { ok: false, why: '' };
-        return engine.finish(text, turn.id, { by: turn.by, model: turn.model, at: turn.at, question: turn.question }, {
+        const marked = engine.finish(text, turn.id, { by: turn.by, model: turn.model, at: turn.at, question: turn.question }, {
           state: 'interrupted', partial: '',
           message: `Obsidian closed before the answer arrived. Nothing was sent again.${cloud ? ` ${turn.by} may have finished it online, so look there before asking again.` : ''}`,
         });
+        // Writing here causes another read. If the turn were still waiting then, this would never end.
+        const after = marked.ok && engine.parse(marked.text);
+        const waiting = (p: Page) => p.turns.filter(t => t.state === 'waiting').length;
+        const ended = after && after.ok && after.page.turns.length === now.page.turns.length && waiting(after.page) < waiting(now.page);
+        return ended ? marked : { ok: false, why: '' };
       });
     }
   }
