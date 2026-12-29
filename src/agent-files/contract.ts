@@ -31,10 +31,22 @@ export interface Preview {
 }
 
 export interface Control {
+  recovery?: false;
   signal: AbortSignal;
   /** Check current agent, grants, connection revision and plugin shutdown. */
   authorized: () => boolean;
   decisionIds?: string[];
+  /** A new random UUID from the store. It becomes the receipt's ID, so a run cut off midway can be matched with what it wrote. */
+  runId?: string;
+  changed?: (path: string) => void;
+}
+
+/** Explicit local Undo or Leave out. Check pilot vault access, Stop and shutdown. */
+export interface RecoveryControl {
+  recovery: true;
+  signal: AbortSignal;
+  authorized: () => boolean;
+  runId?: string;
   changed?: (path: string) => void;
 }
 
@@ -68,7 +80,7 @@ export interface Entry {
   reasons: string[];
   /** Only these unknown, plain property names may be allowed on this device. */
   allowProperties?: string[];
-  state: 'ready' | 'held' | 'applied' | 'conflict' | 'stopped' | 'undone' | 'interrupted';
+  state: 'ready' | 'held' | 'left-out' | 'applied' | 'conflict' | 'stopped' | 'undone' | 'interrupted';
   message?: string;
 }
 

@@ -4,7 +4,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
-import { FileGate, type Control, type Host, type Operation } from '../../src/agent-files';
+import { FileGate, type Control, type Host, type Operation, type RecoveryControl } from '../../src/agent-files';
 
 export const monday = 'Shop/Monday.md';
 export const text = '# Monday\n- Check for closures.\n';
@@ -63,11 +63,12 @@ export function fixture(t: TestContext) {
   const preview = (paths = [monday]) => gate.preview(grants, paths);
   const abort = new AbortController();
   const control: Control = { signal: abort.signal, authorized: () => true, decisionIds: ['d1'] };
+  const recovery: RecoveryControl = { recovery: true, signal: abort.signal, authorized: () => true };
   const p = preview();
   const file = p.files[0]!.id, folder = p.folders[0]!.id;
   const create = op('create', { name: 'Handoff.md', folder, text: '# Handoff\n- Call the owner.' });
   const append = op('append', { file, text: '- Owner: shop manager.' });
   const apply = (...ops: Operation[]) => gate.apply(p, reply(...ops), control);
   return { dir, root, history, path, read, write, exists, busy, trashed, host, excluded, options,
-    gate, grants, preview, abort, control, p, file, folder, create, append, apply };
+    gate, grants, preview, abort, control, recovery, p, file, folder, create, append, apply };
 }

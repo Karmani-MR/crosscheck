@@ -91,12 +91,12 @@ test('the local result lists every ordinary replacement; Undo can target just th
   const again = new FileGate(f.options);
   const run = again.history()[0]!;
   assert.deepEqual(run, result);
-  await assert.rejects(again.undoEntry(run, f.control, -1));
-  const undone = await again.undoEntry(run, f.control, 0);
+  await assert.rejects(again.undoEntry(run, f.recovery, -1));
+  const undone = await again.undoEntry(run, f.recovery, 0);
   assert.deepEqual(undone.entries.map(e => e.state), ['undone', 'applied']);
   assert.equal(f.read(monday), before.join('\n'));
   assert.equal(f.read('Shop/Handoff.md'), f.create.text);
-  await assert.rejects(again.undoEntry(run, f.control, 1));
+  await assert.rejects(again.undoEntry(run, f.recovery, 1));
 });
 
 test('type changes, value loss, public intent and look-alike properties are not remembered', t => {
@@ -222,11 +222,11 @@ test('retry per-file Undo after closing the editor; skipped preview notes stay l
   assert.deepEqual(p.skipped?.map(file => file.path), ['Shop/Missing.md', 'Shop/April/Plan.md']);
   const run = await f.apply(f.append, f.create);
   f.busy.add(monday);
-  const retry = await f.gate.undoEntry(run, f.control, 0);
+  const retry = await f.gate.undoEntry(run, f.recovery, 0);
   assert.equal(retry.entries[0]!.state, 'conflict');
   assert.match(retry.entries[0]!.message!, /Close the note/);
   f.busy.delete(monday);
-  const done = await f.gate.undoEntry(retry, f.control, 0);
+  const done = await f.gate.undoEntry(retry, f.recovery, 0);
   assert.deepEqual(done.entries.map(e => e.state), ['undone', 'applied']);
 });
 

@@ -100,12 +100,12 @@ test('only approved unfamiliar plain properties can be remembered locally', asyn
     const run = await edit(f.gate, name + ': yes');
     assert.equal(run.entries[0]!.state, 'held');
     assert.equal(run.entries[0]!.allowProperties, undefined);
-    await assert.rejects(f.gate.approve(run, f.control, [name]));
+    await assert.rejects(f.gate.approve(run, f.control, [0], [name]));
   }
   const run = await edit(f.gate, 'semester: fall\ncohort: junior');
   assert.deepEqual(run.entries[0]!.allowProperties, ['semester', 'cohort']);
-  await assert.rejects(f.gate.approve(run, f.control, ['publish']));
-  await f.gate.approve(run, f.control, ['semester']);
+  await assert.rejects(f.gate.approve(run, f.control, [0], ['publish']));
+  await f.gate.approve(run, f.control, [0], ['semester']);
   const path = join(f.history, 'properties');
   assert.equal(lstatSync(path).mode & 0o777, 0o600);
   const again = new FileGate(f.options);
@@ -121,7 +121,7 @@ test('only approved unfamiliar plain properties can be remembered locally', asyn
   const p = again.preview(f.grants, [monday]);
   const run2 = await again.apply(p, reply({ ...f.append, file: p.files[0]!.id }), f.control);
   assert.equal(run2.entries[0]!.state, 'applied');
-  await again.undo(run2, f.control);
+  await again.undo(run2, f.recovery);
   again.history();
   assert.match(again.historyProblems[0]!, /property list/);
 });
@@ -153,7 +153,7 @@ test('a damaged receipt leaves the other run available for Undo; changed disk id
   const [only] = again.history();
   assert.deepEqual(only, good);
   assert.ok(again.historyProblems[0]?.includes(bad.id));
-  await again.undo(only!, f.control);
+  await again.undo(only!, f.recovery);
   assert.equal(f.read(monday), text);
   writeFileSync(join(f.history, 'vault'), 'other binding');
   assert.throws(() => new FileGate(f.options), /disk identifier/);
@@ -165,13 +165,13 @@ test('file modes survive moves and Undo; canceling a pending change is explicit'
   chmodSync(f.path(monday), 0o640);
   const p = f.preview();
   const held = await f.gate.apply(p, reply(op('move', { file: p.files[0]!.id, folder: p.folders[0]!.id, name: 'Moved.md' })), f.control);
-  const moved = await f.gate.approve(held, f.control);
+  const moved = await f.gate.approve(held, f.control, [0]);
   assert.equal(mode('Shop/Moved.md'), 0o640);
-  await f.gate.undo(moved, f.control, true);
+  await f.gate.undo(moved, f.recovery, true);
   assert.equal(mode(monday), 0o640);
   const q = f.preview();
   const run = await f.gate.apply(q, reply({ ...f.create, folder: q.folders[0]!.id }, op('delete', { file: q.files[0]!.id })), f.control);
   assert.equal(mode('Shop/Handoff.md'), 0o666 & ~process.umask());
-  const undone = await f.gate.undo(run, f.control, true);
+  const undone = await f.gate.undo(run, f.recovery, true);
   assert.match(undone.entries[1]!.message!, /Undo canceled/);
 });
