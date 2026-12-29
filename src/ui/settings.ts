@@ -21,6 +21,7 @@ export class CrosscheckSettings extends PluginSettingTab {
   /** Kept when the settings close, so a form that is not finished is still there next time. */
   private draft?: Draft;
   private stopListening?: () => void;
+  private stopAgents?: () => void;
   constructor(app: App, plugin: Plugin, private store: Store, private agents?: Agents) { super(app, plugin); }
 
   display() {
@@ -49,6 +50,8 @@ export class CrosscheckSettings extends PluginSettingTab {
   hide() {
     this.stopListening?.();
     this.stopListening = undefined;
+    this.stopAgents?.();
+    this.stopAgents = undefined;
     this.containerEl.findAll('input[type="text"]').forEach(el => el.dispatchEvent(new Event('change')));
     super.hide();
   }
@@ -203,12 +206,9 @@ export class CrosscheckSettings extends PluginSettingTab {
     const setting = new Setting(el).setName('Let agents change notes in this vault').setDesc('Off unless you turn it on, for this vault on this computer. An agent gets only the notes you choose. Simple changes are made without asking and can be undone. Moves, deletions and removed lines wait for you. Use a separate vault that is not synced, and keep a copy of it.');
     const error = setting.descEl.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' }, text: agents.get().problem });
     setting.addToggle(toggle => {
-      toggle.setValue(agents.get().on).onChange(on => {
-        const done = agents.turnOn(on);
-        // First, because this calls the function again.
-        if (!done.ok && on) toggle.setValue(false);
-        error.setText(done.ok ? '' : done.message);
-      });
+      const show = () => { const { on, problem } = agents.get(); error.setText(problem); if (toggle.getValue() !== on) toggle.setValue(on); };
+      toggle.setValue(agents.get().on).onChange(on => { if (on !== agents.get().on) agents.turnOn(on); show(); });
+      this.stopAgents = agents.subscribe(show);
       named(toggle.toggleEl, 'Let agents change notes in this vault');
     });
     setting.settingEl.dataset.agents = 'switch';

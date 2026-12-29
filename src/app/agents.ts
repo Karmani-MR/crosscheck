@@ -51,7 +51,8 @@ export class AgentRuns implements Agents {
   /** Only a plan made here can be run, and only once. */
   private plans = new WeakMap<Plan, Job>();
   private active?: Active;
-  private acting = false;
+  /** Set while an approval or an undo is under way. */
+  private acting?: AbortController;
   private problem = '';
   private logProblem = '';
   private listeners = new Set<() => void>();
@@ -71,12 +72,14 @@ export class AgentRuns implements Agents {
   }
 
   get() { return this.view; }
+  /** Something it asks `around` for is different now, such as the path of Codex. */
+  changed() { this.emit(); }
   subscribe(changed: () => void) { this.listeners.add(changed); return () => { this.listeners.delete(changed); }; }
 
   turnOn(on: boolean): Result {
     if (this.around.closed()) return no(CLOSED);
     this.on = on;
-    if (!on) this.active?.control.abort();
+    if (!on) { this.active?.control.abort(); this.acting?.abort(); }
     else if (!this.gate) this.open();
     if (this.problem) this.on = false;
     this.keep();
@@ -97,7 +100,7 @@ export class AgentRuns implements Agents {
         else if (run.stage === 'changing') run.message = this.receipts.has(run.id)
           ? 'Obsidian or Crosscheck closed while notes were being changed. Nothing was resumed. Look at each change below.'
           : gate.historyProblems.some(p => p.includes(run.id)) ? 'Obsidian or Crosscheck closed while notes were being changed, and the record of the changes cannot be read. Check the notes yourself.'
-          : 'Obsidian or Crosscheck closed before the first change. No notes were changed.';
+          : 'Obsidian or Crosscheck closed as notes were about to be changed. There is no record of a change. Check the notes yourself.';
         else continue;
         run.stage = 'interrupted';
       }
@@ -121,6 +124,7 @@ export class AgentRuns implements Agents {
 
   saveAgent(draft: AgentDraft, id?: string): Result<string> {
     const { gate } = this, before = id === undefined ? undefined : this.agent(id);
+    if (this.around.closed()) return no(CLOSED);
     if (!this.on || !gate) return no(OFF);
     if (id !== undefined && !before) return no('This agent was removed.');
     if (before && this.active?.run.agentId === id) return no('This agent is working. Stop it first.');
@@ -147,6 +151,7 @@ export class AgentRuns implements Agents {
   }
 
   removeAgent(id: string): Result {
+    if (this.around.closed()) return no(CLOSED);
     if (this.active?.run.agentId === id) return no('This agent is working. Stop it first.');
     this.agents = this.agents.filter(a => a.id !== id);
     this.keep();
@@ -266,39 +271,40 @@ export class AgentRuns implements Agents {
   // After a run
 
   async approve(id: string, version: string, change: number, allow: string[] = []): Promise<Result> {
-    return this.act(id, version, change, async (gate, receipt) => {
+    return this.act(id, version, change, async (gate, receipt, signal) => {
       const run = this.runs.find(r => r.id === id), agent = run && this.agent(run.agentId);
       const problem = this.noApproval(run);
       if (problem || !agent) throw new Error(problem);
-      return gate.approve(receipt, { ...this.control(agent), runId: id }, [change], allow);
+      return gate.approve(receipt, { ...this.control(agent, signal), runId: id }, [change], allow);
     }, entry => entry.state === 'applied');
   }
 
   leaveOut(id: string, version: string, change: number): Promise<Result> {
-    return this.act(id, version, change, (gate, receipt) => gate.leaveOut(receipt, { ...this.byUser(), runId: id }, [change]), entry => entry.state === 'left-out');
+    return this.act(id, version, change, (gate, receipt, signal) => gate.leaveOut(receipt, { ...this.byUser(signal), runId: id }, [change]), entry => entry.state === 'left-out');
   }
 
   undo(id: string, version: string, { change, trash = false }: { change?: number; trash?: boolean } = {}): Promise<Result> {
-    const recovery: RecoveryControl = { ...this.byUser(), runId: id, recovery: true };
-    return this.act(id, version, change, (gate, receipt) => change === undefined
-      ? gate.undo(receipt, recovery, trash) : gate.undoEntry(receipt, recovery, change, trash),
+    return this.act(id, version, change, (gate, receipt, signal) => {
+      const recovery: RecoveryControl = { ...this.byUser(signal), runId: id, recovery: true };
+      return change === undefined ? gate.undo(receipt, recovery, trash) : gate.undoEntry(receipt, recovery, change, trash);
+    },
     entry => !entry.steps.some(s => s.state === 'done' || s.state === 'undoing' || s.state === 'uncertain'));
   }
 
   /** For what the user does with a finished run and needs no agent: leave out and undo. Never used to apply or approve. */
-  private byUser(): Pick<Control, 'signal' | 'authorized'> { return { signal: new AbortController().signal, authorized: () => this.on && !this.around.closed() }; }
+  private byUser(signal: AbortSignal): Pick<Control, 'signal' | 'authorized'> { return { signal, authorized: () => this.on && !this.around.closed() }; }
 
   /** One press, on the run as it was on screen. `done` says whether it did what the press asked for. */
-  private async act(id: string, version: string, change: number | undefined, work: (gate: FileGate, receipt: Receipt) => Promise<Receipt>, done: (entry: Entry) => boolean): Promise<Result> {
+  private async act(id: string, version: string, change: number | undefined, work: (gate: FileGate, receipt: Receipt, signal: AbortSignal) => Promise<Receipt>, done: (entry: Entry) => boolean): Promise<Result> {
     const { gate } = this, receipt = this.receipts.get(id);
     if (this.around.closed()) return no(CLOSED);
     if (!this.on || !gate) return no(OFF);
     if (this.active || this.acting) return no('Notes are being changed. Try again in a moment.');
     if (!receipt) return no('There is no record of changes for this run.');
     if (versionOf(receipt) !== version || (change !== undefined && !receipt.entries[change])) return no('This run changed just now. Look at it again.');
-    this.acting = true;
+    const { signal } = this.acting = new AbortController();
     try {
-      const after = await work(gate, receipt);
+      const after = await work(gate, receipt, signal);
       this.receipts.set(id, after);
       const failed = (change === undefined ? after.entries : [after.entries[change]!]).filter(entry => !done(entry));
       if (!failed.length) return ok(undefined);
@@ -306,7 +312,7 @@ export class AgentRuns implements Agents {
     } catch (error) {
       this.reread();
       return no(why(error));
-    } finally { this.acting = false; this.emit(); }
+    } finally { this.acting = undefined; this.emit(); }
   }
 
   private noApproval(run?: SavedRun) {

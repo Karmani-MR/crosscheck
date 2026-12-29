@@ -557,7 +557,7 @@ export class LiveStore implements Store {
     if (change.model) void this.remember(provider, change.model);
     const moved = change.file !== undefined && change.file.trim() !== (this.prefs(provider).file ?? '');
     this.savePrefs(provider, { ...change, ...(change.file === undefined ? {} : { file: change.file.trim() }), ...(moved ? { answeredAt: undefined } : {}) });
-    if (moved) void this.look(provider);
+    if (moved) { this.agents.changed(); void this.look(provider); }
     else { const view = this.views.get(id)!; this.show(provider, view.state, view.message); }
   }
 

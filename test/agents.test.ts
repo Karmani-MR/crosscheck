@@ -249,6 +249,27 @@ test('Turned off while it works: the answer is not used', async t => {
   assert.equal(s.last().state, 'stopped');
 });
 
+test('Turned off in the middle of an undo, it stops there, even if turned on again at once', async t => {
+  const s = setup(t, p => reply(op('append', { file: ids(p).file, text: '- Owner: Ana.' }), op('append', { file: / id="([^"]+)" name="Plan\.md"/.exec(p)![1]!, text: '- Next.' })));
+  const { runId } = await s.go([monday, 'Shop/April/Plan.md']), process = s.host.process;
+  let calls = 0;
+  s.host.process = async (...args) => { await process(...args); calls++; s.agents.turnOn(false); s.agents.turnOn(true); };
+  refused(await s.agents.undo(runId, s.last().version), /./);
+  assert.equal(calls, 1);
+  s.host.process = process;
+  value(await s.agents.undo(runId, s.last().version));
+  assert.equal(s.read(monday), text);
+  assert.equal(s.read('Shop/April/Plan.md'), 'Plan');
+});
+
+test('After closing, no agent is saved or removed', t => {
+  const s = setup(t), id = s.on(), before = s.local();
+  s.close();
+  refused(s.agents.saveAgent({ ...s.draft, name: 'B' }), /closing/);
+  refused(s.agents.removeAgent(id), /closing/);
+  assert.deepEqual(s.local(), before);
+});
+
 test('One run at a time, and an answer that is no list of changes changes nothing', async t => {
   const s = setup(t, () => 'Done! I changed Monday.'), id = s.on();
   const plans = [1, 2].map(() => value(s.agents.prepare({ agent: id, task: 'x', notes: [monday] })));
@@ -270,6 +291,19 @@ test('A history that breaks after a write never says that nothing changed', asyn
   assert.match(s.read(monday), /Owner/);
   assert.equal(/No notes were changed/.test(s.last().message), false);
   assert.match(s.last().message, /may have changed/);
+});
+
+test('Cut off while notes were changed, and the record is gone: it does not say that nothing changed', async t => {
+  const s = setup(t, both), id = s.on(), process = s.host.process;
+  s.host.process = async (...args) => { await process(...args); s.close(); };
+  value(s.agents.run(value(s.agents.prepare({ agent: id, task: 'x', notes: [monday] }))));
+  await s.begun(); s.release();
+  await s.until(() => s.read(monday) !== text, 'the first note');
+  await wait(300);
+  rmSync(join(s.dir, 'history-agents'), { recursive: true });
+  const { state, message } = s.last(s.reopen());
+  assert.equal(state, 'interrupted');
+  assert.match(message, /There is no record of a change\. Check the notes yourself\.$/);
 });
 
 test('A list of runs that cannot be read keeps agents off and is left alone', t => {

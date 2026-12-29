@@ -51,6 +51,9 @@ try {
   await toggle.click();
   await until('agents are on', async () => (await agents('get')).on);
   assert.equal(await problem.textContent(), '');
+  const shown = on => until(`the switch shows ${on}`, () => toggle.evaluate((el, on) => el.classList.contains('is-enabled') === on, on));
+  await agents('turnOn', false); await shown(false);
+  await agents('turnOn', true); await shown(true);
   await o.closeSettings();
   const own = path.join(state, 'crosscheck', readdirSync(path.join(state, 'crosscheck'))[0]);
   assert.equal(statSync(own).mode & 0o777, 0o700);
@@ -114,6 +117,17 @@ try {
   const now = async () => (await agents('get')).runs.find(r => r.id === first.id);
   run = await now();
   assert.equal(run.changes[0].steps[0].before, before);
+  // Another path for Codex takes the approval away, and whoever shows the run is told.
+  const told = await o.page.evaluate(([id, file]) => {
+    const { store } = window.app.plugins.plugins[id], said = [], stop = store.agents.subscribe(() => said.push(store.agents.get().runs.map(r => r.noApproval)));
+    store.setProvider('codex', { file: '/somewhere/else' });
+    store.setProvider('codex', { file });
+    stop();
+    return said;
+  }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  assert.equal(told.length, 2);
+  assert.match(told[0][2], /path set for Codex has changed/);
+  assert.equal(told[1][2], '');
   await good('approve', first.id, run.version, 2, []);
   assert.equal(existsSync(path.join(o.vault, FLEET)), false);
   assert.equal((await agents('undo', first.id, run.version, { change: 0 })).ok, false, 'a version from before is refused');
