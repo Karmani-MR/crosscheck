@@ -39,7 +39,7 @@ export class Progress extends Component {
 
   constructor(parent: HTMLElement, private desk: Desk, private overview = false) {
     super();
-    this.row = parent.createDiv({ cls: 'crosscheck-line crosscheck-running' });
+    this.row = parent.createDiv({ cls: 'crosscheck-agent-line crosscheck-running' });
     const link = overview ? button(this.row, { text: '', run: () => { if (this.run) desk.go({ kind: 'run', id: this.run.id }); } }) : this.row.createDiv();
     link.addClass('crosscheck-row-link');
     icon(link, 'loader-circle');

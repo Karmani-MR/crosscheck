@@ -3,9 +3,8 @@ import { Row, Rows, button, fill, named } from '../dom';
 import { Pane, type Desk } from './desk';
 import { BLOCKED, Progress, RUN_STATES, icon, live, section, when } from './progress';
 import { RunActions, lock } from './run-actions';
-import { labelOf, pathOf } from './run';
+import { ChangeCard, labelOf, pathOf, type Shown } from './review';
 
-interface Pending { run: AgentRun; index: number }
 interface Past { run: AgentRun; blocked: boolean }
 
 export class Overview extends Pane {
@@ -17,7 +16,7 @@ export class Overview extends Pane {
   private finished;
   private people;
   private empty: HTMLElement;
-  private waiting: Rows<Pending>;
+  private waiting: Rows<Shown>;
   private history: Rows<Past>;
   private agents: Rows<{ agent: AgentView; blocked: boolean }>;
   private more: HTMLButtonElement;
@@ -39,7 +38,7 @@ export class Overview extends Pane {
     this.running = section(this.el, 'Running now').el;
     this.progress = this.addChild(new Progress(this.running, desk, true));
     this.needs = section(this.el, 'Needs you');
-    this.waiting = this.addChild(new Rows<Pending>(this.needs.body, item => item.run.id + ':' + item.index, () => new Waiting(desk)));
+    this.waiting = this.addChild(new Rows<Shown>(this.needs.body, item => item.run.id + ':' + item.index, () => new Waiting(desk, this.actions)));
     this.notice = this.el.createDiv({ cls: 'crosscheck-faint crosscheck-blocked', text: BLOCKED });
     this.finished = section(this.el, 'Finished');
     this.history = this.addChild(new Rows<Past>(this.finished.body, item => item.run.id, () => new Finished(desk, this.actions)));
@@ -66,11 +65,11 @@ export class Overview extends Pane {
 
   draw(view: AgentsView) {
     const active = view.runs.find(live), blocked = !!active;
-    const held: Pending[] = [], finished: Past[] = [];
+    const held: Shown[] = [], finished: Past[] = [];
     for (const run of view.runs) {
       if (live(run)) continue;
       const before = held.length;
-      run.changes.forEach((c, index) => { if (c.state === 'held') held.push({ run, index }); });
+      run.changes.forEach((c, index) => { if (c.state === 'held') held.push({ run, index, blocked }); });
       if (before === held.length) finished.push({ run, blocked });
     }
     this.empty.toggle(!view.agents.length);
@@ -99,26 +98,49 @@ function link(row: HTMLElement, desk: Desk, run: AgentRun, mark: string, descrip
   info.createEl('strong', { text: run.agent });
   info.createSpan({ cls: 'crosscheck-faint', text: description });
   if (past) {
-    const date = open.createSpan({ cls: 'crosscheck-time' });
+    const date = open.createSpan({ cls: 'crosscheck-agent-time' });
     date.createSpan({ cls: 'crosscheck-unseen', text: 'Started ' });
     date.appendText(when(run.startedAt, true));
   }
 }
 
-class Waiting extends Row<Pending> {
-  readonly el = createDiv({ cls: 'crosscheck-line' });
-  constructor(private desk: Desk) { super(); }
-  draw({ run, index }: Pending) {
-    fill(this.el, [run.version, run.noApproval, run.state], () => {
-      const change = run.changes[index]!;
-      link(this.el, this.desk, run, 'circle-alert', labelOf(change) + ' ' + pathOf(change));
-      button(this.el, { text: 'Review', action: 'review', run: () => this.desk.go({ kind: 'run', id: run.id }) });
+class Waiting extends Row<Shown> {
+  readonly el = createDiv({ cls: 'crosscheck-pending' });
+  private line = this.el.createDiv({ cls: 'crosscheck-agent-line' });
+  private info = this.el.createDiv({ cls: 'crosscheck-faint' });
+  private card?: ChangeCard;
+  private item!: Shown;
+
+  constructor(private desk: Desk, private actions: RunActions) { super(); }
+
+  draw(item: Shown) {
+    this.item = item;
+    const { run, index } = item;
+    const change = run.changes[index]!;
+    fill(this.line, [run.id, index, pathOf(change), change.kind], () => {
+      link(this.line, this.desk, run, 'circle-alert', labelOf(change) + ' ' + pathOf(change));
+      const review = button(this.line, { text: 'Review', action: 'review', run: () => {
+        const open = review.getAttribute('aria-expanded') !== 'true';
+        review.setAttr('aria-expanded', String(open));
+        review.lastElementChild!.setText(open ? 'Close' : 'Review');
+        if (!this.card) {
+          this.card = this.addChild(new ChangeCard(this.desk, this.actions));
+          this.el.append(this.card.el);
+        }
+        this.card.draw(this.item);
+        this.card.el.toggle(open);
+      } });
+      review.setAttr('aria-expanded', 'false');
     });
+    const warning = run.state === 'interrupted' || run.changes.some(c => ['conflict', 'stopped', 'interrupted'].includes(c.state));
+    this.info.setText([warning && run.message, run.noApproval].filter(Boolean).join(' '));
+    this.info.toggle(warning || !!run.noApproval);
+    this.card?.draw(item);
   }
 }
 
 class Finished extends Row<Past> {
-  readonly el = createDiv({ cls: 'crosscheck-line crosscheck-past' });
+  readonly el = createDiv({ cls: 'crosscheck-agent-line crosscheck-past' });
   private undo?: HTMLButtonElement;
   constructor(private desk: Desk, private actions: RunActions) { super(); }
 
@@ -142,7 +164,7 @@ class Finished extends Row<Past> {
 }
 
 class Person extends Row<{ agent: AgentView; blocked: boolean }> {
-  readonly el = createDiv({ cls: 'crosscheck-line crosscheck-person' });
+  readonly el = createDiv({ cls: 'crosscheck-agent-line crosscheck-person' });
   constructor(private desk: Desk) { super(); }
   draw({ agent, blocked }: { agent: AgentView; blocked: boolean }) {
     const { id, name, job, problem } = agent;
