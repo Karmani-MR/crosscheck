@@ -1,7 +1,7 @@
 // The agent screens in a real Obsidian with the real engine and file gate, and a stand-in for Codex. Worked as a user would.
 // Run with: node test/ui/agents.mjs [light]
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { manifest, open, root, wait } from '../obsidian/harness.mjs';
@@ -234,6 +234,26 @@ try {
   await page.locator('.modal:visible').getByRole('button', { name: 'Remove' }).click();
   await until('it is gone', async () => !(await engine('get')).agents.some(a => a.id === twin.id));
   await until('the focus is back in the tab', inPane);
+
+  step('a change that cannot be saved stays in the form, and nothing is removed');
+  const own = path.join(box, 'state/crosscheck', readdirSync(path.join(box, 'state/crosscheck'))[0]);
+  await place(`task:${reader.id}`);
+  await press('edit');
+  await pane('[data-field="job"]').fill('Not saved');
+  chmodSync(own, 0o500);
+  try {
+    await press('save');
+    await until('the form says why', async () => (await pane('[role="alert"]').innerText()).trim() !== '');
+    assert.equal(await pane('[data-field="job"]').inputValue(), 'Not saved');
+    assert.equal((await engine('get')).agents.find(a => a.id === reader.id).job, 'Third job');
+    await shot('not-saved');
+    await press('cancel');
+    await press('remove');
+    await page.locator('.modal:visible').getByRole('button', { name: 'Remove' }).click();
+    await until('the question says why', async () => /could not|cannot|can't/i.test(await page.locator('.modal:visible').innerText()));
+    assert.ok((await engine('get')).agents.some(a => a.id === reader.id));
+    await page.locator('.modal:visible').getByRole('button', { name: 'Cancel' }).click();
+  } finally { chmodSync(own, 0o700); }
 
   step('a move, a deletion and hidden characters wait, and each says what it is');
   tool({ operations: [
