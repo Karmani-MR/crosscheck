@@ -57,6 +57,7 @@ test('a refused destination skips that operation without canceling independent e
 // Most Mac disks take these two spellings for one file. Other disks keep both.
 const spellings = [
   ['Handoff.md', 'handoff.md'], ['Éte.md', 'éte.md'], ['Éte.md', 'E\u0301te.md'], ['E\u0301te.md', 'Éte.md'],
+  ['Größe.md', 'GRÖẞE.md'],
 ] as const;
 
 test('a name that differs from the one on disk only by capitals or accents never reaches that note', async t => {
@@ -78,12 +79,24 @@ test('a name that differs from the one on disk only by capitals or accents never
     };
     await refused();
     f.write('Shop/' + asked, 'Mine');
-    assert.equal(readdirSync(f.path('Shop')).filter(name => name.endsWith('te.md') || /^handoff/i.test(name)).length, sameFile ? 1 : 2);
+    assert.equal(readdirSync(f.path('Shop')).filter(name => name.endsWith('te.md') || /^(handoff|gr)/i.test(name)).length, sameFile ? 1 : 2);
     await refused();
     // With both on disk, neither can be meant for certain.
     if (!sameFile) assert.throws(() => f.preview(['Shop/' + stored]));
   }
   assert.throws(() => fixture(t).gate.bind('shop', true, true), /spelling/);
+});
+
+test('a protected folder stays protected however the setting spells its name', t => {
+  for (const [folder, setting] of [['GROẞ', 'groß'], ['groß', 'GROẞ'], ['Éte', 'E\u0301TE'], ['Drafts', 'dRAFTS']]) {
+    const f = fixture(t);
+    mkdirSync(f.path('Shop/' + folder));
+    f.write(`Shop/${folder}/Note.md`, 'Mine');
+    f.gate.bind('Shop/' + folder, true, true);
+    f.excluded.push('Shop/' + setting);
+    assert.throws(() => f.gate.bind('Shop/' + folder, true, true), /protected/, folder);
+    assert.throws(() => f.preview([`Shop/${folder}/Note.md`]), /protected/, folder);
+  }
 });
 
 test('two new notes in one response that differ only by capitals or accents never share a file', async t => {

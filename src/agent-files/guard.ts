@@ -8,7 +8,8 @@ import { isAbsolute, join, resolve } from 'node:path';
 export const MAX_NOTE = 128 * 1024;
 export const MAX_TOTAL = 512 * 1024;
 export const digest = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
-export const fold = (s: string) => s.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFC');
+// Lower case comes first too: upper case alone leaves ẞ as it is, but turns ß into SS.
+export const fold = (s: string) => s.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
 export function check(value: unknown, why: string): asserts value {
   if (!value) throw new Error(why);
 }
