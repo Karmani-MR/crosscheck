@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { linkSync, mkdirSync, renameSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
 import { FileGate } from '../../src/agent-files';
 import { templateFolders } from '../../src/agent-files/obsidian';
-import { fixture, monday, op, reply, text } from './fixture';
+import { fixture, monday, op, reply, test, text } from './fixture';
 
 test('direct grants include selected subfolders but exclude siblings and nested protected paths', async t => {
   const f = fixture(t);

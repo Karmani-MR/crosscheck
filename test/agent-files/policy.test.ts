@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { chmodSync, lstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
 import { FileGate } from '../../src/agent-files';
 import { templateFolders } from '../../src/agent-files/obsidian';
 import { prepare } from '../../src/agent-files/prose';
-import { fixture, monday, op, reply, text } from './fixture';
+import { fixture, monday, op, reply, test, text } from './fixture';
 
 test('ordinary edits to 24 different notes go straight through the file gate', async t => {
   const f = fixture(t);

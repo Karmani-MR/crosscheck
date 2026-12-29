@@ -303,7 +303,8 @@ export class AgentRuns implements Agents {
       const recovery: RecoveryControl = { ...this.byUser(signal), runId: id, recovery: true };
       return change === undefined ? gate.undo(receipt, recovery, trash) : gate.undoEntry(receipt, recovery, change, trash);
     },
-    entry => !entry.steps.some(s => s.state === 'done' || s.state === 'undoing' || s.state === 'uncertain'));
+    // After a crash, a conflict means that nobody knows what is in the note.
+    entry => !entry.steps.some(s => s.state === 'done' || s.state === 'undoing' || s.state === 'uncertain' || (s.state === 'conflict' && entry.state === 'interrupted')));
   }
 
   /** For what the user does with a finished run and needs no agent: leave out and undo. Never used to apply or approve. */
