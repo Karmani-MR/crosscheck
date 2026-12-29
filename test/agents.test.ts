@@ -120,6 +120,17 @@ test('A deletion waits. One can be approved and another left out, and that stays
   assert.ok(s.exists(monday));
 });
 
+test('Approving a change to an open note is refused, and works once the note is closed', async t => {
+  const s = setup(t, p => reply(op('delete', { file: ids(p).file }))), { runId } = await s.go();
+  s.busy.add(monday);
+  refused(await s.agents.approve(runId, s.last().version, 0), /Close the note in every tab and try again/);
+  assert.equal(s.last().changes[0]!.state, 'held');
+  assert.ok(s.exists(monday));
+  s.busy.delete(monday);
+  value(await s.agents.approve(runId, s.last().version, 0));
+  assert.equal(s.exists(monday), false);
+});
+
 test('A changed agent can approve nothing, but its run can still be undone', async t => {
   const s = setup(t, p => reply(op('append', { file: ids(p).file, text: '- Owner: Ana.' }), op('delete', { file: / id="([^"]+)" name="Plan\.md"/.exec(p)![1]! })));
   const { id, runId } = await s.go([monday, 'Shop/April/Plan.md']);
