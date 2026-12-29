@@ -36,12 +36,17 @@ class TurnRow extends PagePart<TurnData> {
   private replyText = this.reply.createDiv();
   private strip = this.el.createDiv({ cls: 'crosscheck-strip' });
   private proposals = this.addChild(new Rows<{ proposal: Proposal; page: Page }>(this.strip, p => p.proposal.id, () => new ProposalRow(this.host)));
+  private reader!: HTMLElement;
   private data?: TurnData;
 
   constructor(host: Host, private open: boolean) { super(host); }
 
   onload() {
-    button(this.reply, { text: 'Copy text', icon: 'copy', cls: 'crosscheck-quiet crosscheck-copy', run: event => { void this.copy(event.currentTarget as HTMLElement); } });
+    const tools = this.reply.createDiv({ cls: 'crosscheck-reply-tools' });
+    button(tools, { text: 'Copy text', icon: 'copy', cls: 'crosscheck-quiet', run: event => { void this.copy(event.currentTarget as HTMLElement); } });
+    this.reader = button(tools, { text: 'Read aloud', icon: 'volume-2', cls: 'crosscheck-quiet', run: event => { void this.read(event.currentTarget as HTMLElement); } });
+    this.reader.dataset.cc = 'read';
+    this.register(this.host.voice.subscribe(() => this.drawReader()));
     this.head.addEventListener('click', () => { this.open = !this.open; if (this.data) this.draw(this.data); });
   }
 
@@ -54,6 +59,16 @@ class TurnRow extends PagePart<TurnData> {
       tell(button, 'Text copied.');
     } catch { tell(button, 'The text could not be copied.'); }
   }
+
+  private async read(button: HTMLElement) {
+    const { host } = this, { turn } = this.data!;
+    if (host.isReading(turn.id)) host.voice.speaker.stop();
+    // The microphone would hear it.
+    else if (host.voice.step !== 'idle') tell(button, 'The microphone is on.');
+    else if (!await host.read(turn)) tell(button, 'No voice.', NO_VOICE);
+  }
+
+  private drawReader() { this.reader.find('span:last-child').setText(this.data && this.host.isReading(this.data.turn.id) ? 'Stop reading' : 'Read aloud'); }
 
   draw(data: TurnData) {
     this.data = data;
@@ -98,6 +113,7 @@ class TurnRow extends PagePart<TurnData> {
   }
 }
 
+export const NO_VOICE = 'This computer has no voice that can read aloud without the internet.';
 export const MISSING = "This answer hasn't arrived on this device yet.";
 export const DAMAGED = 'The file with this answer was changed or is damaged, so the answer is not shown or sent.';
 const REPLACED = 'This changed in the note while you were editing. Cancel to see it as it is now.';

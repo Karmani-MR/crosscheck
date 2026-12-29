@@ -1,6 +1,7 @@
-import type { App } from 'obsidian';
+import type { App, TFile } from 'obsidian';
 import type { Store } from '../app/store';
-import type { ProposalId } from '../page/model';
+import type { ProposalId, Turn } from '../page/model';
+import type { Voice } from '../voice/voice';
 
 export const ICON = 'check-check';
 
@@ -8,6 +9,9 @@ export const ICON = 'check-check';
 export interface Host {
   app: App;
   store: Store;
+  voice: Voice;
+  /** The note itself, which keeps its identity when it gets a new name. */
+  file: TFile | null;
   /** Follows a new name. It is never another page: a tab makes a new host for each page it shows. */
   path: string;
   /** Tells a screen reader, without moving focus. */
@@ -18,4 +22,8 @@ export interface Host {
   settled(id: ProposalId): void;
   /** Puts a question back in the composer. Never sends it. */
   askAgain(question: string): void;
+  /** Reads an answer aloud, for as long as this view can be seen. False if this computer has no voice. */
+  read(turn: Turn): Promise<boolean>;
+  /** Whether this turn, or any turn of this chat, is being read aloud. */
+  isReading(turn?: string): boolean;
 }

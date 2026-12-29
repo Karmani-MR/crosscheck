@@ -1,5 +1,11 @@
 # Changelog
 
+## Next (unreleased)
+
+- **Open the assistant** shows a chat in a panel beside your notes, with the AI, the model and a microphone.
+- Talk instead of typing, on a Mac with macOS 26 and [yap](https://github.com/finnvoor/yap). Your words appear in the question for you to check. The sound stays on your computer and is deleted once it is written down.
+- The answer to a spoken question is read aloud. Any other answer has a **Read aloud** button.
+
 ## 0.2.1 (2026-12-29)
 
 - An answer from a server or service you added says that it may be missing text if an Obsidian window closed while it arrived and the server had not stated its length.
