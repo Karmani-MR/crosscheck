@@ -207,15 +207,22 @@ for (const [name, headers, during, marked] of [
   ['opened and closed', {}, async () => { await popout(true); await popout(false); }, true],
   ['only open', {}, () => popout(true), false],
   ['length stated', { 'content-length': body.length }, () => popout(false), false],
+  ['closed just before', {}, undefined, true],
+  ['closed long before', {}, undefined, false],
 ]) {
-  if (name === 'closed') await popout(true);
+  if (name.startsWith('closed')) await popout(true);
   let finish;
-  pieces.next = response => { response.writeHead(200, headers); response.write(body.slice(0, 40)); finish = () => response.end(body.slice(40)); };
+  pieces.next = response => {
+    const first = () => { response.writeHead(200, headers); response.write(body.slice(0, 40)); };
+    if (during) first();
+    finish = () => { if (!during) first(); response.end(body.slice(40)); };
+  };
   const chat = await good('createPage', { title: `Window ${name}`, goal: '' }), input = { path: chat, provider: piecesId, model: 'stand-in:small', question: 'All?' };
   const turn = await good('send', { ...input, packet: (await good('preview', input)).text, seen: true });
-  await until('the first piece is sent', () => finish);
+  await until('the question is there', () => finish);
   await wait(300);
-  await during();
+  if (during) await during();
+  else { await popout(false); if (name === 'closed long before') await wait(2500); }
   finish();
   await until('answer', () => state(chat, turn) === 'answered');
   const { reply } = turnsOf(chat)[0];
@@ -311,6 +318,41 @@ for (const text of [o.read(typed), editor]) {
 }
 assert.match(full(typed), /hosted calendar is the quickest/);
 await o.shot('store-typed');
+
+step('Obsidian saves what is being typed over an answer that was written a moment before: the answer goes back');
+const over = await good('createPage', { title: 'Saved over', goal: 'Start here' });
+tool({ mode: 'decide', gate });
+await ask(over);
+await o.page.evaluate(async file => {
+  const { vault, workspace } = window.app, { modify, process } = vault;
+  await workspace.getLeaf('tab').openFile(vault.getAbstractFileByPath(file), { state: { mode: 'source' } });
+  const { editor } = workspace.activeEditor;
+  editor.focus();
+  editor.setCursor(editor.getValue().split('\n').indexOf('Start here'), 10);
+  // The answer waits until Obsidian begins its own save, and is written just before it. This also happens by itself, within a few milliseconds.
+  let go, written, begins = new Promise(done => { go = done; });
+  vault.process = async (...args) => {
+    vault.process = process;
+    let done;
+    written = new Promise(yes => { done = yes; });
+    await begins;
+    try { return await process.apply(vault, args); } finally { done(); }
+  };
+  vault.modify = async (...args) => {
+    if (written) { vault.modify = modify; go(); await written; window.testSavedOver = args[1].includes('· waiting ·'); }
+    return modify.apply(vault, args);
+  };
+}, over);
+writeFileSync(gate, '');
+await o.page.keyboard.type(' AND MY OWN WORDS WHILE IT ARRIVED', { delay: 90 });
+await until('the older text was saved', () => o.page.evaluate(() => window.testSavedOver));
+await wait(3500);
+const overEditor = await o.page.evaluate(() => window.app.workspace.activeEditor.editor.getValue());
+for (const text of [o.read(over), overEditor]) {
+  assert.match(text, /Start here AND MY OWN WORDS WHILE IT ARRIVED/);
+  assert.match(text, /· answered · .* \^t1$/m);
+  assert.match(text, /\^p1/);
+}
 
 step('renaming the page during a run');
 const old = await good('createPage', { title: 'Old name', goal: 'Rename me' });

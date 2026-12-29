@@ -43,12 +43,12 @@ function decoded(body: string, clean: (text: string) => string): string {
 
 function send(server: Server, path: string, body: string | undefined, seconds: number, key: string | undefined, signal?: AbortSignal): Promise<Reply> {
   return new Promise(resolve => {
-    let forget = () => {}, unwatch = () => {}, timer: ReturnType<typeof setTimeout> | undefined, request: http.ClientRequest | undefined;
+    let forget = () => {}, windows: ReturnType<typeof watchWindows> | undefined, timer: ReturnType<typeof setTimeout> | undefined, request: http.ClientRequest | undefined;
+    /** From here on, Stop and the time limit no longer count. */
+    const settle = () => { clearTimeout(timer); signal?.removeEventListener('abort', stopped); forget(); };
     const finish = (reply: Reply) => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', stopped);
-      forget();
-      unwatch();
+      settle();
+      windows?.stop();
       resolve(reply);
       request?.destroy();
     };
@@ -72,8 +72,8 @@ function send(server: Server, path: string, body: string | undefined, seconds: n
     request.on('error', broken);
     request.on('response', response => {
       const chunks: Buffer[] = [], said = response.headers['content-length'];
-      const windows = said === undefined ? watchWindows() : undefined;
-      unwatch = () => windows?.stop();
+      // With a stated length, a missing piece shows by itself.
+      if (said === undefined) windows?.arriving(); else windows?.stop();
       let size = 0;
       response.on('data', (chunk: Buffer) => {
         chunks.push(chunk);
@@ -84,9 +84,15 @@ function send(server: Server, path: string, body: string | undefined, seconds: n
       response.on('close', async () => {
         // Part of an answer must never pass for all of it.
         if (!response.complete || (said !== undefined && Number(said) !== size)) finish({ problem: 'broken', message: `${server.name} ended before finishing its answer.` });
-        else finish({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), unsure: await windows?.closed() ?? false });
+        else {
+          // All of it is here, so nothing may take it away while the windows are looked at.
+          settle();
+          finish({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), unsure: said === undefined && await windows?.closed() === true });
+        }
       });
     });
+    // Only an answer can get the mark, not a list of models.
+    if (body !== undefined) windows = watchWindows();
     request.end(body);
   });
 }
