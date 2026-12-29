@@ -87,6 +87,8 @@ export interface PageEngine {
   apply<T>(text: string, edit: Prepared<T>, written?: AnswerFile): Edit<T>;
   /** For a lost or replaced page. Save the record before creating the new page. */
   rescue(page: { title: string; goal: string; date: string; from?: string }, turn: NewTurn, result: TurnResult): { text: string; record: AnswerFile; exact?: AnswerFile };
+  /** Titles a chat that has its first turn and still the title it was made with. Refuses any other. */
+  name(text: string, title: string): Edit;
   /** Saves the question before anything runs. Also gives hand-written items their IDs. */
   begin(text: string, turn: NewTurn, run: RunMark, records?: Records): Edit<TurnId>;
   /**

@@ -97,7 +97,7 @@ try {
     await wait(400);
     await cc('send').click();
     await nothingSent();
-    await says('The page changed');
+    await says('The chat changed');
     assert.match(await cc('packet').inputValue(), /UNSEEN/);
     await read();
     await cc('send').click();
@@ -124,7 +124,7 @@ try {
     // Changed in the store, but no view has been told yet.
     await fake((f, path) => { f.pages.get(path).view.page.goal = 'UNSEEN'; document.querySelector('.workspace-leaf.mod-active [data-cc="send"]').click(); }, path);
     await nothingSent();
-    await says('The page changed');
+    await says('The chat changed');
     // A double click must not get past it.
     await press('send');
     await wait(200);
@@ -142,7 +142,7 @@ try {
     await fake(() => document.querySelector('.workspace-leaf.mod-active [data-cc="send"]').click());
     await wait(200);
     assert.deepEqual(await sent(), []);
-    await says('The page changed');
+    await says('The chat changed');
   });
 
   await test('3. after an edited message, the next text is shown first', async () => {
@@ -232,6 +232,34 @@ try {
     assert.match((await sent())[0].packet, /Newer goal/);
   });
 
+  await test('4. one chat in two tabs: an edit thrown away in one is gone from the other', async () => {
+    const summary = () => page.locator('.workspace-leaf.mod-active .crosscheck-foot').innerText();
+    const front = leaf => page.evaluate(n => { const { workspace } = window.app, leaves = workspace.getLeavesOfType('crosscheck-page').slice(-2); workspace.setActiveLeaf(leaves[n], { focus: true }); }, leaf);
+    await cc('question').fill('Where do they go?');
+    await cc('preview').click();
+    await cc('packet').fill('ONLY THIS');
+    await cc('preview').click();
+    assert.match(await summary(), /Your edited text is kept/);
+    await show();
+    await cc('preview').click();
+    assert.equal(await cc('packet').inputValue(), 'ONLY THIS');
+    // Typing in one also shows in the other.
+    await cc('packet').fill('ONLY THIS TOO');
+    await front(0);
+    await cc('preview').click();
+    assert.equal(await cc('packet').inputValue(), 'ONLY THIS TOO');
+    await cc('preview').click();
+    await front(1);
+    await cc('start-again').click();
+    await front(0);
+    assert.match(await summary(), /Sends goal, question/);
+    assert.doesNotMatch(await summary(), /edited/);
+    await cc('send').click();
+    await cc('stop').waitFor();
+    assert.match((await sent())[0].packet, /Keep twelve kayaks dry/);
+    await close();
+  });
+
   await test('5. another AI never gets the last one’s model, or goes by its name', async () => {
     await cc('model').selectOption('gpt-6.2-mini');
     await cc('question').fill('Where do they go?');
@@ -310,7 +338,7 @@ try {
 
   await test('6. a run whose page is gone can be stopped from the page, the list and the start view', async () => {
     await fake((f, path) => { f.orphans = [{ id: 'run1', path, title: 'Winter storage', provider: 'Codex', stopping: false }]; f.update(path, { status: 'missing', page: null, run: null, why: 'This page was deleted.' }); }, path);
-    const words = 'Codex is still working on a question that is no longer on its page: Winter storage';
+    const words = 'Codex is still working on a question that is no longer in its chat: Winter storage';
     await page.locator('.crosscheck-banner:visible').getByText(words).waitFor();
     await cc('stop-orphan').click();
     await page.locator('.crosscheck-banner:visible').getByText('Stopping Codex').waitFor();
@@ -358,7 +386,7 @@ try {
 
   await test('6. a page that holds other work now still sends its own questions', async () => {
     await fake((f, path) => { f.orphans = [{ id: 'run1', path, title: 'Winter storage', provider: 'Codex', stopping: false }]; f.emit(); }, path);
-    await page.locator('.crosscheck-banner:visible').getByText('no longer on its page').waitFor();
+    await page.locator('.crosscheck-banner:visible').getByText('no longer in its chat').waitFor();
     await cc('question').fill('Where do they go?');
     await wait(300);
     await cc('send').click();
@@ -410,7 +438,7 @@ try {
     assert.equal(await cc('question').inputValue(), 'Where do they go?');
     await cc('send').click();
     await nothingSent();
-    await says('The page changed');
+    await says('The chat changed');
   });
 
   await test('9. the tab is closed during Send', async () => {
@@ -555,7 +583,7 @@ try {
       await page.locator('.modal input').fill('ChatGPT');
       await page.locator('.modal textarea').fill('In the shed.');
     }],
-    copy: ['[aria-label="Copy page for any AI"]', () => ['copyPage', path]],
+    copy: ['[aria-label="Copy chat for any AI"]', () => ['copyPage', path]],
     'ask again': ['.crosscheck-status button', () => undefined],
     stop: ['[data-cc="stop"]', () => ['stop', path], async () => {
       await fake((f, path) => f.update(path, { run: { turn: 't2', provider: 'codex', model: '', startedAt: Date.now(), timeoutSeconds: 600, activity: '', stopping: false } }), path);
@@ -955,7 +983,7 @@ try {
     for (let i = 0; i < 12; i++) { await keys.down('Enter'); await wait(100); }
     await keys.up('Enter');
     assert.deepEqual(await sent(), []);
-    await says('The page changed');
+    await says('The chat changed');
   });
 
   assert.deepEqual(o.errors, []);

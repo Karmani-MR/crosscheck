@@ -123,3 +123,15 @@ test('wording goes out exactly as it is on the page', () => {
   p.decisions[0]!.text = raw;
   for (const text of [build(p).text, copyText(p, '')]) assert.equal(text.split(raw).length, 6);
 });
+
+test('an empty goal is not mentioned, and a new chat sends only the question', () => {
+  const none = { goal: '', decisions: [], questions: [], next: [], turns: [] };
+  const fresh = build(page({ ...none, title: 'New chat' }));
+  assert.deepEqual(fresh.parts.map(p => p.label), ['Question']);
+  assert.ok(!/New chat|Goal|none written/.test(fresh.text));
+  assert.ok(fresh.text.endsWith('Question from the user:\nCheck this.'));
+  const named = build(page({ ...none, title: 'Winter storage', turns: [turn(1)] }));
+  assert.deepEqual(named.parts.map(p => p.label), ['Title', 'last turn', 'Question']);
+  assert.match(named.text, /# Winter storage\n/);
+  assert.ok(!/Goal:/.test(named.text));
+});

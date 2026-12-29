@@ -865,6 +865,79 @@ await until('the answer is kept', () => apart('Not a page now'));
 assert.match(apart('Not a page now'), /Crosscheck property[\s\S]*Morning demand/);
 assert.equal(o.read(refused), mine);
 
+step('a new chat needs no name, and an untouched one is used again');
+const folder = path.dirname(refused), at = name => `${folder}/${name}.md`;
+const twice = await o.page.evaluate(id => { const { store } = window.app.plugins.plugins[id]; return Promise.all([store.newChat(), store.newChat()]).then(all => all.map(r => r.value ?? r.message)); }, manifest.id);
+assert.deepEqual(twice, [at('New chat'), at('New chat')]);
+assert.equal(await good('newChat'), at('New chat'));
+assert.match(o.read(at('New chat')), /^# New chat$/m);
+
+step('its first question names it, and the answer follows it to the new name');
+const count2 = asked();
+tool({ mode: 'decide', gate });
+await ask(at('New chat'), 'Where do twelve kayaks go in winter? The barn is full.');
+const winter = at('Where do twelve kayaks go in winter');
+assert.ok(!existsSync(path.join(o.vault, at('New chat'))) && existsSync(path.join(o.vault, winter)));
+assert.match(o.read(winter), /^# Where do twelve kayaks go in winter\?$/m);
+assert.equal(asked(), count2 + 1, 'naming a chat asks no AI');
+assert.equal(state(winter, 't1'), 'waiting');
+assert.equal((await call('get')).pages.find(p => p.path === winter).title, 'Where do twelve kayaks go in winter?');
+writeFileSync(gate, '');
+await until('the answer', () => state(winter, 't1') === 'answered');
+assert.match(o.read(winter), /\^p1/);
+tool({ mode: 'none' });
+await ask(winter, 'Something else entirely?');
+await until('the second answer', () => state(winter, 't2') === 'answered');
+assert.match(o.read(winter), /^# Where do twelve kayaks go in winter\?$/m, 'a later question does not rename it');
+
+step('a taken name, and signs a file name or a note cannot hold');
+const reused = await good('newChat');
+assert.equal(reused, at('New chat'), 'a used chat is not given again');
+await ask(reused, 'Where do twelve kayaks go in winter?');
+assert.ok(existsSync(path.join(o.vault, at('Where do twelve kayaks go in winter 2'))));
+await ask(await good('newChat'), 'Is a/b: "<b>x</b>" #safe `$= 1`?');
+const odd = (await call('get')).pages.find(p => p.title === 'Is a/b: "<b>x</b>" #safe $= 1?');
+assert.ok(odd, 'the title reads as it was typed');
+assert.doesNotMatch(odd.path.slice(folder.length + 1), /[\\/:*?"<>|#^[\]]/);
+assert.doesNotMatch(o.read(odd.path), /<b>/);
+
+step('a chat with a name from the user keeps it');
+const write = (file, change) => o.page.evaluate(async ([f, text]) => { await window.app.vault.modify(window.app.vault.getAbstractFileByPath(f), text); }, [file, change(o.read(file))]);
+let owned = await good('newChat');
+await write(owned, text => text.replace('# New chat', '# My winter plan'));
+assert.notEqual(await good('newChat'), owned, 'a titled chat is not empty');
+await ask(owned, 'Which barn?');
+assert.match(o.read(owned), /^# My winter plan$/m);
+owned = (await call('newChat')).value;
+await o.page.evaluate(([from, to]) => window.app.fileManager.renameFile(window.app.vault.getAbstractFileByPath(from), to), [owned, at('Barn list')]);
+await ask(at('Barn list'), 'Which barn?');
+assert.match(o.read(at('Barn list')), /^# New chat$/m);
+assert.equal((await call('get')).pages.find(p => p.path === at('Barn list')).title, 'Barn list');
+
+step('a pasted chat names it too, and a question after that does not');
+owned = await good('newChat');
+await good('pasteChat', owned, { from: 'ChatGPT', chat: 'You said: How long is a paddle?\n\nAbout two metres.' });
+const paddle = at('How long is a paddle');
+assert.match(o.read(paddle), /^# How long is a paddle\?$/m);
+await ask(paddle, 'And a short one?');
+assert.ok(existsSync(path.join(o.vault, paddle)));
+
+step('the question is sent even when the chat cannot be renamed');
+owned = await good('newChat');
+await o.page.evaluate(() => { const m = window.app.fileManager; window.realRename = m.renameFile; m.renameFile = () => Promise.reject(new Error('no')); });
+await ask(owned, 'Do we need a roof rack?');
+await o.page.evaluate(() => { window.app.fileManager.renameFile = window.realRename; delete window.realRename; });
+await until('its answer', () => state(owned, 't1') === 'answered');
+assert.match(o.read(owned), /^# Do we need a roof rack\?$/m);
+
+step('a chat that another note links to keeps its file name');
+owned = await good('newChat');
+await o.page.evaluate(async ([to]) => { await window.app.vault.create('Links here.md', `[[${to}]]`); }, [path.basename(owned, '.md')]);
+await until('the link is known', () => o.page.evaluate(to => !!window.app.metadataCache.resolvedLinks['Links here.md']?.[to], owned));
+await ask(owned, 'Who fixes the trailer?');
+await until('its answer', () => state(owned, 't1') === 'answered');
+assert.match(o.read(owned), /^# Who fixes the trailer\?$/m);
+
 step('turning the plugin off during the sign-in check ends the check and sends nothing');
 const off = await good('createPage', { title: 'Turned off', goal: 'Quiet' });
 tool({ mode: 'none', signInMs: 60000 });

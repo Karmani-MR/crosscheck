@@ -1,7 +1,7 @@
 import { FuzzySuggestModal, Modal, type App } from 'obsidian';
 import type { PageSummary } from '../app/store';
-import { noteGoal, noteLine } from '../page/markdown';
-import { button, savedAs } from './dom';
+import { button } from './dom';
+import { noteName } from './names';
 
 /** A small form. `submit` returns a sentence if something went wrong, and nothing the user typed is lost. */
 abstract class FormModal extends Modal {
@@ -57,26 +57,6 @@ abstract class FormModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
-export class NewPageModal extends FormModal {
-  private name?: HTMLInputElement | HTMLTextAreaElement;
-  private goal?: HTMLInputElement | HTMLTextAreaElement;
-  constructor(app: App, at: HTMLElement | undefined, private create: (input: { title: string; goal: string }) => Promise<string>) { super(app, at); }
-  onOpen() {
-    this.setTitle('New page');
-    this.name = this.field('Title', 'input', 'Pick a booking system');
-    this.goal = this.field('Goal', 'textarea', 'Choose one before April.');
-    savedAs(this.name, noteLine);
-    savedAs(this.goal, noteGoal);
-    this.finish('Create page');
-    this.name.focus();
-  }
-  protected send() {
-    const title = this.name!.value.trim();
-    if (!title) { this.name!.focus(); return Promise.resolve('Give the page a title first.'); }
-    return this.create({ title, goal: this.goal!.value.trim() });
-  }
-}
-
 export class PasteChatModal extends FormModal {
   private from?: HTMLInputElement | HTMLTextAreaElement;
   private chat?: HTMLInputElement | HTMLTextAreaElement;
@@ -86,7 +66,7 @@ export class PasteChatModal extends FormModal {
     this.from = this.field('Where it came from', 'input', 'ChatGPT');
     this.chat = this.field('The chat', 'textarea', 'Paste the answer or the whole conversation.', 9);
     this.contentEl.createDiv({ cls: 'crosscheck-faint', text: 'It is added to the thread as it is. The next AI you ask will see it.' });
-    this.finish('Add to page');
+    this.finish('Add to chat');
     this.from.focus();
   }
   protected send() {
@@ -98,9 +78,12 @@ export class PasteChatModal extends FormModal {
 export class PagePicker extends FuzzySuggestModal<PageSummary> {
   constructor(app: App, private pages: PageSummary[], private choose: (path: string) => void) {
     super(app);
-    this.setPlaceholder('Open a page');
+    this.setPlaceholder('Open a chat');
   }
   getItems() { return this.pages; }
-  getItemText(page: PageSummary) { return page.sample ? `${page.title} (sample)` : page.title; }
+  getItemText(page: PageSummary) {
+    const note = noteName(page, this.pages);
+    return `${page.title}${page.sample ? ' (sample)' : ''}${note && ` · ${note}`}`;
+  }
   onChooseItem(page: PageSummary) { this.choose(page.path); }
 }

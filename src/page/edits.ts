@@ -65,7 +65,7 @@ export class Edits {
     const text = result + this.text.slice(pos);
     // Refuse a broken edit before saving even its answer file.
     const check = scan(text);
-    if (!check.ours || check.problem) return { ok: false, why: 'This change would make the page unreadable. Nothing was saved.' };
+    if (!check.ours || check.problem) return { ok: false, why: 'This change would make the chat unreadable. Nothing was saved.' };
     return { ok: true, before: this.text, text, value, ...(record ? { record } : {}) };
   }
 }

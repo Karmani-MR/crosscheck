@@ -115,6 +115,12 @@ async function file(name, check) {
 }
 const has = (...parts) => text => { for (const part of parts) assert.ok(part instanceof RegExp ? part.test(text) : text.includes(part), `the file does not contain ${part}`); };
 
+/** The chat that was in front stays there for a moment, and would get the words. */
+async function newChat() {
+  await command('new-page');
+  await see('.crosscheck-empty.is-fresh');
+}
+
 /** The one new note that says it is a Crosscheck page. */
 async function newPage(before) {
   for (let i = 0; i < 50; i++) {
@@ -165,12 +171,13 @@ try {
   await o.closeSettings();
   assert.equal(runs().length, 0, 'checking a tool must not ask it anything');
 
-  begin('create a page');
+  begin('start a chat, and give it a title and a goal by hand');
   let before = snapshot(o.vault);
   await command('new-page');
-  await dialog('Pick a booking system', 'Choose one before April.');
+  await o.page.waitForFunction(() => document.activeElement?.dataset.cc === 'question');
   const main = await newPage(before);
-  await see('[data-cc="question"]');
+  await o.page.evaluate(name => window.app.vault.process(window.app.vault.getAbstractFileByPath(name), text => text.replace('# New chat', '# Pick a booking system').replace('## Goal\n', '## Goal\nChoose one before April.\n')), main);
+  await o.page.locator('.crosscheck-goal:visible', { hasText: 'Choose one before April.' }).waitFor();
   await file(main, has('## Goal\nChoose one before April.', '## Decided', '## Open', '## Next', '## Thread'));
 
   begin('preview, edit the packet and send');
@@ -388,9 +395,7 @@ try {
 
   begin('a link shows its real address, also when a character turns the text around');
   before = snapshot(o.vault);
-  await command('new-page');
-  await dialog('Pay the deposit', 'Find the right page.');
-  const linked = await newPage(before);
+  await newChat();
   const evil = 'https://evil.example/moc.knab.www//:sptth';
   // An answer keeps two proposals at most.
   const sources = (...list) => list.map(source => ({ kind: 'next', target: null, text: 'Look at this page', source, restsOn: [] }));
@@ -400,6 +405,8 @@ try {
     proposals: sources('https://google.com@evil.example/a', 'https://b\u0430nk.example/'),
   } });
   await turn('t1', 'answered');
+  const linked = await newPage(before);
+  assert.match(linked, /Where do I pay\.md$/, 'the first question did not name the chat');
   const links = await onScreen('.crosscheck-reply .crosscheck-prose p');
   assert.ok(links[0].includes(evil), links[0]);
   assert.ok(links[1].includes(`(${evil})`), links[1]);
@@ -421,13 +428,12 @@ try {
 
   begin('a run whose page is deleted can still be stopped');
   before = snapshot(o.vault);
-  await command('new-page');
-  await dialog('Short lived', 'Goes away.');
-  const lost = await newPage(before);
+  await newChat();
   sent = await ask('Stay a while.', { provider: 'perplexity', answer: { mode: 'slow' } });
   await turn('t1', 'waiting');
+  const lost = await newPage(before);
   await o.page.evaluate(name => window.app.vault.trash(window.app.vault.getAbstractFileByPath(name), false), lost);
-  await o.page.getByText('Perplexity is still working on a question that is no longer on its page: Short lived').locator('visible=true').first().waitFor();
+  await o.page.getByText('Perplexity is still working on a question that is no longer in its chat: Stay a while').locator('visible=true').first().waitFor();
   assert.ok(alive(sent.pid));
   await cc('stop-orphan').click();
   await gone('[data-orphan]');
@@ -436,9 +442,7 @@ try {
 
   begin('a cloud run that may still be going is not called stopped');
   before = snapshot(o.vault);
-  await command('new-page');
-  await dialog('Cloud stop', 'Stop it early.');
-  await newPage(before);
+  await newChat();
   await ask('Stay a while.', { provider: 'perplexity', answer: { mode: 'slow' } });
   await turn('t1', 'waiting');
   await cc('stop').click();

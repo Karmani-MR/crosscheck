@@ -2,21 +2,36 @@
 
 ## 0.2.0 (unreleased)
 
+- **New chat** replaces New page. It opens at once with the cursor in the question field, without a title or a goal to fill in first.
+- A new chat is named after its first question, in the note and as the file name, without asking an AI. A name you gave stays.
+- An untouched new chat is opened again instead of making another empty note.
+- An empty goal is no longer shown or sent.
+- Pages are now called chats everywhere. The notes, their format and your hotkeys stay the same.
+- Chats with the same title show their file name in the list and in **Open a chat**.
+- The list marks the chat you just opened, also when it opens in the same tab.
 - Add your own AI in the settings: a server on this computer that speaks the OpenAI chat format, such as Ollama or LM Studio, a command-line program, or a service online with an API key. Crosscheck never stores the key itself.
 - Type the name of a model that is not in a tool's list.
 - A tool's own memory is off, with a switch for Perplexity and Codex. **Changed for Perplexity:** 0.1.0 ran it with memory on. It now runs incognito, so its sessions are deleted after a day.
 - The line under the text of a message says where the AI runs and what the tool adds, such as your global `AGENTS.md` for Codex.
 - Your login shell is run once while Obsidian is open, and only if `PATH` from it is needed. 0.1.0 ran it at every check.
-- Fixed: with one page open in two tabs, a tab could show one model and send with another.
-- Fixed: a link to a pending task note, anywhere in a page, hid that task from the list.
+- The goal and the items on the board are shown as you wrote them, so what you see there is what is sent. Comments and link destinations show, and an embed such as `![[picture.png]]` appears as text.
+- The chat names lines Crosscheck skips, such as text under a changed heading or words added below an ID, and says how to repair them.
+- **Dismiss** closes a challenge whose decision is gone from the note.
+- Fixed: with one chat open in two tabs, a tab could show one model and send with another.
+- Fixed: a link to a pending task note, anywhere in a chat, hid that task from the list.
 - Fixed: a chat folder whose name starts with a dot is refused instead of filling up with notes Obsidian cannot see.
-- Fixed: an answer of more than 4 MB was reported as saved, but its page could not be read. An answer is now cut at half a million characters and marked as failed, and a question that is too long to keep is refused before it is sent.
+- Fixed: an answer of more than 4 MB was reported as saved, but its chat could not be read. An answer is now cut at half a million characters and marked as failed, and a question that is too long to keep is refused before it is sent.
 - Fixed: a tool that printed a great many short lines could freeze Obsidian. It is now stopped.
 - Fixed: Stop now also ends the sign-in check before a question is sent.
 - Fixed: Keep and Reopen could act on a decision whose wording had changed in the note since it was shown.
 - Fixed: "Send test question" could stay on "testing" for good when the test could not start.
 - Fixed: with fish as the login shell only the first folder in `PATH` was used, and csh and tcsh gave none.
 - Fixed: smaller faults: the list of models stayed empty after one failed attempt, `/` as the task folder found nothing, text that Claude sent after its answer could replace it, and an ended run or a renamed file could stay in the list.
+- Fixed: with one chat open in two tabs, an edited message thrown away in one tab still showed as kept in the other, so your original text could go out.
+- Fixed: in a short window, the text of the message could push the conversation and the send button out of sight.
+- Fixed: the sample chat kept saying that no AI was asked after you had asked one.
+- Fixed: when an item held a code block, sending could put an ID after the closing fence, and the chat could then no longer be read.
+- Fixed: on the board, a year at the start of a line could be cut, list numbers could change, and backslashes in paths could be missing.
 
 ## 0.1.0 (2026-12-29)
 

@@ -1,6 +1,7 @@
 import { ItemView, Keymap, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import type { PageView, Store } from '../app/store';
-import type { ProposalId } from '../page/model';
+import type { Page, ProposalId } from '../page/model';
+import { titleOf } from '../page/title';
 import type { Actions } from './actions';
 import { Belief } from './belief';
 import { drawChallengeLine } from './challenge-line';
@@ -50,7 +51,7 @@ export class CrosscheckPageView extends ItemView {
 
   getViewType() { return PAGE_VIEW; }
   getIcon() { return ICON; }
-  getDisplayText() { return this.view?.page?.title || this.path.split('/').pop()?.replace(/\.md$/, '') || 'Crosscheck'; }
+  getDisplayText() { return titleOf(this.view?.page, this.path.split('/').pop()?.replace(/\.md$/, '') || 'Crosscheck'); }
   get readable() { return this.view?.status === 'ready'; }
   getState() { return { ...super.getState(), path: this.path }; }
   async setState(state: unknown, result: ViewStateResult) {
@@ -188,6 +189,7 @@ export class CrosscheckPageView extends ItemView {
     this.frame.toggle(!!path);
     this.start.toggle(!path);
     this.drawTitle();
+    this.actions.tabs.trigger('moved');
     if (!path) { this.drawStartScreen(); return; }
 
     const draft: Draft = (file && this.drafts.get(file)) ?? { question: '' };
@@ -233,6 +235,7 @@ export class CrosscheckPageView extends ItemView {
     this.composer?.el.toggle(view.status !== 'missing');
     if (view.page) {
       const { page } = view;
+      this.frame.toggleClass('is-plain', isPlain(page));
       this.belief!.draw(page);
       this.thread!.draw(view);
       this.watchChallenges();
@@ -266,15 +269,17 @@ export class CrosscheckPageView extends ItemView {
 
   private drawHeader({ page, status }: PageView) {
     this.header.toggle(status !== 'missing');
-    fill(this.header, [page?.title, page?.sample, status, this.path], () => {
+    // The two made-up answers. Any later one is real.
+    const added = (page?.turns.length ?? 0) > 2;
+    fill(this.header, [page?.title, page?.sample, added, status, this.path], () => {
       const title = this.header.createDiv({ cls: 'crosscheck-title' });
       title.createEl('h2', { text: this.getDisplayText() });
       if (page?.sample) title.createSpan({ cls: 'crosscheck-sample', text: 'Sample' });
       const tools = this.header.createDiv({ cls: 'crosscheck-tools' });
       button(tools, { text: 'Open note', icon: 'file-text', cls: 'crosscheck-quiet', run: () => this.store.openNote(this.path) });
-      button(tools, { text: '', icon: 'copy', cls: 'crosscheck-quiet', label: 'Copy page for any AI', run: event => this.actions.copy(this.path, event.currentTarget as HTMLElement) });
+      button(tools, { text: '', icon: 'copy', cls: 'crosscheck-quiet', label: 'Copy chat for any AI', run: event => this.actions.copy(this.path, event.currentTarget as HTMLElement) });
       button(tools, { text: '', icon: 'clipboard-paste', cls: 'crosscheck-quiet', label: 'Paste a chat', run: event => this.actions.paste(this.path, event.currentTarget as HTMLElement) });
-      if (page?.sample) this.header.createDiv({ cls: 'crosscheck-sample-note', text: 'The shop and both answers are made up. No AI was asked.' });
+      if (page?.sample) this.header.createDiv({ cls: 'crosscheck-sample-note', text: added ? 'The shop and the first two answers are made up.' : 'The shop and both answers are made up. No AI was asked.' });
     });
   }
 
@@ -286,12 +291,12 @@ export class CrosscheckPageView extends ItemView {
     fill(this.banner, [status, why, orphans, problems], () => {
       if (status === 'missing') {
         this.banner.createEl('strong', { text: 'This note is gone' });
-        this.banner.createDiv({ text: `${why} If you put it back, this page returns by itself.` });
+        this.banner.createDiv({ text: `${why} If you put it back, this chat returns by itself.` });
         const actions = this.banner.createDiv({ cls: 'crosscheck-actions' });
-        button(actions, { text: 'Show my pages', run: () => this.actions.openList() });
-        button(actions, { text: 'New page', run: event => this.actions.newPage(event.currentTarget as HTMLElement) });
+        button(actions, { text: 'Show my chats', run: () => this.actions.openList() });
+        button(actions, { text: 'New chat', run: event => { void this.actions.newChat(event.currentTarget as HTMLElement); } });
       } else if (status === 'unreadable') {
-        this.banner.createEl('strong', { text: 'This page cannot be read' });
+        this.banner.createEl('strong', { text: 'This chat cannot be read' });
         this.banner.createDiv({ text: why });
         this.banner.createDiv({ text: 'Fix it in the note and it will show here again. Until then nothing can be sent or added. What you typed stays here.' });
         button(this.banner.createDiv({ cls: 'crosscheck-actions' }), { text: 'Open note', action: 'open-note', cls: 'crosscheck-main', run: () => this.store.openNote(this.path) });
@@ -411,6 +416,9 @@ export class CrosscheckPageView extends ItemView {
   }
   private dropLine() { this.line?.svg.remove(); this.line = undefined; }
 }
+
+/** Only questions and answers so far. Empty headings beside them would look like a form to fill in. */
+const isPlain = (page: Page) => !page.goal && ![page.decisions, page.questions, page.next].some(items => items.length) && !page.turns.some(turn => turn.proposals.length);
 
 const sizeOf = (el: HTMLElement) => `${el.scrollHeight} ${el.clientHeight}`;
 const whereabouts = (...els: HTMLElement[]) => els.map(el => { const { left, top, width } = el.getBoundingClientRect(); return `${Math.round(left)} ${Math.round(top)} ${Math.round(width)}`; }).join(', ');

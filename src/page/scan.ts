@@ -28,6 +28,9 @@ export interface Document {
   ours: boolean;
   problem?: string;
   threadStart?: number;
+  titleLine?: Line;
+  /** The line that closes the properties. */
+  propertiesEnd?: Line;
   sections: Map<string, Line>;
   items: Map<Item, ItemRow>;
   proposals: Map<ProposalId, Suggestion>;
@@ -278,6 +281,7 @@ export function scan(text: string, records?: Records): Document {
   }
   if (!/^crosscheck\s*:\s+2\s*(?: #.*)?$/.test(keys[0]!)) return doc;
   doc.ours = true;
+  doc.propertiesEnd = rows[end];
   page.sample = props.some(s => /^sample\s*:\s+true\s*(?: #.*)?$/.test(s));
 
   const seen = new Set<string>(), goal: string[] = [];
@@ -319,7 +323,7 @@ export function scan(text: string, records?: Records): Document {
     }
     if (/^#(?:[ \t]|$)/.test(value)) {
       if (page.title) skipped.push(i + 1);
-      if (!page.title) page.title = value.slice(1).trim();
+      if (!page.title && (page.title = value.slice(1).trim())) doc.titleLine = line;
       section = '';
       current = entry = undefined;
       claim(value);

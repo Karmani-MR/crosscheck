@@ -11,10 +11,10 @@ Only the latest release is fixed.
 A way around any of these is a security problem:
 
 - It changes only notes that have `crosscheck: 2` in their properties, and creates new notes and answer files. It never changes or deletes an answer file.
-- It never writes an answer or a question into a page it doesn't belong to.
+- It never writes an answer or a question into a chat it doesn't belong to.
 - Text you removed from a message being sent is not sent later without being shown to you.
-- Text from a model or a pasted chat does not run code, load anything from the internet or forge parts of a page when you open the page. Questions and answers are saved in JSON files beside the note, which are read only as data, with a size limit and a strict check. In the short lines that stay in the note, every sign Markdown could act on is written in its wide form. The automated tests check this with Dataview 0.5.68, with its JavaScript on, and Templater 2.16.4. Web links open only when clicked.
-- An answer file whose text no longer matches its name is shown as damaged. It is not sent and cannot be acted on. This shows that a file changed, not who wrote it: someone who can write to your vault can also add a page with answers.
+- Text from a model or a pasted chat does not run code, load anything from the internet or forge parts of a chat when you open the chat. Questions and answers are saved in JSON files beside the note, which are read only as data, with a size limit and a strict check. In the short lines that stay in the note, every sign Markdown could act on is written in its wide form. The automated tests check this with Dataview 0.5.68, with its JavaScript on, and Templater 2.16.4. Web links open only when clicked.
+- An answer file whose text no longer matches its name is shown as damaged. It is not sent and cannot be acted on. This shows that a file changed, not who wrote it: someone who can write to your vault can also add a chat with answers.
 - It starts only the tool you chose, without a shell. Question and note text go on standard input, never into arguments.
 - What an AI you added runs or connects to comes only from what you typed in the settings on this computer. Nothing in a vault, such as a note or `data.json`, can add one or change it, and an added one always shows "(added)" after its name.
 - It connects only to what you added: a server at `localhost`, `127.0.0.1` or `[::1]`, or a service online over `https` with a valid certificate. It does not follow a redirect, and contacts a service online only when you press a button.

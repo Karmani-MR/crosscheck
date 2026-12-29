@@ -19,10 +19,10 @@ export function registerUi(plugin: Plugin, store: Store): void {
     void actions.openList().then(() => { if (!store.get().pages.length) void actions.openStart(); });
   });
 
-  plugin.addCommand({ id: 'new-page', name: 'New page', callback: () => actions.newPage() });
-  plugin.addCommand({ id: 'open-list', name: 'Show my pages', callback: () => { void actions.openList(); } });
-  plugin.addCommand({ id: 'open-page', name: 'Open a page', callback: () => actions.pick() });
-  plugin.addCommand({ id: 'sample-page', name: 'Open a sample page', callback: () => { void actions.sample(); } });
+  plugin.addCommand({ id: 'new-page', name: 'New chat', callback: () => { void actions.newChat(); } });
+  plugin.addCommand({ id: 'open-list', name: 'Show my chats', callback: () => { void actions.openList(); } });
+  plugin.addCommand({ id: 'open-page', name: 'Open a chat', callback: () => actions.pick() });
+  plugin.addCommand({ id: 'sample-page', name: 'Open a sample chat', callback: () => { void actions.sample(); } });
   plugin.addCommand({ id: 'open-note-as-page', name: 'Open this note in Crosscheck', checkCallback: checking => {
     const path = actions.note();
     if (!path || !actions.isPage(path)) return false;
@@ -34,13 +34,13 @@ export function registerUi(plugin: Plugin, store: Store): void {
     // The menu can stay open while the note gets a new name.
     menu.addItem(item => item.setSection('open').setTitle('Open this note in Crosscheck').setIcon(ICON).onClick(() => { void actions.openPage(file.path); }));
   }));
-  plugin.addCommand({ id: 'start-from-note', name: 'Start a page from this note', checkCallback: checking => {
+  plugin.addCommand({ id: 'start-from-note', name: 'Start a chat from this note', checkCallback: checking => {
     const path = actions.note();
     if (!path || actions.current()) return false;
     if (!checking) void actions.startFrom(path);
     return true;
   } });
-  plugin.addCommand({ id: 'copy-page', name: 'Copy page for any AI', checkCallback: checking => {
+  plugin.addCommand({ id: 'copy-page', name: 'Copy chat for any AI', checkCallback: checking => {
     const path = actions.current();
     if (path && !checking) void actions.copy(path);
     return !!path;

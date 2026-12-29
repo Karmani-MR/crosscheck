@@ -1,6 +1,6 @@
 {
   "name": "crosscheck",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "author": "Marc Rainone",
@@ -10,7 +10,7 @@
     "dev": "esbuild src/main.ts --bundle --platform=node --external:obsidian --external:electron --format=cjs --target=es2022 --outfile=main.js --watch",
     "test": "tsx --test --test-concurrency=2 test/*.test.ts test/*/*.test.ts",
     "test:codex": "tsx test/codex-tools.mts",
-    "test:obsidian": "node test/obsidian/smoke.mjs && node test/obsidian/store.mjs && node test/ui/ui.mjs && node test/ui/ui.mjs late && node test/ui/sending.mjs && node test/ui/sending.mjs late && node test/ui/reading.mjs && node test/ui/window.mjs && tsx test/page/obsidian.mjs"
+    "test:obsidian": "node test/obsidian/smoke.mjs && node test/obsidian/store.mjs && node test/ui/ui.mjs && node test/ui/ui.mjs late && node test/ui/sending.mjs && node test/ui/sending.mjs late && node test/ui/reading.mjs && node test/ui/window.mjs && tsx test/page/obsidian.mjs && node test/page/hand-edits.mjs"
   },
   "devDependencies": {
     "@types/node": "20.19.43",

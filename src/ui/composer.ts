@@ -38,7 +38,7 @@ export class Composer extends Component {
   private notice = this.packetBox.createDiv({ cls: 'crosscheck-look', attr: { 'data-cc': 'notice', role: 'group', tabindex: '-1' } });
   private packetNote = this.packetBox.createDiv({ cls: 'crosscheck-packet-note' });
   private packetText = this.packetBox.createEl('textarea', { attr: { 'data-cc': 'packet', spellcheck: 'false' } });
-  private question = this.el.createEl('textarea', { cls: 'crosscheck-question-field', attr: { 'data-cc': 'question', rows: '1', placeholder: 'Ask any AI about this page' } });
+  private question = this.el.createEl('textarea', { cls: 'crosscheck-question-field', attr: { 'data-cc': 'question', rows: '1', placeholder: 'Ask anything' } });
   private bar = this.el.createDiv({ cls: 'crosscheck-bar' });
   private provider = this.bar.createEl('select', { cls: 'dropdown', attr: { 'data-cc': 'provider' } });
   private modelBox = this.bar.createDiv({ cls: 'crosscheck-model-box' });
@@ -95,8 +95,7 @@ export class Composer extends Component {
     });
     this.packetText.addEventListener('input', () => {
       this.draft.edit = { text: this.packetText.value, from: this.draft.edit?.from ?? this.draft.seen?.text ?? '' };
-      this.why = '';
-      this.drawPacket();
+      this.editChanged();
     });
     const on = this.draft.shownBy ??= new Set();
     on.add(this);
@@ -185,7 +184,7 @@ export class Composer extends Component {
     fill(this.help, problem && chosen, () => {
       if (!problem) return;
       remedy(this.help, chosen, this.host.store);
-      if (!providers.some(usable)) this.help.createDiv({ cls: 'crosscheck-faint', text: 'No AI is ready here yet. You can still copy this page into any AI, then paste its answer back.' });
+      if (!providers.some(usable)) this.help.createDiv({ cls: 'crosscheck-faint', text: 'No AI is ready here yet. You can still copy this chat into any AI, then paste its answer back.' });
     });
     this.drawPacket();
   }
@@ -293,7 +292,7 @@ export class Composer extends Component {
     if (!draft.shownBy?.has(this)) return;
     if (!draft.edit && packet && this.packetFor) {
       const { question, provider } = this.packetFor;
-      if (draft.seen && whatChanged(draft.seen, { text: packet.text, question, provider }) === 'page') this.lookAgain(PAGE_CHANGED);
+      if (draft.seen && whatChanged(draft.seen, { text: packet.text, question, provider }) === 'chat') this.lookAgain(CHAT_CHANGED);
       draft.seen = { text: packet.text, question, provider };
     }
     const text = draft.edit?.text ?? draft.seen?.text ?? '';
@@ -319,7 +318,7 @@ export class Composer extends Component {
   private get mustShow() {
     const last = this.view?.page?.turns.filter(t => t.state !== 'pasted').at(-1);
     const unread = last?.missing ? "The last answer isn't on this device yet" : last?.damaged ? 'The last answer is damaged' : '';
-    return `${unread ? `${unread}, so it is left out. You may have edited what you sent then.` : 'You edited the last message.'} This one is built from the whole page again, so check it before sending.`;
+    return `${unread ? `${unread}, so it is left out. You may have edited what you sent then.` : 'You edited the last message.'} This one is built from the whole chat again, so check it before sending.`;
   }
 
   private drawPacket() {
@@ -344,14 +343,14 @@ export class Composer extends Component {
       if (!stale) return;
       const actions = this.notice.createDiv({ cls: 'crosscheck-actions' });
       button(actions, { text: 'Send as edited', run: () => { void this.submit(true); } }).dataset.cc = 'as-edited';
-      button(actions, { text: 'Start again from the page', run: () => this.startAgain() }).dataset.cc = 'start-again';
+      button(actions, { text: 'Start again from the chat', run: () => this.startAgain() }).dataset.cc = 'start-again';
     });
 
     fill(this.packetNote, [packet?.omittedTurns, edited, stale, chosen?.name, chosen?.adds, chosen?.where, chosen?.limits, unreadable], () => {
       if (unreadable) { this.packetNote.setText("This text is kept here. It can't be sent until the note is fixed."); return; }
       this.packetNote.createSpan({ text: `This is the text Crosscheck sends to ${chosen?.name ?? 'the AI'}. You can change it.${chosen ? ` ${chosen.adds} ${chosen.where}.${chosen.limits && ` ${chosen.limits}`}` : ''}` });
       if (packet?.omittedTurns) this.packetNote.createSpan({ text: ` ${plural(packet.omittedTurns, 'older turn')} left out to keep it short.` });
-      if (edited && !stale) button(this.packetNote, { text: 'Start again from the page', run: () => this.startAgain() }).dataset.cc = 'start-again';
+      if (edited && !stale) button(this.packetNote, { text: 'Start again from the chat', run: () => this.startAgain() }).dataset.cc = 'start-again';
     });
     this.drawSend();
   }
@@ -359,10 +358,18 @@ export class Composer extends Component {
   /** The only way an edit is thrown away. */
   private startAgain() {
     this.draft.edit = this.draft.seen = undefined;
-    this.why = '';
-    this.put();
-    this.drawPacket();
+    this.editChanged();
     this.focus();
+  }
+
+  /** Another tab may show the same draft. This one goes last, because the text in it is the one just seen. */
+  private editChanged() {
+    for (const composer of [...[...this.draft.shownBy ?? []].filter(it => it !== this), this]) {
+      composer.why = '';
+      // Hidden text was not seen, so it is only put in when it is opened.
+      if (composer.previewOpen) composer.put();
+      composer.drawPacket();
+    }
   }
 
   private drawSend() {
@@ -480,8 +487,8 @@ export class Composer extends Component {
   }
 }
 
-const PAGE_CHANGED = 'The page changed, so the text did too. Check it, then send.';
-const STALE = 'The question, the AI or the page changed after you edited this text. That change is not in it.';
+const CHAT_CHANGED = 'The chat changed, so the text did too. Check it, then send.';
+const STALE = 'The question, the AI or the chat changed after you edited this text. That change is not in it.';
 
 /** A text field turns every line ending into a plain one. */
 const same = (a: string | undefined, b: string) => a?.replace(/\r\n?/g, '\n') === b.replace(/\r\n?/g, '\n');
@@ -491,5 +498,5 @@ function whatChanged(before: Draft['seen'], now: NonNullable<Draft['seen']>) {
   if (before?.provider !== now.provider) return 'AI';
   // The text ends with the question.
   const rest = ({ text, question }: typeof now) => text.endsWith(question.trim()) ? text.slice(0, text.length - question.trim().length) : text;
-  return rest(before) === rest(now) ? 'question' : 'page';
+  return rest(before) === rest(now) ? 'question' : 'chat';
 }
