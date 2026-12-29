@@ -179,6 +179,8 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - Checked with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
 - Some formatters put a space into an ID, as in `^d 1`. Crosscheck names the line and the repair on the page, and does not give the line a new ID.
 - A question you have not sent is cleared when its page is deleted. It is also lost if another program renames the note, or when Obsidian closes.
+- If a page is deleted or replaced while you are editing a proposal on it, the wording you typed is lost.
+- If you remove `crosscheck: 2` from the top of a note while an answer is on its way, the run has no Stop button until it ends. The answer is then saved in a new note.
 - Most testing was on Linux. On macOS, the unit tests and a short run with Codex passed on one Mac with Obsidian 1.16.2. On Windows, the unit tests pass, but those that start and stop a tool are skipped there, and the plugin has never been used on it.
 - On Windows, a tool left running by a crash of Obsidian is not cleaned up at the next start.
 
