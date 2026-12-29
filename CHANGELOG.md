@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Open the assistant** shows a chat in a panel beside your notes, with the AI, the model and a microphone.
+- Talk instead of typing, on a Mac with macOS 26 and [yap](https://github.com/finnvoor/yap). Your words appear in the question for you to check, and nothing is sent by voice.
+- The answer to a spoken question is read aloud. Any other answer has a **Read aloud** button.
 - Agents, a pilot that is off unless you turn it on. An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes, see the exact text, and press run.
 - Added lines, changed lines, simple properties and new notes are made at once, where you allowed it, and can be undone. Moves, deletions, removed lines and anything the check is unsure of wait for you.
 - Use agents only in a separate vault that does not sync, and keep a copy of it.

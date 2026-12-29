@@ -34,6 +34,27 @@ Other ways in and out:
 - **Crosscheck: New chat** opens the chat you left empty, if there is one, instead of making another. The name comes from the words of your first question or of the chat you pasted first, on your computer, without asking an AI. A chat that you titled or whose note you renamed keeps your name, and so does the note of a chat that another note links to.
 - **Crosscheck: Show my chats** lists every chat under Needs you, Running or Quiet.
 
+## Talk to a chat
+
+**Crosscheck: Open the assistant** shows a chat in a narrow panel beside your notes, with the AI and model, a microphone and a send button. The full chat has the same microphone.
+
+Press the microphone (**Talk**), talk, and press it again. What you said appears in the question field, where you can change it. Then you send it as usual. Nothing is ever sent or accepted by voice.
+
+The answer to a question you spoke is read aloud, if you can see the chat. **Stop** ends the reading, and **Voice options** in the panel can turn it off. Other answers have a **Read aloud** button.
+
+Talking needs a Mac with macOS 26 or later, permission for Obsidian to use the microphone, and [yap](https://github.com/finnvoor/yap), a free tool that uses the speech recognition built into macOS: `brew install yap`. It needs no key. Everything else works without it.
+
+The whole flow ran once on one Mac (macOS 26.6.2, Obsidian 1.16.2, yap 1.2.2) with an older version of the voice code, a made-up recording and one real Claude Haiku answer. A person speaking into a real microphone, and the current code, have not been tried on a Mac. The other tests ran on Linux with stand-ins for yap and the voices.
+
+Where your voice goes:
+
+- The microphone is off until you press it. While it is on, the panel says **Listening** and shows the time.
+- It turns off when you press it again, hide or close the chat, or after five minutes. What you said is then written down. **Cancel**, turning the plugin off and quitting Obsidian turn it off and throw the recording away.
+- While you talk, the sound is in memory. It is then written to a temporary file that only your user account can read. The file is deleted when the words are written down, when you cancel and when you quit. After a crash it is normally deleted the next time Crosscheck starts.
+- Crosscheck gives the file only to yap, on your computer. Apple says that the kind of speech recognition yap uses [does not send audio to Apple's servers](https://developer.apple.com/documentation/speech/asking-permission-to-use-speech-recognition). We have not checked network traffic. The first time, macOS may download a language model.
+- Only the text goes to the AI, and only when you send it.
+- Answers are read aloud by a voice that the system lists as installed on your computer. If it lists only online voices, nothing is read.
+
 ## Install by hand
 
 Crosscheck is not in the Obsidian community plugin list, so you install it by hand.
@@ -166,7 +187,7 @@ Other plugins can react to a changed note, for example by running something in i
 
 ## What is sent where
 
-Nothing is sent until you press the send button (**Send to Codex**, for example), **Send test question** or, for an agent, run. This section is about chats. What an agent sends is [above](#agents-pilot). The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity. An AI you added gets the same text at the address or program you set. The line under the text says where the AI runs.
+Nothing is sent until you press the send button (**Send to Codex**, for example), **Send test question** or, for an agent, run. This section is about chats. What an agent sends is [above](#agents-pilot), and [Talk to a chat](#talk-to-a-chat) says where your voice goes. The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity. An AI you added gets the same text at the address or program you set. The line under the text says where the AI runs.
 
 The text of a message in a chat contains:
 
@@ -269,11 +290,13 @@ If Obsidian closes during a run, the question is already saved. The next start m
 
 Disable Crosscheck under **Settings → Community plugins**, then delete `.obsidian/plugins/crosscheck`. Your chats stay as ordinary Markdown notes, and your answer files stay beside them. If you used agents, they and their history also stay, in the private folder named [above](#agents-pilot). It holds the text of notes they changed, so delete it yourself if you no longer need to undo anything.
 
-The plugin keeps the folder names and the last-used provider in `data.json`, which is deleted with its folder. Program paths, the AIs you added, model choices, memory switches and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
+The plugin keeps the folder names, the last-used provider and whether answers are read aloud in `data.json`, which is deleted with its folder. Program paths, the AIs you added, model choices, memory switches and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
 
 ## Limits
 
 - Desktop only. There is no mobile version.
+- Talking works only on a Mac with macOS 26 or later. Elsewhere the microphone button says so, and typing works.
+- Writing down what you said can be slow. After 20 seconds without an answer it is stopped and tried once more.
 - One run at a time in each chat, with a ten-minute limit.
 - Answers appear when they are finished. While you wait you see the elapsed time and whatever the tool reports.
 - No boards, schedules or automatic runs. No built-in tool edits your files itself. With agents on, Crosscheck makes the changes that Codex proposes.
