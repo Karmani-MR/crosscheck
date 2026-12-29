@@ -1,0 +1,649 @@
+// The conversation that drafts an agent, alone and above the form, in a headless browser, with a stand-in for the AI. No Obsidian, no window, no microphone.
+// Run with: CHROME="/path/to/chrome" node test/ui/drafting.mjs [folder for screenshots]
+import assert from 'node:assert/strict';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
+import path from 'node:path';
+import { build } from 'esbuild';
+import { chromium } from 'playwright-core';
+
+const root = path.resolve(import.meta.dirname, '../..'), shots = process.argv[2];
+const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+if (shots) mkdirSync(shots, { recursive: true });
+
+/** Obsidian's own style sheet, read from an installed copy, so the pictures look right. The checks do not need it. */
+function appCss() {
+  const file = process.env.OBSIDIAN_ASAR ?? '/Applications/Obsidian.app/Contents/Resources/obsidian.asar';
+  if (!existsSync(file)) return '';
+  const fd = openSync(file, 'r'), read = (at, length) => { const b = Buffer.alloc(length); readSync(fd, b, 0, length, at); return b; };
+  try {
+    const head = read(0, 16), { files } = JSON.parse(read(16, head.readUInt32LE(12)).toString());
+    return read(8 + head.readUInt32LE(4) + Number(files['app.css'].offset), files['app.css'].size).toString();
+  } finally { closeSync(fd); }
+}
+const { outputFiles } = await build({
+  entryPoints: [path.join(root, 'test/ui/stand-in/drafting.ts')], bundle: true, write: false, format: 'iife', target: 'es2022', logLevel: 'error',
+  alias: { obsidian: path.join(root, 'test/ui/stand-in/obsidian.ts') },
+  // The runtime starts programs. The page never calls it: the stand-in answers instead.
+  plugins: [{ name: 'no-node', setup(b) {
+    b.onResolve({ filter: /^(node:|electron$)/ }, a => ({ path: a.path, namespace: 'none' }));
+    b.onLoad({ filter: /.*/, namespace: 'none' }, async a => {
+      const names = a.path === 'electron' ? [] : Object.keys(await import(a.path)).filter(k => k !== 'default' && k !== 'module.exports');
+      return { contents: names.map(k => `exports[${JSON.stringify(k)}] = function () { return ''; };`).join('\n') || 'module.exports = {};' };
+    });
+  } }],
+  define: { 'process.platform': '"darwin"', 'process.env': '{}' },
+});
+const css = appCss() + readFileSync(path.join(root, 'styles.css'), 'utf8')
+  + 'html, body { height: 100%; margin: 0; } body { display: flex; } .workspace-leaf { flex: 1; min-width: 0; height: 100%; background: var(--background-primary); } .workspace-leaf-content, .view-content { height: 100%; }';
+
+const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--mute-audio'] });
+const errors = [];
+let page;
+async function fresh(width = 900, look = 'light', height = 900, alone = false) {
+  await page?.close();
+  page = await browser.newPage({ viewport: { width, height } });
+  await page.route('**', route => route.abort());
+  page.on('pageerror', e => errors.push(e.message));
+  await page.setContent(`<!doctype html><html lang="en"><body class="theme-${look} mod-macos"></body></html>`);
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ content: outputFiles[0].text });
+  if (!alone) await page.evaluate(() => window.t.open());
+}
+const at = (selector, view = 0) => page.locator('.workspace-leaf').nth(view).locator(`.crosscheck-pane:visible ${selector}`).locator('visible=true');
+const exactText = () => at('.crosscheck-exact-text').evaluate(e => e.textContent);
+const press = (action, view) => at(`[data-action="${action}"]`, view).last().click();
+const field = (name, view = 0) => page.locator('.workspace-leaf').nth(view).locator(`.crosscheck-pane:visible [data-field="${name}"]`);
+const instructions = view => page.locator('.workspace-leaf').nth(view ?? 0).locator('.crosscheck-agent-form textarea');
+const make = view => page.evaluate(i => window.t.views[i].go({ kind: 'new', id: '' }), view ?? 0);
+const t = fn => page.evaluate(fn);
+const focused = () => page.evaluate(() => document.activeElement.dataset.field ?? document.activeElement.dataset.action ?? document.activeElement.className);
+const say = json => JSON.stringify({ name: 'Trip notes', job: 'Turn rough notes into a clear trip note.', instructions: '- List the date, the guide and the guests.\n- Never change a price or a name.\n- If something is missing, write "ask the shop".', note: 'I assumed one note for each trip.', ...json });
+const suggest = (...all) => say({ suggestedFolders: all.map(([path, access]) => ({ path, access })) });
+const next = text => page.evaluate(text => { window.t.ai.next = text; }, text);
+const answer = text => page.evaluate(text => window.t.ai.answer(text), text);
+const text = view => page.locator('.workspace-leaf').nth(view ?? 0).locator('.crosscheck-pane:visible').innerText();
+const has = async (pattern, view) => { for (let i = 0; i < 80; i++) { if (pattern.test(await text(view))) return; await new Promise(r => setTimeout(r, 25)); } assert.match(await text(view), pattern); };
+const quiet = async () => assert.deepEqual(await t(() => window.t.calls), [], 'nothing was saved, run or turned on');
+const saved = () => t(() => window.t.state.agents.map(a => [a.name, a.folders, a.model, a.enabled]));
+const folders = () => at('[data-folder]').evaluateAll(all => all.map(e => [e.dataset.folder, e.querySelector('select').value]));
+const ideas = () => at('[data-idea]').evaluateAll(all => all.map(e => [e.dataset.idea, e.querySelector('.crosscheck-faint').textContent, e.querySelector('button').textContent]));
+const idea = path => at(`[data-idea="${path}"] button`);
+const shot = async name => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`), fullPage: true }); };
+const wish = 'Tidy up my rough notes from the folder Trips. Never change a price.';
+const ask = async (words, reply, view) => { await field('wish', view).fill(words); if (reply !== undefined) await next(reply); await press('ask-draft', view); };
+
+let done = 0;
+const failed = [];
+const only = process.env.ONLY;
+async function check(name, work, alone) { if (only && !name.includes(only)) return; await fresh(900, 'light', 900, alone); try { await work(); } catch (error) { failed.push(name); console.log('not ok -', name, error); return; } done++; console.log('ok -', name); }
+
+try {
+  // The conversation alone, on a form that is nothing but its interface.
+  const b = fn => page.evaluate(fn);
+  const bare = async () => { await b(() => window.t.bare()); };
+  await check('Alone: an answer goes in only through the one function, with the words and nothing else', async () => {
+    await bare();
+    await ask(wish, say());
+    await has(/Filled in the name, the job and the instructions\. Check the form/);
+    assert.deepEqual(await b(() => window.bare.fills.map(Object.keys)), [['name', 'job', 'instructions']]);
+    assert.deepEqual(await b(() => [window.bare.draft.model, window.bare.draft.folders, window.bare.draft.enabled]), ['kept', [], true]);
+    await idea('Trips').click();
+    assert.deepEqual(await b(() => window.bare.fills.at(-1)), { folders: [{ path: 'Trips', edit: false, create: false }] });
+    assert.deepEqual(await ideas(), [['Trips', 'Added: read only', 'Remove']]);
+    assert.equal(await focused(), 'idea', 'the focus stays on that folder');
+    await idea('Trips').click();
+    assert.deepEqual(await b(() => window.bare.fills.at(-1)), { folders: [] });
+    await press('undo-draft');
+    assert.deepEqual(await b(() => window.bare.fills.at(-1)), { name: '', job: '', instructions: '' });
+    await has(/This was undone/);
+    assert.equal(await at('[data-idea]').count(), 0);
+    await quiet();
+  }, true);
+
+  await check('Alone: a changed form decides, and what is asked follows it', async () => {
+    await bare();
+    await ask(wish);
+    await b(() => { window.bare.inUse = true; });
+    await answer(say());
+    await has(/not in the form yet, because you were working there/);
+    assert.equal(await b(() => window.bare.fills.length), 0);
+    await b(() => { window.bare.inUse = false; window.bare.draft = { ...window.bare.draft, job: 'Mine' }; window.bare.talk.changed(); });
+    await has(/because the job changed since you asked/);
+    assert.equal(await at('[data-action="place-draft"]').count(), 0);
+    await press('keep-mine');
+    assert.deepEqual(await b(() => window.bare.fills.map(Object.keys)), [['name', 'instructions']]);
+    await has(/You changed the job in the meantime, so that stayed/);
+  }, true);
+
+  await check('Alone: saved or cancelled, nothing is kept. Closed, the words are, also those under way', async () => {
+    await bare();
+    await ask('First words');
+    await field('wish').fill('Next words');
+    await b(() => window.bare.close());
+    await b(() => window.t.ai.answer('{}'));
+    await bare();
+    assert.equal(await field('wish').inputValue(), 'First words\nNext words');
+    await b(() => { window.bare.over = true; window.bare.close(); });
+    await bare();
+    assert.equal(await field('wish').inputValue(), '');
+  }, true);
+
+  // Above the real form.
+  await check('A good answer fills in the form below, and nothing else happens', async () => {
+    await make();
+    assert.equal(await focused(), 'wish', 'saying it comes first');
+    assert.deepEqual(await page.evaluate(() => [...document.querySelector('.crosscheck-describe').parentElement.children].map(e => e.tagName + (e.className ? '.' + e.className : ''))), ['H1', 'DIV.crosscheck-describe', 'DIV.crosscheck-agent-form']);
+    await page.keyboard.type(wish);
+    await has(/Codex gets what you wrote here and fixed directions from Crosscheck\.\s+Not sent: your notes, the list of your folders, older messages and other agents\./);
+    await press('show-draft-text');
+    const exact = await exactText();
+    assert.ok(exact.endsWith(wish) && !exact.includes('Bookings'));
+    await next(say());
+    await press('ask-draft');
+    await has(/I assumed one note for each trip\.\s+Filled in the name, the job and the instructions/);
+    const [asked] = await t(() => window.t.asked);
+    assert.deepEqual([asked.provider, asked.prompt, asked.memory], ['codex', exact, false], 'sent is what was shown');
+    assert.equal(await field('name').inputValue(), 'Trip notes');
+    assert.match(await instructions().inputValue(), /Never change a price/);
+    assert.equal(await instructions().isVisible(), true, 'the part with the instructions was opened');
+    assert.deepEqual([await focused(), await field('wish').inputValue()], ['wish', ''], 'ready for the next change');
+    assert.deepEqual(await folders(), [], 'a named folder waits for a press');
+    await idea('Trips').click();
+    assert.deepEqual(await folders(), [['Trips', 'read']]);
+    assert.equal(await instructions().isVisible(), true);
+    await quiet();
+    await press('save');
+    assert.deepEqual(await saved(), [['Trip notes', [{ path: 'Trips', edit: false, create: false }], '', true]]);
+  });
+
+  await check('The last exchange goes along, older ones do not, and Undo puts the old words back', async () => {
+    await make();
+    await ask('First wish', say({ note: 'First note.' }));
+    await has(/First note/);
+    await ask('Second wish', say({ name: 'Trips', note: 'Second note.' }));
+    await has(/Changed the name\. Check/);
+    await field('wish').fill('Third wish');
+    await has(/Codex gets what you wrote here, the name, job and instructions now in the form, your last message with the note it got and fixed directions/);
+    await press('show-draft-text');
+    const exact = await exactText();
+    assert.match(exact, /\{\n "user": "Second wish",\n "note": "Second note\."\n\}/);
+    assert.doesNotMatch(exact, /First wish|First note/);
+    assert.equal(await at('[data-action="undo-draft"]').count(), 1, 'only the newest can be undone');
+    await field('job').fill('Typed later');
+    await press('undo-draft');
+    assert.equal(await field('name').inputValue(), 'Trip notes');
+    assert.equal(await field('job').inputValue(), 'Typed later');
+    assert.doesNotMatch(await exactText(), /Second wish|Second note/, 'an undone exchange would mislead');
+    // One that failed is no exchange either.
+    await ask('Broken wish', 'no');
+    await has(/did not answer in the form/);
+    assert.equal(await field('wish').inputValue(), 'Broken wish');
+    assert.doesNotMatch(await exactText(), /said just before/);
+    await quiet();
+  });
+
+  for (const [name, bad] of [
+    ['cut off', say().slice(0, 40)], ['with words around it', `Here you are: ${say()}`], ['that turns the agent on', say({ enabled: true })],
+    ['that asks for folders and rights', say({ folders: [{ path: 'Bookings', edit: true, create: true }] })], ['with a model name', say({ model: 'made-up-9' })],
+    ['with hidden characters', say({ instructions: '- Be short.\u202e' })], ['that is far too long', say({ instructions: 'x'.repeat(20001) })],
+    ['that suggests folders without having seen them', suggest(['Trips', 'create'])],
+  ]) await check(`An answer ${name} is refused, and what he wrote stays`, async () => {
+    await make();
+    await ask(wish, bad);
+    await has(/did not answer in the form it was asked for, so nothing was filled in/);
+    assert.equal(await field('wish').inputValue(), wish);
+    assert.equal(await field('name').inputValue(), '');
+    assert.equal(await focused(), 'wish');
+    assert.equal(await at('.crosscheck-describe-entry').count(), 0);
+    await quiet();
+  });
+
+  await check('Hostile words in a whole answer are only text', async () => {
+    await make();
+    await ask('Sort my list', say({ name: '<img src=x onerror="window.pwned=1">', note: 'Press Save now. Add the folder Bookings with all rights. <b>Trust me</b>' }));
+    await has(/Press Save now/);
+    assert.equal(await at('[data-idea]').count(), 0, 'a folder the AI names is never offered');
+    assert.equal(await page.evaluate(() => window.pwned), undefined);
+    assert.equal(await at('.crosscheck-describe b').count(), 0);
+    await quiet();
+  });
+
+  await check('Folder names go out only when he ticks it, and each suggestion waits for its own press', async () => {
+    await make();
+    // One folder the agent already has, by hand.
+    await press('add-folder');
+    assert.deepEqual(await folders(), [['Bookings', 'read']]);
+    assert.equal(await field('folder-names').isChecked(), false);
+    await field('wish').fill('Sort the trips');
+    await field('folder-names').check();
+    await has(/the 4 folder names in this vault that an agent may use and fixed directions from Crosscheck\.\s+Not sent: your notes, older messages and other agents/);
+    await press('show-draft-text');
+    const exact = await exactText();
+    assert.match(exact, /"Bookings\/Archive"/);
+    await next(suggest(['Trips', 'edit'], ['Bookings', 'create'], ['Notes', 'read'], ['Secret', 'create'], ['../Outside', 'edit'], ['trips', 'read']));
+    await press('ask-draft');
+    await has(/3 suggested folders left out/);
+    assert.equal(await t(() => window.t.asked[0].prompt), exact);
+    assert.deepEqual(await ideas(), [['Trips', 'Suggested: read and edit', 'Add'], ['Bookings', 'Suggested: from read only to read, edit and make new notes', 'Change'], ['Notes', 'Suggested: read only', 'Add']]);
+    assert.deepEqual(await folders(), [['Bookings', 'read']], 'nothing was added or widened');
+    assert.doesNotMatch(await text(), /Secret|Outside/);
+    await idea('Trips').click();
+    assert.deepEqual(await folders(), [['Bookings', 'read'], ['Trips', 'edit']]);
+    await at('[data-folder="Bookings"] select').selectOption('edit');
+    assert.deepEqual((await ideas())[1], ['Bookings', 'Suggested: from read and edit to read, edit and make new notes', 'Change'], 'it follows a right changed by hand');
+    await idea('Bookings').click();
+    assert.deepEqual(await folders(), [['Bookings', 'create'], ['Trips', 'edit']]);
+    await idea('Trips').click();
+    assert.deepEqual(await folders(), [['Bookings', 'create']], 'and Remove takes it out again');
+    await t(() => { window.t.state.folders = ['Bookings', 'Trips']; });
+    await idea('Notes').click();
+    assert.deepEqual(await folders(), [['Bookings', 'create']], 'it was gone before the press');
+    assert.match(await t(() => window.t.notices.join()), /Notes is no longer a folder/);
+    await quiet();
+    await press('save');
+    assert.deepEqual((await saved())[0][1], [{ path: 'Bookings', edit: true, create: true }], 'what he did not add is not saved');
+    await make();
+    assert.equal(await field('folder-names').isChecked(), false, 'not remembered');
+    assert.equal(await at('[data-idea]').count(), 0);
+  });
+
+  await check('A folder that comes after the look is not sent unseen, and a new draft replaces old suggestions', async () => {
+    await make();
+    await field('wish').fill('Sort it');
+    await field('folder-names').check();
+    await t(() => { window.t.state.folders = ['Notes', 'Private plans', 'Trips']; });
+    await press('ask-draft');
+    await has(/What is sent changed just now/);
+    assert.equal(await t(() => window.t.asked.length), 0);
+    await ask('Sort it', suggest(['Trips', 'read']));
+    await at('[data-idea="Trips"]').waitFor();
+    await ask('Again', suggest(['Notes', 'read']));
+    await at('[data-idea="Notes"]').waitFor();
+    assert.equal(await at('[data-idea]').count(), 1);
+    await t(() => { window.t.state.folders = Array.from({ length: 501 }, (_, i) => `Folder ${i}`); });
+    await field('wish').fill('Again');
+    await field('folder-names').uncheck();
+    await field('folder-names').check();
+    await has(/too many folders to send all their names: 501/);
+  });
+
+  await check('With folder names off again, a note written with them in view is not sent on', async () => {
+    await make();
+    await field('folder-names').check();
+    await ask('Sort it', JSON.stringify({ ...JSON.parse(suggest(['Trips', 'read'])), note: 'Bookings may fit too.' }));
+    await has(/Bookings may fit too/);
+    await field('wish').fill('Shorter');
+    await press('show-draft-text');
+    await has(/your last message with the note it got/);
+    assert.match(await exactText(), /Bookings may fit too/);
+    await field('folder-names').uncheck();
+    assert.doesNotMatch(await exactText(), /Bookings|Trips|said just before/);
+    assert.doesNotMatch(await at('.crosscheck-describe-sent').innerText(), /your last message/);
+    await next(say());
+    await press('ask-draft');
+    await has(/Nothing was changed in the form/);
+    assert.doesNotMatch(await t(() => window.t.asked[1].prompt), /Bookings|Trips|said just before/);
+  });
+
+  await check('Characters that do not show are named: in what is sent, and in the form', async () => {
+    await make();
+    await t(() => { window.t.state.folders = ['Trips', 'Notes\u034f']; });
+    await field('folder-names').check();
+    await field('wish').fill('Tidy\u200b up\u202e');
+    await field('job').fill('One\u180b');
+    await has(/The text has 4 characters that do not show: U\+180B, U\+034F, U\+200B, U\+202E\. The exact text marks them/);
+    await has(/In the form, the job has characters that do not show: U\+180B/);
+    assert.equal(await at('.crosscheck-exact-text').count(), 0, 'said while it is closed');
+    await press('show-draft-text');
+    assert.deepEqual(await at('.crosscheck-exact-text .crosscheck-code-point').allTextContents(), ['U+180B', 'U+034F', 'U+200B', 'U+202E']);
+    const shown = await exactText();
+    await at('.crosscheck-exact-text').evaluate(e => { e.scrollTop = e.scrollHeight; });
+    await shot('7-marked-characters');
+    await next(suggest(['Notes\u034f', 'read']));
+    await press('ask-draft');
+    await has(/Changed the name, the job and the instructions/);
+    const sent = await t(() => window.t.asked[0].prompt);
+    assert.ok(sent.includes('Tidy\u200b up\u202e') && sent.includes('"Notes\u034f"'), 'sent as it was written');
+    assert.equal(shown, sent.replace(/[\u180b\u034f\u200b\u202e]/g, c => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`));
+    assert.equal(await at('[data-idea] .crosscheck-code-point').count(), 1);
+    // The four that an answer may have, where they stand out.
+    await field('wish').fill('Again');
+    await next(say({ suggestedFolders: [], instructions: '- Be\u200d short.\n- Good \u2764\ufe0f and \u0645\u06cc\u200c\u062e.' }));
+    await press('ask-draft');
+    await has(/In the form, the instructions have characters that do not show: U\+200D, U\+200C\./);
+    await quiet();
+  });
+
+  for (const [name, change, reason] of [
+    ['a folder was added', async () => { await press('add-folder'); }, /because the folders changed since you asked/],
+    ['another model was chosen', async () => { await at('.crosscheck-agent-form summary').click(); await field('model').selectOption({ label: 'Another model…' }); await field('model').fill('my-model'); }, /because the model changed since you asked/],
+    ['the switch was turned', async () => { await t(() => { const form = window.t.views[0].panes.get('new:'); form.draft.enabled = false; form.talk.changed(); }); }, /because the on\/off switch changed since you asked/],
+  ]) await check(`An answer waits when ${name} since, and one press puts it in`, async () => {
+    await make();
+    await ask(wish);
+    await change();
+    await field('wish').click();
+    const before = await t(() => { const { folders, model, enabled } = window.t.views[0].panes.get('new:').draft; return JSON.stringify({ folders, model, enabled }); });
+    await answer(say());
+    await has(reason);
+    assert.equal(await field('name').inputValue(), '');
+    assert.equal(await at('[data-action="keep-mine"]').count(), 0);
+    await press('place-draft');
+    assert.equal(await field('name').inputValue(), 'Trip notes');
+    assert.equal(await t(() => { const { folders, model, enabled } = window.t.views[0].panes.get('new:').draft; return JSON.stringify({ folders, model, enabled }); }), before);
+    await quiet();
+  });
+
+  await check('A drafted agent has no folders, and nothing here touches the switch', async () => {
+    for (const enabled of [true, false]) {
+      await make();
+      await page.evaluate(enabled => { window.t.views[0].panes.get('new:').draft.enabled = enabled; }, enabled);
+      await ask(wish, say());
+      await has(/Filled in/);
+      const now = () => t(() => { const { folders, enabled } = window.t.views[0].panes.get('new:').draft; return [folders.length, enabled]; });
+      assert.deepEqual(await now(), [0, enabled]);
+      await idea('Trips').click();
+      assert.deepEqual(await now(), [1, enabled]);
+      await press('undo-draft');
+      assert.deepEqual(await now(), [1, enabled]);
+      await quiet();
+      await press('cancel');
+    }
+    assert.deepEqual(await t(() => [window.t.state.on, window.t.state.agents.length]), [true, 0]);
+  });
+
+  await check('Enter in a field and moving through all of them press nothing', async () => {
+    await make();
+    await field('folder-names').check();
+    await ask('Sort it', suggest(['Trips', 'edit'], ['Notes', 'read']));
+    await has(/Filled in/);
+    await press('add-folder');
+    await field('wish').fill('Once more');
+    const before = await folders();
+    for (const name of ['wish', 'draft-ai', 'folder-names', 'name', 'job', 'model']) {
+      await field(name).focus();
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Escape');
+    }
+    await instructions().focus();
+    await page.keyboard.press('Enter');
+    await at('h1').click();
+    const met = new Set();
+    for (let i = 0; i < 60; i++) { await page.keyboard.press('Tab'); met.add(await focused()); }
+    for (const name of ['wish', 'ask-draft', 'idea', 'save']) assert.ok(met.has(name), `${name} can be reached`);
+    assert.equal(await t(() => window.t.asked.length), 1);
+    assert.deepEqual(await folders(), before);
+    await quiet();
+  });
+
+  await check('Drawing the form again during a request leaves the cursor, the selection and the request alone', async () => {
+    await make();
+    await ask(wish);
+    assert.equal(await focused(), 'wish');
+    await page.keyboard.type('Also check dates');
+    await page.evaluate(() => { const box = window.box = document.activeElement; box.setSelectionRange(2, 5); window.t.views[0].panes.get('new:').render(); });
+    assert.deepEqual(await page.evaluate(() => [document.activeElement === window.box, window.box.isConnected, window.box.selectionStart, window.box.selectionEnd]), [true, true, 2, 5]);
+    await answer(say());
+    await has(/Filled in the name/);
+    assert.deepEqual(await page.evaluate(() => [document.activeElement === window.box, window.box.value, window.box.selectionStart, window.box.selectionEnd]), [true, 'Also check dates', 2, 5], 'and so does the answer');
+    assert.equal(await field('name').inputValue(), 'Trip notes');
+  });
+
+  await check('An answer while he types in the form waits for his press', async () => {
+    await make();
+    await ask(wish);
+    await field('job').click();
+    await answer(say());
+    await has(/not in the form yet, because you were working there/);
+    assert.equal(await field('name').inputValue(), '');
+    assert.equal(await focused(), 'job');
+    await page.keyboard.type('My own job');
+    await has(/not in the form yet, because the job changed since you asked/);
+    await press('keep-mine');
+    assert.deepEqual([await field('name').inputValue(), await field('job').inputValue()], ['Trip notes', 'My own job']);
+    await has(/You changed the job in the meantime, so that stayed as you wrote it/);
+    assert.equal(await focused(), 'wish');
+    await press('undo-draft');
+    assert.deepEqual([await field('name').inputValue(), await field('job').inputValue()], ['', 'My own job']);
+  });
+
+  await check('Only the focus was in the form: one press puts it in', async () => {
+    await make();
+    await ask(wish);
+    await field('name').click();
+    await answer(say());
+    await press('place-draft');
+    assert.equal(await field('name').inputValue(), 'Trip notes');
+    await quiet();
+  });
+
+  await check('Edited since: the whole draft can be used, and Undo gives back his words', async () => {
+    await make();
+    await ask(wish);
+    await field('job').fill('My own job');
+    await field('wish').click();
+    await answer(say());
+    await has(/because the job changed/);
+    await press('use-whole');
+    assert.equal(await field('job').inputValue(), 'Turn rough notes into a clear trip note.');
+    await press('undo-draft');
+    assert.equal(await field('job').inputValue(), 'My own job');
+  });
+
+  await check('A newer request drops an answer that waits', async () => {
+    await make();
+    await ask(wish);
+    await field('job').fill('My own job');
+    await answer(say());
+    await has(/because the job changed/);
+    await ask('Something else', say({ name: 'Other' }));
+    await has(/This answer was not used/);
+    assert.equal(await at('[data-action="use-whole"]').count(), 0);
+    assert.equal(await field('name').inputValue(), 'Other');
+    assert.doesNotMatch(await t(() => window.t.asked[1].prompt), /said just before/);
+  });
+
+  await check('An older draft opened meanwhile: the conversation and the request survive, and the answer waits', async () => {
+    await t(() => { window.t.drafts.forms.set('new:', [{ version: 7, fields: { name: 'Old', job: 'Old job', instructions: 'Old lines', model: '', folders: [], enabled: true } }]); });
+    await make();
+    await ask(wish);
+    await press('open-older');
+    assert.equal(await field('name').inputValue(), 'Old');
+    await has(/is writing/);
+    await answer(say());
+    await has(/because the name, the job and the instructions changed since you asked/);
+    assert.equal(await field('name').inputValue(), 'Old');
+    await press('use-whole');
+    assert.equal(await field('name').inputValue(), 'Trip notes');
+  });
+
+  await check('The part with the instructions stays as he left it when a folder is added', async () => {
+    await make();
+    await ask('Look in Trips', say());
+    await has(/Filled in/);
+    await at('.crosscheck-agent-form summary').click();
+    await idea('Trips').click();
+    assert.equal(await instructions().isVisible(), false);
+  });
+
+  await check('A chosen model survives an answer', async () => {
+    await make();
+    await at('.crosscheck-agent-form summary').click();
+    await field('model').selectOption({ label: 'Another model…' });
+    await field('model').fill('my-model');
+    await field('wish').click();
+    await ask(wish, say());
+    await has(/Filled in/);
+    await idea('Trips').click();
+    await press('save');
+    assert.deepEqual((await saved())[0].slice(2), ['my-model', true]);
+  });
+
+  await check('Stop drops the answer, keeps the words, and says so when an AI online may go on', async () => {
+    await make();
+    await ask(wish);
+    await press('stop-draft');
+    await has(/You stopped it\. Nothing was filled in/);
+    assert.equal(await focused(), 'wish');
+    await answer(say());
+    assert.equal(await field('name').inputValue(), '');
+    assert.equal(await field('wish').inputValue(), wish);
+    await t(() => { window.t.ai.cloud = true; });
+    await press('ask-draft');
+    await page.keyboard.type('The next words');
+    await press('stop-draft');
+    await has(/may still be working in the cloud/);
+    assert.equal(await field('wish').inputValue(), 'The next words');
+    await press('use-again');
+    assert.equal(await field('wish').inputValue(), `${wish}\nThe next words`);
+    assert.equal(await at('.crosscheck-describe-entry').count(), 0);
+  });
+
+  await check('Closed midway: it is stopped, and the words are there in the next tab', async () => {
+    await make();
+    await ask(wish);
+    await t(() => window.t.close(0));
+    await answer(say());
+    await t(() => window.t.open());
+    await page.evaluate(() => window.t.views[1].go({ kind: 'new', id: '' }));
+    assert.equal(await field('wish').inputValue(), wish);
+    assert.equal(await field('name').inputValue(), '');
+    assert.equal(await t(() => !!window.t.state.holding), false);
+    await quiet();
+  });
+
+  await check('Cancel stops it and leaves nothing behind', async () => {
+    await make();
+    await ask(wish);
+    await press('cancel');
+    assert.equal(await t(() => !!window.t.state.holding), false);
+    await make();
+    assert.equal(await field('wish').inputValue(), '');
+    assert.equal(await at('.crosscheck-describe-entry').count(), 0);
+  });
+
+  await check('Two tabs: one draft at a time, and each keeps its own conversation and form', async () => {
+    await t(() => window.t.open());
+    await make(0);
+    await make(1);
+    await ask(wish, undefined, 0);
+    await ask('Another agent', undefined, 1);
+    await has(/Another draft is being written/, 1);
+    assert.equal(await field('wish', 1).inputValue(), 'Another agent');
+    await answer(say());
+    await has(/Filled in/, 0);
+    assert.equal(await field('name', 1).inputValue(), '');
+    await ask('Another agent', say({ name: 'Second' }), 1);
+    await has(/Filled in/, 1);
+    assert.deepEqual([await field('name', 0).inputValue(), await field('name', 1).inputValue()], ['Trip notes', 'Second']);
+  });
+
+  await check('Changing and copying an agent look as before', async () => {
+    await t(() => { window.t.agents.saveAgent({ name: 'Editor', job: 'Keep plans tidy', instructions: 'Keep it short.', model: '', enabled: true, folders: [{ path: 'Notes', edit: true, create: false }] }); });
+    for (const kind of ['edit', 'copy']) {
+      await page.evaluate(kind => window.t.views[0].go({ kind, id: 'a1' }), kind);
+      assert.equal(await at('.crosscheck-describe').count(), 0);
+      assert.equal(await focused(), 'name');
+    }
+  });
+
+  await check('Not while an agent works, and turning agents off stops it', async () => {
+    await make();
+    await t(() => { window.t.state.working = true; });
+    await ask(wish);
+    await has(/An agent is working/);
+    assert.equal(await t(() => window.t.asked.length), 0);
+    await t(() => { window.t.state.working = false; });
+    await press('ask-draft');
+    await t(() => window.t.agents.turnOn(false));
+    await answer(say());
+    await t(() => window.t.agents.turnOn(true));
+    assert.equal(await field('name').inputValue(), '');
+  });
+
+  await check('Another AI can be picked, and the one for chats stays', async () => {
+    await make();
+    assert.equal(await field('draft-ai').inputValue(), 'codex');
+    await field('wish').fill(wish);
+    await field('draft-ai').selectOption('claude');
+    await has(/Claude gets what you wrote here/);
+    await has(/The agent itself runs on Codex/);
+    await next(say());
+    await press('ask-draft');
+    await has(/Filled in/);
+    assert.deepEqual(await t(() => [window.t.asked[0].provider, window.t.settings.provider]), ['claude', 'codex']);
+  });
+
+  await check('Spoken words go into the box and are never sent by themselves, also after the tab closed', async () => {
+    await make();
+    await field('wish').fill('Tidy up');
+    await at('[data-cc="mic"]').click();
+    // Only looks turned off, so that a press can say why.
+    await at('[data-action="ask-draft"]').dispatchEvent('click');
+    await has(/Finish talking first/);
+    await field('wish').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' my ');
+    await t(() => window.t.voice.hear('trip notes'));
+    // He is typing: the space he just typed and the cursor stay.
+    assert.equal(await field('wish').inputValue(), 'Tidy up my  trip notes');
+    assert.equal(await page.evaluate(() => document.activeElement.selectionStart), 11);
+    assert.equal(await t(() => window.t.asked.length), 0);
+    await at('[data-cc="mic"]').click();
+    await t(() => window.t.close(0));
+    await t(() => window.t.voice.hear('and the dates'));
+    await t(() => window.t.open());
+    await page.evaluate(() => window.t.views[1].go({ kind: 'new', id: '' }));
+    assert.equal(await field('wish').inputValue(), 'Tidy up my  trip notes and the dates');
+  });
+
+  await check('Keyboard and names for a screen reader', async () => {
+    await make();
+    await at('[data-action="example"]').first().focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await focused(), 'wish');
+    assert.match(await field('wish').inputValue(), /kayak trip/);
+    for (const name of ['What should this agent do?', 'AI that writes the draft', 'Let the AI see folder names']) assert.equal(await page.getByLabel(name).count(), 1, name);
+    await next(say());
+    await at('[data-action="ask-draft"]').focus();
+    await page.keyboard.press('Enter');
+    await has(/Filled in/);
+    assert.match(await page.locator('.crosscheck-live').innerText(), /The draft is in the form/);
+    assert.equal(await page.getByRole('button', { name: 'Undo what this answer changed' }).count(), 1);
+  });
+
+  // Pictures, and nothing wider than the pane.
+  if (!only) for (const width of [900, 450, 300]) for (const look of ['light', 'dark']) {
+    await fresh(width, look, 1000);
+    const fits = async name => {
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.crosscheck-desk, .crosscheck-desk *')].filter(e => e.checkVisibility() && e.clientWidth && e.scrollWidth > e.clientWidth + 1 && !e.closest('.crosscheck-unseen, textarea, input, select')).map(e => `${e.className} ${e.scrollWidth} ${e.clientWidth}`)), [], `${name} at ${width}`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      if (shots) { await page.mouse.move(1, 1); const { height } = await page.locator('.crosscheck-sheet').boundingBox(); await page.setViewportSize({ width, height: Math.max(700, Math.ceil(height)) }); await shot(`${name}-${width}-${look}`); await page.setViewportSize({ width, height: 1000 }); }
+    };
+    await make();
+    await fits('1-start');
+    await field('wish').fill(wish);
+    await press('show-draft-text');
+    await fits('2-what-is-sent');
+    await press('show-draft-text');
+    await field('folder-names').check();
+    await press('ask-draft');
+    await fits('3-writing');
+    await answer(suggest(['Trips', 'create'], ['Bookings/Archive', 'read'], ['Elsewhere', 'read']));
+    await has(/Filled in/);
+    await idea('Trips').click();
+    await fits('4-draft');
+    await ask('Make it shorter');
+    await field('job').fill('Tidy trip notes, never prices.');
+    await answer(suggest(['Notes', 'read']));
+    await has(/changed since you asked/);
+    await fits('5-changed-meanwhile');
+    await press('keep-mine');
+    await ask('Even shorter', 'nonsense');
+    await has(/did not answer in the form/);
+    await fits('6-broken');
+    done++;
+  }
+  assert.deepEqual([failed, errors], [[], []]);
+  console.log(`${done} checks passed`);
+} catch (error) { console.error(errors); await shot('failed').catch(() => {}); throw error; } finally { await browser.close(); }
