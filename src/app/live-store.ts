@@ -898,7 +898,7 @@ function explain(outcome: Exclude<Outcome, { status: 'answered' }>) {
 function result(provider: AnyAi, outcome: Outcome, page: Page): TurnResult {
   if (outcome.status === 'answered') {
     const answer = engine.readReply(outcome.text, page);
-    if (answer.reply.trim() || answer.proposals.length || answer.comments.length) return { state: 'answered', answer };
+    if (answer.reply.trim() || answer.proposals.length || answer.comments.length) return { state: 'answered', answer: outcome.doubt ? { ...answer, comments: [...answer.comments, outcome.doubt] } : answer };
     return { state: 'failed', message: `${provider.name} finished without an answer.`, partial: '' };
   }
   // "You stopped it" is only said when it is known to have stopped.

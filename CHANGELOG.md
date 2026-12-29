@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- An answer from a server or service you added says that it may be missing text if an Obsidian window closed while it arrived and the server had not stated its length.
+
 ## 0.2.0 (2026-12-29)
 
 - **New chat** replaces New page. It opens at once with the cursor in the question field, without a title or a goal to fill in first.

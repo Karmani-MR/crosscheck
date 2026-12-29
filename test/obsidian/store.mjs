@@ -198,6 +198,33 @@ assert.deepEqual(mixedPage.turns.map(t => [t.by, t.state]), [['Mine (added)', 'a
 assert.equal(mixedPage.decisions[0].state, 'challenged', 'an added AI can challenge a decision');
 assert.equal((await ai(mineId)).state, 'answered');
 
+step('an answer without a stated length says so when a window closed while it arrived');
+const pieces = await fakeServer(), body = JSON.stringify({ choices: [{ message: { content: 'All of it, twice.' }, finish_reason: 'stop' }] });
+const piecesId = await good('saveOwn', { kind: 'server', name: 'Pieces', url: pieces.url }, 'stand-in:small');
+const popout = open => o.page.evaluate(async open => { if (open) window.testLeaf = window.app.workspace.openPopoutLeaf(); else window.testLeaf.detach(); await new Promise(done => setTimeout(done, 1000)); }, open);
+for (const [name, headers, during, marked] of [
+  ['closed', {}, () => popout(false), true],
+  ['opened and closed', {}, async () => { await popout(true); await popout(false); }, true],
+  ['only open', {}, () => popout(true), false],
+  ['length stated', { 'content-length': body.length }, () => popout(false), false],
+]) {
+  if (name === 'closed') await popout(true);
+  let finish;
+  pieces.next = response => { response.writeHead(200, headers); response.write(body.slice(0, 40)); finish = () => response.end(body.slice(40)); };
+  const chat = await good('createPage', { title: `Window ${name}`, goal: '' }), input = { path: chat, provider: piecesId, model: 'stand-in:small', question: 'All?' };
+  const turn = await good('send', { ...input, packet: (await good('preview', input)).text, seen: true });
+  await until('the first piece is sent', () => finish);
+  await wait(300);
+  await during();
+  finish();
+  await until('answer', () => state(chat, turn) === 'answered');
+  const { reply } = turnsOf(chat)[0];
+  assert.match(reply, /^All of it, twice\./);
+  assert.equal(reply.includes('**Comment** This answer may be missing text, because an Obsidian window closed'), marked, `${name}: ${reply}`);
+}
+await pieces.close();
+await good('removeOwn', piecesId);
+
 step('what an added AI runs is kept out of the vault, and it cannot be taken away while it answers');
 const vaultText = () => readdirSync(o.vault, { recursive: true, withFileTypes: true }).filter(f => f.isFile() && /\.(json|md)$/.test(f.name)).map(f => readFileSync(path.join(f.parentPath, f.name), 'utf8')).join('\n');
 assert.ok(!vaultText().includes('fake-program') && !vaultText().includes(String(server.port)) && !vaultText().includes(mineId));
