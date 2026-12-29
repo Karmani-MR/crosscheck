@@ -2,6 +2,8 @@ import type { AgentView, AgentsView, Plan } from '../../app/agents-contract';
 import { button, fill, list, named, plural } from '../dom';
 import { ConfirmModal } from '../modals';
 import { Pane, type Desk } from './desk';
+import { ActionGuard } from './guard';
+import { live } from './run';
 
 /** So many notes are listed at once. The field above finds the others. */
 const LISTED = 50;
@@ -26,6 +28,8 @@ export class TaskPane extends Pane {
   private plan?: Plan;
   private problem = '';
   private timer = 0;
+  private guard = new ActionGuard(this.el);
+  private locked = false;
 
   constructor(desk: Desk, private id: string) {
     super(desk);
@@ -67,7 +71,7 @@ export class TaskPane extends Pane {
     this.register(() => window.clearTimeout(this.timer));
   }
 
-  draw({ agents, adds, where }: AgentsView) {
+  draw({ agents, adds, where, runs }: AgentsView) {
     const agent = agents.find(a => a.id === this.id);
     if (!agent) return false;
     const changed = JSON.stringify(agent) !== JSON.stringify(this.agent);
@@ -75,6 +79,9 @@ export class TaskPane extends Pane {
     fill(this.head, agent, () => this.drawHead(agent));
     this.start.lastElementChild!.setText(`Run ${agent.name}`);
     this.where.setText(`${where}. ${adds}`.replace('..', '.'));
+    const locked = runs.some(live);
+    if (this.locked !== locked) this.guard.hold();
+    this.locked = locked;
     if (changed) { this.drawNotes(); this.prepare(); }
     return true;
   }
@@ -159,6 +166,7 @@ export class TaskPane extends Pane {
     this.showText.toggle(!!plan);
     if (this.text.value !== (plan?.text ?? '')) this.text.value = plan?.text ?? '';
     this.text.toggle(!!plan && this.showText.getAttribute('aria-expanded') === 'true');
+    this.guard.hold();
   }
 
   private toggleText() {
@@ -166,6 +174,7 @@ export class TaskPane extends Pane {
     this.showText.setAttr('aria-expanded', String(open));
     this.showText.lastElementChild!.setText(open ? 'Hide the exact text' : 'Show the exact text');
     this.text.toggle(open);
+    this.guard.hold();
   }
 
   private run() {
