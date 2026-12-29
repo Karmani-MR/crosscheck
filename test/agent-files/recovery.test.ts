@@ -183,6 +183,49 @@ test('a move rechecks the other copy in the trash callback, including on Undo', 
   }
 });
 
+test('Undo keeps the only copy of a moved note when a crash left its old place unclear', async t => {
+  for (const cut of ['approve', 'undo']) for (const taken of [true, false]) {
+    const f = fixture(t), { trash } = f.host;
+    const held = await f.apply(op('move', { file: f.file, folder: f.folder, name: 'Later.md' }));
+    let reached = () => {};
+    const cutOff = new Promise<void>(resolve => { reached = resolve; }), hang = () => { reached(); return new Promise<never>(() => {}); };
+    if (cut === 'approve') {
+      f.host.trash = async (path, verify) => { await trash(path, verify); await hang(); };
+      void f.gate.approve(held, f.control, [0]);
+    } else {
+      const run = await f.gate.approve(held, f.control, [0]);
+      Object.assign(f.gate, { change: hang });
+      void f.gate.undo(run, f.recovery, true);
+    }
+    await cutOff;
+    f.host.trash = trash;
+    assert.ok(!f.exists(monday));
+    if (taken) f.write(monday, 'My own note');
+    const restarted = new FileGate(f.options), [saved] = restarted.history();
+    const undo = await restarted.undo(saved!, f.recovery, true);
+    if (taken) {
+      assert.equal(f.read(monday), 'My own note');
+      assert.equal(f.read('Shop/Later.md'), text);
+      assert.notEqual(undo.entries[0]!.state, 'undone');
+      assert.ok(undo.entries[0]!.message);
+    } else assert.equal(f.read(f.exists(monday) ? monday : 'Shop/Later.md'), text);
+  }
+});
+
+test('Undo of a move that was stopped halfway takes away the copy only while the original is there', async t => {
+  for (const original of ['kept', 'edited', 'gone']) {
+    const f = fixture(t);
+    const held = await f.apply(op('move', { file: f.file, folder: f.folder, name: 'Later.md' }));
+    f.control.changed = () => f.abort.abort();
+    const run = await f.gate.approve(held, f.control, [0]);
+    if (original === 'edited') f.write(monday, 'Later edit');
+    if (original === 'gone') renameSync(f.path(monday), join(f.dir, 'elsewhere.md'));
+    await f.gate.undo(run, { ...f.recovery, signal: new AbortController().signal }, true);
+    assert.equal(f.exists('Shop/Later.md'), original !== 'kept');
+    if (original !== 'gone') assert.equal(f.read(monday), original === 'kept' ? text : 'Later edit');
+  }
+});
+
 test('Stop also cancels an earlier held operation', async t => {
   const f = fixture(t);
   f.control.changed = () => f.abort.abort();
