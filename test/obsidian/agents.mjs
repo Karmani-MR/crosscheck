@@ -138,6 +138,20 @@ try {
   await good('undo', first.id, (await now()).version, { change: 1, trash: true });
   assert.equal(existsSync(path.join(o.vault, 'Harbor/Handoff.md')), false);
 
+  step('a folder right taken away, and agents turned off, stay so when Obsidian is killed at once');
+  const reader = { ...draft, name: 'Second' }, other = await good('saveAgent', reader);
+  await wait(6000);
+  const crash = async () => { const vault = o.vault; await o.close({ kill: true, keep: true }); o = await open({ env, vault }); await until('the store is ready', () => o.page.evaluate(id => window.app.plugins.plugins[id]?.store.ready, manifest.id)); await wait(500); };
+  await good('saveAgent', { ...reader, folders: [{ path: 'Harbor', edit: false, create: false }] }, other);
+  await crash();
+  assert.deepEqual((await agents('get')).agents.find(a => a.id === other)?.folders, [{ path: 'Harbor', edit: false, create: false }]);
+  await wait(6000);
+  await good('turnOn', false);
+  await crash();
+  assert.equal((await agents('get')).on, false);
+  assert.equal((await agents('get')).agents.length, 2);
+  await good('turnOn', true);
+
   step('nothing of it is in the vault');
   assert.equal(readdirSync(path.join(o.vault, '.obsidian/plugins', manifest.id)).includes('runs.json'), false);
   assert.deepEqual(o.errors, []);

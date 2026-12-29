@@ -1,6 +1,6 @@
 // One agent run from the text to the notes, with the real gate, the real process code and a stand-in for Codex.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { FileGate } from '../src/agent-files';
@@ -16,7 +16,7 @@ const refused = (result: { ok: boolean; message?: string }, message: RegExp) => 
 /** `answer` gets the text Codex was sent. It can wait for `release`. */
 function setup(t: TestContext, answer: (prompt: string) => string = () => reply()) {
   const f = fixture(t), tool = join(f.dir, 'codex'), sent = join(f.dir, 'sent');
-  let local: unknown = null, closed = false, toolPath = tool, asked = 0;
+  let closed = false, toolPath = tool, asked = 0;
   const answerFile = join(f.dir, 'answer'), goFile = join(f.dir, 'go');
   writeFileSync(tool, `#!${process.execPath}
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
@@ -29,7 +29,7 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   chmodSync(tool, 0o755);
   const around: Around = {
     folder: () => f.dir, gate: history => new FileGate({ ...f.options, history: `${history}-agents` }),
-    load: () => structuredClone(local), save: v => { local = structuredClone(v); }, tool: () => toolPath, closed: () => closed,
+    tool: () => toolPath, closed: () => closed,
     ask: input => { asked++; return run({ ...input, graceMs: 200 }); },
     tree: () => ({ folders: ['Shop', 'Archive', 'Other', 'Shop/Answers'], notes: [monday, 'Shop/April/Plan.md', 'Archive/April.md', 'Other/Other.md'] }),
   };
@@ -52,7 +52,7 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   };
   return { ...f, agents, around, draft, tool, sent, release, begun, over, last, on, go, until,
     close: () => { closed = true; }, reopen: () => { closed = false; const next = new AgentRuns(around); next.start(); return next; },
-    setTool: (path: string) => { toolPath = path; }, asked: () => asked, local: () => local };
+    setTool: (path: string) => { toolPath = path; }, asked: () => asked, file: join(f.dir, 'agents.json'), local: () => JSON.parse(readFileSync(join(f.dir, 'agents.json'), 'utf8')) };
 }
 const ids = (prompt: string) => ({
   file: / id="([^"]+)" name="Monday\.md"/.exec(prompt)?.[1] ?? null, folder: /^- (\S+): Shop$/m.exec(prompt)?.[1] ?? null,
@@ -68,6 +68,7 @@ test('Off until it is turned on, and nothing is kept outside the vault before th
   refused(s.agents.saveAgent(s.draft), /Turn agents on/);
   refused(s.agents.prepare({ agent: 'x', task: 'x', notes: [] }), /Turn agents on/);
   assert.equal(existsSync(join(s.dir, 'runs.json')), false);
+  assert.equal(existsSync(s.file), false);
 });
 
 test('What is on screen is what Codex gets, with its tools off, and nothing before the press', async t => {
@@ -308,12 +309,14 @@ test('Cut off while notes were changed, and the record is gone: it does not say 
 
 test('A list of runs that cannot be read keeps agents off and is left alone', t => {
   const s = setup(t);
+  writeFileSync(join(s.dir, 'runs.json'), 'null');
+  refused(s.agents.turnOn(true), /cannot be read/);
   writeFileSync(join(s.dir, 'runs.json'), 'not a list');
   refused(s.agents.turnOn(true), /cannot be read/);
   assert.equal(s.agents.get().on, false);
   assert.equal(readFileSync(join(s.dir, 'runs.json'), 'utf8'), 'not a list');
   // Broken at a start, it is off with the reason, and the switch tries again.
-  s.around.save({ on: true, agents: [] });
+  writeFileSync(s.file, JSON.stringify({ on: true, agents: [] }));
   const again = s.reopen();
   assert.equal(again.get().on, false);
   assert.match(again.get().problem, /cannot be read/);
@@ -322,13 +325,41 @@ test('A list of runs that cannot be read keeps agents off and is left alone', t 
   assert.equal(again.get().problem, '');
 });
 
-test('Damaged local storage gives no agent, and a folder put in place of another is not used', t => {
-  const s = setup(t), id = s.on();
-  const saved = s.local() as { agents: { grants: { identity: string }[] }[] };
-  s.around.save({ on: true, agents: [null, {}, { ...saved.agents[0], grants: [] }, { ...saved.agents[0], model: '--flag' }, { ...saved.agents[0], grants: [{ ...saved.agents[0]!.grants[0], identity: '1:2:3' }] }] });
-  const again = s.reopen();
-  assert.equal(again.get().agents.length, 1);
-  refused(again.prepare({ agent: id, task: 'x', notes: [monday] }), /folder or disk identifier changed/);
+test('A damaged list of agents keeps agents off and is left alone, and a folder put in place of another is not used', t => {
+  const s = setup(t), id = s.on(), saved = s.local(), [agent] = saved.agents;
+  for (const bad of ['', 'null', '[]', '{"agents":[]}', ...[null, {}, { ...agent, grants: [] }, { ...agent, model: '--flag' }].map(a => JSON.stringify({ on: true, agents: [agent, a] }))]) {
+    writeFileSync(s.file, bad);
+    const again = s.reopen();
+    assert.equal(again.get().on, false);
+    assert.match(again.get().problem, /list of agents .* cannot be read/);
+    refused(again.turnOn(true), /cannot be read/);
+    value(again.turnOn(false));
+    assert.equal(readFileSync(s.file, 'utf8'), bad);
+  }
+  writeFileSync(s.file, JSON.stringify({ on: true, agents: [{ ...agent, grants: [{ ...agent.grants[0], identity: '1:2:3' }] }] }));
+  refused(s.reopen().prepare({ agent: id, task: 'x', notes: [monday] }), /folder or disk identifier changed/);
+});
+
+test('An agent, a folder taken away and the switch are on the disk at once, and what could not be saved is said', t => {
+  const s = setup(t), id = s.on(), less = { ...s.draft, folders: [{ path: 'Shop', edit: false, create: false }] };
+  value(s.agents.saveAgent(less, id));
+  assert.deepEqual(s.reopen().get().agents[0]!.folders, less.folders);
+  // A folder in place of the file: it cannot be replaced.
+  const kept = readFileSync(s.file, 'utf8');
+  rmSync(s.file); mkdirSync(s.file);
+  refused(s.agents.saveAgent(s.draft, id), /could not be saved, so nothing about it changed/);
+  refused(s.agents.saveAgent({ ...s.draft, name: 'Other' }), /could not be saved/);
+  refused(s.agents.removeAgent(id), /could not be removed/);
+  assert.deepEqual(s.agents.get().agents.map(a => a.folders), [less.folders]);
+  refused(s.agents.turnOn(false), /off now, but this could not be saved/);
+  assert.equal(s.agents.get().on, false);
+  assert.match(s.agents.get().problem, /can be on again after a restart/);
+  refused(s.agents.turnOn(true), /stay off, because this could not be saved/);
+  assert.equal(s.agents.get().on, false);
+  rmSync(s.file, { recursive: true }); writeFileSync(s.file, kept);
+  value(s.agents.turnOn(false));
+  assert.equal(s.agents.get().problem, '');
+  assert.equal(s.reopen().get().on, false);
 });
 
 test('Text in a note cannot close its block', t => {

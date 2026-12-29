@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { CHANGE_SCHEMA, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl } from '../agent-files';
 import { codex } from '../providers/codex';
 import { isModelName, type Outcome } from '../providers/types';
 import type { RunInput } from '../runtime/run';
-import { AgentLog, type SavedRun } from './agent-log';
+import { AgentLog, readFile, saveFile, type SavedRun } from './agent-log';
 import { agentText } from './agent-packet';
 import type { AgentChange, AgentDraft, AgentRun, Agents, AgentsView, Plan } from './agents-contract';
 import type { Result } from './store';
@@ -15,12 +16,9 @@ const OFF = 'Turn agents on in the settings first.';
 
 /** What agents need from the rest of the app. */
 export interface Around {
-  /** A private folder on this computer, for the log and the history. Throws when there is none. */
-  folder(): string;
+  /** A private folder on this computer, for the agents, the log and the history. Throws when there can be none. Without `make`, an empty text if it is not there. */
+  folder(make: boolean): string;
   gate(history: string): FileGate;
-  /** Kept on this computer, for this vault. */
-  load(): unknown;
-  save(value: unknown): void;
   /** The path set for Codex, or an empty text. */
   tool(): string;
   ask(input: Omit<RunInput, 'provider'> & { provider: typeof codex }): Promise<Outcome>;
@@ -44,6 +42,8 @@ const why = (error: unknown) => error instanceof Error ? error.message : String(
 export class AgentRuns implements Agents {
   private on = false;
   private agents: Agent[] = [];
+  /** The file with the agents and the switch, once it was read. Not local storage: that reaches the disk seconds later, so a crash could give back a folder the user just took away. */
+  private file = '';
   private gate?: FileGate;
   private log?: AgentLog;
   private runs: SavedRun[] = [];
@@ -62,9 +62,10 @@ export class AgentRuns implements Agents {
 
   /** Call when the vault and the other plugins are loaded: the gate asks where templates are. */
   start() {
-    const saved = this.around.load() as { on?: unknown; agents?: unknown } | null;
-    this.agents = Array.isArray(saved?.agents) ? saved.agents.filter(isAgent) : [];
-    this.on = saved?.on === true;
+    try {
+      const folder = this.around.folder(false);
+      if (folder) this.on = this.read(folder);
+    } catch (error) { this.problem = why(error); }
     if (this.on) this.open();
     // Not saved as off, so the next start tries again.
     if (this.problem) this.on = false;
@@ -78,20 +79,34 @@ export class AgentRuns implements Agents {
 
   turnOn(on: boolean): Result {
     if (this.around.closed()) return no(CLOSED);
-    this.on = on;
-    if (!on) { this.active?.control.abort(); this.acting?.abort(); }
+    if (on && this.on) return ok(undefined);
+    this.problem = '';
+    if (!on) { this.on = false; this.active?.control.abort(); this.acting?.abort(); }
     else if (!this.gate) this.open();
-    if (this.problem) this.on = false;
-    this.keep();
+    if (!this.problem && this.file) {
+      try { this.keep(this.agents, on); this.on = on; }
+      catch (error) { this.problem = `${on ? 'Agents stay off, because this could not be saved.' : 'Agents are off now, but this could not be saved, so they can be on again after a restart.'} ${why(error)}`; }
+    }
     this.emit();
-    return on && this.problem ? no(this.problem) : ok(undefined);
+    return this.problem ? no(this.problem) : ok(undefined);
+  }
+
+  /** Reads the agents, and says whether they were on. */
+  private read(folder: string) {
+    const file = path.join(folder, 'agents.json');
+    const saved = readFile(file, UNREADABLE, { on: false, agents: [] }) as { on: unknown; agents: unknown } | null;
+    if (typeof saved?.on !== 'boolean' || !Array.isArray(saved.agents) || !saved.agents.every(isAgent)) throw new Error(UNREADABLE);
+    this.agents = saved.agents;
+    this.file = file;
+    return saved.on;
   }
 
   /** Reads what happened before, and marks what was cut off. Nothing is resumed. */
   private open() {
     this.problem = '';
     try {
-      const folder = this.around.folder();
+      const folder = this.around.folder(true);
+      if (!this.file) this.read(folder);
       const log = new AgentLog(folder), runs = log.load();
       const gate = this.around.gate(`${folder}/history`);
       this.receipts = new Map(gate.history().map(r => [r.id, r]));
@@ -144,8 +159,8 @@ export class AgentRuns implements Agents {
     const agent: Agent = { id: id ?? randomUUID(), revision: '', name, job, instructions, model, enabled: draft.enabled, tool: this.around.tool(), grants };
     const same = (a: Agent) => JSON.stringify({ ...a, revision: '', enabled: true });
     agent.revision = before && same(before) === same(agent) ? before.revision : randomUUID();
-    this.agents = before ? this.agents.map(a => a === before ? agent : a) : [...this.agents, agent];
-    this.keep();
+    const agents = before ? this.agents.map(a => a === before ? agent : a) : [...this.agents, agent];
+    try { this.keep(agents); } catch (error) { return no(`The agent could not be saved, so nothing about it changed. ${why(error)}`); }
     this.emit();
     return ok(agent.id);
   }
@@ -153,8 +168,8 @@ export class AgentRuns implements Agents {
   removeAgent(id: string): Result {
     if (this.around.closed()) return no(CLOSED);
     if (this.active?.run.agentId === id) return no('This agent is working. Stop it first.');
-    this.agents = this.agents.filter(a => a.id !== id);
-    this.keep();
+    if (!this.agent(id)) return ok(undefined);
+    try { this.keep(this.agents.filter(a => a.id !== id)); } catch (error) { return no(`The agent could not be removed. ${why(error)}`); }
     this.emit();
     return ok(undefined);
   }
@@ -324,7 +339,8 @@ export class AgentRuns implements Agents {
   // Showing
 
   private agent(id: string) { return this.agents.find(a => a.id === id); }
-  private keep() { this.around.save({ on: this.on, agents: this.agents }); }
+  /** Throws, and changes nothing, when it cannot be saved. */
+  private keep(agents: Agent[], on = this.on) { saveFile(this.file, { on, agents }); this.agents = agents; }
   /** The notes and the gate's own record are right even if this fails, so it is only said. */
   private keepLog() { try { this.log!.save(this.runs); this.logProblem = ''; } catch (error) { this.logProblem = `The list of runs could not be saved. ${why(error)}`; } }
 
@@ -339,7 +355,7 @@ export class AgentRuns implements Agents {
     this.view = {
       on: this.on, problem: this.problem,
       historyProblems: [...new Set([...gate?.historyProblems ?? [], gate?.propertyProblem ?? '', this.logProblem])].filter(Boolean),
-      adds: codex.adds, where: codex.where,
+      adds: codex.adds, where: codex.where, seconds: RUN_SECONDS,
       agents: this.agents.map(({ id, name, job, instructions, model, enabled, grants, ...agent }) => ({
         id, name, job, instructions, model, enabled, folders: grants.map(({ path, edit, create }) => ({ path, edit, create })),
         problem: this.cannot({ id, name, job, instructions, model, enabled, grants, ...agent }),
@@ -364,7 +380,13 @@ export class AgentRuns implements Agents {
   }
 }
 
-const versionOf = (receipt: Receipt) => createHash('sha256').update(JSON.stringify(receipt)).digest('hex').slice(0, 24);
+/** Kept for each receipt, as a long history is shown again several times a second. The gate gives a new object after every change. */
+const versions = new WeakMap<Receipt, string>();
+function versionOf(receipt: Receipt) {
+  let version = versions.get(receipt);
+  if (!version) versions.set(receipt, version = createHash('sha256').update(JSON.stringify(receipt)).digest('hex').slice(0, 24));
+  return version;
+}
 
 /** A crash can come after a step was undone and before its change was marked so. The steps are right. */
 const stateOf = ({ state, steps }: Entry) => state !== 'applied' || !steps.some(s => s.state === 'undone') ? state : steps.every(s => s.state === 'undone') ? 'undone' : 'interrupted';
@@ -400,7 +422,9 @@ function summary(receipt: Receipt, stopped: boolean) {
   return entries.length ? parts.join(' ') : 'The agent found nothing to change.';
 }
 
-/** Local storage can be damaged or changed by hand. What is not whole is not an agent. The gate checks each folder again before use. */
+const UNREADABLE = 'The list of agents on this computer cannot be read, so agents stay off. Nothing in it was changed.';
+
+/** The file can be damaged or changed by hand. If one agent in it is not whole, none is used. The gate checks each folder again before use. */
 function isAgent(value: unknown): value is Agent {
   const a = value as Agent, text = (...all: unknown[]) => all.every(s => typeof s === 'string');
   return !!a && typeof a === 'object' && text(a.id, a.revision, a.name, a.job, a.instructions, a.model, a.tool) && !!a.id && !!a.revision && typeof a.enabled === 'boolean'

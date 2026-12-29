@@ -121,7 +121,7 @@ What is never changed: chats and answer files, hidden folders, your template fol
 - **Undo** works only while the note is still as the agent left it, and is closed in every tab. Undoing a new note moves it to your system's trash, after you agree. Undo puts back the text, not other things a file can carry, such as extended attributes.
 - If you change an agent, or the path of Codex, what still waits in its earlier runs can only be left out. Undo keeps working.
 - To undo changes, Crosscheck keeps the text of changed notes before and after, unencrypted, in a private folder outside the vault: `~/Library/Application Support/Crosscheck` on a Mac, `~/.local/state/crosscheck` on Linux. It does not sync, stays when you remove the plugin, and is never cleared by itself. When it holds 32 MB, agents stop until you make room. If you delete it, nothing in it can be undone.
-- If you move or rename the vault's folder, its agents start with an empty history. The old one stays in that private folder.
+- Your agents and the switch are in that private folder too. If you move or rename the vault's folder, agents are off there, with no agents and an empty history. The old ones stay in the private folder.
 - Other plugins can react to a changed note, for example by running something in it.
 
 ## What is sent where
@@ -227,9 +227,9 @@ If Obsidian closes during a run, the question is already saved. The next start m
 
 ## How to remove it
 
-Disable Crosscheck under **Settings → Community plugins**, then delete `.obsidian/plugins/crosscheck`. Your chats stay as ordinary Markdown notes, and your answer files stay beside them. If you used agents, their history also stays, in the private folder named [above](#agents-pilot). It holds the text of notes they changed, so delete it yourself if you no longer need to undo anything.
+Disable Crosscheck under **Settings → Community plugins**, then delete `.obsidian/plugins/crosscheck`. Your chats stay as ordinary Markdown notes, and your answer files stay beside them. If you used agents, they and their history also stay, in the private folder named [above](#agents-pilot). It holds the text of notes they changed, so delete it yourself if you no longer need to undo anything.
 
-The plugin keeps the folder names and the last-used provider in `data.json`, which is deleted with its folder. Program paths, the AIs you added, agents, model choices, memory switches and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
+The plugin keeps the folder names and the last-used provider in `data.json`, which is deleted with its folder. Program paths, the AIs you added, model choices, memory switches and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
 
 ## Limits
 

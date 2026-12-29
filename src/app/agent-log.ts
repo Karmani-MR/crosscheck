@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -11,11 +11,12 @@ export interface SavedRun {
   message: string;
 }
 
-/** A private folder on this computer, outside the vault: it must not sync, and must outlive the plugin. */
-export function privateFolder(vault: string, env = process.env, home = homedir()): string {
+/** A private folder on this computer, outside the vault: it must not sync, and must outlive the plugin. Without `make`, an empty text if it is not there. */
+export function privateFolder(vault: string, make = true, env = process.env, home = homedir()): string {
   const base = process.platform === 'darwin' ? path.join(home, 'Library/Application Support/Crosscheck')
     : path.join(env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(home, '.local/state'), 'crosscheck');
   const folder = path.join(base, createHash('sha256').update(vault).digest('hex').slice(0, 16));
+  if (!make && !existsSync(folder)) return '';
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   return realpathSync.native(folder);
 }
@@ -29,27 +30,32 @@ export class AgentLog {
   constructor(folder: string) { this.file = path.join(folder, 'runs.json'); }
 
   load(): SavedRun[] {
-    let raw: string;
-    try {
-      if (!lstatSync(this.file).isFile()) throw new Error();
-      raw = readFileSync(this.file, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw new Error(UNREADABLE);
-    }
-    let runs: unknown;
-    try { runs = JSON.parse(raw); } catch { throw new Error(UNREADABLE); }
+    const runs = readFile(this.file, UNREADABLE, []);
     if (!Array.isArray(runs) || !runs.every(r => r && [r.id, r.agentId, r.revision, r.agent, r.task, r.model, r.message].every(text)
       && typeof r.started === 'number' && STAGES.includes(r.stage))) throw new Error(UNREADABLE);
     return runs as SavedRun[];
   }
 
   /** Throws when it cannot be written: a run that leaves no trace must not start. */
-  save(runs: SavedRun[]) {
-    const next = `${this.file}.${randomUUID()}`;
-    writeFileSync(next, JSON.stringify(runs), { mode: 0o600, flag: 'wx' });
-    renameSync(next, this.file);
+  save(runs: SavedRun[]) { saveFile(this.file, runs); }
+}
+
+/** `none` when there is no such file. */
+export function readFile(file: string, unreadable: string, none: unknown): unknown {
+  try {
+    if (!lstatSync(file).isFile()) throw new Error();
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return none;
+    throw new Error(unreadable);
   }
+}
+
+/** Whole or not at all, and on the disk when it returns. */
+export function saveFile(file: string, value: unknown) {
+  const next = `${file}.${randomUUID()}`;
+  writeFileSync(next, JSON.stringify(value), { mode: 0o600, flag: 'wx', flush: true });
+  renameSync(next, file);
 }
 
 const UNREADABLE = 'The list of earlier agent runs on this computer cannot be read, so agents stay off. Nothing in it was changed.';
