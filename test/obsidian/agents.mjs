@@ -134,6 +134,12 @@ try {
   assert.equal((await agents('undo', first.id, run.version, { change: 0 })).ok, false, 'a version from before is refused');
   await good('undo', first.id, (await now()).version, { change: 2 });
   assert.equal(o.read(FLEET), fleet);
+  // A later edit is kept. With the agent's text back in the note, it can be undone after all.
+  const left = o.read(PLAN), save = text => o.page.evaluate(([file, text]) => window.app.vault.modify(window.app.vault.getFileByPath(file), text), [PLAN, text]);
+  await save(left + 'Mine\n');
+  assert.match(JSON.stringify([await agents('undo', first.id, (await now()).version, { change: 0 }), await now()]), /changed after this run/);
+  assert.equal(o.read(PLAN), left + 'Mine\n');
+  await save(left);
   await good('undo', first.id, (await now()).version, { change: 0 });
   assert.equal(o.read(PLAN), before);
   // An open note is left alone. Closed, it is free, even while the Outgoing links pane still names it.

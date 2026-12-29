@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  chmodSync, lstatSync, readFileSync, readdirSync, renameSync, truncateSync, writeFileSync,
+  chmodSync, linkSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, truncateSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { FileGate, type Control, type RecoveryControl } from '../../src/agent-files';
@@ -125,12 +125,11 @@ test('stop after one atomic write records it and never starts the next', async t
   assert.equal(f.read(monday), text);
 });
 
-test('Undo restores only the agent post-image and refuses even a replacement with identical bytes', async t => {
-  for (const change of ['edited', 'replaced', 'opened', 'revoked']) {
+test('Undo refuses a note that was edited, is open, or is no longer allowed', async t => {
+  for (const change of ['edited', 'opened', 'revoked']) {
     const f = fixture(t);
     const run = await f.apply(f.append, f.create);
     if (change === 'edited') f.write(monday, 'Later edit');
-    if (change === 'replaced') { renameSync(f.path(monday), f.path('Shop/Old.md')); f.write(monday, text + f.append.text); }
     if (change === 'opened') f.busy.add(monday);
     if (change === 'revoked') f.recovery.authorized = () => false;
     const before = f.read(monday);
@@ -143,6 +142,75 @@ test('Undo restores only the agent post-image and refuses even a replacement wit
     assert.equal(f.read('Shop/Handoff.md'), 'My handoff');
     assert.deepEqual(f.trashed, []);
   }
+});
+
+test('Undo works again once the note holds the text the agent left', async t => {
+  for (const how of ['put back', 'swapped by an editor']) {
+    const f = fixture(t);
+    const run = await f.apply(f.append, f.create);
+    const left = f.read(monday);
+    f.write(monday, 'Later edit');
+    const refused = await f.gate.undo(run, f.recovery, false);
+    assert.match(refused.entries[0]!.message!, /changed after this run/);
+    assert.equal(f.read(monday), 'Later edit');
+    if (how === 'put back') f.write(monday, left);
+    else { writeFileSync(join(f.dir, 'new'), left); renameSync(join(f.dir, 'new'), f.path(monday)); }
+    f.write('Shop/Handoff.md', f.read('Shop/Handoff.md'));
+    const undo = await f.gate.undo(refused, f.recovery, true);
+    assert.deepEqual(undo.entries.map(e => e.state), ['undone', 'undone']);
+    assert.equal(f.read(monday), text);
+    assert.deepEqual(f.trashed, ['Shop/Handoff.md']);
+  }
+});
+
+test('Undo refuses a link or a moved note, even with the text the agent left', async t => {
+  for (const change of ['symbolic link', 'hard link', 'moved']) {
+    const f = fixture(t);
+    const run = await f.apply(f.append);
+    const left = f.read(monday);
+    renameSync(f.path(monday), f.path('Other/Mine.md'));
+    if (change === 'symbolic link') symlinkSync(f.path('Other/Mine.md'), f.path(monday));
+    if (change === 'hard link') linkSync(f.path('Other/Mine.md'), f.path(monday));
+    const undo = await f.gate.undo(run, f.recovery, true);
+    assert.equal(undo.entries[0]!.state, 'conflict', change);
+    assert.equal(f.read('Other/Mine.md'), left);
+    assert.equal(f.exists(monday), change !== 'moved');
+  }
+});
+
+test('Undo checks the text again right before it writes or trashes', async t => {
+  const f = fixture(t);
+  const run = await f.apply(f.append, f.create);
+  for (const note of [monday, 'Shop/Handoff.md']) f.write(note, f.read(note));
+  const { process, trash } = f.host;
+  f.host.process = async (path, compare) => { f.write(path, 'Typed just now'); await process(path, compare); };
+  f.host.trash = async (path, verify) => { f.write(path, 'Typed just now'); await trash(path, verify); };
+  const undo = await f.gate.undo(run, f.recovery, true);
+  assert.deepEqual(undo.entries.map(e => e.state), ['conflict', 'conflict']);
+  for (const note of [monday, 'Shop/Handoff.md']) assert.equal(f.read(note), 'Typed just now');
+  assert.deepEqual(f.trashed, []);
+});
+
+test('a crash while undoing a note that was saved again does not end Undo for it', async t => {
+  const f = fixture(t);
+  const run = await f.apply(f.append);
+  f.write(monday, f.read(monday));
+  let crashed: string | undefined;
+  const path = join(f.history, run.id + '.json');
+  const { process } = f.host;
+  const left = f.read(monday);
+  // The record as it was just before the write, with the note not yet changed.
+  f.host.process = async () => { crashed = readFileSync(path, 'utf8'); throw new Error('Crash'); };
+  await f.gate.undo(run, f.recovery);
+  writeFileSync(path, crashed!);
+  f.host.process = process;
+  const restarted = new FileGate(f.options);
+  const [saved] = restarted.history();
+  assert.equal(saved!.entries[0]!.steps[0]!.state, 'done');
+  assert.equal(f.read(monday), left);
+  const undo = await restarted.undo(saved!, f.recovery);
+  assert.equal(undo.entries[0]!.state, 'undone');
+  assert.equal(f.read(monday), text);
 });
 
 test('Undo never trashes a move destination after a later edit', async t => {

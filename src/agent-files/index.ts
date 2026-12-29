@@ -305,7 +305,14 @@ export class FileGate {
         if (!undo) entry.state = 'ready';
         delete entry.message;
         try {
-          for (const s of steps) this.current(s, undo);
+          for (const s of steps) {
+            if (undo && s.after) {
+              // Saved again with the text the agent left: undoing loses nothing. From here on it must stay this very file.
+              const actual = this.guard.read(s.grant, s.name);
+              if (actual?.text === s.after.text) s.stamp = actual.stamp;
+            }
+            this.current(s, undo);
+          }
         } catch (error) {
           entry.state = 'conflict';
           entry.message = error instanceof Error && [openNote, edited].includes(error.message) ? error.message : undo ? undoConflict : conflict;
