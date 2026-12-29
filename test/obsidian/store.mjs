@@ -198,6 +198,40 @@ assert.deepEqual(mixedPage.turns.map(t => [t.by, t.state]), [['Mine (added)', 'a
 assert.equal(mixedPage.decisions[0].state, 'challenged', 'an added AI can challenge a decision');
 assert.equal((await ai(mineId)).state, 'answered');
 
+step('an answer without a stated length says so when a window closed while it arrived');
+const pieces = await fakeServer(), body = JSON.stringify({ choices: [{ message: { content: 'All of it, twice.' }, finish_reason: 'stop' }] });
+const piecesId = await good('saveOwn', { kind: 'server', name: 'Pieces', url: pieces.url }, 'stand-in:small');
+const popout = open => o.page.evaluate(async open => { if (open) window.testLeaf = window.app.workspace.openPopoutLeaf(); else window.testLeaf.detach(); await new Promise(done => setTimeout(done, 1000)); }, open);
+for (const [name, headers, during, marked] of [
+  ['closed', {}, () => popout(false), true],
+  ['opened and closed', {}, async () => { await popout(true); await popout(false); }, true],
+  ['only open', {}, () => popout(true), false],
+  ['length stated', { 'content-length': body.length }, () => popout(false), false],
+  ['closed just before', {}, undefined, true],
+  ['closed long before', {}, undefined, false],
+]) {
+  if (name.startsWith('closed')) await popout(true);
+  let finish;
+  pieces.next = response => {
+    const first = () => { response.writeHead(200, headers); response.write(body.slice(0, 40)); };
+    if (during) first();
+    finish = () => { if (!during) first(); response.end(body.slice(40)); };
+  };
+  const chat = await good('createPage', { title: `Window ${name}`, goal: '' }), input = { path: chat, provider: piecesId, model: 'stand-in:small', question: 'All?' };
+  const turn = await good('send', { ...input, packet: (await good('preview', input)).text, seen: true });
+  await until('the question is there', () => finish);
+  await wait(300);
+  if (during) await during();
+  else { await popout(false); if (name === 'closed long before') await wait(2500); }
+  finish();
+  await until('answer', () => state(chat, turn) === 'answered');
+  const { reply } = turnsOf(chat)[0];
+  assert.match(reply, /^All of it, twice\./);
+  assert.equal(reply.includes('**Comment** This answer may be missing text, because an Obsidian window closed'), marked, `${name}: ${reply}`);
+}
+await pieces.close();
+await good('removeOwn', piecesId);
+
 step('what an added AI runs is kept out of the vault, and it cannot be taken away while it answers');
 const vaultText = () => readdirSync(o.vault, { recursive: true, withFileTypes: true }).filter(f => f.isFile() && /\.(json|md)$/.test(f.name)).map(f => readFileSync(path.join(f.parentPath, f.name), 'utf8')).join('\n');
 assert.ok(!vaultText().includes('fake-program') && !vaultText().includes(String(server.port)) && !vaultText().includes(mineId));
@@ -284,6 +318,41 @@ for (const text of [o.read(typed), editor]) {
 }
 assert.match(full(typed), /hosted calendar is the quickest/);
 await o.shot('store-typed');
+
+step('Obsidian saves what is being typed over an answer that was written a moment before: the answer goes back');
+const over = await good('createPage', { title: 'Saved over', goal: 'Start here' });
+tool({ mode: 'decide', gate });
+await ask(over);
+await o.page.evaluate(async file => {
+  const { vault, workspace } = window.app, { modify, process } = vault;
+  await workspace.getLeaf('tab').openFile(vault.getAbstractFileByPath(file), { state: { mode: 'source' } });
+  const { editor } = workspace.activeEditor;
+  editor.focus();
+  editor.setCursor(editor.getValue().split('\n').indexOf('Start here'), 10);
+  // The answer waits until Obsidian begins its own save, and is written just before it. This also happens by itself, within a few milliseconds.
+  let go, written, begins = new Promise(done => { go = done; });
+  vault.process = async (...args) => {
+    vault.process = process;
+    let done;
+    written = new Promise(yes => { done = yes; });
+    await begins;
+    try { return await process.apply(vault, args); } finally { done(); }
+  };
+  vault.modify = async (...args) => {
+    if (written) { vault.modify = modify; go(); await written; window.testSavedOver = args[1].includes('· waiting ·'); }
+    return modify.apply(vault, args);
+  };
+}, over);
+writeFileSync(gate, '');
+await o.page.keyboard.type(' AND MY OWN WORDS WHILE IT ARRIVED', { delay: 90 });
+await until('the older text was saved', () => o.page.evaluate(() => window.testSavedOver));
+await wait(3500);
+const overEditor = await o.page.evaluate(() => window.app.workspace.activeEditor.editor.getValue());
+for (const text of [o.read(over), overEditor]) {
+  assert.match(text, /Start here AND MY OWN WORDS WHILE IT ARRIVED/);
+  assert.match(text, /· answered · .* \^t1$/m);
+  assert.match(text, /\^p1/);
+}
 
 step('renaming the page during a run');
 const old = await good('createPage', { title: 'Old name', goal: 'Rename me' });
@@ -840,7 +909,7 @@ await call('setSettings', { answers: ANSWERS });
 step('an exact title and goal stand until the user edits them in the note');
 assert.match(o.read(pair[0]), /# One ＜ two[\s\S]*a ＝ b/);
 writeFileSync(path.join(o.vault, pair[0]), o.read(pair[0]).replace('a ＝ b', 'my own goal'));
-await until('the edit wins', async () => (await view(pair[0])).page.goal === 'my own goal');
+await until('the edit wins', async () => (await view(pair[0])).page?.goal === 'my own goal');
 assert.equal((await view(pair[0])).page.title, 'One < two');
 const own = await good('preview', about1(pair[0]));
 assert.ok(own.text.includes('One < two') && own.text.includes('my own goal') && !own.text.includes('a = b'));

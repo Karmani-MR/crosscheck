@@ -86,7 +86,7 @@ export interface Session { id: string; url?: string; shortLived?: boolean }
 
 /** The only ways a run can finish. 'answered' needs both text and the provider's own end signal. */
 export type Outcome =
-  | { status: 'answered'; text: string; session?: Session }
+  | { status: 'answered'; text: string; session?: Session; /** Shown with the answer. */ doubt?: string }
   | {
       status: 'missing' | 'signed-out' | 'needs-you' | 'failed' | 'timed-out' | 'stopped';
       message: string;

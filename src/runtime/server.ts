@@ -6,9 +6,11 @@ import type { Model, Outcome } from '../providers/types';
 import { forgetKey, readKey, type Vault } from './key';
 import { unlessStopped, whileOpen } from './process';
 import { MAX_ANSWER, tidy } from './text';
+import { watchWindows } from './windows';
 
 type Server = Extract<OwnAi, { kind: 'server' }>;
-type Reply = { status: number; body: string } | { problem: 'refused' | 'no-key' | 'stopped' | 'timed-out' | 'broken'; message: string };
+/** `unsure`: a piece can be missing without a sign of it. */
+type Reply = { status: number; body: string; unsure: boolean } | { problem: 'refused' | 'no-key' | 'stopped' | 'timed-out' | 'broken'; message: string };
 
 /** The answer is JSON, where one character can take six. */
 const MAX_BODY = MAX_ANSWER * 6 + 1024 * 1024;
@@ -28,7 +30,7 @@ async function call(server: Server, path: string, body: string | undefined, seco
   if (!key.ok) return { problem: 'no-key', message: key.message };
   const reply = await send(server, path, body, seconds, key.value, signal), clean = (text: string) => text.split(key.value).join('[hidden]');
   if ('problem' in reply) return { ...reply, message: clean(reply.message) };
-  if (reply.status !== 401 && reply.status !== 403) return { status: reply.status, body: decoded(reply.body, clean) };
+  if (reply.status !== 401 && reply.status !== 403) return { ...reply, body: decoded(reply.body, clean) };
   forgetKey(server);
   // What it says about the key can hold a part of it, so none of that is shown.
   return { problem: 'no-key', message: `${server.name} did not accept the key, or the key may not do this (error ${reply.status}).` };
@@ -41,11 +43,12 @@ function decoded(body: string, clean: (text: string) => string): string {
 
 function send(server: Server, path: string, body: string | undefined, seconds: number, key: string | undefined, signal?: AbortSignal): Promise<Reply> {
   return new Promise(resolve => {
-    let forget = () => {}, timer: ReturnType<typeof setTimeout> | undefined, request: http.ClientRequest | undefined;
+    let forget = () => {}, windows: ReturnType<typeof watchWindows> | undefined, timer: ReturnType<typeof setTimeout> | undefined, request: http.ClientRequest | undefined;
+    /** From here on, Stop and the time limit no longer count. */
+    const settle = () => { clearTimeout(timer); signal?.removeEventListener('abort', stopped); forget(); };
     const finish = (reply: Reply) => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', stopped);
-      forget();
+      settle();
+      windows?.stop();
       resolve(reply);
       request?.destroy();
     };
@@ -68,7 +71,9 @@ function send(server: Server, path: string, body: string | undefined, seconds: n
     timer = setTimeout(() => finish({ problem: 'timed-out', message: `${server.name} did not finish in ${seconds} seconds.${key === undefined ? '' : ' It may still charge for it.'}` }), seconds * 1000);
     request.on('error', broken);
     request.on('response', response => {
-      const chunks: Buffer[] = [];
+      const chunks: Buffer[] = [], said = response.headers['content-length'];
+      // With a stated length, a missing piece shows by itself.
+      if (said === undefined) windows?.arriving(); else windows?.stop();
       let size = 0;
       response.on('data', (chunk: Buffer) => {
         chunks.push(chunk);
@@ -76,13 +81,18 @@ function send(server: Server, path: string, body: string | undefined, seconds: n
         if (size > MAX_BODY) finish({ problem: 'broken', message: `${server.name} sent more output than can be handled.` });
       });
       response.on('error', broken);
-      response.on('close', () => {
-        const said = response.headers['content-length'];
+      response.on('close', async () => {
         // Part of an answer must never pass for all of it.
         if (!response.complete || (said !== undefined && Number(said) !== size)) finish({ problem: 'broken', message: `${server.name} ended before finishing its answer.` });
-        else finish({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') });
+        else {
+          // All of it is here, so nothing may take it away while the windows are looked at.
+          settle();
+          finish({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), unsure: said === undefined && await windows?.closed() === true });
+        }
       });
     });
+    // Only an answer can get the mark, not a list of models.
+    if (body !== undefined) windows = watchWindows();
     request.end(body);
   });
 }
@@ -110,7 +120,7 @@ export async function askServer(server: Server, prompt: string, model: string, s
   if (problem) return fail('failed', `${server.name}: ${problem}`, kept);
   if (!text.trim()) return fail('failed', `${server.name} finished without an answer.`);
   if (kept !== text) return fail('failed', `${server.name} sent more output than can be handled.`, kept);
-  return { status: 'answered', text };
+  return { status: 'answered', text, ...(reply.unsure && { doubt: 'This answer may be missing text, because an Obsidian window closed while it arrived. Ask again if something is missing.' }) };
 }
 
 function complaint(body: string): string {

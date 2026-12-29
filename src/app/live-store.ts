@@ -1,4 +1,4 @@
-import { FileSystemAdapter, type TAbstractFile, TFile, TFolder, getLinkpath, normalizePath, type Plugin } from 'obsidian';
+import { FileSystemAdapter, type TAbstractFile, TextFileView, TFile, TFolder, getLinkpath, normalizePath, type Plugin } from 'obsidian';
 import { REPLY_SCHEMA, type CheckedReply, type Edit, type NewTurn, type Prepared, type Records, type TurnResult } from '../page/contract';
 import { engine } from '../page/engine';
 import { noteLine } from '../page/markdown';
@@ -57,6 +57,8 @@ export class LiveStore implements Store {
   private modelLists = new Map<string, Promise<ModelChoice[]>>();
   private probes = new Map<string, number>();
   private automatic = new Map<TFile, number>();
+  /** What ended here since the start, by the file of its question, to put it back if an older text of the note is saved over it. */
+  private ended = new Map<string, { file: TFile; put: (text: string, records: Records) => Edit<unknown> }>();
   private marking = new Set<TFile>();
   private wakes = new Map<TFile, number>();
   /** The answer files each page points to, and how often it was read. */
@@ -358,12 +360,14 @@ export class LiveStore implements Store {
 
     // The page, or everything in it, may have been replaced while this ran. The answer goes only where its question still waits.
     const { path } = active.file;
-    const saved = await this.edit(path, (text, records) => {
+    const put = (text: string, records: Records) => {
       const parsed = engine.parse(text, records);
-      if (!holds(text, active)) return { ok: false, why: 'Its question is no longer waiting there.' };
+      if (!holds(text, active)) return { ok: false as const, why: 'Its question is no longer waiting there.' };
       return engine.finish(text, live.turn, turn, result(provider, outcome, parsed.ok ? parsed.page : EMPTY), mark, records, active.waiting);
-    });
-    if (!saved.ok) await this.rescue(active, saved.message, turn, provider, outcome);
+    };
+    const saved = await this.edit(path, put);
+    if (saved.ok) this.ended.set(active.waiting, { file: active.file, put });
+    else await this.rescue(active, saved.message, turn, provider, outcome);
     this.runs.delete(active);
     this.learn(provider, tool, outcome, active.page);
     this.emit();
@@ -689,7 +693,8 @@ export class LiveStore implements Store {
   }
 
   /**
-   * A waiting turn nobody is running. If this device started it, the app must
+   * A waiting turn nobody is running. If it ended here, Obsidian saved what the user was typing at the same instant,
+   * without the answer, or the user pressed undo: the answer goes back. If this device started it before, the app must
    * have closed. Otherwise another computer may still be on it until time is up.
    */
   private async markInterrupted(file: TFile, page: Page) {
@@ -707,15 +712,16 @@ export class LiveStore implements Store {
         const now = engine.parse(text, records);
         // It may have been answered or started again since it was read.
         if (this.runOn(file) || written() >= MAX_AUTOMATIC || !now.ok || !now.page.turns.some(t => t.id === turn.id && t.state === 'waiting' && t.file === turn.file)) return { ok: false, why: '' };
-        const marked = engine.finish(text, turn.id, { by: turn.by, model: turn.model, at: turn.at, question: turn.question }, {
+        const ended = turn.file && this.ended.get(turn.file);
+        const marked = ended && ended.file === file ? ended.put(text, records) : engine.finish(text, turn.id, { by: turn.by, model: turn.model, at: turn.at, question: turn.question }, {
           state: 'interrupted', partial: '',
           message: `This run ended before its answer was saved here, for example because Obsidian closed. Nothing was sent again.${cloud ? ` ${turn.by} may have finished it online, so look there before asking again. ${cloud.lookThere ?? ''}`.trimEnd() : ''}`,
         }, turn.run, records, turn.file);
         // Writing here causes another read. If the turn were still waiting then, this would never end.
         const after = marked.ok && engine.parse(marked.text);
         const waiting = (p: Page) => p.turns.filter(t => t.state === 'waiting').length;
-        const ended = after && after.ok && after.page.turns.length === now.page.turns.length && waiting(after.page) < waiting(now.page);
-        if (!ended) return { ok: false, why: '' };
+        const over = after && after.ok && after.page.turns.length === now.page.turns.length && waiting(after.page) < waiting(now.page);
+        if (!over) return { ok: false, why: '' };
         return marked;
       });
       if (marked.ok) this.automatic.set(file, written() + 1);
@@ -772,6 +778,14 @@ export class LiveStore implements Store {
 
   // Writing
 
+  /** Has Obsidian first save what is being typed in the note. Its own save at the same instant as ours would put the older text back, or move the cursor. */
+  private async saveOpen(file: TFile) {
+    const open: TextFileView[] = [];
+    this.app.workspace.iterateAllLeaves(({ view }) => { if (view instanceof TextFileView && view.file === file) open.push(view); });
+    // If that fails, Obsidian says so itself and keeps the text in the editor.
+    for (const view of open) await view.save().catch(() => {});
+  }
+
   /**
    * The only way a page is changed: one small edit. The answer file is written and read back first,
    * and the note changes only if it is still the text the edit was made for.
@@ -782,6 +796,7 @@ export class LiveStore implements Store {
     const gone: Edit<T> = { ok: false, why: 'This chat was deleted or replaced.' };
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
+        await this.saveOpen(file);
         const text = await this.app.vault.read(file);
         const { records } = await this.parse(text, true);
         const edit = act(text, records);
@@ -929,7 +944,7 @@ function explain(outcome: Exclude<Outcome, { status: 'answered' }>) {
 function result(provider: AnyAi, outcome: Outcome, page: Page): TurnResult {
   if (outcome.status === 'answered') {
     const answer = engine.readReply(outcome.text, page);
-    if (answer.reply.trim() || answer.proposals.length || answer.comments.length) return { state: 'answered', answer };
+    if (answer.reply.trim() || answer.proposals.length || answer.comments.length) return { state: 'answered', answer: outcome.doubt ? { ...answer, comments: [...answer.comments, outcome.doubt] } : answer };
     return { state: 'failed', message: `${provider.name} finished without an answer.`, partial: '' };
   }
   // "You stopped it" is only said when it is known to have stopped.
