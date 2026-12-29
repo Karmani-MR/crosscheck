@@ -54,7 +54,10 @@ export class Actions {
     // Only the button opens it. A click on the rest of a notice is how people get rid of one.
     button(box, { text: 'Open the chat', run: () => { void open(file?.path ?? path); } });
     this.offers.get(path)?.hide();
-    this.offers.set(path, new Notice(words, 15000));
+    const notice = new Notice(words, 15000);
+    this.offers.set(path, notice);
+    // He may be typing, so a click on it leaves the cursor where it is.
+    notice.containerEl.addEventListener('mousedown', event => event.preventDefault());
   }
 
   async openPage(path: string, where: PaneType | boolean = false, free = always) {

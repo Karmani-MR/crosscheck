@@ -97,35 +97,36 @@ export const inUse = (el: HTMLElement) => el.win === activeWindow;
 /** False once its tab has moved on or another pane or window is in use. Every window has an active pane of its own. */
 export const inFront = (el: HTMLElement) => inUse(el) && !!el.closest('.workspace-leaf.mod-active');
 
+/** What the user can do, with or without a key press. A window that gets the focus means that he was in another one. */
+const ACTS = ['pointerdown', 'keydown', 'beforeinput', 'input', 'compositionstart', 'paste', 'cut', 'drop', 'focus'];
 const MODIFIERS = ['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock'];
 
 /** Watches the user from a press until what it asked for is done, so that nothing opens over what he does by then and his next words land nowhere else. Always ends with `stop`. */
 export class Watch {
-  /** Key presses, and clicks outside the place he started from. */
   private acts = 0;
-  private typed = false;
-  private field: Element | null;
+  private asked: Event | undefined;
+  private button?: Element | null;
+  private windows: Set<Window>;
   private top?: HTMLElement;
   private from: unknown[];
-  private asked: Event | undefined;
 
   constructor(private app: App, private doc = activeDocument) {
-    // The key press that asked for it is still on its way.
+    // The press that asked for it is still on its way.
     this.asked = doc.win.event;
-    this.field = doc.activeElement;
+    if (this.asked?.type === 'click') this.button = (this.asked.target as Element).closest('button, .clickable-icon');
+    this.windows = new Set([window, doc.win]);
+    app.workspace.iterateAllLeaves(leaf => { this.windows.add(leaf.view.containerEl.win); });
     this.top = this.layer();
     this.from = this.place();
-    for (const name of ['pointerdown', 'keydown', 'beforeinput']) doc.addEventListener(name, this.act, true);
+    for (const win of this.windows) for (const name of ACTS) win.addEventListener(name, this.act, true);
   }
 
-  stop() { for (const name of ['pointerdown', 'keydown', 'beforeinput']) this.doc.removeEventListener(name, this.act, true); }
+  stop() { for (const win of this.windows) for (const name of ACTS) win.removeEventListener(name, this.act, true); }
 
-  /** He typed, or went to another field, note, menu, dialog or window. */
+  /** He did anything at all, or is somewhere else. If that is wrong now and then, he gets a notice instead of an open chat. */
   movedOn() {
-    const { activeElement: at, body } = this.doc, top = this.layer(), place = this.place();
-    if (this.typed || place.some((it, i) => it !== this.from[i]) || (top && top !== this.top)) return true;
-    // The command palette gives the focus back only after its command has started, so a new focus counts only if he did something.
-    return this.acts > 0 && !!at && at !== body && at !== this.field;
+    const top = this.layer();
+    return this.acts > 0 || this.place().some((it, i) => it !== this.from[i]) || (!!top && top !== this.top);
   }
 
   /** From now on, for the time in which our own tab opens and changes the place itself. */
@@ -136,14 +137,12 @@ export class Watch {
 
   private act = (event: Event) => {
     if (event === this.asked) return;
-    if (event.type === 'pointerdown') {
-      // The second half of a double click.
-      if (this.field !== this.doc.body && this.field?.contains(event.target as Node)) return;
-    } else {
-      const { key, repeat } = event as KeyboardEvent;
-      if (repeat || MODIFIERS.includes(key)) return;
-      this.typed = true;
-    }
+    const { type, target } = event, { key, repeat } = event as KeyboardEvent;
+    // The command palette gives the focus back only after its command has started.
+    if (type === 'focus' && target !== event.currentTarget) return;
+    // The second half of a double click.
+    if (type === 'pointerdown' && this.button?.contains(target as Node)) return;
+    if (type === 'keydown' && (repeat || MODIFIERS.includes(key))) return;
     this.acts++;
   };
 }

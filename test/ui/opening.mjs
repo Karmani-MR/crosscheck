@@ -51,7 +51,9 @@ async function test(name, run) {
       const file = vault.getFileByPath(note) ?? await vault.create(note, '');
       // Saved empty first, or a tab that closes brings its text back.
       for (const { view } of workspace.getLeavesOfType('markdown')) if (view.file === file) { view.editor.setValue(''); await view.save(); }
-      const leaves = []; workspace.iterateRootLeaves(leaf => { leaves.push(leaf); });
+      const leaves = [];
+      workspace.iterateRootLeaves(leaf => { leaves.push(leaf); });
+      workspace.iterateAllLeaves(leaf => { if (leaf.view.containerEl.ownerDocument !== document) leaves.push(leaf); });
       const keep = workspace.getLeaf('tab');
       await keep.openFile(file, { active: true });
       for (const leaf of [...leaves.filter(leaf => leaf !== keep), ...workspace.getLeavesOfType('crosscheck-assistant')]) leaf.detach();
@@ -154,7 +156,7 @@ try {
     'another note': async () => { await page.locator('.workspace-tab-header', { hasText: 'Second' }).first().click(); },
     'another field': async () => { await page.locator('.crosscheck-list input:visible, .workspace-leaf .inline-title:visible').first().click(); },
     'a dialog': async () => { await keys.press('Control+o'); await page.locator('.prompt-input').waitFor(); },
-    'a menu': async () => { await page.locator('.workspace-tab-header', { hasText: 'Trailer' }).click({ button: 'right' }); await page.locator('.menu').waitFor(); },
+    'a menu': async () => { await page.locator('.mod-root .workspace-tab-header', { hasText: 'Trailer' }).click({ button: 'right' }); await page.locator('.menu').waitFor(); },
   };
   for (const [where, go] of Object.entries(moves)) await test(`New chat: whoever goes to ${where} keeps it`, async () => {
     await page.evaluate(async () => { const { vault, workspace } = window.app; await workspace.getLeaf('tab').openFile(vault.getFileByPath('Second.md') ?? await vault.create('Second.md', ''), { active: false }); });
@@ -200,6 +202,69 @@ try {
     assert.equal(await pages(), 1);
   });
 
+  // None of these has a key press in the note, and the cursor is back in it when the save ends.
+  const editor = page.locator('.workspace-leaf .cm-content:visible').first();
+  const select = (from, to) => page.evaluate(([from, to]) => window.app.workspace.activeEditor.editor.setSelection({ line: 0, ch: from }, { line: 0, ch: to }), [from, to]);
+  /** The middle of a place in the first line. */
+  const spot = ch => page.evaluate(ch => { const { left, top, bottom } = window.app.workspace.activeEditor.editor.cm.coordsAtPos(ch); return [left, (top + bottom) / 2]; }, ch);
+  const menu = async name => { await page.mouse.click(...await spot(6), { button: 'right' }); await page.locator('.menu-item', { hasText: name }).first().click(); await page.locator('.menu').waitFor({ state: 'detached' }); };
+  const back = () => page.evaluate(path => {
+    const { workspace } = window.app, leaf = workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path);
+    workspace.setActiveLeaf(leaf, { focus: true });
+    leaf.view.editor.focus();
+  }, NOTE);
+  const silent = {
+    'pastes from the menu': [async () => { await page.evaluate(() => { window.require('electron').clipboard.writeText('soon '); }); await select(5, 5); await menu(/^Paste$/); }, /soon /],
+    'cuts from the menu': [() => menu(/^Cut$/), /^Call welder$/],
+    'drags words': [async () => { await page.mouse.move(...await spot(7)); await page.mouse.down(); await page.mouse.move(...await spot(12), { steps: 5 }); await page.mouse.move(...await spot(15), { steps: 5 }); await page.mouse.up(); }, /^Call welderthe $/],
+    'dictates, and only the change itself is reported': [() => page.evaluate(() => { document.execCommand('insertText', false, 'our '); }), /our /],
+    'clicks at another place in the same note': [async () => { await page.mouse.click(...await spot(2)); }, /^Call the welder$/],
+    'types in a second window and comes back': [async () => {
+      const other = page.context().pages().find(p => p !== page && p.url() === 'about:blank');
+      await other.locator('.cm-content').click();
+      await other.keyboard.type('Two oars');
+      assert.equal(await note('Second.md'), 'Two oars');
+      await back();
+    }, /^Call the welder$/],
+    'types in the settings and comes back': [async () => {
+      const s = await o.openSettings();
+      await s.getByPlaceholder('Vault folder').first().click();
+      await s.keyboard.press('End');
+      await o.closeSettings();
+      await back();
+    }, /^Call the welder$/],
+  };
+  for (const [what, [act, text]] of Object.entries(silent)) await test(`New chat: whoever ${what} has moved on, and nothing is sent`, async () => {
+    if (what.includes('second window')) {
+      await page.evaluate(async () => {
+        const { vault, workspace } = window.app, file = vault.getFileByPath('Second.md') ?? await vault.create('Second.md', '');
+        await vault.modify(file, '');
+        await workspace.openPopoutLeaf().openFile(file);
+      });
+      await wait(800);
+      await back();
+    }
+    await editor.click();
+    await keys.type('Call the welder');
+    await select(5, 9);
+    const go = await hold('newChat');
+    await HOTKEY();
+    await held();
+    await act();
+    await wait(200);
+    const before = await note();
+    assert.match(before, text);
+    assert.equal(await page.evaluate(() => activeDocument === document && !!document.activeElement.closest('.cm-editor')), true);
+    await go();
+    assert.deepEqual([await at(), await note(), await pages(), await notice.count()], [['note', NOTE], before, 0, 1]);
+    await keys.press('Control+End');
+    await keys.type(' today');
+    await keys.press('Enter');
+    await wait(300);
+    assert.deepEqual([await note(), await calls('send')], [`${before} today\n`, []]);
+  });
+
+  // This covers sending only. The words themselves can be lost while Obsidian swaps the tab (issue #8).
   await test('New chat: words that are typed while its tab opens are not sent', async () => {
     // Obsidian itself can be slow too, after the chat was saved.
     await page.evaluate(() => {
@@ -337,18 +402,17 @@ try {
     } finally { await fake(f => { f.removeOwn('own-00000001'); }); await o.closeSettings(); }
   });
 
-  await test('an added AI: a folder that is being typed is saved once, exactly as typed', async () => {
+  for (const [how, type] of [['typed', (s, folder) => folder.click().then(() => s.keyboard.press('Control+a')).then(() => s.keyboard.type('Boat'))],
+    ['dictated', (s, folder) => folder.evaluate(el => { el.focus(); el.select(); document.execCommand('insertText', false, 'Boat'); })]]) await test(`an added AI: a folder that is being ${how} is saved once, whole`, async () => {
     const s = await o.openSettings();
     try {
       const go = await adding(s), folder = s.getByPlaceholder('Vault folder').first();
-      await folder.click();
-      await s.keyboard.press('Control+a');
-      await s.keyboard.type('Boat');
+      await type(s, folder);
       await go();
-      await s.keyboard.type(' chats');
-      assert.deepEqual([await folder.inputValue(), await calls('setSettings')], ['Boat chats', []]);
+      assert.deepEqual([await folder.inputValue(), await calls('setSettings')], ['Boat', []]);
+      await s.keyboard.type(` chats ${how}`);
       await s.keyboard.press('Tab');
-      assert.deepEqual(await calls('setSettings'), [{ folder: 'Boat chats' }]);
+      assert.deepEqual(await calls('setSettings'), [{ folder: `Boat chats ${how}` }]);
       await s.locator('[data-provider="own-00000001"]').waitFor();
       assert.equal(await s.locator('[data-own="name"]').count(), 0);
     } finally { await fake(f => { f.removeOwn('own-00000001'); }); await o.closeSettings(); }
