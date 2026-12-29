@@ -47,7 +47,7 @@ A turn on disk is waiting, answered, failed, stopped, interrupted or pasted. A w
 
 ## Names tests rely on
 
-View types are `crosscheck-page`, `crosscheck-list` and `crosscheck-assistant`. Command IDs are `new-page`, `open-list`, `open-page`, `open-note-as-page`, `sample-page`, `start-from-note`, `copy-page`, `paste-chat` and `open-assistant`.
+View types are `crosscheck-page`, `crosscheck-list`, `crosscheck-assistant` and `crosscheck-agents`. Command IDs are `new-page`, `open-list`, `open-page`, `open-note-as-page`, `sample-page`, `start-from-note`, `copy-page`, `paste-chat`, `open-assistant` and `open-agents`.
 
 | Selector | Meaning |
 | --- | --- |
