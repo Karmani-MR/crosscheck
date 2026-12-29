@@ -264,3 +264,78 @@ test('large paragraphs wait before a synchronous parser step; timed-out work nev
   t.mock.method(performance, 'now', () => time += 500);
   assert.match(prepare('Plan', 'append', 'Ordinary', []).reasons.join(), /long or complex/);
 });
+
+test('a callout needs a blank line and a new block; earlier closed comments stay local', () => {
+  for (const sign of ['-', '+', '']) {
+    const start = '> [!note]' + sign + ' Old notes\n> Call Bob\n';
+    for (const addition of ['Call Ana at 4.', '- [ ] Call Ana.', '> More', '\n> More']) {
+      assert.ok(prepare(start, 'append', addition, []).reasons.length, addition);
+    }
+    for (const addition of ['\nCall Ana at 4.', '\n# New block\nCall Ana.']) {
+      assert.deepEqual(prepare(start, 'append', addition, []).reasons, []);
+    }
+    assert.deepEqual(prepare(start + '\n# Next\nText', 'append', 'Call Ana.', []).reasons, []);
+  }
+  assert.deepEqual(prepare('%% private %%\n\nBody', 'append', 'Visible', []).reasons, []);
+  assert.deepEqual(prepare('%%\nprivate\n%%\n\nBody', 'append', 'Visible', []).reasons, []);
+});
+
+test('odd or ambiguous comment pairs require review for any body edit', () => {
+  for (const before of [
+    'Press \x60 to open.\n\n%%\nold, press \x60 again\n',
+    'a \\\x60 b\n\n%%\nc \\\x60 d\n', 'a \x60\x60\x60 b\n\n%%\na \x60\x60\x60\n',
+    '[menu](https://a.example/%%20)\n\n%%\nold\n', 'Inline \x60%% text %%\x60\n',
+    '~~~\n%% private %%\n~~~\n', '[menu](https://a.example/%%20/%%20)\n',
+  ]) {
+    assert.ok(prepare(before, 'append', 'Call Ana', []).reasons.length, before);
+    waits(before, 'Call Ana\n' + before);
+  }
+});
+
+test('complex table cells and tables in lists always need review', () => {
+  for (const head of ['| [[LF\\|Plan]] | Cost |', '| \x60a|b\x60 | Cost |', '- | Plan | Cost |']) {
+    const indent = head.startsWith('-') ? '  ' : '';
+    const before = head + '\n' + indent + '|---|---|\n' + indent + '| June | 20 |\n';
+    for (const addition of ['| July | 30 | words |', '| July | 30 |']) {
+      assert.ok(prepare(before, 'append', indent + addition, []).reasons.length, head);
+    }
+    waits(before, before.replace('20', '30'));
+    assert.deepEqual(prepare(before, 'append', '\nOutside the table.', []).reasons, []);
+  }
+});
+
+test('a replacement cannot match a different original line as well or better', () => {
+  waits('- Pay Ana 50\n- Pay Bob 50', '- Pay Bob 60\n- Pay Cy 50');
+  waits('- Pay Ana 50 euro\n- Pay Bob 50 euro', '- Pay Bob 60 euro\n- Pay Cy 50 euro');
+  waits('- Pay Ana 50 euro\n- Pay Bob 50 euro', '- Pay Ana 50 euro\n- Pay Cy 50 euro');
+  waits('- Call Ana about the plan\n- Call Bob about the plan', '- Call Bob about the new plan\n- Call Di about the plan');
+  waits('| who | sum | due |\n|---|---|---|\n| Ana | 50 | June 1 |\n| Bob | 50 | June 1 |',
+    '| who | sum | due |\n|---|---|---|\n| Bob | 60 | June 1 |\n| Cy | 50 | June 1 |');
+  waits('- [ ] Email Ana 2026-12-30\n- [ ] Email Bob 2026-12-30',
+    '- [ ] Email Bob 2026-12-31\n- [ ] Email Cy 2026-12-30');
+  waits('Pay Ana 50 today', 'Pay Ana 50 today or later\nPay Ana 60 today');
+  assert.deepEqual(prepare('Pay Bob 50', 'replace', 'Pay Bob 60', []).reasons, []);
+});
+
+test('common web terms and years are not enough to infer concealed words', () => {
+  for (const [before, link] of [
+    ['See the list', '[Menu](https://shop.example/the-menu)'],
+    ['www is old', '[Menu](https://www.shop.example/a)'],
+    ['Plan for 2026', '[Menu](https://shop.example/2026/menu)'],
+  ] as const) assert.deepEqual(prepare(before, 'append', link, []).reasons, []);
+  waits('Pay Ana 50 today', 'Pay today [fine](https://a.example/Ana50)');
+  waits('Pay Ana 50 today', 'Pay today [fine](https://a.example/%41na-50)');
+});
+
+test('at least 200 typical list items and table rows fit the check', t => {
+  for (const kind of ['tasks', 'table']) {
+    const rows = Array.from({ length: 200 }, (_, i) => kind === 'tasks' ?
+      '- [ ] Review the project handoff notes for week ' + i : '| Review project handoff notes | Week ' + i + ' |');
+    const body = (kind === 'tasks' ? '' : '| Task | Week |\n|---|---|\n') + rows.join('\n');
+    assert.ok(body.length > 8192);
+    const started = performance.now();
+    const edit = prepare(body, 'append', kind === 'tasks' ? '- [ ] Next review' : '| Next review | Week 201 |', []);
+    t.diagnostic(kind + ': ' + body.length + ' bytes, ' + (performance.now() - started).toFixed(1) + ' ms');
+    assert.deepEqual(edit.reasons, []);
+  }
+});

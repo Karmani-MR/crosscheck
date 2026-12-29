@@ -45,6 +45,7 @@ function visible(s: string) {
 }
 
 // A link can hide words from the old note even when its label is ordinary.
+const commonWebWord = /^(?:the|and|for|in|on|a|an|of|or|to|at|by|is|it|with|from|www|com|net|org|html?|(?:19|20)\d\d)$/;
 function concealed(line: string, old: Set<string>, resolve?: Resolve) {
   for (const [, target, label] of line.matchAll(wiki)) {
     if (!label) continue;
@@ -54,8 +55,9 @@ function concealed(line: string, old: Set<string>, resolve?: Resolve) {
   }
   for (const [, label, address] of line.matchAll(link)) {
     const shown = new Set(tokens(label!));
-    const dest = decodeURIComponent(address!.replace(/^https?:\/\//i, ''));
-    if (tokens(dest).some(word => old.has(word) && !shown.has(word))) return true;
+    const dest = decodeURIComponent(address!.replace(/^https?:\/\//i, ''))
+      .replace(/(?<=\p{L})(?=\p{N})|(?<=\p{N})(?=\p{L})/gu, ' ');
+    if (tokens(dest).some(word => !commonWebWord.test(word) && old.has(word) && !shown.has(word))) return true;
   }
   for (const [, label, note] of line.matchAll(noteLink)) {
     const shown = new Set(tokens(label!));
@@ -108,6 +110,7 @@ function align(old: Row[], next: Row[], replacements: Replacement[], checkTime: 
     positions.get(key)!.push(i);
   }
   const original = new Set(old.map(r => r.text));
+  const wordsByLine = old.map(r => visible(r.text));
   const matches: Row[] = [], weak: number[] = [];
   let j = 0;
   for (const [i, row] of old.entries()) {
@@ -117,19 +120,29 @@ function align(old: Row[], next: Row[], replacements: Replacement[], checkTime: 
     while (options?.length && options.at(-1)! < j) options.pop();
     let index = options?.at(-1) ?? Infinity;
     if (index > last) {
-      const words = visible(row.text);
+      const words = wordsByLine[i]!;
       if (!words.length) return;
-      let score = 0;
+      let score = 0, plausible = 0;
       index = -1;
       for (let k = j; k <= last; k++) {
         checkTime();
         const candidate = next[k]!.text;
         if (original.has(candidate)) break;
         const shared = overlap(words, visible(candidate));
+        if (shared > 1 && shared * 2 >= words.length && ++plausible > 1) return;
         if (shared > score) { score = shared; index = k; }
         else if (shared === score) index = -1;
       }
       if (index < 0 || !score || (words.length > 3 && score * 2 < words.length)) return;
+      // Repeated list templates can make a deleted row look like an edit.
+      // Compare ordered word overlap relative to both lines' lengths.
+      const chosen = visible(next[index]!.text);
+      for (const [other, alternative] of wordsByLine.entries()) {
+        if (other === i || !alternative.length) continue;
+        checkTime();
+        if (overlap(alternative, chosen) * (words.length + chosen.length) >=
+            score * (alternative.length + chosen.length)) return;
+      }
       if (score === 1) weak.push(index);
     }
     while (j < index) next[j++]!.changed = true;
@@ -147,17 +160,36 @@ function align(old: Row[], next: Row[], replacements: Replacement[], checkTime: 
   return matches;
 }
 
+// Don't infer column boundaries from escaped pipes or list prefixes.
+function simpleTables(lines: Row[]) {
+  for (let i = 0; i < lines.length;) {
+    if (!lines[i]!.text.includes('|')) { i++; continue; }
+    let changed = false, ambiguous = false, separator = false;
+    while (i < lines.length && lines[i]!.text.includes('|')) {
+      const row = lines[i++]!;
+      changed ||= row.changed;
+      separator ||= /^\s*\|? *:?-+:? *\|/.test(row.text);
+      ambiguous ||= /^\s*(?:[-*+]|\d+[.)])\s|\\\||\x60|\[[^\]]*\|/.test(row.text);
+    }
+    if (changed && separator && ambiguous) return false;
+  }
+  return true;
+}
+
 // Obsidian comments and templates aren't CommonMark. A changed row must
 // be outside these regions even if a parser reports an ordinary paragraph.
 function ordinary(lines: Row[], old: Set<string>, resolve?: Resolve) {
   let fence = '', prefix = '', ticks = '', comment = false, template = false, html = false, math = false, tag = false;
-  let footnote = false, collapsed = false;
+  let footnote = false, callout = false, separated = false;
+  if (!simpleTables(lines)) return false;
   for (const row of lines) {
     const line = row.text;
-    if (!line.trim()) footnote = false;
-    if (!/^\s*>/.test(line)) collapsed = false;
+    if (!line.trim()) { footnote = false; separated = true; }
+    else if (separated && !/^[\s>]/.test(line)) callout = false;
+    if (line.trim()) separated = false;
+    if (line.includes('%%') && (fence || ticks || /\x60|\\%%|%%%|^ {4}|^\t|https?:\/\/\S*%%/i.test(line))) return false;
     if (row.changed) {
-      if (fence || ticks || comment || template || html || math || tag || footnote || collapsed ||
+      if (fence || ticks || comment || template || html || math || tag || footnote || (callout && line.trim()) ||
           !plain(line, resolve) || concealed(line, old, resolve)) return false;
       continue;
     }
@@ -166,7 +198,7 @@ function ordinary(lines: Row[], old: Set<string>, resolve?: Resolve) {
       continue;
     }
     if (/\[\^[^\]]+\]:/.test(line)) footnote = true;
-    if (/>\s*\[![^\]]+\]-/.test(line)) collapsed = true;
+    if (/>\s*\[![^\]]+\]/.test(line)) callout = true;
     const open = /(\x60{3,}|~{3,})/.exec(line);
     if (open) {
       prefix = line.slice(0, open.index).replace(/[-+*]|\d+[.)]/g, s => ' '.repeat(s.length));
@@ -187,7 +219,7 @@ function ordinary(lines: Row[], old: Set<string>, resolve?: Resolve) {
       else if (marker === '$$') math = !math;
     }
   }
-  return true;
+  return !comment;
 }
 
 const block = /^(?:Blockquote|BulletList|OrderedList|ListItem|Paragraph|Task|ATXHeading[1-6]|Table|TableRow|TableHeader|TableCell)$/;
@@ -216,11 +248,12 @@ function structure(lines: Row[], checkTime: () => void) {
     const known = block.test(name);
     if (name === 'Table') {
       const cells = (row: Row) => row.text.trim().replace(/^\||\|$/g, '').split('|');
-      const start = indices[from]!, count = cells(lines[start]!).length;
+      const start = indices[from]!, count = cells(lines[start + 1]!).length;
       for (let i = start; i <= indices[to - 1]!; i++) {
         if (!lines[i]!.changed) continue;
         const parts = cells(lines[i]!);
-        if (parts.length !== count || parts.some(value => !value.trim())) { valid = false; return false; }
+        if (lines[start]!.blocks.includes('/ListItem') || parts.length !== count ||
+            parts.some(value => !value.trim())) { valid = false; return false; }
       }
     }
     const localNote = name === 'Image' && /^!\[\[[^\[\]]+\]\]$/.test(source.slice(from, to));
@@ -241,13 +274,19 @@ export function bodyChanges(before: string, after: string, reasons: Set<string>,
   const limit = 'Check long or complex Markdown.';
   const checkTime = () => { if (performance.now() > deadline) throw new Error(limit); };
   try {
+    if ((before.match(/%%/g)?.length ?? 0) % 2 || (after.match(/%%/g)?.length ?? 0) % 2) {
+      reasons.add('Check unmatched note comments.');
+      return;
+    }
     // Lezer can process a whole paragraph in a single synchronous advance.
     // Bound that input before giving it any work, including unchanged lines.
     const old = rows(before), next = rows(after);
     for (const lines of [old, next]) {
       let span = 0;
       for (const row of lines) {
-        span = row.text.trim() ? span + row.text.length : 0;
+        // A list item or complete pipe row starts a new bounded unit.
+        if (!row.text.trim() || /^\s*(?:(?:[-*+]|\d+[.)])\s+|\|.*\| *$)/.test(row.text)) span = 0;
+        span += row.text.length;
         if (span > 8192 || row.text.length > 4096) throw new Error(limit);
       }
     }
