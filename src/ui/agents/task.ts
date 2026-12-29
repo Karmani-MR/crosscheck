@@ -209,7 +209,7 @@ export class TaskPane extends Pane {
     this.problem = made.ok ? '' : made.message;
     const { plan, problem } = this, { adds, runs } = this.desk.agents.get();
     this.start.disabled = !plan || runs.some(live);
-    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped], problem, adds], () => {
+    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped], problem, adds, !task.trim()], () => {
       if (!plan) {
         const why = this.sent.createDiv({ text: task.trim() ? problem : 'Write a task. Choose the notes it needs, if any.' });
         why.createDiv({ cls: 'crosscheck-faint', text: adds });

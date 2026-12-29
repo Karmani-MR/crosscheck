@@ -211,6 +211,32 @@ try {
   await until(async () => (await status()).state === 'stopped');
   assert.match(await page.evaluate(() => window.afterWrite), /Written: Guide\/First.md/);
   assert.deepEqual((await status()).changes.map(c => c.state), ['applied','stopped']);
+  // A copy inherits the original's setting but can be enabled independently.
+  const booking = desk.locator('.crosscheck-person:visible').filter({ hasText: 'Booking assistant' });
+  await booking.locator('[data-action="edit"]').click();
+  const more = desk.locator('summary:visible');
+  const enabled = desk.locator('.crosscheck-agent-form input[type="checkbox"]:visible');
+  await more.click();
+  await enabled.uncheck();
+  await press('save');
+  const sent = desk.locator('.crosscheck-sent:visible');
+  assert.match(await sent.innerText(), /Write a task/);
+  await desk.locator('[data-field="task"]:visible').fill('List the bookings.');
+  await until(async () => /This agent is turned off/.test(await sent.innerText()));
+  assert.equal(await action('run').isDisabled(), true);
+  await shots('turned-off', [300]);
+  await press('agent-tools');
+  await press('copy');
+  assert.match(await more.innerText(), /Turned off/);
+  await more.click();
+  assert.equal(await enabled.isChecked(), false);
+  await shots('duplicate', [300]);
+  await enabled.check();
+  await more.click();
+  assert.doesNotMatch(await more.innerText(), /Turned off/);
+  await press('save');
+  const states = await page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().agents.slice(-2).map(a => [a.name, a.enabled]), manifest.id);
+  assert.deepEqual(states, [['Booking assistant', false], ['Booking assistant copy', true]]);
   assert.deepEqual(o.errors, []);
   console.log('passed');
 } catch (e) {
