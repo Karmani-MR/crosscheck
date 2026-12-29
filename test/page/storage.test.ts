@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { MAX_RECORD_BYTES } from '../../src/page/contract';
+import { MAX_QUESTION_BYTES, MAX_RECORD_BYTES } from '../../src/page/contract';
 import type { AnswerFile, Records, TurnResult } from '../../src/page/contract';
 import { engine } from '../../src/page/engine';
 import { MAX_ANSWER } from '../../src/runtime/text';
@@ -32,14 +32,18 @@ function answer(kind: string, target: string | null, source: string | null = nul
   ] }), read(note));
 }
 
-test('the longest answer that is taken fits in an answer file, whatever is in it', () => {
+test('the longest answer that is taken fits next to the longest question, whatever is in it', () => {
+  const asks = (length: number) => engine.begin(note, { ...turn, question: 'q'.repeat(length) }, run);
+  const over = asks(MAX_QUESTION_BYTES);
+  assert.match(over.ok ? '' : over.why, /question is too long/);
+  const long = { ...turn, question: 'q'.repeat(MAX_QUESTION_BYTES - 300) }, asked = ok(asks(long.question.length));
   for (const sign of ['\u0001', '\u754c', '"', 'a\n']) {
     const reply = sign.repeat(MAX_ANSWER / sign.length);
     for (const result of [{ state: 'answered', answer: engine.readReply(reply, read(note)) }, { state: 'failed', message: 'Cut off.', partial: reply }] as const) {
-      const e = finish(result);
+      const e = ok(engine.finish(asked.text, 't1', long, result, run, files(asked.record!), asked.record!.name));
       assert.ok(Buffer.byteLength(e.record!.body) <= MAX_RECORD_BYTES);
-      const turn = read(e.text, files(e.record!)).turns[0]!;
-      assert.equal(turn.state, result.state, JSON.stringify(sign));
+      const kept = read(e.text, files(e.record!)).turns[0]!;
+      assert.deepEqual([kept.state, kept.question.length], [result.state, long.question.length], JSON.stringify(sign));
     }
   }
 });

@@ -105,6 +105,8 @@ export class LiveStore implements Store {
       if (!(file instanceof TFile)) return;
       this.pages.delete(file);
       this.needs.delete(file);
+      window.clearTimeout(this.wakes.get(file));
+      this.wakes.delete(file);
       this.tellWatchers(file.path);
       this.emit();
       this.arrived(file);

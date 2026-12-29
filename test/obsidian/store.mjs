@@ -65,7 +65,10 @@ await until('it is listed', async () => (await call('get')).tasks.some(t => t.pa
 rmSync(path.join(o.vault, 'Top task.md'));
 await call('setSettings', { taskFolder: 'Tasks' });
 await o.page.evaluate(async () => { await window.app.vault.create('Empty properties.md', '---\n---\nVisit May 18\n\n---\n\nCall Tuesday'); });
-assert.match(o.read((await good('startFromNote', 'Empty properties.md')).path).split('## Goal')[1].split('\n## ')[0], /^[^-]*Visit May 18\s+\S*---\s+Call Tuesday\s*$/);
+const { path: emptied } = await good('startFromNote', 'Empty properties.md');
+// The note leaves the divider out, because it would end the goal there. The exact text is what an AI gets.
+assert.match(o.read(emptied), /Visit May 18\s+Call Tuesday/);
+assert.match((await view(emptied)).page.goal, /^From [^\n]+\n\nVisit May 18\n\n---\n\nCall Tuesday$/);
 
 step('a page that only mentions a task note does not hide the task');
 writeFileSync(path.join(o.vault, 'Tasks/Mentioned.md'), before);
@@ -616,6 +619,11 @@ await wait(1000);
 assert.equal(state(elsewhere, 't1'), 'waiting');
 await until('interrupted', () => state(elsewhere, 't1') === 'interrupted');
 assert.match(full(elsewhere), /Old\?/);
+const timers = () => o.page.evaluate(id => window.app.plugins.plugins[id].store.wakes.size, manifest.id), idle = await timers();
+await o.page.evaluate(([f, line]) => window.app.vault.append(window.app.vault.getAbstractFileByPath(f), `\n${line}\n`), [elsewhere, waitingLine('t2', 'Later?', new Date(Date.now() + 300000).toISOString()).line]);
+await until('it waits for the other computer', async () => await timers() === idle + 1);
+await o.page.evaluate(f => window.app.vault.delete(window.app.vault.getAbstractFileByPath(f)), elsewhere);
+await until('a deleted page leaves no timer', async () => await timers() === idle);
 
 step('stop, a failure, and a broken page');
 const other = await good('createPage', { title: 'Trouble', goal: 'Trouble' });
@@ -748,8 +756,8 @@ await call('setSettings', { answers: ANSWERS });
 
 step('a question that is too long to keep, or an empty message, is refused and not sent');
 const lengthy = await good('createPage', { title: 'Lengthy', goal: 'Short' }), lengthyBefore = o.read(lengthy), lengthyAsked = asked();
-const tooLong = { ...about1(lengthy), question: 'x'.repeat(4 * 1024 * 1024) };
-assert.match((await call('send', { ...tooLong, packet: (await good('preview', tooLong)).text })).message, /too large/);
+const tooLong = { ...about1(lengthy), question: 'x'.repeat(1000 * 1000) };
+assert.match((await call('send', { ...tooLong, packet: (await good('preview', tooLong)).text })).message, /question is too long/);
 assert.equal((await call('send', { ...about1(lengthy), packet: '', seen: true })).ok, false);
 await wait(500);
 assert.deepEqual([o.read(lengthy), asked()], [lengthyBefore, lengthyAsked]);

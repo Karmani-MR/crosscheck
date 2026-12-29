@@ -20,7 +20,7 @@
 - Fixed: with one chat open in two tabs, a tab could show one model and send with another.
 - Fixed: a link to a pending task note, anywhere in a chat, hid that task from the list.
 - Fixed: a chat folder whose name starts with a dot is refused instead of filling up with notes Obsidian cannot see.
-- Fixed: an answer of more than 4 MB was reported as saved, but its chat could not be read. An answer is now cut at half a million characters and marked as failed, and a question that is too long to keep is refused before it is sent.
+- Fixed: an answer of more than 4 MB was reported as saved, but its chat could not be read. An answer is now cut at half a million characters and marked as failed, and a question of more than 1 MB is refused before it is sent, so that the answer always fits next to it.
 - Fixed: a tool that printed a great many short lines could freeze Obsidian. It is now stopped.
 - Fixed: Stop now also ends the sign-in check before a question is sent.
 - Fixed: Keep and Reopen could act on a decision whose wording had changed in the note since it was shown.

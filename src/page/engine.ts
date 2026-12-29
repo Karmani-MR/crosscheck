@@ -1,4 +1,5 @@
 import type { AnswerFile, NewTurn, PageEngine, TurnResult } from './contract';
+import { MAX_QUESTION_BYTES } from './contract';
 import type { DecisionId, ItemId, Page, ProposalId, RunMark, TurnId } from './model';
 import { Edits } from './edits';
 import { noteGoal, noteLine } from './markdown';
@@ -127,7 +128,8 @@ export const engine: PageEngine = {
     }
     const id = edits.next('t'), saved = waiting(id, turn, run);
     const file = record(saved);
-    if (!decode(file.name, file.body)) return no('The question is too large or its run details are invalid.');
+    if (Buffer.byteLength(file.body) > MAX_QUESTION_BYTES) return no('The question is too long. The most is 1 MB, so that its answer can be kept with it.');
+    if (!decode(file.name, file.body)) return no('The run details of the question are invalid.');
     edits.add('Thread', index(saved, file));
     return edits.done(id, file);
   },

@@ -140,6 +140,9 @@ test('Without a key that is kept safely, nothing is sent', async () => {
       assert.ok(!outcome.message.includes(KEY));
     }
     assert.equal(sent, 0);
+    let read = 0;
+    const early = await ask(online('https://localhost:1/v1'), { vault: { get: () => { read++; return KEY; } }, signal: AbortSignal.abort() });
+    assert.deepEqual([early.status, read, sent], ['stopped', 0, 0]);
     // An address that lost its https after it was saved.
     const ai = { ...online('https://localhost:1/v1'), url: 'http://localhost:1/v1' } as RunInput['provider'];
     assert.match((await ask(ai)).message, /starts with https/);

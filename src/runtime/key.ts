@@ -10,7 +10,7 @@ export const NO_STORE = 'Obsidian cannot keep a key safely on this computer. Use
 
 export const NO_CONTACT = 'Not contacted yet. Crosscheck contacts it only when you press a button.';
 
-/** Read again for every press, so nothing here holds on to it. No message ever has the key or a part of it. */
+/** Obsidian's storage is read again for every press. What the login shell gave is kept in memory until the service refuses it. No message ever has the key or a part of it. */
 export async function readKey(place: KeyPlace, vault: Vault | undefined): Promise<Key> {
   let value: string | null | undefined, from: string;
   if ('secret' in place) {

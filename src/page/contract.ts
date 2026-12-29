@@ -60,6 +60,8 @@ export type TurnResult =
   | { state: 'failed' | 'stopped' | 'interrupted'; message: string; partial: string };
 
 export const MAX_RECORD_BYTES = 4 * 1024 * 1024;
+/** A question over this is refused before it is sent, so the longest answer always fits next to it. */
+export const MAX_QUESTION_BYTES = 1000 * 1000;
 /** name is the digest plus .json. Write body exactly as UTF-8, no BOM. */
 export interface AnswerFile { name: string; body: string }
 export type Records = ReadonlyMap<string, string | null>;
