@@ -5,7 +5,7 @@ import type { AgentDraft, Agents, AgentsView } from '../../app/agents-contract';
 export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run'; id: string }
 
 /** Typed but not used yet. Kept when the tab closes, until Obsidian does. */
-export interface AgentDrafts { tasks: Map<string, { task: string; notes: string[] }>; forms: Map<string, AgentDraft> }
+export interface AgentDrafts { tasks: Map<string, { task: string; notes: string[] }>; forms: Map<string, AgentDraft[]> }
 
 /** What the parts of the tab may ask of it. */
 export interface Desk {
@@ -22,6 +22,16 @@ export interface Desk {
 export abstract class Pane extends Component {
   readonly el = createDiv({ cls: 'crosscheck-pane' });
   constructor(protected readonly desk: Desk) { super(); }
+  /** Only closed tabs lend a draft. Open tabs must never change what another tab will save. */
+  protected draftFor<T>(closed: Map<string, T[]>, key: string, fresh: T, keep: () => boolean) {
+    const waiting = closed.get(key) ?? [];
+    closed.set(key, waiting);
+    const start = JSON.stringify(fresh), draft = waiting.pop() ?? fresh;
+    this.register(() => {
+      if (keep() && JSON.stringify(draft) !== start) waiting.push(structuredClone(draft));
+    });
+    return draft;
+  }
   /** May run at any time. False when what it is about is gone. */
   abstract draw(view: AgentsView): boolean;
   /** It came into view. */

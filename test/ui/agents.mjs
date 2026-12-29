@@ -371,6 +371,74 @@ try {
   assert.equal(asked().length, count + 1);
   assert.match(await page.locator('.crosscheck-desk-list').innerText(), /Keep the harbor notes up to date[\s\S]*Reader/, 'the agents are as they were left');
   await shot('cut-off');
+
+  step('Save uses only this tab’s form, including its model, folders and access');
+  const otherTab = () => page.evaluate(async () => {
+    const { workspace } = window.app;
+    window.firstAgentTab = workspace.activeLeaf;
+    window.secondAgentTab = workspace.getLeaf('tab');
+    await window.secondAgentTab.setViewState({ type: 'crosscheck-agents', active: true });
+  });
+  const switchTab = second => page.evaluate(second => {
+    window.app.workspace.setActiveLeaf(second ? window.secondAgentTab : window.firstAgentTab, { focus: true });
+  }, second);
+  const closeOther = () => page.evaluate(() => {
+    window.secondAgentTab.detach();
+    window.app.workspace.setActiveLeaf(window.firstAgentTab, { focus: true });
+  });
+  const openAgent = id => page.locator(`[data-place="task:${id}"]:visible`).click();
+  const instructions = () => pane('.crosscheck-agent-form textarea');
+  const level = folder => pane(`[data-folder="${folder}"] select`);
+  const savedReader = async () => (await engine('get')).agents.find(a => a.id === reader.id);
+  const beforeTabs = await savedReader();
+  await openAgent(reader.id);
+  await press('edit');
+  await otherTab();
+  await openAgent(reader.id);
+  await press('edit');
+  await switchTab(false);
+  await instructions().fill('Keep the original dates.');
+  await switchTab(true);
+  await pane('[data-field="name"]').fill('Other reader');
+  await pane('[data-field="job"]').fill('Read the plans');
+  await instructions().fill('Group the notes by topic.');
+  await pane('input[type="checkbox"]').uncheck();
+  const tabModel = () => pane('[data-field="model"]');
+  if (await pane('select[data-field="model"]').count()) await tabModel().selectOption('stand-in-large');
+  else await tabModel().fill('stand-in-large');
+  await level('Notes').selectOption('create');
+  await press('add-folder');
+  await page.locator('.prompt-input').fill('Harbor');
+  await keys.press('Enter');
+  await level('Harbor').selectOption('edit');
+  await shot('other-form');
+  await switchTab(false);
+  assert.equal(await instructions().inputValue(), 'Keep the original dates.');
+  assert.equal(await level('Notes').inputValue(), 'read');
+  assert.equal(await level('Harbor').count(), 0);
+  assert.equal(await tabModel().inputValue(), '');
+  await shot('saving-form');
+  await press('save');
+  assert.deepEqual(await savedReader(), { ...beforeTabs, instructions: 'Keep the original dates.' });
+
+  step('saving in one tab leaves the other draft intact through navigation and a closed tab');
+  await switchTab(true);
+  await openAgent(reader.id);
+  await press('edit');
+  assert.equal(await instructions().inputValue(), 'Group the notes by topic.');
+  await closeOther();
+  await otherTab();
+  await openAgent(reader.id);
+  await press('edit');
+  assert.equal(await instructions().inputValue(), 'Group the notes by topic.');
+  assert.equal(await tabModel().inputValue(), 'stand-in-large');
+  assert.equal(await level('Notes').inputValue(), 'create');
+  assert.equal(await level('Harbor').inputValue(), 'edit');
+  assert.equal(await pane('[data-field="name"]').inputValue(), 'Other reader');
+  assert.equal(await pane('[data-field="job"]').inputValue(), 'Read the plans');
+  assert.equal(await pane('input[type="checkbox"]').isChecked(), false);
+  await press('cancel');
+  await closeOther();
   await page.locator('[data-place^="run:"]').nth(2).click();
 
   step('a narrow tab shows one thing at a time');

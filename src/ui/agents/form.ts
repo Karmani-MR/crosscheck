@@ -10,6 +10,7 @@ const LATER = ['Search the web', 'Run commands on this computer', 'Work in the c
 /** Makes an agent or changes one. What was typed goes straight into the draft, so an update never touches it. */
 export class AgentForm extends Pane {
   private readonly draft: AgentDraft;
+  private finished = false;
   private name!: HTMLInputElement;
   private folders!: HTMLElement;
   private error!: HTMLElement;
@@ -18,12 +19,10 @@ export class AgentForm extends Pane {
     super(desk);
     const { kind, id } = place, key = `${kind}:${id}`, { forms } = desk.drafts;
     const from = desk.agents.get().agents.find(a => a.id === id);
-    const fresh = (): AgentDraft => {
-      const { name, job, instructions, model, folders, enabled } = from ?? EMPTY;
-      return { name: kind === 'copy' ? `${name} copy` : name, job, instructions, model, folders: folders.map(f => ({ ...f })), enabled };
-    };
-    this.draft = forms.get(key) ?? fresh();
-    forms.set(key, this.draft);
+    const { name, job, instructions, model, folders, enabled } = from ?? EMPTY;
+    this.draft = this.draftFor(forms, key, {
+      name: kind === 'copy' ? `${name} copy` : name, job, instructions, model, folders: folders.map(f => ({ ...f })), enabled,
+    }, () => this.draw());
   }
 
   onload() {
@@ -65,7 +64,7 @@ export class AgentForm extends Pane {
     button(actions, { text: 'Cancel', action: 'cancel', run: () => this.leave(kind === 'new' ? undefined : { kind: 'task', id: this.place.id }) });
   }
 
-  draw() { return this.place.kind === 'new' || this.desk.agents.get().agents.some(a => a.id === this.place.id); }
+  draw() { return !this.finished && (this.place.kind === 'new' || this.desk.agents.get().agents.some(a => a.id === this.place.id)); }
   focus() { this.name.focus(); }
 
   private field(form: HTMLElement, label: string) {
@@ -119,7 +118,7 @@ export class AgentForm extends Pane {
   }
 
   private leave(to?: Place) {
-    this.desk.drafts.forms.delete(`${this.place.kind}:${this.place.id}`);
+    this.finished = true;
     this.desk.go(to);
   }
 

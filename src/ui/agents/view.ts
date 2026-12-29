@@ -61,8 +61,6 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     this.place = place;
     this.frame.toggleClass('is-open', !!place);
     this.draw();
-    // Forms that were saved or left start afresh next time.
-    for (const [key, pane] of this.panes) if (pane instanceof AgentForm && !this.drafts.forms.has(key)) this.drop(key);
     // A narrow tab shows the list now.
     if (!this.main.isShown()) { this.toList(); return; }
     if (!this.place) { this.none.find('button').focus(); return; }
