@@ -1,0 +1,129 @@
+/** The text that asks an AI to write an agent's name, job and instructions, and the strict reading of its answer. No Obsidian, no process, no clock. */
+
+export const LONGEST = { name: 60, job: 300, instructions: 20000, task: 20000 };
+/** What the user may say in one go. */
+export const LONGEST_WISH = 4000;
+
+/** All that an AI may write. Folders, rights, the model and the on/off switch are never among them. */
+export interface DraftWords { name: string; job: string; instructions: string }
+export type DraftPart = keyof DraftWords;
+export const PARTS: readonly DraftPart[] = ['name', 'job', 'instructions'];
+/** `note` is for the user, and never becomes part of the agent. */
+export interface DraftReply extends DraftWords { note: string }
+export type Access = 'read' | 'edit' | 'create';
+/** Only an idea. Kept apart from the draft, because every folder in that becomes a right when it is saved. */
+export interface FolderIdea { path: string; access: Access }
+export interface DraftAnswer { reply: DraftReply; ideas: FolderIdea[] }
+
+const KEYS = [...PARTS, 'note'] as const;
+const LONGEST_NOTE = 600;
+const ACCESS: readonly Access[] = ['read', 'edit', 'create'];
+const MOST_IDEAS = 10;
+export const draftSchema = (folders: boolean) => ({
+  type: 'object', additionalProperties: false, required: [...KEYS, ...folders ? ['suggestedFolders'] : []],
+  properties: {
+    name: { type: 'string' }, job: { type: 'string' }, instructions: { type: 'string' }, note: { type: 'string' },
+    ...folders && { suggestedFolders: { type: 'array', items: {
+      type: 'object', additionalProperties: false, required: ['path', 'access'], properties: { path: { type: 'string' }, access: { type: 'string', enum: ACCESS } },
+    } } },
+  },
+});
+/** More than this is not sent at all, rather than cut off. */
+export const MOST_FOLDER_NAMES = { count: 500, characters: 20000 };
+export const tooManyFolders = (folders: readonly string[]) => folders.length > MOST_FOLDER_NAMES.count || folders.join('').length > MOST_FOLDER_NAMES.characters;
+
+const rules = (folders: boolean) => `You help the user write the settings of an agent that works on their Markdown notes. You only write a draft: the user reads it, changes it and decides. You have no tools.
+
+What such an agent can do: for each run, the user gives it a task and picks the notes. It gets the full text of those notes and answers with changes: add to a note, rewrite a note, make a new note, move a note or delete one. Moves, deletions and removed lines wait for the user's approval.
+What it cannot do: search the web, open links, run programs, send messages, see notes the user did not pick, remember earlier runs, or start by itself.
+
+Answer with one JSON object and nothing else: {"name":"","job":"","instructions":"","note":""${folders ? ',"suggestedFolders":[{"path":"","access":"read"}]' : ''}}. ${folders ? 'The first four' : 'All four'} are plain text.
+- name: two or three words, at most ${LONGEST.name} characters.
+- job: what it is for, in one sentence of at most ${LONGEST.job} characters.
+- instructions: how it should work in every task. Write 3 to 8 short lines that each begin with "- " and hold one rule. Be concrete: what to look for, what to write, and in what form. At least one line says what it must not do or must leave as it is. One line says what to do when something is missing or unclear: say so in the note, and never guess.
+- note: one or two short sentences to the user. Say what you assumed, and what they asked for that such an agent cannot do. Use "" if there is nothing to say.${folders ? `
+- suggestedFolders: the folders this agent needs, at most ${MOST_IDEAS}, or [] if none clearly fits. Take each path from the list below, letter for letter. "access" is the least that does the job: "read" to only read notes, "edit" to also change them, "create" to also make new ones. The user decides about each one.` : ''}
+
+Keep to what the user said. Do not make up facts, names, rules or numbers. Leave out what holds for only one task. ${folders ? 'Do not name folders in the instructions, and do not choose a model.' : 'Do not choose folders, rights or a model: the user does that.'} Write in the language of the user's own words.`;
+
+const CHANGE = `There is already a draft. Change only what the user asks for, and give every other part back exactly as it is, word for word.`;
+
+/** The complete text that is sent. `now` is what the form holds. It is left out while the form is empty. `folders` is there only if the user lets the AI see their names. */
+export function draftText(wish: string, now?: DraftWords, folders?: readonly string[]): string {
+  const has = now && PARTS.some(part => now[part].trim());
+  return [
+    rules(!!folders),
+    has && CHANGE,
+    // As JSON, so that a line in it cannot pass for the end of the draft.
+    has && `The draft now:\n${JSON.stringify({ name: now.name, job: now.job, instructions: now.instructions }, null, 1)}`,
+    folders && `The user's folders, one on each line:\n${folders.map(f => JSON.stringify(f)).join('\n')}`,
+    `${has ? 'What the user wants changed' : 'What the user wants the agent to do'}:\n${wish.trim()}`,
+  ].filter(Boolean).join('\n\n');
+}
+
+/** Characters that do not show or that turn text around. Instructions the user cannot see must not get into the form. The two joiners are needed in some scripts and in emoji. */
+const HIDDEN = /[^\P{Cc}\n]|[^\P{Cf}\u200c\u200d]|[\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u2800\u3164\uffa0\ufe00-\ufe0d\u{e0100}-\u{e01ef}]/u;
+
+/** Undefined unless it is exactly what was asked for. Nothing is repaired or left out, because then nobody could say what the AI meant. */
+export function readDraft(raw: string, folders = false): DraftAnswer | undefined {
+  // Some tools cannot be held to a format, and put the whole answer in one code block.
+  const text = raw.trim(), inside = /^```(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n```$/.exec(text)?.[1] ?? text;
+  let data: unknown;
+  try { data = JSON.parse(inside); } catch { return undefined; }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  const found = data as Record<string, unknown>;
+  if (Object.keys(found).length !== KEYS.length + Number(folders)) return undefined;
+  const out = {} as DraftReply;
+  for (const key of KEYS) {
+    const value = Object.hasOwn(found, key) ? found[key] : undefined;
+    if (typeof value !== 'string') return undefined;
+    const lines = value.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').trim();
+    const clean = key === 'instructions' ? lines : lines.replace(/\s+/g, ' ');
+    if (HIDDEN.test(clean) || clean.length > (key === 'note' ? LONGEST_NOTE : LONGEST[key])) return undefined;
+    out[key] = clean;
+  }
+  const ideas = folders ? readIdeas(Object.hasOwn(found, 'suggestedFolders') ? found.suggestedFolders : undefined) : [];
+  return out.name && out.instructions && ideas ? { reply: out, ideas } : undefined;
+}
+
+/** Whether the folder exists and may be used is for the caller to check, when it arrives and again when the user presses Add. */
+function readIdeas(value: unknown): FolderIdea[] | undefined {
+  if (!Array.isArray(value) || value.length > MOST_IDEAS) return undefined;
+  const ideas = new Map<string, FolderIdea>();
+  for (const it of value as unknown[]) {
+    if (!it || typeof it !== 'object' || Object.keys(it).sort().join() !== 'access,path') return undefined;
+    const { path, access } = it as FolderIdea;
+    // Twice the same folder could show one right and mean another.
+    if (typeof path !== 'string' || !path || !ACCESS.includes(access) || ideas.has(path)) return undefined;
+    ideas.set(path, { path, access });
+  }
+  return [...ideas.values()];
+}
+
+const MOST_FOLDERS = 5;
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Folders the user named in his own words, found on this computer. The AI has no part in it.
+ * A folder's own name counts when it is written the same way, or in any case beside the word "folder", so that "my notes" does not mean "Notes".
+ */
+export function namedFolders(words: string, folders: readonly string[]): string[] {
+  let rest = words;
+  const found: string[] = [], whole = (text: string) => `(?<![\\p{L}\\p{N}_/])${escaped(text)}(?![\\p{L}\\p{N}_/])`;
+  const take = (pattern: string, flags: string, paths: string[]) => {
+    const now = rest.replace(new RegExp(pattern, flags), ' \0 ');
+    if (now === rest) return;
+    // Taken out, so that "Trips/Sunset" does not also name "Trips".
+    rest = now;
+    found.push(...paths);
+  };
+  const byLength = (a: string, b: string) => b.length - a.length || a.localeCompare(b);
+  for (const path of folders.filter(f => f.includes('/')).sort(byLength)) take(whole(path), 'giu', [path]);
+  const own = new Map<string, string[]>();
+  for (const path of folders) { const name = path.split('/').pop()!; own.set(name, [...own.get(name) ?? [], path]); }
+  for (const [name, paths] of [...own].sort(([a], [b]) => byLength(a, b))) {
+    take(whole(name), 'gu', paths);
+    take(`${whole(name)}(?=["'”’]?\\s+folder)|(?<=folder\\s+["'“‘]?)${whole(name)}`, 'giu', paths);
+  }
+  return [...new Set(found)].sort().slice(0, MOST_FOLDERS);
+}

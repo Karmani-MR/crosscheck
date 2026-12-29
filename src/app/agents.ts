@@ -55,6 +55,8 @@ export class AgentRuns implements Agents {
   private active?: Active;
   /** Set while an approval or an undo is under way. */
   private acting?: AbortController;
+  /** Set while an AI writes a draft of an agent. */
+  private drafting?: AbortController;
   private problem = '';
   private logProblem = '';
   private listeners = new Set<() => void>();
@@ -83,7 +85,7 @@ export class AgentRuns implements Agents {
     if (this.around.closed()) return no(CLOSED);
     if (on && this.on) return ok(undefined);
     this.problem = '';
-    if (!on) { this.on = false; this.active?.control.abort(); this.acting?.abort(); }
+    if (!on) { this.on = false; this.active?.control.abort(); this.acting?.abort(); this.drafting?.abort(); }
     else if (!this.gate) this.open();
     if (!this.problem && this.file) {
       try { this.keep(this.agents, on); this.on = on; }
@@ -206,6 +208,7 @@ export class AgentRuns implements Agents {
     if (!this.on || !gate || !log) return no(OFF);
     if (this.active) return no('Another agent is working. Wait for it or stop it first.');
     if (this.acting) return no('Notes are being changed. Try again in a moment.');
+    if (this.drafting) return no('An AI is writing a draft of an agent. Wait for it or stop it first.');
     if (!job) return no('This text was already used. Look at the new one first.');
     this.plans.delete(plan);
     const { agent } = job, control = new AbortController();
@@ -223,6 +226,16 @@ export class AgentRuns implements Agents {
     this.emit();
     void this.work(active, gate);
     return ok(run.id);
+  }
+
+  /** One thing at a time: no run starts while a draft is written, and no draft during a run. Turning agents off stops both. Call what it returns when the draft is done. */
+  holdForDraft(control: AbortController): Result<() => void> {
+    if (this.around.closed()) return no(CLOSED);
+    if (!this.on) return no(OFF);
+    if (this.active) return no('An agent is working. Wait for it or stop it first.');
+    if (this.drafting) return no('Another draft is being written. Wait for it or stop it first.');
+    this.drafting = control;
+    return ok(() => { if (this.drafting === control) this.drafting = undefined; });
   }
 
   stop(id: string) {

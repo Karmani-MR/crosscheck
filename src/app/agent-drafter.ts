@@ -1,0 +1,77 @@
+import { modelProblem, type RunInput } from '../runtime/run';
+import type { Outcome } from '../providers/types';
+import { LONGEST_WISH, MOST_FOLDER_NAMES, draftSchema, draftText, readDraft, tooManyFolders, type DraftAnswer, type DraftWords } from './agent-draft';
+import type { AgentRuns } from './agents';
+import type { Result } from './store';
+
+/** Lets an AI write the words of an agent. It only gives them back: it cannot save, change, turn on or run one. */
+export interface Drafter {
+  /** Free, and touches no disk: builds exactly what `write` would send. */
+  prepare(ask: DraftAsk): Result<DraftPlan>;
+  /** Only for the very plan that was on screen. Aborting `control` stops it. */
+  write(plan: DraftPlan, control: AbortController): Promise<Result<DraftAnswer>>;
+}
+/** `folders` only if the user lets the AI see their names. Without it, an answer that names folders is refused. */
+export interface DraftAsk { provider: string; wish: string; now: DraftWords; folders?: readonly string[] }
+export interface DraftPlan {
+  /** The complete text that is sent. */
+  readonly text: string;
+  /** Who gets it, where that is, what is sent besides the text, and what Crosscheck cannot prevent. */
+  readonly name: string;
+  readonly where: string;
+  readonly adds: string;
+  readonly limits: string;
+  /** Empty: the AI's own default. */
+  readonly model: string;
+}
+
+/** The longest an answer may take. */
+export const DRAFT_SECONDS = 300;
+
+type Ai = { provider: RunInput['provider']; file?: string; model: string };
+interface Around {
+  ai(id: string): Ai | undefined;
+  ask(input: RunInput): Promise<Outcome>;
+  explain(outcome: Exclude<Outcome, { status: 'answered' }>): string;
+  closed(): boolean;
+  runs: Pick<AgentRuns, 'holdForDraft'>;
+}
+const no = (message: string): { ok: false; message: string } => ({ ok: false, message });
+
+export class AgentDrafter implements Drafter {
+  /** With each plan, the AI as it was set up then. */
+  private plans = new WeakMap<DraftPlan, { id: string; ai: string; folders: boolean }>();
+  constructor(private around: Around) {}
+
+  prepare({ provider: id, wish, now, folders }: DraftAsk): Result<DraftPlan> {
+    const ai = this.around.ai(id);
+    if (!ai) return no('Choose an AI first.');
+    if (!wish.trim()) return no('Say first what you want.');
+    if (wish.trim().length > LONGEST_WISH) return no(`That is too long. It can have ${LONGEST_WISH.toLocaleString('en')} characters.`);
+    if (folders && tooManyFolders(folders)) return no(`This vault has too many folders to send all their names: ${folders.length.toLocaleString('en')}. At most ${MOST_FOLDER_NAMES.count} names and ${MOST_FOLDER_NAMES.characters.toLocaleString('en')} characters can go. Turn off "Let the AI see folder names", and choose the folders yourself.`);
+    const { provider } = ai, model = provider.model === 'none' ? '' : ai.model, problem = modelProblem(provider, model);
+    if (problem) return no(problem);
+    const { name, where, adds, limits } = provider, plan: DraftPlan = { text: draftText(wish, now, folders), name, where, adds, limits, model };
+    this.plans.set(plan, { id, ai: JSON.stringify(ai), folders: !!folders });
+    return { ok: true, value: plan };
+  }
+
+  async write(plan: DraftPlan, control: AbortController): Promise<Result<DraftAnswer>> {
+    const { around } = this, made = this.plans.get(plan), ai = made && around.ai(made.id);
+    if (!ai || JSON.stringify(ai) !== made!.ai) return no('This AI was changed in the settings. Check what is sent, then ask again.');
+    const held = around.runs.holdForDraft(control);
+    if (!held.ok) return held;
+    try {
+      const outcome = await around.ask({
+        provider: ai.provider, prompt: plan.text, schema: draftSchema(made!.folders), model: plan.model || undefined, memory: false, file: ai.file,
+        timeoutSeconds: DRAFT_SECONDS, signal: control.signal,
+      });
+      if (around.closed()) return no('Crosscheck is closing.');
+      // An answer can win over a Stop that came just before it. It is dropped all the same.
+      if (control.signal.aborted) return no(outcome.status !== 'answered' && outcome.mayStillBeRunning ? around.explain(outcome) : 'You stopped it. Nothing was filled in.');
+      if (outcome.status !== 'answered') return no(`${around.explain(outcome).replace(/[^.!?]$/, '$&.')} Nothing was filled in.`);
+      const reply = readDraft(outcome.text, made!.folders);
+      return reply ? { ok: true, value: reply } : no(`${plan.name} did not answer in the form it was asked for, so nothing was filled in. What you wrote is still here. Ask again, or choose another AI.`);
+    } finally { held.value(); }
+  }
+}
