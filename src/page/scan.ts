@@ -2,7 +2,7 @@ import type {
   Decision, DecisionId, ItemId, Next, NextId, Page, Proposal, ProposalId,
   Question, QuestionId, Turn, TurnId, TurnState,
 } from './model';
-import { fenceEnd, fenceStart } from './markdown';
+import { bullet, columns, continuation, fenceEnd, fenceStart } from './markdown';
 
 export interface Line {
   text: string;
@@ -30,7 +30,6 @@ export interface Document {
 }
 
 const known = ['Goal', 'Decided', 'Open', 'Next', 'Thread'];
-const bullet = /^(?:[-*+]|\d+[.)])[ \t]+/;
 const detail = /^[ \t]+[-*+][ \t]+(.*)$/;
 export const blockId = /(?:^|\s)\^([a-zA-Z0-9-]+)\s*$/;
 
@@ -42,6 +41,7 @@ function itemLine(doc: Document, section: string, line: Line, rows: Line[]): Ite
   const anchor = blockId.exec(line.text)?.[1];
   const done = /^\[[xX]\](?:\s|$)/.test(raw);
   const words = [raw.replace(/^\[[ xX]\](?:\s+|$)/, '')];
+  let start = line.start + first.length - words[0]!.length;
   let last = line;
   // Obsidian indexes an item at the end of its paragraph, before nested lists.
   for (let i = line.number + 1; i < rows.length; ++i) {
@@ -49,12 +49,14 @@ function itemLine(doc: Document, section: string, line: Line, rows: Line[]): Ite
     if (!value || value === next.text || bullet.test(value) || fenceStart(value) ||
         /^(?:>|#|<!--|%%|\$\$|---|\*\*\*)/.test(value)) break;
     last = next;
-    if (!anchor) words.push(value.replace(blockId, '').trimEnd());
+    if (!anchor) {
+      if (!words[0] && words.length === 1) start = next.end - value.length;
+      words.push(value.replace(blockId, '').trimEnd());
+    }
     if (blockId.test(value)) break;
   }
   const label = words.join(' ').trim();
   const id = anchor ?? blockId.exec(last.text)?.[1] ?? null;
-  const start = line.start + first.length - words[0]!.length;
   const end = anchor ? line.start + first.length : last.start + last.text.replace(blockId, '').trimEnd().length;
   const row = { line, last, start, end, details: [] };
   const { page } = doc;
@@ -91,7 +93,7 @@ function turnLine(text: string): Turn | undefined {
 function outcome(header: string): TurnState | undefined {
   if (header.startsWith('[!todo] Waiting for ')) return 'waiting';
   if (header.startsWith('[!quote] Pasted from ')) return 'pasted';
-  if (header.startsWith('[!quote] ') && header.endsWith(' answered')) return 'answered';
+  if (/^\[!quote\] .+ answered\b/.test(header)) return 'answered';
   if (header.startsWith('[!failure] No answer from ')) return 'failed';
   if (header.startsWith('[!failure] You stopped ')) return 'stopped';
   if (header === '[!warning] Interrupted') return 'interrupted';
@@ -101,14 +103,26 @@ function callout(entry: Entry, rows: Line[], line: Line, claim: (text: string) =
   const header = line.text.slice(2).trimEnd();
   const body: string[] = [];
   let fence: string | undefined;
+  let indent = 0;
   let i = line.number + 1;
   while (i < rows.length && /^>(?: |$)/.test(rows[i]!.text)) {
     const value = rows[i++]!.text.slice(2);
     body.push(value);
+    let inner = continuation(value, indent);
+    if (inner === undefined) {
+      indent = 0;
+      fence = undefined;
+      inner = value;
+    }
     if (fence) {
-      if (fenceEnd(value, fence)) fence = undefined;
+      if (fenceEnd(inner, fence)) fence = undefined;
     } else {
-      fence = fenceStart(value);
+      const list = bullet.exec(value)?.[0];
+      if (list) {
+        indent = columns(list);
+        inner = value.slice(list.length);
+      }
+      fence = fenceStart(inner);
       if (!fence) claim(value);
     }
   }
@@ -236,8 +250,8 @@ export function scan(text: string): Document {
   function claim(value: string) {
     const anchor = blockId.exec(value)?.[1];
     if (!anchor) return;
-    if (seen.has(anchor)) doc.problem = 'The block ID ^' + anchor + ' appears twice.';
-    seen.add(anchor);
+    if (seen.has(anchor.toLowerCase())) doc.problem = 'The block ID ^' + anchor + ' appears twice.';
+    seen.add(anchor.toLowerCase());
   }
   let section = '', fence: string | undefined;
   let commentEnd: string | undefined;
@@ -245,20 +259,32 @@ export function scan(text: string): Document {
   let entry: Entry | undefined, current: Row | undefined;
   for (let i = end + 1; i < rows.length; i++) {
     const line = rows[i]!, value = line.text;
+    let inner = continuation(value, listIndent);
+    if (inner === undefined) {
+      // A block within a list cannot swallow the next item or section.
+      listIndent = 0;
+      fence = commentEnd = undefined;
+      inner = value;
+    }
     if (fence) {
       if (value.trim() && section) doc.sections.set(section, line);
       if (section === 'Goal') goal.push(value);
-      const inner = listIndent && value.startsWith(' '.repeat(listIndent)) ? value.slice(listIndent) : value;
-      if (fenceEnd(inner, fence)) { fence = undefined; listIndent = 0; }
+      if (fenceEnd(inner, fence)) fence = undefined;
       continue;
     }
-    const comment = /^[ \t]*(<!--|%%|\$\$)/.exec(value);
+    const list = !commentEnd && bullet.exec(value);
+    if (list) {
+      listIndent = columns(list[0]);
+      inner = value.slice(list[0].length);
+      current = undefined;
+    }
+    const comment = /^ {0,3}(<!--|%%|\$\$)/.exec(inner);
     if (commentEnd || comment) {
       if (section) doc.sections.set(section, line);
       if (section === 'Goal') goal.push(value);
       const offset = commentEnd ? 0 : comment![0].length;
       commentEnd ??= comment![1] === '<!--' ? '-->' : comment![1]!;
-      if (value.includes(commentEnd, offset)) commentEnd = undefined;
+      if (inner.includes(commentEnd, offset)) commentEnd = undefined;
       continue;
     }
     if (/^#(?:[ \t]|$)/.test(value)) {
@@ -280,9 +306,7 @@ export function scan(text: string): Document {
     }
     if (value.trim() && section) doc.sections.set(section, line);
     if (section === 'Goal') goal.push(value);
-    const list = bullet.exec(value);
-    fence = fenceStart(list ? value.slice(list[0].length) : value);
-    if (list && fence) listIndent = list[0].length;
+    fence = fenceStart(inner);
     if (fence) { current = undefined; continue; }
     const d = detail.exec(value);
     if (d && current) {
@@ -318,8 +342,8 @@ export function scan(text: string): Document {
     }
   }
   if (!doc.sections.has('Thread')) doc.problem = 'The Thread heading is missing.';
-  if (fence) doc.problem = 'A code block has no closing fence.';
-  if (commentEnd) doc.problem = commentEnd === '$$' ? 'A maths block is not closed.' : 'A comment is not closed.';
+  if (fence && !listIndent) doc.problem = 'A code block has no closing fence.';
+  if (commentEnd && !listIndent) doc.problem = commentEnd === '$$' ? 'A maths block is not closed.' : 'A comment is not closed.';
   page.goal = goal.join('\n').trim();
   resolve(doc);
   return doc;

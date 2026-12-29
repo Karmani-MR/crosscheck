@@ -199,8 +199,18 @@ function fenceCase(seed: number) {
     '<img src="https://example.com/boats.png">', 'Use `', space + '$= calendar` and `', ' = boats`'].join(nl);
   const note = engine.create({ title: 'Kayaks', goal: raw, date: '2026-12-29' });
   const saved = ok(engine.paste(note, { ...pasted, chat: raw }));
-  assert.doesNotMatch(saved.text, /!\[|<img|`\n(?:> )?\s*\$?=/);
-  assert.ok(page(saved.text).goal.includes('Kayaks'));
+  const p = page(saved.text);
+  assert.ok(p.goal.includes('Kayaks'));
+  assert.equal(p.goal, p.turns[0]!.reply);
+  if (/^[ \t]*$/.test(space)) {
+    // A real closer makes the next marker a fresh block. Media and split
+    // inline syntax are then literal code; they must stay inside the fences.
+    const literal = raw.split(nl).slice(4).join('\n');
+    assert.ok(p.goal.endsWith('\n' + marker + '\n' + literal + '\n' + marker));
+  } else {
+    // A false closer makes the next marker the real closer. The rest is prose.
+    assert.doesNotMatch(saved.text, /!\[|<img|`\n(?:> )?\s*\$?=/);
+  }
 }
 
 function shuffledEdits(seed: number) {
@@ -262,7 +272,7 @@ test('ordinary fenced code stays correct, while prose and unknown languages are 
   const saved = ok(engine.paste(engine.create({ title: 'Bookings', goal: '', date: '2026-12-29' }), { ...pasted, chat: raw }));
   const reply = page(saved.text).turns[0]!.reply;
   assert.ok(reply.includes(code));
-  assert.ok(reply.endsWith('~~~~text\ndataviewjs\ncalendar\n~~~~'));
+  assert.ok(reply.endsWith('Code: dataviewjs\n~~~~text\ncalendar\n~~~~'));
   assert.ok(reply.includes(' \\^d12'));
   assert.ok(reply.includes('[Calendar](plan.png)\n[[Booking questions]]'));
   assert.doesNotMatch(reply.replace(code, ''), /!\[|<|%%|`\$?=|(?:~{3,}|`{3,})dataviewjs/);

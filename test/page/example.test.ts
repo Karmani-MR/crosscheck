@@ -43,6 +43,61 @@ test('the documented example still parses as written', () => {
   assert.deepEqual(p.turns[0]!.proposals[1]!.restsOn, ['d1']);
 });
 
+test('fenced code comes back byte for byte in questions and answers, even with no label', () => {
+  const body = [
+    'Map<Object, List<Source>> m;', '<img src="logo.png">', '<script src="a.js"></script>',
+    'UPDATE `plans` SET `price` = 5', 'WHERE `id`', '\t= 1', 'let g = vec![[0; 3]; 3];',
+    '#include <stdio.h>', 'printf("100%%");', 'std::vector<int> v;', '![plan](https://example.com/p.png)',
+    '# Kayaks', '## Thread', 'plan ^d1', '    return boats * 2;  ', '', '`$= calendar`', '$= later',
+  ].join('\n');
+  for (const lang of ['', 'java', 'sql', 'html', 'js', 'rust', 'c++', 'dockerfile', 'markdown', 'python',
+    'shell', 'json', 'yaml', 'tsx', 'text', 'go', 'ruby', 'calendar-lang', 'dataviewjs', 'python title="p.py"']) {
+    const block = '```' + lang + '\n' + body + '\n```';
+    const request = { ...turn, question: block };
+    const waiting = ok(engine.begin(fresh, request, run));
+    const reply = engine.readReply(JSON.stringify({ reply: block, proposals: [] }), page(waiting.text));
+    const result = ok(engine.finish(waiting.text, waiting.value, request, { state: 'answered', answer: reply }));
+    const t = page(result.text).turns[0]!;
+    for (const text of [t.question, t.reply]) {
+      if (['calendar-lang', 'dataviewjs', 'python title="p.py"'].includes(lang)) {
+        assert.equal(text, 'Code: ' + lang + '\n```text\n' + body + '\n```');
+      } else assert.equal(text, block, lang);
+    }
+  }
+});
+
+test('simple inline comparisons and types survive; active prefixes and template tags do not', () => {
+  const sql = 'Why does `List<T>` and `<div>` work, and WHERE `id` = 1?';
+  assert.equal(engine.readReply(sql, page(fresh)).reply, sql);
+  const code = '```sql\n \n  = 1\n= 2\n<% plan %>\n```';
+  assert.equal(engine.readReply(code, page(fresh)).reply, '```sql\n \n  \\= 1\n= 2\n< % plan %>\n```');
+});
+
+test('a list block ends before the next step, and nested code keeps its relative indent', () => {
+  const steps = '1. Install:\n\n    ```python\n    def boats():\n        return 12\n    ```\n2. Reserve';
+  const answer = engine.readReply(steps, page(fresh));
+  assert.equal(answer.reply, '1. Install:\n\n   ```python\n   def boats():\n       return 12\n   ```\n2. Reserve');
+  const numbered = '1. ```text\n   Calendar ^t1\n   ```\n2. Reserve';
+  const saved = ok(engine.begin(fresh, { ...turn, question: numbered }, run));
+  assert.equal(page(saved.text).turns[0]!.question, numbered);
+  const plan = fresh.replace('## Decided', () => '## Decided\n- $$\n\tx\n\t$$\n- $$\n  y\n  $$\n- Use the calendar');
+  assert.equal(page(ok(engine.begin(plan, turn, run)).text).decisions.length, 1);
+});
+
+test('an item after a multiline HTML block starts a new paragraph', () => {
+  const plan = fresh.replace('## Decided', '## Decided\n<div>\nCalendar options');
+  const accepted = ok(engine.settle(answer(plan, calendar), 'p1', { accept: true }));
+  assert.match(accepted.text, /Calendar options\n\n- Use a hosted calendar/);
+});
+
+test('reopening a decision with a blank first line keeps the bullet intact', () => {
+  const plan = fresh.replace('## Decided', '## Decided\n- \n  Use a calendar');
+  const reviewed = answer(plan, challenge);
+  const reopened = ok(engine.answerChallenge(reviewed, 'p1', 'reopen'));
+  assert.ok(reopened.text.includes('- \n  ~~Use a calendar~~ ^d1'));
+  assert.equal(page(reopened.text).decisions[0]!.state, 'reopened');
+});
+
 test('choose a booking system, edit one suggestion, then have another provider challenge it', () => {
   assert.ok(page(fresh).sample);
   const first = answer(fresh, calendar, deposits);

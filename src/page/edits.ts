@@ -13,8 +13,8 @@ export class Edits {
   constructor(private text: string, private doc: Document) {
     this.newline = /\r\n?|\n/.exec(text)?.[0] ?? '\n';
     // Reserve even unusually long IDs, but never turn arbitrary prose into huge counters.
-    for (const match of text.matchAll(/(?<!\\)\^([tpdqn])(\d+)\b/g)) {
-      const prefix = match[1]!, digits = match[2]!;
+    for (const match of text.matchAll(/(?<!\\)\^([tpdqn])(\d+)\b/gi)) {
+      const prefix = match[1]!.toLowerCase(), digits = match[2]!;
       if (digits.length > 9) this.reserved.add(prefix + digits);
       else if (+digits > (this.highest.get(prefix) ?? 0)) this.highest.set(prefix, +digits);
     }
@@ -47,7 +47,8 @@ export class Edits {
       const end = this.text.length;
       this.change(end, end, this.text.endsWith(this.newline) ? '\n' + value + '\n' : '\n\n' + value);
     } else if (last) {
-      const separate = section === 'Thread' || /^\s*</.test(last.text) || />\s*$/.test(last.text);
+      // A blank line ends an HTML block, even if its last line was plain text.
+      const separate = section === 'Thread' || !/^(?:## |[ \t]*(?:[-*+]|\d+[.)])[ \t]+)/.test(last.text);
       this.after(last, (separate ? '\n' : '') + value);
     } else {
       const pos = this.doc.threadStart!;

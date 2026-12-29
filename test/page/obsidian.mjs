@@ -48,9 +48,15 @@ async function enableDataview(folder) {
     await app.plugins.enablePluginAndSave('dataview');
   });
   // Positive control: only the hand-written note should evaluate inline JavaScript.
-  await show('Calendar control', 'Hand-written calendar check: `$= window.calendarControl = true`', 'preview');
-  await o.page.waitForFunction(() => window.calendarControl === true, null, { timeout: 5000 });
-  console.log('Dataview ran the hand-written control.');
+  const control = [
+    'Hand-written calendar check: `$= window.calendarControl = true`',
+    '', '```js', '$= window.firstLineControl = true', '```',
+    '', '```sql', 'ON a.id', '  = b.id', '```',
+  ].join('\n');
+  await show('Calendar control', control, 'preview');
+  await o.page.waitForFunction(() => window.calendarControl && window.firstLineControl, null, { timeout: 5000 });
+  assert.ok(await o.page.evaluate(() => app.workspace.getLeaf().view.containerEl.textContent.includes('= b.id')));
+  console.log('Dataview ran both hand-written controls and left the later comparison intact.');
 }
 
 try {
