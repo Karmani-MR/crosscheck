@@ -47,6 +47,22 @@ test('safe changes continue past a pending deletion; approval is bound to the ex
   assert.deepEqual(f.trashed, [monday, 'Shop/Handoff.md']);
 });
 
+test('an open note refuses the whole selection without spending approval', async t => {
+  const f = fixture(t);
+  const held = await f.apply({ ...f.create, text: '---\nsemester: fall\n---\nBody' }, op('delete', { file: f.file }));
+  f.busy.add(monday);
+  await assert.rejects(f.gate.approve(held, f.control, [0, 1], ['semester']), /Close the note/);
+  assert.deepEqual(f.gate.history(), [held]);
+  assert.ok(!f.exists('Shop/Handoff.md'));
+  assert.ok(!f.exists('../history/properties'));
+  assert.equal(f.read(monday), text);
+  assert.deepEqual(f.trashed, []);
+  f.busy.delete(monday);
+  const approved = await f.gate.approve(held, f.control, [0, 1], ['semester']);
+  assert.deepEqual(approved.entries.map(e => e.state), ['applied', 'applied']);
+  assert.deepEqual(f.trashed, [monday]);
+});
+
 test('decide one held entry at a time, including after restart, without granting neighboring properties', async t => {
   const f = fixture(t);
   const field = (name: string) => ({ ...f.create, name: name + '.md', text: '---\n' + name + ': fall\n---\nBody' });
