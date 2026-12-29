@@ -299,8 +299,11 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - Editing any part of a goal makes the whole goal use the note's wording, so code can lose its indentation and some signs may be wider.
 - Keep each item on one line, strike out only whole decisions, don't use comments to hide items, and use **Show the text** to check for ambiguous or shortened messages.
 - If you remove `crosscheck: 2` from the top of a note while an answer is on its way, the run has no Stop button until it ends. The answer is then saved in a new note.
-- Most testing was on Linux. Agents have not been tried on a Mac or with a real Codex, and do not work on Windows. On macOS, the unit tests passed on one Mac, and so did a run of 0.1.0 with all three tools: ask, edit and reject a proposal, stop, rename a page, paste a chat and start from a note. Copying a page was not tried there. On Windows, the unit tests for chats pass, but those that start and stop a tool are skipped there. The agent tests are not expected to pass there. The plugin has never been used on Windows.
+- Most testing was on Linux. Agents have not been tried on a Mac or with a real Codex, and do not work on Windows. On macOS, the unit tests passed on one Mac, and so did a run of 0.1.0 with all three tools: ask, edit and reject a proposal, stop, rename a page, paste a chat and start from a note. Copying a page was not tried there. On Windows, unit tests that start and stop a tool are skipped, and so are the agent tests of file changes, because agents are refused there. The other unit tests passed there before agents were added. The plugin has never been used on Windows.
 - On Windows, a tool left running by a crash of Obsidian is not cleaned up at the next start.
+- Sending never waits for Perplexity's list of models. If you send before the list has loaded, or the program cannot list its models, the chat shows the ID of the model you picked instead of its readable name. The ID sent to the program is the same.
+- When the agents' history is full, a run still uses Codex and changes nothing. There is no button to clear the history.
+- On a slow or busy computer, a simple change by an agent can wait for your approval with "Check long or complex Markdown.", because the check gives up after 0.3 seconds. Nothing is lost by that.
 
 ## Add a provider to the code
 
