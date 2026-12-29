@@ -42,6 +42,8 @@ const why = (error: unknown) => error instanceof Error ? error.message : String(
 export class AgentRuns implements Agents {
   private on = false;
   private agents: Agent[] = [];
+  // Unlike the revision used for approvals, a form must notice even an on/off change.
+  private saves = new Map<string, number>();
   /** The file with the agents and the switch, once it was read. Not local storage: that reaches the disk seconds later, so a crash could give back a folder the user just took away. */
   private file = '';
   private gate?: FileGate;
@@ -161,6 +163,7 @@ export class AgentRuns implements Agents {
     agent.revision = before && same(before) === same(agent) ? before.revision : randomUUID();
     const agents = before ? this.agents.map(a => a === before ? agent : a) : [...this.agents, agent];
     try { this.keep(agents); } catch (error) { return no(`The agent could not be saved, so nothing about it changed. ${why(error)}`); }
+    this.saves.set(agent.id, (this.saves.get(agent.id) ?? 0) + 1);
     this.emit();
     return ok(agent.id);
   }
@@ -170,6 +173,7 @@ export class AgentRuns implements Agents {
     if (this.active?.run.agentId === id) return no('This agent is working. Stop it first.');
     if (!this.agent(id)) return ok(undefined);
     try { this.keep(this.agents.filter(a => a.id !== id)); } catch (error) { return no(`The agent could not be removed. ${why(error)}`); }
+    this.saves.delete(id);
     this.emit();
     return ok(undefined);
   }
@@ -358,7 +362,7 @@ export class AgentRuns implements Agents {
       historyProblems: [...new Set([...gate?.historyProblems ?? [], gate?.propertyProblem ?? '', this.logProblem])].filter(Boolean),
       adds: codex.adds, where: codex.where, seconds: RUN_SECONDS,
       agents: this.agents.map(({ id, name, job, instructions, model, enabled, grants, ...agent }) => ({
-        id, name, job, instructions, model, enabled, folders: grants.map(({ path, edit, create }) => ({ path, edit, create })),
+        id, version: this.saves.get(id) ?? 0, name, job, instructions, model, enabled, folders: grants.map(({ path, edit, create }) => ({ path, edit, create })),
         problem: this.cannot({ id, name, job, instructions, model, enabled, grants, ...agent }),
       })),
       runs: this.on ? [...this.runs, ...lost].map(run => this.show(run)).sort((a, b) => b.startedAt - a.startedAt) : [],

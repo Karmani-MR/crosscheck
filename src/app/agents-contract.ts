@@ -45,7 +45,13 @@ export interface AgentDraft {
   folders: { path: string; edit: boolean; create: boolean }[];
   enabled: boolean;
 }
-export interface AgentView extends AgentDraft { id: string; /** Why it can't run now, as a sentence. Empty when it can. */ problem: string }
+export interface AgentView extends AgentDraft {
+  id: string;
+  /** Counts successful saves while these tabs and drafts exist, including on/off changes. */
+  version: number;
+  /** Why it can't run now, as a sentence. Empty when it can. */
+  problem: string;
+}
 
 export interface AgentsView {
   on: boolean;
