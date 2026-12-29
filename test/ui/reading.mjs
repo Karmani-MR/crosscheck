@@ -124,18 +124,23 @@ try {
   });
 
   await test('huge and deeply nested answers do not freeze the view', async () => {
-    const took = [];
+    // The page's own processor time, because clock time also counts whatever else the machine is doing.
+    const session = await page.context().newCDPSession(page), took = [], clock = [];
+    await session.send('Performance.enable', { timeDomain: 'threadTicks' });
+    const spent = async () => (await session.send('Performance.getMetrics')).metrics.find(m => m.name === 'TaskDuration').value * 1000;
     for (const reply of ['word '.repeat(80000), '- a\n'.repeat(60000), '\\*'.repeat(150000), '> a\n'.repeat(80000), '- a\n  ```\n  b\n  c\n  ```\n'.repeat(8000), Array.from({ length: 3000 }, (_, i) => `${' '.repeat(i * 2)}- x`).join('\n'), '**a *b '.repeat(20000)]) {
       path = `Crosscheck/Read ${++number}.md`;
       await fake((f, [path, page, reply]) => f.add(path, { ...page, turns: [f.answer(1, 'Codex', '09:14', 'How long?', reply)] }), [path, empty, reply]);
-      const start = Date.now();
+      const start = Date.now(), before = await spent();
       await show(path);
       await see('.crosscheck-reply');
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => setTimeout(done))));
-      took.push(Date.now() - start);
+      took.push(Math.round(await spent() - before));
+      clock.push(Date.now() - start);
       if (took.length < 7) await close();
     }
-    console.log('      ms:', took.join(', '));
+    await session.detach();
+    console.log('      ms:', took.join(', '), ' by the clock:', clock.join(', '));
     assert.ok(Math.max(...took) < 2000, 'too slow');
   });
 
