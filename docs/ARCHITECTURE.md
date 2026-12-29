@@ -45,7 +45,7 @@ View types are `crosscheck-page` and `crosscheck-list`. Command IDs are `new-pag
 | `[data-group="needs-you"] [data-page="path"]` | List entry. Groups are `needs-you`, `running`, `quiet` |
 | `[data-provider="codex"][data-state]` | Settings row |
 | `[data-memory="codex"]` | Its memory switch |
-| `.crosscheck-own-form [data-own="name"]` | Form for an added AI. Fields are `name`, `url`, `file`, `args`, `model` |
+| `.crosscheck-own-form [data-own="name"]` | Form for an added AI. Fields are `name`, `url`, `env`, `file`, `args`, `model`, as far as they apply |
 
 ## Testing
 
