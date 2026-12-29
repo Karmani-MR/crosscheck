@@ -38,7 +38,7 @@ Added AIs are kept in Obsidian's local storage under `crosscheck-own-ais`, and c
 4. The run is saved as "changing". The gate checks the whole list of changes, saves its own record and applies them one by one, asking before each whether this very agent may still work.
 5. Approve, leave out and undo go to the gate one change at a time, and only for the record that was on screen.
 
-`runs.json` and the gate's records are in a private folder outside the vault. The gate's record is what counts: `runs.json` only labels it. At a start, "working" and "changing" become "interrupted". Agents and their folders are in local storage under `crosscheck-agents`.
+`runs.json` and the gate's records are in a private folder outside the vault. The gate's record is what counts: `runs.json` only labels it. At a start, "working" and "changing" become "interrupted". The agents, their folders and the switch are in `agents.json` beside it. They are not in local storage, which reaches the disk seconds late: after a crash, a folder right that was just taken away came back.
 
 ## Run states
 

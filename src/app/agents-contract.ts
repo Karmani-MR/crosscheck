@@ -49,13 +49,15 @@ export interface AgentView extends AgentDraft { id: string; /** Why it can't run
 
 export interface AgentsView {
   on: boolean;
-  /** Why agents can't be used here, as a sentence. Empty when they can. */
+  /** Why agents can't be used here, or why turning them on or off was not saved. Empty when all is well. */
   problem: string;
   /** Local history that can't be verified. Show each one. */
   historyProblems: string[];
   /** What is sent besides `Plan.text`, and where the text goes. Show both beside Run. */
   adds: string;
   where: string;
+  /** The longest a run can take. */
+  seconds: number;
   agents: AgentView[];
   /** Newest first, earlier sessions included. */
   runs: AgentRun[];

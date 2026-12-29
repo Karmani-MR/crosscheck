@@ -83,17 +83,16 @@ export class LiveStore implements Store {
     const answers = () => this.settings.answers.trim() || DEFAULTS.answers;
     this.answers = new Answers(this.app.vault, answers);
     this.agents = new AgentRuns({
-      folder: () => {
-        if (!(adapter instanceof FileSystemAdapter)) throw new Error('Agents need a vault on this computer.');
-        if (process.platform === 'win32') throw new Error('Agents do not work on Windows yet.');
-        return privateFolder(adapter.getBasePath());
+      folder: make => {
+        const problem = !(adapter instanceof FileSystemAdapter) ? 'Agents need a vault on this computer.' : process.platform === 'win32' ? 'Agents do not work on Windows yet.' : '';
+        if (problem && make) throw new Error(problem);
+        return problem ? '' : privateFolder((adapter as FileSystemAdapter).getBasePath(), make);
       },
       gate: history => {
         // Asked first, because reading the history without it would mark cut-off changes as uncertain for good.
         templateFolders(this.app);
         return obsidianFiles(this.app, history, true, () => [answers()]);
       },
-      load: () => this.local('agents'), save: value => this.saveLocal('agents', value),
       tool: () => this.local<Prefs>('provider-codex')?.file ?? '',
       ask: input => this.ask(input),
       tree: () => {
