@@ -1,0 +1,92 @@
+import { Component, setIcon } from 'obsidian';
+import type { AgentRun, AgentsView } from '../../app/agents-contract';
+import { button, fill, plural } from '../dom';
+import type { Desk } from './desk';
+
+export const RUN_STATES: Record<AgentRun['state'], string> = {
+  working: 'Working', changing: 'Changing notes', done: 'Done', 'needs-you': 'Needs you', stopped: 'Stopped', failed: 'Failed', interrupted: 'Cut off',
+};
+export const live = (run: AgentRun) => run.state === 'working' || run.state === 'changing';
+const format = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const time = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+export const when = (at: number, short = false) => short && new Date().toDateString() === new Date(at).toDateString() ? time.format(at) : format.format(at);
+
+export function icon(parent: HTMLElement, name: string) {
+  const el = parent.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } });
+  setIcon(el, name);
+  return el;
+}
+
+export function section(parent: HTMLElement, text: string) {
+  const el = parent.createEl('section', { cls: 'crosscheck-section' });
+  const heading = el.createEl('h2', { text });
+  const count = heading.createSpan({ cls: 'crosscheck-count' });
+  const body = el.createDiv();
+  return { el, body, show(n: number) { el.toggle(n > 0); count.setText(String(n)); } };
+}
+
+export const BLOCKED = 'Review now. Approve, leave out or undo when the current run ends.';
+
+export class Progress extends Component {
+  private row: HTMLElement;
+  private name: HTMLElement;
+  private what: HTMLElement;
+  private elapsed: HTMLElement;
+  private hint: HTMLElement;
+  private stop: HTMLButtonElement;
+  private run?: AgentRun;
+  private clear?: () => void;
+
+  constructor(parent: HTMLElement, private desk: Desk, private overview = false) {
+    super();
+    this.row = parent.createDiv({ cls: 'crosscheck-line crosscheck-running' });
+    const link = overview ? button(this.row, { text: '', run: () => { if (this.run) desk.go({ kind: 'run', id: this.run.id }); } }) : this.row.createDiv();
+    link.addClass('crosscheck-row-link');
+    icon(link, 'loader-circle');
+    const info = link.createSpan({ cls: 'crosscheck-info' });
+    this.name = info.createEl('strong');
+    this.what = info.createSpan({ cls: 'crosscheck-faint' });
+    const actions = this.row.createDiv({ cls: 'crosscheck-row-actions' });
+    this.hint = actions.createSpan({ cls: 'crosscheck-unseen' });
+    this.elapsed = actions.createSpan({ cls: 'crosscheck-elapsed' });
+    this.stop = button(actions, { text: 'Stop', action: 'stop', run: () => {
+      if (this.run && !this.run.stopping) this.desk.agents.stop(this.run.id);
+    } });
+  }
+
+  onload() {
+    this.register(this.row.onWindowMigrated(() => { this.clear?.(); if (this.run) this.clock(); }));
+    this.register(() => this.pause());
+  }
+
+  draw(run: AgentRun | undefined, seconds: AgentsView['seconds']) {
+    this.run = run;
+    if (!run) { this.pause(); return; }
+    if (this.overview) this.row.firstElementChild!.setAttribute('data-place', 'run:' + run.id);
+    const activity = run.stopping ? 'Stopping' : run.activity || RUN_STATES[run.state];
+    this.name.setText(this.overview ? run.agent : activity);
+    fill(this.what, [activity, run.task, run.written, run.stopping], () => {
+      this.what.appendText([this.overview && activity, run.task].filter(Boolean).join(' · '));
+      if (run.state === 'changing') for (const path of run.written) this.what.createDiv({ text: 'Written: ' + path });
+      if (run.stopping && run.state === 'changing') this.what.createDiv({ text: 'A change already under way may finish.' });
+    });
+    this.hint.setText(`Time so far. It gives up after ${plural(seconds / 60, 'minute')}.`);
+    this.stop.setAttr('aria-disabled', String(run.stopping));
+    this.stop.lastElementChild!.setText(run.stopping ? 'Stopping' : 'Stop');
+    this.tick();
+    if (!this.clear) this.clock();
+  }
+
+  pause() { this.clear?.(); this.clear = undefined; this.run = undefined; }
+
+  private clock() {
+    const win = this.row.win, id = win.setInterval(() => this.tick(), 1000);
+    this.clear = () => win.clearInterval(id);
+  }
+
+  private tick() {
+    if (!this.run) return;
+    const seconds = Math.max(0, Math.floor((Date.now() - this.run.startedAt) / 1000));
+    this.elapsed.setText(`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
+  }
+}
