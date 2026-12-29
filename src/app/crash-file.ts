@@ -18,7 +18,7 @@ export function crashFile(id: string, vault: string): Store {
         // On a shared temporary folder, only trust a plain file this user wrote.
         if (!info.isFile() || (process.getuid && info.uid !== process.getuid())) return [];
         const saved: unknown = JSON.parse(readFileSync(file, 'utf8'));
-        return Array.isArray(saved) ? saved.filter(e => Number.isInteger(e?.pid) && typeof e?.started === 'string') : [];
+        return Array.isArray(saved) ? saved.filter(e => Number.isInteger(e?.pid) && typeof e?.started === 'number') : [];
       } catch { return []; }
     },
     save(entries) {

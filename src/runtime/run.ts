@@ -27,6 +27,8 @@ export interface RunInput {
 
 const MAX_LINE = 8 * 1024 * 1024;
 const live = new Set<number>();
+/** Every run from its first check on, so that closing also stops one that has not started its tool yet. */
+const runs = new Set<AbortController>();
 
 export type Health =
   | { state: 'missing' | 'bad-setting' | 'signed-out' | 'broken'; message: string; file?: string }
@@ -42,6 +44,9 @@ export async function check(provider: Provider, setting = '', on: Host = host): 
     exec(file, ['--version'], env, tmpdir(), 15000), exec(file, provider.auth.args, env, tmpdir(), 15000),
   ]);
   if (version.code !== 0) return { state: 'broken', file, message: `${provider.name} was found but did not start. ${tidy(version.stderr)}` };
+  if (!provider.identity.test(version.stdout + version.stderr)) {
+    return { state: 'unknown', file, version: '', message: `The program at this path does not say it is ${provider.name}. Check the path.` };
+  }
   const state = provider.auth.read(auth);
   if (state === 'signed-out') return { state, file, message: signInMessage(provider) };
   return {
@@ -64,6 +69,16 @@ const signInMessage = (provider: Provider) =>
   `${provider.name} is signed out. Run "${provider.signInCommand}" in a terminal, then check again.`;
 
 export async function run(input: RunInput): Promise<Outcome> {
+  const control = new AbortController();
+  const abort = () => control.abort();
+  runs.add(control);
+  input.signal?.addEventListener('abort', abort);
+  if (input.signal?.aborted) abort();
+  try { return await attempt({ ...input, signal: control.signal }); }
+  finally { runs.delete(control); input.signal?.removeEventListener('abort', abort); }
+}
+
+async function attempt(input: RunInput): Promise<Outcome> {
   const { provider, signal } = input;
   const on = input.host ?? host;
   const early = (status: Exclude<Outcome['status'], 'answered'>, message: string): Outcome =>
@@ -83,6 +98,8 @@ export async function run(input: RunInput): Promise<Outcome> {
   try {
     const schemaFile = input.schema && provider.structure === 'schema' ? path.join(cwd, 'reply.schema.json') : undefined;
     if (schemaFile) await writeFile(schemaFile, JSON.stringify(input.schema));
+    // Nothing may be waited for between this check and the start.
+    if (signal?.aborted) return early('stopped', 'Stopped before it started.');
     return await supervise(input, located.file, env, cwd, schemaFile);
   }
   catch (error) { return early('failed', `${provider.name} could not start. ${tidy(String(error))}`); }
@@ -101,32 +118,39 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
     let buffer = '', stderr = '', answer = '';
     let session: Session | undefined;
     let end: Extract<ProviderEvent, { type: 'end' }> | undefined;
-    let remoteStopped = false, settled = false;
+    let remoteEnded = false, settled = false, exited = false;
     let why: 'stopped' | 'timed-out' | 'flooded' | undefined;
 
     const pid = child.pid;
-    if (pid) { live.add(pid); void input.leftovers?.add(pid, cwd); }
+    if (pid) { live.add(pid); input.leftovers?.add(pid, cwd); }
+
+    // Once it has exited, its number may belong to another program.
+    const kill = (name: NodeJS.Signals) => { if (!exited) signalTree(pid, name); };
 
     const stop = (reason: NonNullable<typeof why>) => {
       if (why || settled) return;
       why = reason;
-      signalTree(pid, 'SIGINT');
-      after(grace, () => signalTree(pid, 'SIGTERM'));
-      after(grace * 2, () => signalTree(pid, 'SIGKILL'));
+      kill('SIGINT');
+      after(grace, () => kill('SIGTERM'));
+      after(grace * 2, () => kill('SIGKILL'));
       // Even a process that cannot be killed must not leave the UI waiting.
       after(grace * 2 + 1000, () => finish(null));
     };
     const aborted = () => stop('stopped');
 
+    const read = (line: string) => {
+      // One odd line from a tool must not take the app down with it.
+      try { return parse(line.trim()); } catch { return []; }
+    };
     const take = (line: string) => {
-      for (const event of parse(line.trim())) {
+      for (const event of read(line)) {
         if (event.type === 'answer') answer = event.text;
         if (event.type === 'session') session = { id: event.id, url: event.url };
-        if (event.type === 'remote-stopped') remoteStopped = true;
+        if (event.type === 'remote-ended') remoteEnded = true;
         if (event.type === 'end' && !end) {
           end = event;
           // It said it is done. Do not wait forever for it to exit.
-          after(grace, () => signalTree(pid, 'SIGTERM'));
+          after(grace, () => kill('SIGTERM'));
           after(grace * 2, () => finish(null));
         }
         try { input.onEvent?.(event); } catch { /* a display error must not lose the run */ }
@@ -136,19 +160,20 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
     const finish = (code: number | null) => {
       if (settled) return;
       settled = true;
-      timers.forEach(clearTimeout);
-      signal?.removeEventListener('abort', aborted);
-      signalTree(pid, 'SIGKILL');
-      if (pid) { live.delete(pid); void input.leftovers?.remove(pid); }
       buffer += decoder.end();
       if (buffer) take(buffer);
+      // After the last line, which can set timers of its own.
+      timers.forEach(clearTimeout);
+      signal?.removeEventListener('abort', aborted);
+      kill('SIGKILL');
+      // The question may have arrived before the tool said a word, so only its own word ends the doubt.
+      const mayStillBeRunning = provider.runsIn === 'cloud' && !remoteEnded;
       const fail = (status: Exclude<Outcome['status'], 'answered'>, message: string) => resolve({
-        status, message, partial: answer, session,
-        mayStillBeRunning: provider.runsIn === 'cloud' && !!session && !remoteStopped && (!end || (!end.ok && end.reason === 'needs-you')),
+        status, message, partial: answer, session, mayStillBeRunning,
       });
       // A finished answer wins over a stop that arrived a moment too late.
       if (end?.ok && answer.trim()) return resolve({ status: 'answered', text: answer, session });
-      if (why === 'stopped') return fail('stopped', 'You stopped this run.');
+      if (why === 'stopped') return fail('stopped', mayStillBeRunning ? 'You stopped waiting for this answer.' : 'You stopped this run.');
       if (why === 'timed-out' || code === 124) return fail('timed-out', `${provider.name} did not finish in ${input.timeoutSeconds} seconds.`);
       if (why === 'flooded') return fail('failed', `${provider.name} sent more output than can be handled.`);
       if (end && !end.ok) {
@@ -171,7 +196,13 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
     child.stderr!.setEncoding('utf8');
     child.stderr!.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-4000); });
     child.on('close', finish);
-    child.on('exit', code => after(500, () => finish(code)));
+    child.on('exit', code => {
+      // Helpers it left behind are reached now or not at all. Later its number may belong to another program.
+      kill('SIGKILL');
+      exited = true;
+      if (pid) { live.delete(pid); input.leftovers?.remove(pid); }
+      if (!settled) after(500, () => finish(code));
+    });
     // The program may exit before reading everything. That shows up as its exit code.
     child.stdin!.on('error', () => {});
     child.stdin!.end(input.prompt);
@@ -185,7 +216,8 @@ function supervise(input: RunInput, file: string, env: NodeJS.ProcessEnv, cwd: s
 
 /** For plugin unload and app quit, where there is no time to wait. */
 export function stopAllNow() {
-  for (const pid of live) signalTree(pid, 'SIGTERM');
+  for (const control of runs) control.abort();
+  for (const pid of live) signalTree(pid, 'SIGKILL');
   live.clear();
 }
 

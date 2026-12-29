@@ -4,23 +4,26 @@ import path from 'node:path';
 import { exec, posix, signalTree } from './process';
 
 export const RUN_FOLDER = 'crosscheck-run-';
-export interface Entry { pid: number; started: string; folder?: string }
+/** `started` is in ms. */
+export interface Entry { pid: number; started: number; folder?: string }
 export interface Store { load(): Entry[]; save(entries: Entry[]): void }
+
+const NEAR_MS = 3000;
 
 /**
  * Remembers running processes so that a crash of the app does not leave them
  * behind. A process is only stopped if its start time still matches, because
- * process numbers are reused.
+ * process numbers are reused. The system reports that time in whole seconds.
  */
 export class Leftovers {
   constructor(private store: Store) {}
 
-  async add(pid: number, folder?: string) {
-    const started = await startedAt(pid);
-    if (started) this.store.save([...this.store.load().filter(e => e.pid !== pid), { pid, started, folder }]);
+  /** Call right after the start. Nothing is waited for, so a crash cannot come in between. */
+  add(pid: number, folder?: string) {
+    if (posix) this.store.save([...this.store.load().filter(e => e.pid !== pid), { pid, started: Date.now(), folder }]);
   }
 
-  async remove(pid: number) {
+  remove(pid: number) {
     this.store.save(this.store.load().filter(e => e.pid !== pid));
   }
 
@@ -29,7 +32,7 @@ export class Leftovers {
     const entries = this.store.load();
     let stopped = 0;
     for (const { pid, started, folder } of entries) {
-      if (Number.isInteger(pid) && pid > 1 && started && await startedAt(pid) === started) {
+      if (Number.isInteger(pid) && pid > 1 && Math.abs(await startedAt(pid) - started) <= NEAR_MS) {
         signalTree(pid, 'SIGKILL');
         stopped++;
       }
@@ -42,8 +45,9 @@ export class Leftovers {
   }
 }
 
-export async function startedAt(pid: number): Promise<string> {
-  if (!posix) return '';
+/** NaN when there is no such process. */
+export async function startedAt(pid: number): Promise<number> {
+  if (!posix) return NaN;
   const { code, stdout } = await exec('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { LC_ALL: 'C', TZ: 'UTC' }, '/', 3000);
-  return code === 0 ? stdout.trim() : '';
+  return code === 0 ? Date.parse(`${stdout.trim()} UTC`) : NaN;
 }

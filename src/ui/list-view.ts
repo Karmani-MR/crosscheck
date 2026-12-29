@@ -3,6 +3,7 @@ import type { PageSummary, Snapshot, Store, TaskNote } from '../app/store';
 import type { Actions } from './actions';
 import { Row, Rows, button, fill, plain } from './dom';
 import { ICON } from './host';
+import { drawOrphans } from './orphans';
 
 export const LIST_VIEW = 'crosscheck-list';
 
@@ -12,6 +13,7 @@ const GROUPS = [['needs-you', 'Needs you'], ['running', 'Running'], ['quiet', 'Q
 export class CrosscheckListView extends ItemView {
   private groups: { id: string; el: HTMLElement; note: HTMLElement; rows: Rows<Entry> }[] = [];
   private empty!: HTMLElement;
+  private orphans!: HTMLElement;
 
   constructor(leaf: WorkspaceLeaf, private store: Store, private actions: Actions) { super(leaf); }
   getViewType() { return LIST_VIEW; }
@@ -23,6 +25,7 @@ export class CrosscheckListView extends ItemView {
     root.addClass('crosscheck-list');
     const bar = root.createDiv({ cls: 'crosscheck-list-bar' });
     button(bar, { text: 'New page', icon: 'plus', run: () => this.actions.newPage() });
+    this.orphans = root.createDiv();
     this.empty = root.createDiv({ cls: 'crosscheck-list-empty' });
     for (const [id, title] of GROUPS) {
       const el = root.createEl('section', { cls: 'crosscheck-list-group', attr: { 'data-group': id } });
@@ -45,7 +48,8 @@ export class CrosscheckListView extends ItemView {
     this.draw(this.store.get());
   }
 
-  private draw({ ready, pages, tasks, providers }: Snapshot) {
+  private draw({ ready, pages, tasks, providers, orphans }: Snapshot) {
+    fill(this.orphans, orphans, () => drawOrphans(this.orphans, orphans, this.store));
     for (const { id, el, note, rows } of this.groups) {
       const entries: Entry[] = pages.filter(p => p.group === id).map(page => ({ kind: 'page', page }));
       const waiting = id === 'needs-you' ? tasks : [];

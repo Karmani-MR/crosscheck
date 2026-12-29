@@ -4,6 +4,7 @@ export const claude: Provider = {
   id: 'claude',
   name: 'Claude',
   binaries: ['claude'],
+  identity: /\(Claude Code\)/,
   installUrl: 'https://code.claude.com/docs',
   signInCommand: 'claude auth login',
   runsIn: 'local',
@@ -17,9 +18,10 @@ export const claude: Provider = {
   },
   // Aliases that follow the newest version of each family.
   models: [{ id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet' }, { id: 'haiku', name: 'Haiku' }],
+  // `--tools ''` does not cover MCP tools, and one MCP server is built in, so those are denied too.
   args: ({ model }) => [
     '--print', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--tools', '',
-    '--strict-mcp-config', '--no-session-persistence',
+    '--strict-mcp-config', '--disallowedTools', 'mcp__*', '--disable-slash-commands', '--no-session-persistence',
     ...(model ? ['--model', model] : []),
   ],
   parser() {
@@ -29,7 +31,8 @@ export const claude: Provider = {
       if (!event) return [];
       if (event.type === 'system' && event.subtype === 'init') return [{ type: 'session', id: String(event.session_id) }];
       if (event.type === 'assistant' && !event.isApiErrorMessage && event.message?.model !== '<synthetic>') {
-        const added = (event.message?.content ?? []).filter((b: any) => b.type === 'text').map((b: any) => b.text).join('');
+        const added = (Array.isArray(event.message?.content) ? event.message.content : [])
+          .filter((b: any) => b?.type === 'text' && typeof b.text === 'string').map((b: any) => b.text).join('');
         if (!added) return [];
         text = text ? `${text}\n\n${added}` : added;
         return [{ type: 'answer', text }];

@@ -128,7 +128,13 @@ try {
   await keys.type(' Twelve kayaks.');
   await tabTo('question');
   await keys.type('!');
-  await page.getByText('Sends the text as you edited it, without your newer changes').waitFor();
+  await tabTo('question');
+  await keys.press('Enter');
+  await focused('notice');
+  await keys.press('Tab');
+  await focused('as-edited');
+  // Longer than the moment in which a second press is ignored.
+  await wait(800);
   await keys.press('Enter');
   await see('[data-cc="stop"]');
   assert.ok((await calls('send')).at(-1)[1].packet.endsWith('Half a sentence okra Twelve kayaks.'));
@@ -144,9 +150,16 @@ try {
   await page.locator('[data-cc="stop"]').waitFor({ state: 'detached' });
   await keys.type('One more thing');
   await keys.press('Enter');
+  // The message before it was edited, so this one is shown first.
+  await see('[data-cc="notice"]');
+  await wait(800);
+  await focused('question');
+  await keys.press('Enter');
   await page.getByText('The note could not be saved.').waitFor();
   assert.equal(await question(), 'One more thing');
   await fake(f => { f.refuse = ''; });
+  await tabTo('preview');
+  await keys.press('Enter');
 
   step('scrolled back, the reader is left in peace');
   await fake((f, path) => f.edit(path, p => { for (let i = 10; i < 14; i++) p.turns.push(f.answer(i, 'Codex', '10:00', 'Again?', Array(12).fill('A line.').join('\n\n'))); }), MAIN);

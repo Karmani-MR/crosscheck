@@ -29,15 +29,31 @@ test('Perplexity: documented events, repeated blocks, and links that are not htt
   assert.deepEqual(read(perplexity, [
     { type: 'session.started', thread_id: 't', web_url: 'javascript:alert(1)' }, block('a', 'On'), block('a', 'One'), block('b', 'Two'), { type: 'turn.completed' },
   ]), [
-    { type: 'session', id: 't', url: undefined }, { type: 'answer', text: 'On' }, { type: 'answer', text: 'One' }, { type: 'answer', text: 'One\n\nTwo' }, { type: 'end', ok: true },
+    { type: 'session', id: 't', url: undefined }, { type: 'answer', text: 'On' }, { type: 'answer', text: 'One' }, { type: 'answer', text: 'One\n\nTwo' }, { type: 'remote-ended' }, { type: 'end', ok: true },
   ]);
-  const code = (c: string) => (read(perplexity, [{ type: 'error', code: c, error: 'x' }])[0] as { reason: string }).reason;
+  const code = (c: string) => (read(perplexity, [{ type: 'error', code: c, error: 'x' }]).at(-1) as { reason: string }).reason;
   assert.deepEqual([code('sign_in_required'), code('interaction_required'), code('other')], ['signed-out', 'needs-you', 'failed']);
 });
 
 test('Claude saying "success" while signed out is a failure, as recorded from 2.1.311', () => {
   assert.deepEqual(read(claude, [{ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login' }]),
     [{ type: 'end', ok: false, reason: 'signed-out', message: 'Not logged in · Please run /login' }]);
+});
+
+test('Only the tool itself is recognised, and only its own words mean signed in', () => {
+  // As printed by codex 0.170.0, claude 2.1.311 and perplexity 2026.12.27.
+  const versions = { codex: 'codex-cli 0.170.0', claude: '2.1.311 (Claude Code)', perplexity: 'perplexity 2026.12.27.1798391080+644baad' };
+  for (const p of providers) for (const [id, text] of Object.entries(versions)) assert.equal(p.identity.test(`${text}\n`), p.id === id, `${p.id} ${text}`);
+  for (const p of providers) assert.ok(!p.identity.test('true (GNU coreutils) 9.7'));
+  assert.equal(codex.auth.read({ code: 0, stdout: '', stderr: '' }), 'unknown');
+  for (const stdout of ['', 'null', '[]', '{"loggedIn":"yes"}']) assert.notEqual(claude.auth.read({ code: 0, stdout, stderr: '' }), 'signed-in');
+});
+
+test('Claude is started without tools, connected servers or skills', () => {
+  const args = claude.args({ timeoutSeconds: 60 });
+  assert.equal(args[args.indexOf('--tools') + 1], '');
+  assert.equal(args[args.indexOf('--disallowedTools') + 1], 'mcp__*');
+  for (const flag of ['--safe-mode', '--strict-mcp-config', '--disable-slash-commands']) assert.ok(args.includes(flag), flag);
 });
 
 test('Codex lists only the models it shows to users', () => {

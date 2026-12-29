@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildPacket, copyText } from '../src/app/packet';
+import { asAsked, buildPacket, copyText } from '../src/app/packet';
 import type { Page, Turn } from '../src/page/model';
 
 const turn = (n: number, more: Partial<Turn> = {}): Turn =>
@@ -50,6 +50,24 @@ test('Long threads are shortened from the oldest end and the packet says so', ()
   const huge = build(page({ turns: turns.map(t => ({ ...t, reply: 'x'.repeat(50000) })) }));
   assert.ok(huge.text.length < 32000);
   assert.ok(huge.omittedTurns >= 5 && huge.text.includes('[cut here'));
+});
+
+test('Words the user removed do not come back unnoticed', () => {
+  const asked = (question: string, built: string, sent: string) => turn(1, { question: asAsked(question, built, sent) });
+  assert.equal(asAsked(' Why? ', 'all of it Why?', 'all of it Why?'), 'Why?');
+  assert.equal(build(page()).mustShow, false);
+
+  const without = build(page({ turns: [asked('secret question', 'goal secret question', 'ONLY THIS')] }));
+  assert.ok(!without.text.includes('secret question') && without.text.includes('reply 1'));
+  assert.equal(without.mustShow, true);
+
+  const shortened = page({ turns: [asked('Why?', 'the goal. Why?', 'Why?')] });
+  assert.ok(build(shortened).text.includes('Why?'));
+  assert.equal(build(shortened).mustShow, true);
+  // A pasted chat is not a message that was checked, and one that was sent whole is.
+  assert.equal(build(page({ turns: [...shortened.turns, turn(2, { state: 'pasted' })] })).mustShow, true);
+  assert.equal(build(page({ turns: [...shortened.turns, turn(2)] })).mustShow, false);
+  assert.equal(build(null, 'schema', shortened.turns[0]!.question).mustShow, true);
 });
 
 test('Unfinished turns are left out, and an unreadable page is sent as it is', () => {

@@ -8,6 +8,7 @@ export const perplexity: Provider = {
   id: 'perplexity',
   name: 'Perplexity',
   binaries: ['perplexity'],
+  identity: /^perplexity \d/m,
   installUrl: 'https://github.com/perplexityai/perplexity',
   signInCommand: 'perplexity login',
   runsIn: 'cloud',
@@ -38,11 +39,12 @@ export const perplexity: Provider = {
       switch (event.type) {
         case 'session.started':
           return [{ type: 'session', id: String(event.thread_id), url: safeUrl(event.web_url) }];
-        case 'turn.completed': ended = true; return [{ type: 'end', ok: true }];
-        case 'turn.cancelled': return [{ type: 'remote-stopped' }, ...fail('failed', 'The session was stopped.')];
-        case 'turn.failed': return fail('failed', String(event.error?.message ?? 'Perplexity reported a failure.'));
+        case 'turn.completed': ended = true; return [{ type: 'remote-ended' }, { type: 'end', ok: true }];
+        case 'turn.cancelled': return [{ type: 'remote-ended' }, ...fail('failed', 'The session was stopped.')];
+        case 'turn.failed': return [{ type: 'remote-ended' }, ...fail('failed', String(event.error?.message ?? 'Perplexity reported a failure.'))];
         case 'interaction.requested': return [{ type: 'activity', label: `Waiting for you: ${event.title ?? event.kind}` }];
-        case 'error': return fail(reasons[event.code] ?? 'failed', String(event.error ?? 'Perplexity reported an error.'));
+        // Signed out means it never started. Any other error, such as a lost connection, proves nothing.
+        case 'error': return [...(event.code === 'sign_in_required' ? [{ type: 'remote-ended' as const }] : []), ...fail(reasons[event.code] ?? 'failed', String(event.error ?? 'Perplexity reported an error.'))];
       }
       const item = event.item;
       if (item?.kind === 'answer_markdown' && typeof item.markdown === 'string') {

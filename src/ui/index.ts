@@ -11,6 +11,13 @@ import { CrosscheckSettings } from './settings';
 export function registerUi(plugin: Plugin, store: Store): void {
   // Unsent questions outlive a closed tab, until Obsidian closes.
   const drafts = new Map<string, Draft>();
+  // They follow a renamed note, whether it is open or not.
+  plugin.registerEvent(plugin.app.vault.on('rename', (file, before) => {
+    const draft = drafts.get(before);
+    if (!draft) return;
+    drafts.delete(before);
+    drafts.set(file.path, draft);
+  }));
   const actions = new Actions(plugin, store, drafts);
   plugin.registerView(PAGE_VIEW, leaf => new CrosscheckPageView(leaf, store, actions, drafts));
   plugin.registerView(LIST_VIEW, leaf => new CrosscheckListView(leaf, store, actions));

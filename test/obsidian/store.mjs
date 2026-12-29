@@ -109,14 +109,118 @@ writeFileSync(gate, '');
 await until('answer', () => /\^p1/.test(o.read(renamed)));
 assert.ok(!existsSync(path.join(o.vault, old)));
 
+step('a page renamed or deleted while it is being read');
+const moving = await good('createPage', { title: 'Moving', goal: 'Keep up' });
+const problems = o.errors.length;
+await o.page.evaluate(async path => {
+  const { vault } = window.app, store = window.app.plugins.plugins.crosscheck.store, file = vault.getAbstractFileByPath(path), { cachedRead, read } = vault;
+  vault.cachedRead = vault.read = async () => { throw new Error('ENOENT: moved while it was read'); };
+  try {
+    const seen = store.watch(path, () => {});
+    store.changed(file);
+    window.crosscheckMoved = [await store.preview({ path, provider: 'codex', model: '', question: 'Why?' }), await store.copyPage(path), await store.startFromNote(path)].map(r => r.ok);
+    seen();
+  } finally { vault.cachedRead = cachedRead; vault.read = read; }
+}, moving);
+await wait(300);
+assert.deepEqual(await o.page.evaluate(() => window.crosscheckMoved), [false, false, false]);
+assert.deepEqual(o.errors.slice(problems), []);
+
 step('deleting the page during a run keeps the answer');
 const gone = await good('createPage', { title: 'Deleted', goal: 'Delete me' });
 tool({ mode: 'decide', gate });
 await ask(gone);
 await o.page.evaluate(file => window.app.vault.trash(window.app.vault.getAbstractFileByPath(file), false), gone);
 writeFileSync(gate, '');
-await until('saved elsewhere', () => readdirSync(path.join(o.vault, 'Crosscheck')).some(n => n.startsWith('Answer from Codex')));
+const recovered = title => readdirSync(path.join(o.vault, 'Crosscheck')).filter(n => n.startsWith('Answer from')).map(n => o.read(`Crosscheck/${n}`)).find(t => t.includes(title));
+await until('saved elsewhere', () => recovered('called "Deleted"'));
+assert.match(recovered('called "Deleted"'), /> What is quickest\?[\s\S]*hosted calendar is the quickest[\s\S]*Proposed/);
 assert.ok(!existsSync(path.join(o.vault, gone)));
+
+const alive = pid => { try { process.kill(pid, 0); return !/\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
+const lastRun = () => JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1));
+const trash = file => o.page.evaluate(f => window.app.vault.trash(window.app.vault.getAbstractFileByPath(f), false), file);
+const orphans = async () => (await call('get')).orphans.map(r => [r.title, r.stopping]);
+
+step('another page with the same name never gets the answer');
+const first = await good('createPage', { title: 'Same name', goal: 'The first page' });
+tool({ mode: 'none', gate, reply: 'Only for the first page' });
+await ask(first);
+await trash(first);
+await until('listed', async () => (await orphans()).length === 1);
+assert.equal(await good('createPage', { title: 'Same name', goal: 'Different work' }), first);
+await wait(600);
+const second = o.read(first);
+assert.deepEqual(await orphans(), [['Same name', false]]);
+writeFileSync(gate, '');
+await until('kept apart', () => recovered('Only for the first page'));
+assert.equal(o.read(first), second);
+await until('no longer listed', async () => !(await orphans()).length);
+
+step('a deleted page that comes back gets its run and its answer');
+const back = await good('createPage', { title: 'Comes back', goal: 'Undo' });
+tool({ mode: 'none', gate, reply: 'Back where it belongs' });
+await ask(back);
+const whole = o.read(back);
+await trash(back);
+await until('listed', async () => (await orphans()).length === 1);
+await o.page.evaluate(([f, t]) => window.app.vault.create(f, t).then(() => {}), [back, whole]);
+await until('running again', async () => (await call('get')).pages.some(p => p.path === back && p.group === 'running'));
+assert.deepEqual(await orphans(), []);
+assert.equal(o.read(back), whole, 'not marked interrupted');
+writeFileSync(gate, '');
+await until('answer', () => /Back where it belongs/.test(o.read(back)));
+assert.equal((await call('get')).pages.filter(p => p.path === back).length, 1);
+assert.ok(!recovered('Back where it belongs'));
+
+step('a run without a page can be stopped');
+const lost = await good('createPage', { title: 'Lost', goal: 'Stop me' });
+tool({ mode: 'slow' });
+await ask(lost);
+const lostRun = lastRun();
+await trash(lost);
+await until('listed', async () => (await orphans()).length === 1);
+await call('stopOrphan', (await call('get')).orphans[0].id);
+await until('stopped', async () => !alive(lostRun.pid) && !(await orphans()).length);
+
+step('an online run that was not confirmed stopped is never called stopped');
+const online = await good('createPage', { title: 'Online', goal: 'Doubt' });
+tool({ mode: 'silent' });
+await ask(online, 'Which one?', 'perplexity');
+await call('stop', online);
+await until('doubt', () => /may still be working in the cloud/.test(o.read(online)));
+assert.ok(!/You stopped/i.test(o.read(online).replace('You stopped waiting', '')));
+
+step('a blank answer is not an answer');
+const blank = await good('createPage', { title: 'Blank', goal: 'Nothing' });
+tool({ mode: 'blank' });
+await ask(blank);
+await until('failed', () => /without an answer/.test(o.read(blank)));
+await until('not proof', async () => (await call('get')).providers.find(p => p.id === 'codex').state === 'failed');
+
+step('words taken out of a message do not go out with the next one unseen');
+const redacted = await good('createPage', { title: 'Redacted', goal: 'Keep SECRET out' });
+tool({ mode: 'none' });
+const about = question => ({ path: redacted, provider: 'codex', model: '', question });
+await good('send', { ...about('PRIVATE question'), packet: 'ONLY THIS' });
+await until('answer', () => /Morning demand/.test(o.read(redacted)));
+assert.equal(lastRun().prompt, 'ONLY THIS');
+assert.match(o.read(redacted), /this question was not in it/);
+await until('idle', async () => !(await call('get')).pages.some(p => p.path === redacted && p.group === 'running'));
+const again = await good('preview', about('Next?'));
+assert.ok(again.mustShow && !again.text.includes('PRIVATE') && again.text.includes('SECRET'));
+const count0 = asked();
+assert.equal((await call('send', { ...about('Next?'), packet: again.text })).ok, false);
+await good('send', { ...about('Next?'), packet: again.text, seen: true });
+await until('sent', () => asked() === count0 + 1);
+await until('settled', async () => !(await good('preview', about('Third?'))).mustShow);
+
+step('a run on another computer that ran out of time');
+const elsewhere = await good('createPage', { title: 'Elsewhere', goal: 'Wait' });
+await o.page.evaluate(([f, until]) => window.app.vault.append(window.app.vault.getAbstractFileByPath(f), `\n### 2026-01-02 03:04 Codex ^t1\n\n> [!question] You asked\n> Old?\n\n> [!todo] Waiting for Codex\n> Run elsewhere, gives up at ${until}\n`), [elsewhere, new Date(Date.now() + 3000).toISOString()]);
+await wait(1000);
+assert.match(o.read(elsewhere), /Waiting for Codex/);
+await until('interrupted', () => /Interrupted/.test(o.read(elsewhere)));
 
 step('stop, a failure, and a broken page');
 const other = await good('createPage', { title: 'Trouble', goal: 'Trouble' });
@@ -162,10 +266,23 @@ writeFileSync(path.join(o.vault, refused), o.read(refused).replace('crosscheck: 
 await wait(1500);
 const mine = o.read(refused);
 writeFileSync(gate, '');
-const kept = () => readdirSync(path.join(o.vault, 'Crosscheck')).map(n => o.read(`Crosscheck/${n}`)).find(t => t.startsWith('This answer could not be added to [[Not a page now]]'));
+const kept = () => readdirSync(path.join(o.vault, 'Crosscheck')).map(n => o.read(`Crosscheck/${n}`)).find(t => t.includes('This answer could not be added to [[Not a page now]]'));
 await until('the answer is kept', kept);
 assert.match(kept(), /Crosscheck property[\s\S]*Morning demand/);
 assert.equal(o.read(refused), mine);
+
+step('turning the plugin off during the sign-in check sends nothing');
+const off = await good('createPage', { title: 'Turned off', goal: 'Quiet' });
+tool({ mode: 'none', signInMs: 1500 });
+const sent = asked();
+const early = { path: off, provider: 'codex', model: '', question: 'Too late?' };
+await good('send', { ...early, packet: (await good('preview', early)).text });
+await until('sign-in check', () => existsSync(`${log}.sign-in`));
+await o.page.evaluate(() => window.app.plugins.disablePlugin('crosscheck'));
+await wait(2500);
+assert.equal(asked(), sent);
+await o.page.evaluate(() => window.app.plugins.enablePlugin('crosscheck'));
+await until('interrupted', () => /Interrupted/.test(o.read(off)));
 
 step('a crash during a run');
 const crashed = await good('createPage', { title: 'Crashed', goal: 'Crash me' });

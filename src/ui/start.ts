@@ -1,13 +1,15 @@
 import type { Store } from '../app/store';
 import type { Actions } from './actions';
 import { button, fill } from './dom';
+import { drawOrphans } from './orphans';
 import { remedy, usable } from './providers';
 
 /** First use, and any tab without a page. Says what this is, then whether the user's tools are ready. */
 export function drawStart(el: HTMLElement, store: Store, actions: Actions) {
-  const { providers, pages } = store.get();
-  fill(el, [providers, pages.length > 0], () => {
+  const { providers, pages, orphans } = store.get();
+  fill(el, [providers, pages.length > 0, orphans], () => {
     const box = el.createDiv({ cls: 'crosscheck-start-box' });
+    drawOrphans(box, orphans, store);
     box.createEl('h2', { text: 'One page for each piece of work' });
     const steps = box.createEl('ol', { cls: 'crosscheck-steps' });
     for (const [lead, rest] of [

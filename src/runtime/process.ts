@@ -24,12 +24,14 @@ export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: 
     const out = { stdout: '', stderr: '' };
     try { child = start(file, args, env, cwd); }
     catch (error) { resolve({ code: null, stdout: '', stderr: String(error) }); return; }
-    let done = false;
+    let done = false, exited = false;
+    // Once it has exited, its number may belong to another program.
+    const kill = () => { if (!exited) signalTree(child.pid, 'SIGKILL'); };
     const finish = (code: number | null) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      signalTree(child.pid, 'SIGKILL');
+      kill();
       resolve({ code, ...out });
     };
     const timer = setTimeout(() => { out.stderr += '\nTimed out.'; finish(null); }, ms);
@@ -42,6 +44,6 @@ export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: 
     child.on('error', error => { out.stderr += error.message; finish(null); });
     child.on('close', finish);
     // A background helper can hold the pipes open after the command itself is done.
-    child.on('exit', code => setTimeout(() => finish(code), 300));
+    child.on('exit', code => { kill(); exited = true; setTimeout(() => finish(code), 300); });
   });
 }

@@ -9,6 +9,8 @@ export interface Provider {
   name: string;
   /** Executable names to look for, without an extension. */
   binaries: string[];
+  /** Found in what the real tool prints for `--version`, so another program is not taken for it. */
+  identity: RegExp;
   installUrl: string;
   /** Command the user runs in a terminal to sign in. Shown, never executed. */
   signInCommand: string;
@@ -53,8 +55,8 @@ export type ProviderEvent =
   /** The whole answer so far, not a delta. */
   | { type: 'answer'; text: string }
   | { type: 'activity'; label: string }
-  /** The provider confirmed that remote work stopped. */
-  | { type: 'remote-stopped' }
+  /** The provider confirmed that nothing is left running in the cloud, however it ended. */
+  | { type: 'remote-ended' }
   | { type: 'end'; ok: true }
   | { type: 'end'; ok: false; reason: FailureReason; message: string };
 

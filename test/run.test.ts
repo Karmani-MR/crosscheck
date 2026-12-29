@@ -4,12 +4,14 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { claude } from '../src/providers/claude';
 import { codex } from '../src/providers/codex';
+import { perplexity } from '../src/providers/perplexity';
 import type { Provider } from '../src/providers/types';
 import { Leftovers, startedAt, type Entry } from '../src/runtime/leftovers';
 import { childEnv, locate, readShellPath, type Host } from '../src/runtime/locate';
 import { start } from '../src/runtime/process';
-import { check, run, tidy, type RunInput } from '../src/runtime/run';
+import { check, run, stopAllNow, tidy, type RunInput } from '../src/runtime/run';
 
 const box = mkdtempSync(path.join(tmpdir(), 'runner-test-'));
 after(() => rmSync(box, { recursive: true, force: true }));
@@ -131,14 +133,14 @@ test('Work left by a crash is stopped, but a reused process number is not', posi
   let saved: Entry[] = [];
   const leftovers = new Leftovers({ load: () => saved, save: entries => { saved = entries; } });
   const [left, other] = [0, 1].map(() => start(process.execPath, ['-e', 'setInterval(()=>{},1e3)'], process.env, box));
-  await leftovers.add(left!.pid!);
-  saved.push({ pid: other!.pid!, started: 'Thu Jan  1 00:00:00 1970' });
+  leftovers.add(left!.pid!);
+  saved.push({ pid: other!.pid!, started: Date.now() - 60000 });
   assert.equal(await leftovers.clean(), 1);
   assert.ok(await gone(left!.pid!));
   assert.ok(alive(other!.pid!));
   assert.deepEqual(saved, []);
   other!.kill('SIGKILL');
-  assert.equal(await startedAt(99999999), '');
+  assert.ok(Number.isNaN(await startedAt(99999999)));
 });
 
 test('Cloud work that was not confirmed stopped is reported as possibly running', posixOnly, async () => {
@@ -147,6 +149,73 @@ test('Cloud work that was not confirmed stopped is reported as possibly running'
   const running = go('stubborn', { provider: cloud, signal: control.signal }, { FAKE_PIDS: path.join(box, 'cloud') });
   await wait(1200); control.abort();
   assert.equal((await running as { mayStillBeRunning: boolean }).mayStillBeRunning, true);
+});
+
+test('Closing during the sign-in check sends nothing', posixOnly, async () => {
+  const mark = path.join(box, 'sign-in'), sent = path.join(box, 'sent');
+  const running = go('silent', {}, { FAKE_AUTH: mark, FAKE_PIDS: sent });
+  for (let i = 0; i < 100 && !existsSync(mark); i++) await wait(20);
+  stopAllNow();
+  assert.equal((await running).status, 'stopped');
+  await wait(300);
+  assert.ok(!existsSync(sent));
+});
+
+test('Closing ends a tool that ignores polite signals at once', posixOnly, async () => {
+  const pids = path.join(box, 'closing');
+  const running = go('stubborn', { graceMs: 60000 }, { FAKE_PIDS: pids });
+  for (let i = 0; i < 100 && !existsSync(pids); i++) await wait(50);
+  await wait(100);
+  stopAllNow();
+  for (const pid of readFileSync(pids, 'utf8').split(' ').map(Number)) assert.ok(await gone(pid));
+  assert.equal((await running).status, 'stopped');
+});
+
+test('Only Perplexity itself can say that online work has ended', posixOnly, async () => {
+  const pids = path.join(box, 'early'), control = new AbortController();
+  const running = go('silent', { provider: perplexity, signal: control.signal }, { FAKE_PIDS: pids });
+  for (let i = 0; i < 100 && !existsSync(pids); i++) await wait(50);
+  control.abort();
+  const early = await running as { status: string; message: string; mayStillBeRunning: boolean };
+  assert.deepEqual([early.status, early.mayStillBeRunning], ['stopped', true]);
+  assert.ok(!/stopped this/.test(early.message));
+  assert.equal((await go('offline', { provider: perplexity }) as { mayStillBeRunning: boolean }).mayStillBeRunning, true);
+});
+
+test('No signal is sent once the tool has exited', posixOnly, async () => {
+  const kill = process.kill, late: unknown[] = [];
+  assert.equal((await go('no-newline')).status, 'answered');
+  process.kill = ((pid: number, signal: string) => { late.push([pid, signal]); return true; }) as typeof process.kill;
+  try { await wait(500); } finally { process.kill = kill; }
+  assert.deepEqual(late, []);
+});
+
+test('Output in the wrong shape and remarks without an answer are failures, not crashes', posixOnly, async () => {
+  assert.equal((await go('odd-claude', { provider: claude })).status, 'failed');
+  const remark = await go('remark') as { status: string; partial: string };
+  assert.deepEqual([remark.status, remark.partial], ['failed', '']);
+});
+
+test('Another program is never shown as signed in', posixOnly, async () => {
+  const other = path.join(box, 'other');
+  writeFileSync(other, '#!/bin/sh\nexit 0\n'); chmodSync(other, 0o755);
+  for (const provider of [codex, claude, perplexity]) assert.equal((await check(provider, other, on('echo'))).state, 'unknown', provider.name);
+});
+
+test('The process is on record before it can have read the question', posixOnly, async () => {
+  let saved: Entry[] = [];
+  const pids = path.join(box, 'recorded');
+  const leftovers = new Leftovers({ load: () => saved, save: entries => { saved = entries; } });
+  // Written at once: a crash right after the start must not find the list empty.
+  void leftovers.add(process.pid);
+  assert.equal(saved.length, 1);
+  saved = [];
+  const running = go('silent', { leftovers }, { FAKE_PIDS: pids });
+  while (!saved.length) await new Promise(r => setImmediate(r));
+  assert.ok(!existsSync(pids));
+  // As after a crash, when only the record is left.
+  assert.equal(await leftovers.clean(), 1);
+  assert.equal((await running).status, 'failed');
 });
 
 test('Error text is stripped of keys, and working folders are removed', posixOnly, async () => {
@@ -158,7 +227,7 @@ test('Error text is stripped of keys, and working folders are removed', posixOnl
     assert.deepEqual(readdirSync(own), []);
     // After a crash the next start removes the folder, and only that kind of folder.
     for (const name of ['crosscheck-run-a', 'mine']) mkdirSync(path.join(own, name));
-    let saved: Entry[] = ['crosscheck-run-a', 'mine', '..'].map(name => ({ pid: 0, started: '', folder: path.join(own, name) }));
+    let saved: Entry[] = ['crosscheck-run-a', 'mine', '..'].map(name => ({ pid: 0, started: 0, folder: path.join(own, name) }));
     await new Leftovers({ load: () => saved, save: entries => { saved = entries; } }).clean();
     assert.deepEqual(readdirSync(own), ['mine']);
   } finally { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; }

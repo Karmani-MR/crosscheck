@@ -30,6 +30,7 @@ export const codex: Provider = {
   id: 'codex',
   name: 'Codex',
   binaries: ['codex'],
+  identity: /^codex-cli \d/m,
   installUrl: 'https://github.com/openai/codex',
   signInCommand: 'codex login',
   runsIn: 'local',
@@ -38,7 +39,7 @@ export const codex: Provider = {
   auth: {
     args: ['login', 'status'],
     read: ({ code, stdout, stderr }) =>
-      /not logged in/i.test(stdout + stderr) ? 'signed-out' : code === 0 ? 'signed-in' : 'unknown',
+      /not logged in/i.test(stdout + stderr) ? 'signed-out' : code === 0 && /logged in/i.test(stdout + stderr) ? 'signed-in' : 'unknown',
   },
   models: {
     args: ['debug', 'models'],
@@ -69,6 +70,8 @@ export const codex: Provider = {
       // Top-level errors include passing reconnects, so they are not an ending.
       if (event.type === 'error') return [{ type: 'activity', label: String(event.message ?? 'Reconnecting') }];
       const item = event.item;
+      // A remark made while working is not the answer.
+      if (item?.type === 'agent_message' && item.phase === 'commentary') return [{ type: 'activity', label: 'Working' }];
       if (item?.type === 'agent_message' && typeof item.text === 'string') return [{ type: 'answer', text: item.text }];
       if (item?.type === 'reasoning') return [{ type: 'activity', label: 'Thinking' }];
       return [];

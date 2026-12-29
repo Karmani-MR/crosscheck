@@ -206,7 +206,8 @@ function statusOf(turn: Turn, running: boolean, stopping: boolean): string {
   }
   if (turn.state === 'answered' || turn.state === 'pasted') return '';
   const what = turn.state === 'failed' ? `No answer from ${turn.by}.` : turn.state === 'stopped' ? `You stopped ${turn.by}.` : 'Interrupted.';
-  return turn.message && !what.startsWith(turn.message.replace(/\.$/, '')) ? `${what} ${turn.message}` : what;
+  // The message for a stop only says the same again.
+  return turn.message && turn.state !== 'stopped' && !what.startsWith(turn.message.replace(/\.$/, '')) ? `${what} ${turn.message}` : what;
 }
 
 /** Today needs only the time. */

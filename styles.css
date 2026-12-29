@@ -259,7 +259,8 @@
 .crosscheck-packet { margin-bottom: 8px; }
 .crosscheck-packet textarea { width: 100%; height: 34cqh; min-height: 120px; max-height: 340px; margin-top: 6px; resize: none; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); line-height: 1.55; }
 .crosscheck-packet-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--font-ui-small); line-height: 1.5; }
-.crosscheck-stale { color: var(--text-normal); }
+.crosscheck-look { margin-bottom: 8px; padding: 2px 0 2px 10px; border-inline-start: 2px solid var(--crosscheck-blue); font-size: var(--font-ui-small); line-height: 1.5; }
+.crosscheck-look:focus { outline: 2px solid var(--crosscheck-blue); outline-offset: 4px; }
 .crosscheck-question-field { display: block; width: 100%; min-height: 38px; max-height: 180px; padding: 8px 10px; resize: none; field-sizing: content; line-height: 1.45; }
 .crosscheck-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .crosscheck-bar select { max-width: 230px; }
@@ -318,6 +319,18 @@
 .crosscheck-start-note { margin-bottom: 8px; }
 .crosscheck-tool { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 4px 12px; padding: 12px 0; border-top: 1px solid var(--background-modifier-border); font-size: var(--font-ui-small); }
 @container crosscheck (max-width: 440px) { .crosscheck-tool { grid-template-columns: minmax(0, 1fr); } }
+
+/* A run whose page is gone */
+
+.crosscheck-orphan { display: flex; align-items: center; gap: 10px; font-size: var(--font-ui-small); line-height: 1.5; }
+.crosscheck-orphan > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.crosscheck-orphan .crosscheck-button { flex: none; }
+.crosscheck-start-box > .crosscheck-orphan { margin-bottom: 24px; }
+.crosscheck-banner > .crosscheck-orphan:not(:first-child) { margin-top: 16px; }
+.crosscheck-list .crosscheck-orphan { flex-wrap: wrap; align-items: start; gap: 6px 8px; margin-bottom: 18px; padding: 0 8px; }
+.crosscheck-list .crosscheck-orphan .crosscheck-ring { margin-top: 3px; }
+.crosscheck-list .crosscheck-orphan > div { flex-basis: calc(100% - 30px); }
+.crosscheck-list .crosscheck-orphan .crosscheck-button { margin-inline-start: 20px; }
 
 /* Sidebar list */
 

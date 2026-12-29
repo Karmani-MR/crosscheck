@@ -7,6 +7,7 @@ import { drawChallengeLine } from './challenge-line';
 import { Composer, type Draft } from './composer';
 import { button, fill, name, plain, plural } from './dom';
 import { ICON, type Host } from './host';
+import { drawOrphans } from './orphans';
 import { drawStart } from './start';
 import { Thread } from './thread';
 
@@ -62,7 +63,7 @@ export class CrosscheckPageView extends ItemView implements Host {
       if (id) this.goTo(id);
     } });
     this.live = root.createDiv({ cls: 'crosscheck-live', attr: { 'aria-live': 'polite' } });
-    this.register(this.store.subscribe(() => { if (!this.path) this.drawStartScreen(); }));
+    this.register(this.store.subscribe(() => { if (!this.path) this.drawStartScreen(); else if (this.view) this.drawBanner(this.view); }));
     this.register(() => this.stopWatching?.());
 
     // Links in rendered Markdown do nothing in a custom view unless it opens them.
@@ -167,9 +168,7 @@ export class CrosscheckPageView extends ItemView implements Host {
 
   private update(view: PageView) {
     const before = this.view, first = !before?.page && !!view.page;
-    // The store follows a renamed note, and so does the draft.
     if (view.path !== this.path) {
-      this.drafts.set(view.path, this.drafts.get(this.path) ?? { question: '' });
       this.path = view.path;
       this.app.workspace.requestSaveLayout();
     }
@@ -225,8 +224,10 @@ export class CrosscheckPageView extends ItemView implements Host {
   }
 
   private drawBanner({ status, why }: PageView) {
-    this.banner.toggle(status === 'missing' || status === 'unreadable');
-    fill(this.banner, [status, why], () => {
+    // Its page may be gone, or another note may have taken its place.
+    const orphans = this.store.get().orphans.filter(run => run.path === this.path);
+    this.banner.toggle(status === 'missing' || status === 'unreadable' || orphans.length > 0);
+    fill(this.banner, [status, why, orphans], () => {
       if (status === 'missing') {
         this.banner.createEl('strong', { text: 'This note is gone' });
         this.banner.createDiv({ text: `${why} If you put it back, this page returns by itself.` });
@@ -239,6 +240,7 @@ export class CrosscheckPageView extends ItemView implements Host {
         this.banner.createDiv({ text: 'Fix it in the note and it will show here again. You can still ask questions: each one is added at the end of the note, and nothing else changes.' });
         button(this.banner.createDiv({ cls: 'crosscheck-actions' }), { text: 'Open note', cls: 'crosscheck-main', run: () => this.store.openNote(this.path) });
       }
+      drawOrphans(this.banner, orphans, this.store);
     });
   }
 
@@ -250,7 +252,7 @@ export class CrosscheckPageView extends ItemView implements Host {
     const turn = page.turns.find(t => t.id === before.run!.turn);
     if (!turn) return;
     const challenge = turn.proposals.find(p => p.kind === 'challenge');
-    const words = { answered: `${turn.by} answered.`, failed: `No answer from ${turn.by}.`, stopped: `${turn.by} was stopped.`, interrupted: 'Interrupted.', waiting: '', pasted: '' }[turn.state];
+    const words = { answered: `${turn.by} answered.`, failed: `No answer from ${turn.by}. ${plain(turn.message ?? '')}`, stopped: `${turn.by} was stopped.`, interrupted: 'Interrupted.', waiting: '', pasted: '' }[turn.state];
     this.say(`${words}${challenge?.target ? ` It challenges ${name(challenge.target)}.` : ''}${turn.proposals.length ? ` ${plural(turn.proposals.length, 'change')} to settle. Press Escape in the question field to reach them.` : ''}`);
   }
 

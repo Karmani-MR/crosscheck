@@ -18,6 +18,21 @@ const PROPOSALS = `Propose a change only if it would still matter next week. Mos
 
 const EXAMPLE = '{"proposals":[{"kind":"challenge","target":"d1","text":"...","source":null,"restsOn":[]}]}';
 
+/**
+ * Added to the saved question when the user edited the text before it was sent.
+ * It is in the note itself, so it also holds after a restart and on another computer.
+ */
+const EDITED = '(The text was edited before it was sent.)';
+const LEFT_OUT = '(The text was edited before it was sent, and this question was not in it.)';
+
+/** What the page should record as asked, given the text that would have been sent and the text that is. */
+export function asAsked(question: string, built: string, sent: string) {
+  const asked = question.trim();
+  if (sent === built) return asked;
+  return `${asked}\n\n${sent.includes(asked) ? EDITED : LEFT_OUT}`;
+}
+const wasEdited = (question: string) => [EDITED, LEFT_OUT].some(note => question.trimEnd().endsWith(note));
+
 const cut = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}\n[cut here to keep this short]` : text;
 
 export function buildPacket(input: { page: Page | null; raw: string; question: string; structure: 'schema' | 'prompt' }): Packet {
@@ -31,7 +46,14 @@ export function buildPacket(input: { page: Page | null; raw: string; question: s
     'Answer the question directly. Check the decided items against what you know, and say so plainly if one is wrong.',
     PROPOSALS, format, wrap(sections.join('\n\n')), `Question from the user:\n${input.question.trim()}`,
   ].join('\n\n');
-  return { text, parts: [...parts, { label: 'Question', characters: input.question.trim().length }], omittedTurns };
+  return { text, parts: [...parts, { label: 'Question', characters: input.question.trim().length }], omittedTurns, mustShow: mustShow(input.page, input.raw) };
+}
+
+/** What the user took out of the last message would otherwise go out unnoticed with the next. */
+function mustShow(page: Page | null, raw: string) {
+  if (!page) return raw.includes(EDITED) || raw.includes(LEFT_OUT);
+  const last = page.turns.filter(t => t.state !== 'pasted').at(-1);
+  return !!last && wasEdited(last.question);
 }
 
 /** For pasting into any AI. It has no reply format, because nothing will read the answer. */
@@ -80,4 +102,4 @@ function describe(page: Page | null, raw: string) {
 
 const describeTurn = (turn: Turn) => turn.state === 'pasted'
   ? `[${turn.at}] Pasted from ${turn.by}:\n${cut(turn.reply, TURN_LIMIT)}`
-  : `[${turn.at}] The user asked: ${cut(turn.question, TURN_LIMIT)}\n${turn.by} answered:\n${cut(turn.reply, TURN_LIMIT)}`;
+  : `[${turn.at}] The user asked: ${turn.question.trimEnd().endsWith(LEFT_OUT) ? '(not included, because the user edited what was sent)' : cut(turn.question, TURN_LIMIT)}\n${turn.by} answered:\n${cut(turn.reply, TURN_LIMIT)}`;

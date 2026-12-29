@@ -19,9 +19,13 @@ export interface Store {
 
   /** Builds exactly what `send` would send. Free: nothing runs. */
   preview(ask: Ask): Promise<Result<Packet>>;
-  /** Resolves once the question is saved and the run has begun, not when it ends. */
-  send(ask: Ask & { packet: string }): Promise<Result<TurnId>>;
+  /**
+   * Resolves once the question is saved and the run has begun, not when it ends.
+   * `seen` says this exact packet was on screen. Without it, a packet marked `mustShow` is refused.
+   */
+  send(ask: Ask & { packet: string; seen?: boolean }): Promise<Result<TurnId>>;
   stop(path: string): void;
+  stopOrphan(id: string): void;
 
   settle(path: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }): Promise<Result>;
   answerChallenge(path: string, id: ProposalId, answer: 'keep' | 'reopen'): Promise<Result<{ flagged: ItemId[] }>>;
@@ -52,6 +56,8 @@ export interface Snapshot {
   pages: PageSummary[];
   /** Empty unless the user set a task folder. */
   tasks: TaskNote[];
+  /** Runs still going although their page was deleted or replaced. Show them with a Stop button. */
+  orphans: OrphanRun[];
   settings: Settings;
 }
 
@@ -118,6 +124,9 @@ export interface LiveRun {
   stopping: boolean;
 }
 
+/** Its answer goes to a new note, never into whatever now has the page's name. */
+export interface OrphanRun { id: string; path: string; title: string; provider: string; stopping: boolean }
+
 export interface Ask { path: string; provider: string; model: string; question: string }
 
 export interface Packet {
@@ -127,4 +136,6 @@ export interface Packet {
   parts: { label: string; characters: number }[];
   /** Turns left out to keep it short. Say so when it is not zero. */
   omittedTurns: number;
+  /** The user edited the last message, and this one is built from the whole page again. It must be seen before it is sent. */
+  mustShow: boolean;
 }

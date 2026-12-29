@@ -2,21 +2,32 @@
 // A stand-in for all three provider tools, for tests and screenshots. It never touches the network.
 // FAKE_TOOL_SCRIPT names a JSON file that is read on every run, so one Obsidian session can be
 // given a different answer each time: { "mode": "challenge", "target": "d1" }.
-//   mode     decide | next | challenge | close | none | bad-target | broken | slow | failing | hostile
+//   mode     decide | next | challenge | close | none | blank | bad-target | broken | slow | failing | hostile
+//            offline | silent (says nothing at all, as when stopped early)
 //   target   the decision or question ID that next, challenge and close name
 //   reply, proposals   replace the built-in wording
 //   delayMs, gate      wait this long, or until the gate file exists, before answering
 //   remote             an address that hostile content tries to load
+//   signInMs           how long the sign-in check takes
 // FAKE_TOOL_LOG names a file that gets one JSON line per question asked.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
+const readScript = () => {
+  const file = process.env.FAKE_TOOL_SCRIPT;
+  return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+};
 const flavor = args[0] === 'computer' || args[0] === 'status' ? 'perplexity'
   : args.includes('--print') || args[0] === 'auth' ? 'claude' : 'codex';
 const print = value => process.stdout.write(JSON.stringify(value) + '\n');
 
 // The free status commands the plugin runs before it asks anything.
-if (args[0] === '--version') { console.log('fake 1.0'); process.exit(0); }
+if (args[0] === '--version') { console.log('codex-cli 0.0.0\nperplexity 0.0.0\n0.0.0 (Claude Code) stand-in'); process.exit(0); }
+const script = readScript();
+if (args[1] === 'status' && script.signInMs) {
+  appendFileSync(`${process.env.FAKE_TOOL_LOG}.sign-in`, 'asked\n');
+  await new Promise(r => setTimeout(r, script.signInMs));
+}
 if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in'); process.exit(0); }
 if (args[0] === 'computer' && args[1] === 'status') { console.log('Signed in'); process.exit(0); }
 if (args[0] === 'auth' && args[1] === 'status') { print({ loggedIn: true }); process.exit(0); }
@@ -28,11 +39,6 @@ if (args[0] === 'debug' && args[1] === 'models') {
 let prompt = '';
 for await (const chunk of process.stdin) prompt += chunk;
 
-const readScript = () => {
-  const file = process.env.FAKE_TOOL_SCRIPT;
-  return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-};
-const script = readScript();
 const mode = script.mode ?? 'decide';
 if (process.env.FAKE_TOOL_LOG) {
   appendFileSync(process.env.FAKE_TOOL_LOG, JSON.stringify({ pid: process.pid, flavor, mode, args, prompt }) + '\n');
@@ -49,6 +55,7 @@ function answer() {
     proposal('challenge', 'The free plan takes no deposits, so no-shows would cost the shop', { target, source: 'https://example.com/plans' }));
   if (mode === 'close') return reply('That question now has an answer.',
     proposal('close', 'Yes, deposits are on the paid plan', { target }));
+  if (mode === 'blank') return { reply: '', proposals: [] };
   if (mode === 'none') return reply('Morning demand usually peaks first. Nothing on the page needs to change.');
   if (mode === 'bad-target') return reply('Two things point at entries that are not there.',
     proposal('challenge', 'A decision that does not exist looks wrong', { target: 'd99' }),
@@ -96,6 +103,8 @@ function hostile(remote) {
   };
 }
 
+if (mode === 'silent') await new Promise(r => setTimeout(r, 60000));
+if (mode === 'offline') { print({ type: 'error', code: 'network_error', error: 'Lost connection' }); process.exit(1); }
 if (flavor === 'codex') print({ type: 'thread.started', thread_id: `stand-in-${process.pid}` });
 if (flavor === 'perplexity') print({ type: 'session.started', thread_id: `stand-in-${process.pid}`, web_url: 'https://example.com/session' });
 if (flavor === 'claude') print({ type: 'system', subtype: 'init', session_id: `stand-in-${process.pid}` });

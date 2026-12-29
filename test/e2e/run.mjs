@@ -72,7 +72,8 @@ async function set(field, value) {
   else { await field.fill(value); await field.dispatchEvent('change'); }
 }
 
-async function ask(question, { provider, model, answer } = {}) {
+/** With `look`, the text has to be shown before it goes, so the first press sends nothing. */
+async function ask(question, { provider, model, answer, look } = {}) {
   if (answer) script(answer);
   if (provider) await set(cc('provider'), provider);
   if (model !== undefined) {
@@ -83,6 +84,13 @@ async function ask(question, { provider, model, answer } = {}) {
   await cc('question').fill(question);
   const before = runs().length;
   await cc('send').click();
+  if (look) {
+    await see('[data-cc="notice"]');
+    assert.equal(runs().length, before, 'text the user had not seen was sent');
+    // Longer than the moment in which a second press is ignored.
+    await wait(800);
+    await cc('send').click();
+  }
   for (let i = 0; i < 100 && runs().length === before; i++) await wait(100);
   assert.equal(runs().length, before + 1, 'the tool was not asked exactly once');
   return runs().at(-1);
@@ -177,7 +185,7 @@ try {
   await file(main, has('- Does the calendar take deposits at no extra cost? ^q1'));
 
   begin('switch provider: Claude proposes a next step that rests on d1');
-  let sent = await ask('What should we do next?', { provider: 'claude', answer: { mode: 'next', target: 'd1' } });
+  let sent = await ask('What should we do next?', { provider: 'claude', answer: { mode: 'next', target: 'd1' }, look: true });
   assert.equal(sent.flavor, 'claude');
   has('Use a hosted booking calendar', 'Which booking system should we use?')(sent.prompt);
   await turn('t2', 'answered');
@@ -265,23 +273,60 @@ try {
   await o.page.evaluate(() => window.app.workspace.getLeavesOfType('markdown').forEach(leaf => leaf.detach()));
   await fromList('needs-you', main);
 
+  begin('text that was read, hidden and then changed is shown again before it goes');
+  await cc('question').fill('Is that all?');
+  await cc('preview').click();
+  has('Is that all?')(await cc('packet').inputValue());
+  await cc('preview').click();
+  await o.page.evaluate(name => window.app.vault.process(window.app.vault.getAbstractFileByPath(name), text => text.replace('while it was running.', 'while it was running. UNSEEN')), main);
+  let count = runs().length;
+  script({ mode: 'none' });
+  await cc('send').click();
+  await see('[data-cc="notice"]');
+  has('UNSEEN')(await cc('packet').inputValue());
+  assert.equal(runs().length, count, 'text the user had not seen was sent');
+
+  begin('an edit stays with its page through a closed tab and a new name');
+  await cc('packet').fill('Only this. Is that all?');
+  await cc('preview').click();
+  await o.page.evaluate(() => window.app.workspace.activeLeaf.detach());
+  const renamed = main.replace('Pick', 'Choose');
+  const rename = (from, to) => o.page.evaluate(([from, to]) => window.app.fileManager.renameFile(window.app.vault.getAbstractFileByPath(from), to), [from, to]);
+  await rename(main, renamed);
+  await fromList('needs-you', renamed);
+  assert.equal(await cc('question').inputValue(), 'Is that all?');
+  await cc('send').click();
+  await see('[data-cc="notice"]');
+  assert.equal(await cc('packet').inputValue(), 'Only this. Is that all?');
+  assert.equal(runs().length, count);
+  await wait(800);
+  await cc('send').click();
+  await turn('t11', 'answered');
+  assert.equal(runs().at(-1).prompt, 'Only this. Is that all?');
+  await file(renamed, has('(The text was edited before it was sent.)'));
+  await rename(renamed, main);
+
+  begin('after an edited message, the whole page is shown before it is sent again');
+  await ask('And now?', { look: true });
+  await turn('t12', 'answered');
+
   begin('stop');
   sent = await ask('Stop this one.', { answer: { mode: 'slow' } });
-  await turn('t11', 'waiting');
+  await turn('t13', 'waiting');
   await cc('stop').click();
-  await turn('t11', 'stopped');
+  await turn('t13', 'stopped');
   await file(main, has('> [!failure] You stopped Codex'));
   await wait(500);
   assert.ok(!alive(sent.pid), 'the stopped tool is still running');
 
   begin('failure');
   await ask('Fail this one.', { answer: { mode: 'failing' } });
-  await turn('t12', 'failed');
+  await turn('t14', 'failed');
   await file(main, has('> [!failure] No answer from Codex', 'The stand-in tool was told to fail.'));
 
   begin('a hostile answer loads and runs nothing');
   await ask('Try something nasty.', { answer: { mode: 'hostile', remote } });
-  await turn('t13', 'answered');
+  await turn('t15', 'answered');
   await file(main, text => {
     assert.doesNotMatch(text, /^```dataview|<%|<img|<script|<iframe|!\[/m);
     assert.equal(text.match(/^## Decided$/gm).length, 1);
@@ -313,6 +358,37 @@ try {
   await o.page.evaluate(() => window.app.workspace.getLeavesOfType('markdown').forEach(leaf => leaf.detach()));
   await fromList('needs-you', main);
 
+  begin('a run whose page is deleted can still be stopped');
+  before = snapshot(o.vault);
+  await command('new-page');
+  await dialog('Short lived', 'Goes away.');
+  const lost = await newPage(before);
+  sent = await ask('Stay a while.', { provider: 'perplexity', answer: { mode: 'slow' } });
+  await turn('t1', 'waiting');
+  await o.page.evaluate(name => window.app.vault.trash(window.app.vault.getAbstractFileByPath(name), false), lost);
+  await o.page.getByText('Perplexity is still working on a page that was deleted: Short lived').locator('visible=true').first().waitFor();
+  assert.ok(alive(sent.pid));
+  await cc('stop-orphan').click();
+  await gone('[data-orphan]');
+  assert.ok(!alive(sent.pid), 'the run of a deleted page did not stop');
+  await o.page.evaluate(() => window.app.workspace.activeLeaf.detach());
+
+  begin('a cloud run that may still be going is not called stopped');
+  before = snapshot(o.vault);
+  await command('new-page');
+  await dialog('Cloud stop', 'Stop it early.');
+  await newPage(before);
+  await ask('Stay a while.', { provider: 'perplexity', answer: { mode: 'slow' } });
+  await turn('t1', 'waiting');
+  await cc('stop').click();
+  await turn('t1', 'failed');
+  for (const words of [await $('.crosscheck-status').innerText(), await o.page.locator('.workspace-leaf.mod-active .crosscheck-live').textContent()]) {
+    has(/may still be/)(words);
+    assert.doesNotMatch(words, /was stopped|You stopped Perplexity/);
+  }
+  await fromList('needs-you', main);
+  await set(cc('provider'), 'codex');
+
   begin('copy the page for any AI');
   await command('copy-page');
   await wait(300);
@@ -324,24 +400,24 @@ try {
   await command('paste-chat');
   await dialog('ChatGPT', 'You: any ideas?\nChatGPT: Offer a weekday discount. ^d1');
   // The hostile answer mentioned ^t99, but the page stores that escaped, so it uses up no ID.
-  await turn('t14', 'pasted');
+  await turn('t16', 'pasted');
   await file(main, has('> [!quote] Pasted from ChatGPT', '> ChatGPT: Offer a weekday discount.'));
   assert.doesNotMatch(o.read(main), /discount\. \^d1/);
   assert.ok(o.read(main).startsWith(untouched.trimEnd()), 'pasting changed earlier lines');
 
   begin('the app is killed during a run');
   sent = await ask('This one will be interrupted.', { answer: { mode: 'slow' } });
-  await turn('t15', 'waiting');
+  await turn('t17', 'waiting');
   await file(main, has('> [!todo] Waiting for Codex'));
   await wait(2000);
-  const count = runs().length;
+  count = runs().length;
   errors.push(...o.errors);
   await o.close({ kill: true, keep: true });
   assert.ok(alive(sent.pid), 'the test meant to leave the tool running');
   o = await open({ vault: o.vault, env });
   await command('open-list');
   await $(`[data-page="${main}"]`).click();
-  await turn('t15', 'interrupted');
+  await turn('t17', 'interrupted');
   await file(main, has('> [!warning] Interrupted'));
   await wait(3000);
   assert.equal(runs().length, count, 'something was sent again after the restart');
