@@ -1,6 +1,6 @@
 # Crosscheck page format
 
-A page is a Markdown note plus JSON files in the vault. The note holds the working plan, links and the state of each proposal. The JSON files hold the original questions, answers, pasted chats and proposed wording. Copy the note and its referenced files together to keep the history.
+This is the note behind a chat, which the format calls a page. A page is a Markdown note plus JSON files in the vault. The note holds the working plan, links and the state of each proposal. The JSON files hold the original questions, answers, pasted chats and proposed wording. Copy the note and its referenced files together to keep the history.
 
 ## Example
 

@@ -2,6 +2,7 @@ import { FileSystemAdapter, type TAbstractFile, TFile, TFolder, normalizePath, t
 import { REPLY_SCHEMA, type CheckedReply, type Edit, type NewTurn, type Prepared, type Records, type TurnResult } from '../page/contract';
 import { engine } from '../page/engine';
 import { noteLine } from '../page/markdown';
+import { NEW_CHAT, autoNamed, titleFrom, titleOf, untouched } from '../page/title';
 import type { ItemId, Page, ProposalId, RunMark, TurnId } from '../page/model';
 import { partText } from '../page/reply';
 import { providers } from '../providers';
@@ -28,8 +29,8 @@ const CHANGED = 'The note changed at the same moment. Try again.';
 const EMPTY: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
 
 interface Prefs { file?: string; model?: string; answeredAt?: number }
-/** `page` is as it was when asked. `waiting` names the file of its question. `lost`: the note is still there, but that question is not. */
-interface Active { file: TFile; mark: RunMark; live: LiveRun; control: AbortController; page: Page; waiting: string; lost: boolean }
+/** `page` is as it was when asked. `fresh`: this is the first question of a chat nobody has named. `waiting` names the file of its question. `lost`: the note is still there, but that question is not. */
+interface Active { file: TFile; mark: RunMark; live: LiveRun; control: AbortController; page: Page; waiting: string; lost: boolean; fresh: boolean }
 interface Watcher { path: string; turn: number; changed(view: PageView): void }
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
@@ -64,6 +65,8 @@ export class LiveStore implements Store {
   private answers: Answers;
   /** Names of notes being made. Obsidian would write a second one over the first. */
   private taken = new Set<string>();
+  /** Two quick presses on New chat ask for the same one. */
+  private making?: Promise<Result<string>>;
 
   constructor(private plugin: Plugin) {
     const adapter = this.app.vault.adapter;
@@ -146,18 +149,30 @@ export class LiveStore implements Store {
 
   // Pages
 
-  createPage({ title, goal }: { title: string; goal: string }): Promise<Result<string>> { return this.newPage(title, goal); }
+  newChat(): Promise<Result<string>> {
+    return this.making ??= this.emptyChat().finally(() => { this.making = undefined; });
+  }
 
-  private async newPage(title: string, goal: string, from?: string): Promise<Result<string>> {
+  /** The one that is still untouched, so that nobody ends up with a row of empty notes. */
+  private async emptyChat(): Promise<Result<string>> {
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      if (!autoNamed(file.basename) || this.runOn(file)) continue;
+      const text = await this.contents(file, true), parsed = text === undefined ? undefined : engine.parse(text);
+      // It may have been given a question or another name while it was read.
+      if (parsed?.ok && untouched(parsed.page) && !this.runOn(file) && this.file(file.path) === file && autoNamed(file.basename)) return ok(file.path);
+    }
+    return this.createPage({ title: NEW_CHAT, goal: '' });
+  }
+
+  async createPage({ title, goal, from }: { title: string; goal: string; from?: string }): Promise<Result<string>> {
     const name = title.trim();
-    if (!name) return no('Give the page a title first.');
     try {
       const made = engine.create({ title: name, goal: goal.trim(), date: day(), from });
       if (made.record) await this.answers.save(made.record);
       const file = await this.newNote(name, () => made.text);
       await this.read(file);
       return ok(file.path);
-    } catch (error) { return no(`The page could not be created. ${reason(error)}`); }
+    } catch (error) { return no(`The chat could not be created. ${reason(error)}`); }
   }
 
   /** Built with the same edits as a real page, so the sample cannot drift from the format. The note is written once, when it is complete. */
@@ -208,7 +223,7 @@ export class LiveStore implements Store {
     const body = text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim();
     const link = this.linkTo(note, normalizePath(`${this.settings.folder}/page.md`));
     const goal = body.length > NOTE_LIMIT ? `${body.slice(0, NOTE_LIMIT)}\n\n(The rest of the note was left out.)` : body;
-    const made = await this.newPage(note.basename, goal, link);
+    const made = await this.createPage({ title: note.basename, goal, from: link });
     return made.ok ? ok({ path: made.value, provider: this.addressee(note)?.id }) : made;
   }
 
@@ -216,7 +231,7 @@ export class LiveStore implements Store {
 
   async preview(ask: Ask): Promise<Result<Packet>> {
     const file = this.file(ask.path), provider = this.provider(ask.provider);
-    if (!file) return no('This page no longer exists.');
+    if (!file) return no('This chat no longer exists.');
     if (!provider) return no('Choose an AI first.');
     const raw = await this.contents(file, true);
     if (raw === undefined) return no(UNREAD);
@@ -227,17 +242,17 @@ export class LiveStore implements Store {
 
   async send(ask: Ask & { packet: string; seen?: boolean }): Promise<Result<TurnId>> {
     const file = this.file(ask.path), provider = this.provider(ask.provider);
-    if (!file) return no('This page no longer exists.');
+    if (!file) return no('This chat no longer exists.');
     if (!provider) return no('Choose an AI first.');
     if (!ask.question.trim()) return no('Write a question first.');
     if (this.closed) return no('Crosscheck is closing.');
-    if (this.runOn(file)) return no('This page is already waiting for an answer.');
+    if (this.runOn(file)) return no('This chat is already waiting for an answer.');
 
     const control = new AbortController();
     const live: LiveRun = { turn: 't0', provider: provider.id, model: ask.model, startedAt: Date.now(), timeoutSeconds: RUN_SECONDS, activity: '', stopping: false };
     // Claimed before the first wait, so a double click cannot start two runs.
     const mark: RunMark = { device: this.device, until: new Date(Date.now() + (RUN_SECONDS + 60) * 1000).toISOString() };
-    const active: Active = { file, mark, live, control, page: EMPTY, waiting: '', lost: false };
+    const active: Active = { file, mark, live, control, page: EMPTY, waiting: '', lost: false, fresh: false };
     this.runs.add(active);
     const turn: NewTurn = { by: provider.name, model: ask.model || undefined, at: minute(), question: ask.question.trim() };
     const begun = await this.edit(ask.path, (text, records) => {
@@ -247,7 +262,7 @@ export class LiveStore implements Store {
       if (built.mustShow && !ask.seen) return { ok: false, why: 'The last message was edited or its turn cannot be read. Look at the text of this one first.' };
       turn.question = asAsked(ask.question, built.text, ask.packet);
       const edit = engine.begin(text, turn, mark, records);
-      if (edit.ok) Object.assign(active, { page: parsed.page, waiting: edit.record?.name ?? '' });
+      if (edit.ok) Object.assign(active, { page: parsed.page, waiting: edit.record?.name ?? '', fresh: untouched(parsed.page) && autoNamed(file.basename) });
       return edit;
     });
     if (!begun.ok) {
@@ -260,8 +275,24 @@ export class LiveStore implements Store {
     this.changed(file);
     this.savePrefs(provider, { model: ask.model });
     void this.setSettings({ provider: provider.id });
+    if (active.fresh) await this.nameChat(file, ask.question);
     void this.finishRun(active, provider, turn, ask);
     return begun;
+  }
+
+  /** From its first words, in the note and as its file name. Whatever goes wrong here, the chat only keeps the name it had. */
+  private async nameChat(file: TFile, words: string) {
+    const title = titleFrom(words);
+    if (!title || title === NEW_CHAT) return;
+    try {
+      const named = await this.quiet(file.path, text => autoNamed(file.basename) ? engine.name(text, title) : { ok: false, why: '' });
+      // Someone who has linked to it knows it by its name, and Obsidian would stop to ask about the links.
+      const { resolvedLinks } = this.app.metadataCache;
+      if (!named.ok || Object.values(resolvedLinks).some(links => links[file.path])) return;
+      const path = await this.freePath(title, file.parent?.path);
+      try { if (autoNamed(file.basename) && this.file(file.path) === file) await this.app.fileManager.renameFile(file, path); }
+      finally { this.taken.delete(path); }
+    } catch (error) { console.warn('Crosscheck could not rename a chat.', error); }
   }
 
   private async finishRun(active: Active, provider: Provider, turn: NewTurn, ask: Ask & { packet: string }) {
@@ -297,8 +328,8 @@ export class LiveStore implements Store {
     if (kept.state !== 'answered' && !kept.partial && !doubt) return;
     if (kept.state === 'answered') kept.answer = apart(kept.answer, asked);
     const here = this.file(page.path) === page;
-    const goal = here ? `This answer could not be added to that page. ${why}`
-      : `The page for this answer was deleted or replaced before it arrived. It was called "${page.basename}".`;
+    const goal = here ? `This answer could not be added to that chat. ${why}`
+      : `The chat for this answer was deleted or replaced before it arrived. It was called "${page.basename}".`;
     let saved = '';
     try {
       const { basename } = await this.newNote(`Answer from ${provider.name} ${turn.at.replace(':', '.')}`, async (path, title) => {
@@ -307,10 +338,10 @@ export class LiveStore implements Store {
         if (made.exact) await this.answers.save(made.exact);
         return made.text;
       });
-      stay(() => `${provider.name}'s answer could not go into its page. It is in "${basename}".`);
+      stay(() => `${provider.name}'s answer could not go into its chat. It is in "${basename}".`);
     } catch (error) {
       stay(() => saved
-        ? `${provider.name}'s answer to a question on "${page.basename}" is in the file "${saved}", but no page could be made for it. ${reason(error)}`
+        ? `${provider.name}'s answer to a question on "${page.basename}" is in the file "${saved}", but no chat could be made for it. ${reason(error)}`
         : `${provider.name} replied to a question on "${page.basename}", but the reply could not be saved. ${reason(error)}`);
     }
   }
@@ -352,7 +383,7 @@ export class LiveStore implements Store {
 
   async copyPage(path: string): Promise<Result> {
     const file = this.file(path);
-    if (!file) return no('This page no longer exists.');
+    if (!file) return no('This chat no longer exists.');
     const raw = await this.contents(file, true);
     if (raw === undefined) return no(UNREAD);
     const { parsed } = await this.parse(raw, true);
@@ -361,9 +392,18 @@ export class LiveStore implements Store {
     return ok(undefined);
   }
 
-  pasteChat(path: string, { from, chat }: { from: string; chat: string }): Promise<Result<TurnId>> {
-    if (!chat.trim()) return Promise.resolve(no('Paste some text first.'));
-    return this.edit(path, (text, records) => engine.paste(text, { from: from.trim() || 'another chat', at: minute(), chat }, records));
+  async pasteChat(path: string, { from, chat }: { from: string; chat: string }): Promise<Result<TurnId>> {
+    if (!chat.trim()) return no('Paste some text first.');
+    const file = this.file(path);
+    let fresh = false;
+    const pasted = await this.edit(path, (text, records) => {
+      const parsed = engine.parse(text, records);
+      fresh = parsed.ok && !!file && untouched(parsed.page) && autoNamed(file.basename);
+      return engine.paste(text, { from: from.trim() || 'another chat', at: minute(), chat }, records);
+    });
+    // Copied chats often start with the name of whoever spoke first.
+    if (pasted.ok && file && fresh) await this.nameChat(file, chat.replace(/^\s*(?:you said|you|user|me):\s*/i, ''));
+    return pasted;
   }
 
   openNote(path: string, line?: number) {
@@ -540,7 +580,7 @@ export class LiveStore implements Store {
         if (this.runOn(file) || written() >= MAX_AUTOMATIC || !now.ok || !now.page.turns.some(t => t.id === turn.id && t.state === 'waiting' && t.file === turn.file)) return { ok: false, why: '' };
         const marked = engine.finish(text, turn.id, { by: turn.by, model: turn.model, at: turn.at, question: turn.question }, {
           state: 'interrupted', partial: '',
-          message: `This run ended before its answer reached this page, for example because Obsidian closed. Nothing was sent again.${cloud ? ` ${turn.by} may have finished it online, so look there before asking again.` : ''}`,
+          message: `This run ended before its answer was saved here, for example because Obsidian closed. Nothing was sent again.${cloud ? ` ${turn.by} may have finished it online, so look there before asking again.` : ''}`,
         }, turn.run, records, turn.file);
         // Writing here causes another read. If the turn were still waiting then, this would never end.
         const after = marked.ok && engine.parse(marked.text);
@@ -565,10 +605,10 @@ export class LiveStore implements Store {
   }
 
   private summary(file: TFile, page: Page | null): PageSummary {
-    const base = { path: file.path, title: page?.title || file.basename, sample: page?.sample ?? false, changed: file.stat.mtime };
+    const base = { path: file.path, title: titleOf(page, file.basename), sample: page?.sample ?? false, changed: file.stat.mtime };
     const active = this.runOn(file);
     if (active) return { ...base, group: 'running', reason: `${this.provider(active.live.provider)?.name} is working` };
-    if (!page) return { ...base, group: 'needs-you', reason: 'This page cannot be read' };
+    if (!page) return { ...base, group: 'needs-you', reason: 'This chat cannot be read' };
     const last = page.turns.at(-1);
     const challenged = page.decisions.filter(d => d.state === 'challenged').length;
     const flagged = [...page.decisions, ...page.questions, ...page.next].filter(item => item.checkAgain.length).length;
@@ -587,7 +627,7 @@ export class LiveStore implements Store {
 
   private async tell(watcher: Watcher) {
     const { path } = watcher, file = this.file(path), turn = ++watcher.turn;
-    let view: PageView = { path, status: 'missing', why: 'This page was deleted or moved.', page: null, run: null };
+    let view: PageView = { path, status: 'missing', why: 'This chat was deleted or moved.', page: null, run: null };
     if (file) {
       const text = await this.contents(file);
       if (text === undefined) return;
@@ -609,8 +649,8 @@ export class LiveStore implements Store {
    */
   private async edit<T>(path: string, act: (text: string, records: Records) => Edit<T>): Promise<Result<T>> {
     const file = this.file(path);
-    if (!file) return no('This page no longer exists.');
-    const gone: Edit<T> = { ok: false, why: 'This page was deleted or replaced.' };
+    if (!file) return no('This chat no longer exists.');
+    const gone: Edit<T> = { ok: false, why: 'This chat was deleted or replaced.' };
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         const text = await this.app.vault.read(file);
@@ -626,9 +666,9 @@ export class LiveStore implements Store {
           return done.ok ? done.text : current;
         });
         if (done?.ok) return ok(edit.value);
-        if (now === text) return no(done?.why ?? 'The page could not be read.');
+        if (now === text) return no(done?.why ?? 'The chat could not be read.');
       }
-    } catch (error) { return no(this.file(file.path) === file ? `The page could not be saved. ${reason(error)}` : gone.why); }
+    } catch (error) { return no(this.file(file.path) === file ? `The chat could not be saved. ${reason(error)}` : gone.why); }
     return no(CHANGED);
   }
 
@@ -644,11 +684,11 @@ export class LiveStore implements Store {
   }
 
   /** A name no other note has. A second note of the same name could take over the user's [[links]] to the first. */
-  private async freePath(title: string) {
-    const folder = normalizePath(this.settings.folder.trim() || '/');
+  private async freePath(title: string, within = this.settings.folder) {
+    const folder = normalizePath(within.trim() || '/');
     const made = () => folder === '/' || this.app.vault.getAbstractFileByPath(folder) instanceof TFolder;
     if (!made()) await this.app.vault.createFolder(folder).catch(error => { if (!made()) throw error; });
-    const name = title.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '').slice(0, 100).trim() || 'Untitled page';
+    const name = title.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '').slice(0, 100).trim() || 'Untitled chat';
     for (let i = 1; ; i++) {
       const free = `${name}${i > 1 ? ` ${i}` : ''}`, path = normalizePath(`${folder}/${free}.md`);
       if (this.taken.has(path)) continue;

@@ -1,23 +1,22 @@
-import { MarkdownView, Notice, type App, type PaneType, type Plugin } from 'obsidian';
+import { Events, MarkdownView, Notice, type App, type PaneType, type Plugin } from 'obsidian';
 import type { Store } from '../app/store';
 import type { Drafts } from './composer';
 import { tell } from './dom';
 import { LIST_VIEW } from './list-view';
-import { NewPageModal, PagePicker, PasteChatModal } from './modals';
+import { PagePicker, PasteChatModal } from './modals';
 import { CrosscheckPageView, PAGE_VIEW } from './page-view';
 
 /** What commands, buttons and lists all do the same way. */
 export class Actions {
   private app: App;
+  /** Obsidian says nothing when a tab goes from one chat to another. */
+  readonly tabs = new Events();
   constructor(plugin: Plugin, private store: Store, private drafts: Drafts) { this.app = plugin.app; }
 
   /** `at` is the button that was pressed, if there was one. */
-  newPage(at?: HTMLElement) {
-    new NewPageModal(this.app, at, async input => {
-      const made = await this.store.createPage(input);
-      if (made.ok) await this.openPage(made.value);
-      return made.ok ? '' : made.message;
-    }).open();
+  async newChat(at?: HTMLElement) {
+    const made = await this.store.newChat();
+    if (made.ok) await this.openPage(made.value); else tell(at, made.message);
   }
 
   async sample() {
@@ -39,7 +38,7 @@ export class Actions {
     return undefined;
   }
 
-  /** The start screen, for when there is no page to open. */
+  /** The start screen, for when there is no chat to open. */
   async openStart() { await this.openPage(''); }
 
   async openList() {
@@ -63,27 +62,27 @@ export class Actions {
     if (file) this.drafts.set(file, { question: task ? 'Do what the goal asks.' : '', provider });
     const view = await this.openPage(made.value.path, 'tab');
     if (task) view?.openPreview();
-    new Notice('Page started. Answers stay on it and are not written back to the note.');
+    new Notice('Chat started. Answers stay in it and are not written back to the note.');
   }
 
   async copy(path: string, at?: HTMLElement) {
     const view = this.app.workspace.getActiveViewOfType(CrosscheckPageView);
-    // Nothing can be pasted into a page that can't be read.
+    // Nothing can be pasted into a chat that can't be read.
     const back = view?.path === path && view.readable ? ', then use "Paste a chat" to bring the answer back' : '';
     const done = await this.store.copyPage(path);
-    if (done.ok) tell(at, 'Page copied.', `Page copied. Paste it into any AI${back}.`); else tell(at, done.message);
+    if (done.ok) tell(at, 'Chat copied.', `Chat copied. Paste it into any AI${back}.`); else tell(at, done.message);
   }
 
   paste(path: string, at?: HTMLElement) {
     // The dialog can stay open while the note gets a new name.
     const { vault } = this.app, file = vault.getFileByPath(path), now = () => file?.path ?? path;
     new PasteChatModal(this.app, at, async input => {
-      if (vault.getFileByPath(now()) !== file) return 'This page was deleted or replaced while you were here. Nothing was added.';
+      if (vault.getFileByPath(now()) !== file) return 'This chat was deleted or replaced while you were here. Nothing was added.';
       const done = await this.store.pasteChat(now(), input);
       if (!done.ok) return done.message;
       // Opening it again would take the place of whatever is in front by now.
       if (this.current() === now()) (await this.openPage(now()))?.goTo(done.value);
-      else new Notice(`The chat was added to "${now().split('/').pop()?.replace(/\.md$/, '')}".`);
+      else new Notice(`Added to "${now().split('/').pop()?.replace(/\.md$/, '')}".`);
       return '';
     }).open();
   }

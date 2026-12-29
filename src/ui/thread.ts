@@ -4,6 +4,7 @@ import type { PageView } from '../app/store';
 import type { Page, Proposal, Turn } from '../page/model';
 import { answerChallenge, plainKey } from './belief';
 import { noteLine } from '../page/markdown';
+import { untouched } from '../page/title';
 import { PagePart, Rows, SYNC, button, fill, list, name, named, savedAs, source, tell } from './dom';
 import { drawText } from './draw-text';
 import type { Host } from './host';
@@ -12,13 +13,16 @@ interface TurnData { turn: Turn; running: boolean; stopping: boolean; page: Page
 
 export class Thread extends PagePart<PageView> {
   readonly el = createDiv({ cls: 'crosscheck-thread' });
-  private empty = this.el.createDiv({ cls: 'crosscheck-empty', text: 'No questions yet. Ask one below.' });
+  private empty = this.el.createDiv({ cls: 'crosscheck-empty' });
   // The answers are history. What came out of them is above, so only the newest two start open.
   private turns = this.addChild(new Rows<TurnData>(this.el.createDiv({ cls: 'crosscheck-turns' }), data => data.turn.id, (_data, i, all) => new TurnRow(this.host, i >= all.length - 2)));
 
   draw({ page, run }: PageView) {
     if (!page) return;
     this.empty.toggle(!page.turns.length);
+    const fresh = untouched(page);
+    this.empty.toggleClass('is-fresh', fresh);
+    this.empty.setText(fresh ? 'What are you working on?' : 'No questions yet. Ask one below.');
     this.turns.set(page.turns.map(turn => ({ turn, page, running: run?.turn === turn.id, stopping: run?.turn === turn.id && run.stopping })));
   }
 }

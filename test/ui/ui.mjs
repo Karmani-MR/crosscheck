@@ -184,33 +184,31 @@ try {
   const good = await fake((f, path) => { const { page } = f.pages.get(path).view; f.update(path, { status: 'unreadable', page: null, why: 'Line 3 is broken.' }); return page; }, moved);
   await page.getByText('Line 3 is broken.').waitFor();
   assert.equal(await question(), 'One more thing');
-  const copied = async () => { await page.locator('[aria-label="Copy page for any AI"]:visible').click(); const note = page.locator('.notice').last(); await note.waitFor(); const text = await note.innerText(); await note.click(); await wait(500); return text; };
-  // A chat can't be pasted into a page that can't be read, so it is not advised.
-  assert.equal(await copied(), 'Page copied. Paste it into any AI.');
+  const copied = async () => { await page.locator('[aria-label="Copy chat for any AI"]:visible').click(); const note = page.locator('.notice').last(); await note.waitFor(); const text = await note.innerText(); await note.click(); await wait(500); return text; };
+  // A chat can't be pasted into a chat that can't be read, so it is not advised.
+  assert.equal(await copied(), 'Chat copied. Paste it into any AI.');
   await fake((f, [path, page]) => f.update(path, { status: 'ready', page, why: '' }), [moved, good]);
   await see('[data-item="d2"]');
-  assert.equal(await copied(), 'Page copied. Paste it into any AI, then use "Paste a chat" to bring the answer back.');
+  assert.equal(await copied(), 'Chat copied. Paste it into any AI, then use "Paste a chat" to bring the answer back.');
   await fake((f, path) => f.update(path, { status: 'missing', page: null, why: 'This page was deleted.' }), moved);
   await page.getByText('This note is gone').waitFor();
 
-  step('make a page');
+  step('start a new chat and type at once');
   await command('new-page');
-  await see('.crosscheck-modal');
-  await keys.press('Enter');
-  await page.getByText('Give the page a title first.').waitFor();
-  const saved = () => page.locator('.crosscheck-modal .crosscheck-saved:visible').allInnerTexts();
-  await keys.type('Winter storage *');
-  assert.equal(await page.getByText('Give the page a title first.').isVisible(), false);
-  assert.deepEqual(await saved(), ['Saved in the note as: Winter storage \uff0a']);
-  await o.shot(`ui-saved-as-${look}`);
-  await keys.press('Backspace');
-  await keys.press('Backspace');
-  await keys.press('Tab');
-  await keys.type('Keep twelve kayaks dry.');
-  assert.deepEqual(await saved(), []);
-  await keys.press('Control+Enter');
   await focused('question');
-  assert.deepEqual((await calls('createPage')).at(-1).slice(1), ['Winter storage', 'Keep twelve kayaks dry.']);
+  await page.getByText('What are you working on?').waitFor();
+  assert.equal(await page.locator('.modal, .crosscheck-modal').count(), 0);
+  assert.equal(await page.locator('.crosscheck-belief:visible').count(), 0);
+  assert.equal(await page.locator('.crosscheck-title:visible').innerText(), 'New chat');
+  await keys.type('Where do twelve kayaks go in winter?');
+  await o.shot(`ui-new-chat-${look}`);
+  // The same one comes back, with what was typed in it.
+  assert.equal(await page.locator('[data-page][aria-current]').innerText(), 'New chat');
+  await command('open-list');
+  await command('new-page');
+  await focused('question');
+  assert.equal(await question(), 'Where do twelve kayaks go in winter?');
+  assert.equal((await calls('newChat')).length, 2);
 
   step('paste a chat');
   await command('paste-chat');
@@ -232,7 +230,7 @@ try {
   await see('[data-cc="packet"]');
   assert.equal(await question(), 'Do what the goal asks.');
   assert.equal(await page.locator('[data-cc="provider"]:visible').inputValue(), 'claude');
-  await page.getByText('Page started. Answers stay on it and are not written back to the note.').waitFor();
+  await page.getByText('Chat started. Answers stay in it and are not written back to the note.').waitFor();
 
   step('the line goes away as soon as it would point at the wrong thing');
   await command('open-list');
@@ -322,9 +320,69 @@ try {
   await o.shot(`ui-challenged-wide-${look}`);
   assert.deepEqual((await covered()).found, []);
 
+  step('a long name keeps its ending on the button that sends');
+  const named = 'The quick local model on the shop computer (added)';
+  await page.setViewportSize({ width: 860, height: 700 });
+  const before = await fake((f, name) => { const old = f.providers; f.providers = old.map(p => ({ ...p, name })); f.emit(); return old.map(p => p.name); }, named);
+  await page.locator('[data-cc="send"]:visible', { hasText: named }).waitFor();
+  assert.deepEqual(await page.locator('[data-cc="send"]:visible').evaluate(send => {
+    const out = send.getBoundingClientRect(), pane = send.closest('.crosscheck-composer').getBoundingClientRect(), range = document.createRange();
+    range.selectNodeContents(send);
+    const inside = (a, b) => a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom;
+    return { words: [...range.getClientRects()].every(r => inside(r, out)), button: inside(out, pane), scrolls: send.scrollWidth > send.clientWidth };
+  }), { words: true, button: true, scrolls: false });
+  await o.shot(`ui-long-name-${look}`);
+  await fake((f, names) => { f.providers = f.providers.map((p, i) => ({ ...p, name: names[i] })); f.emit(); }, before);
+  await page.setViewportSize(roomy);
+
+  step('chats with the same title are told apart by their file');
+  await fake(f => { for (const path of ['Crosscheck/Deposit.md', 'Crosscheck/Deposit 2.md', 'Old/Deposit.md']) f.add(path, { title: 'Deposit', goal: '', sample: false, questions: [], next: [], turns: [], decisions: [] }); });
+  await command('open-list');
+  const row = path => page.locator(`[data-page="${path}"]`).innerText();
+  assert.match(await row('Crosscheck/Deposit 2.md'), /^Deposit\s+Deposit 2\.md$/);
+  assert.match(await row('Crosscheck/Deposit.md'), /^Deposit\s+Crosscheck\/Deposit\.md$/);
+  assert.equal(await row(narrow), 'Narrow\n1 challenge');
+  await command('open-page');
+  await page.locator('.prompt-input').fill('Deposit 2');
+  await page.locator('.suggestion-item', { hasText: 'Deposit · Deposit 2.md' }).waitFor();
+  await o.shot(`ui-same-title-${look}`);
+  await keys.press('Escape');
+
+  step('in a short, narrow window the thread, the text and Send all stay in reach');
+  await page.setViewportSize({ width: 720, height: 640 });
+  await fake(f => f.provider('codex', { state: 'signed-out', message: 'Not signed in' }));
+  await command('sample-page');
+  await see('.crosscheck-sample-note');
+  assert.match(await page.locator('.crosscheck-sample-note:visible').innerText(), /No AI was asked/);
+  await focused('question');
+  for (const signedIn of [false, true]) {
+    if (signedIn) {
+      await fake(f => f.provider('codex', { state: 'signed-in', message: '' }));
+      await page.locator('[data-cc="question"]:visible').fill('One\nTwo\nThree');
+    }
+    if (await page.locator('[data-cc="packet"]:visible').count() === 0) await page.locator('.crosscheck-foot button:visible').click();
+    await see('[data-cc="packet"]');
+    await wait(300);
+    const fits = await page.evaluate(() => {
+      const frame = [...document.querySelectorAll('.crosscheck-frame')].find(e => e.offsetParent), box = frame.getBoundingClientRect(), of = s => frame.querySelector(s).getBoundingClientRect();
+      const inside = s => { const r = of(s); return r.height > 0 && r.top >= box.top && r.bottom <= Math.min(box.bottom, innerHeight); };
+      return { thread: of('.crosscheck-scroll').height >= 80, text: inside('[data-cc="packet"]'), question: inside('[data-cc="question"]'), send: inside('[data-cc="send"]'), hide: inside('.crosscheck-foot button') };
+    });
+    await o.shot(`ui-short-${signedIn ? 'ready' : 'signed-out'}-${look}`);
+    assert.deepEqual(fits, { thread: true, text: true, question: true, send: true, hide: true });
+  }
+
+  step('the sample stops saying that no AI was asked once one was');
+  await page.locator('.crosscheck-foot button:visible').click();
+  const sample = await page.evaluate(() => [...document.querySelectorAll('[data-page][aria-current]')].at(-1)?.dataset.page);
+  await fake((f, path) => f.edit(path, p => { while (p.turns.length < 3) p.turns.push(f.answer(p.turns.length + 1, 'Codex', '09:00', 'And in winter?', 'Yes.')); }), sample);
+  await page.locator('.crosscheck-sample-note:visible', { hasText: 'The shop and the first two answers are made up.' }).waitFor();
+  assert.doesNotMatch(await page.locator('.crosscheck-sample-note:visible').innerText(), /No AI/);
+  await page.setViewportSize(roomy);
+
   step('no motion for those who ask for none');
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await fake(f => f.add('Crosscheck/Calm.md', { ...f.pages.get('Crosscheck/Winter storage.md').view.page, title: 'Calm', turns: [], decisions: [{ id: 'd1', text: 'Close in winter', line: 9, restsOn: [], checkAgain: [], state: 'standing', challenges: [] }] }));
+  await fake(f => f.add('Crosscheck/Calm.md', { title: 'Calm', goal: 'Plan the winter.', sample: false, questions: [], next: [], turns: [], decisions: [{ id: 'd1', text: 'Close in winter', line: 9, restsOn: [], checkAgain: [], state: 'standing', challenges: [] }] }));
   await command('open-list');
   await page.evaluate(() => document.querySelector('[data-page="Crosscheck/Calm.md"]').focus());
   await keys.press('Enter');

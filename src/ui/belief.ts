@@ -34,8 +34,9 @@ export class Belief extends PagePart<Page> {
   });
 
   draw(page: Page) {
-    this.goal.toggleClass('crosscheck-empty', !page.goal);
-    void this.goalText.set(page.goal || 'No goal yet. Write one under Goal in the note.', page.goalQuoted).then(() => this.measure());
+    this.goal.toggle(!!page.goal);
+    this.el.toggleClass('has-no-goal', !page.goal);
+    void this.goalText.set(page.goal, page.goalQuoted).then(() => this.measure());
     const items = describe(page);
     for (const { title, rows, empty } of this.groups) {
       rows.set(items[title]);

@@ -138,12 +138,12 @@ try {
     await keys.press('Escape');
     await until('the dialog is closed', async () => !await count(own, '.crosscheck-modal'));
     await use(page);
-    await press('Copy page for any AI');
-    await until('the button says so', () => own.evaluate(() => [...document.querySelectorAll('.crosscheck-tools button')].some(e => e.innerText === 'Page copied.')));
+    await press('Copy chat for any AI');
+    await until('the button says so', () => own.evaluate(() => [...document.querySelectorAll('.crosscheck-tools button')].some(e => e.innerText === 'Chat copied.')));
     assert.equal(await count(page, '.notice'), 0);
     await o.shot('ui-window-copied', own);
     await use(own);
-    await until('the button is itself again', () => count(own, '.crosscheck-tools [aria-label="Copy page for any AI"] svg'));
+    await until('the button is itself again', () => count(own, '.crosscheck-tools [aria-label="Copy chat for any AI"] svg'));
   });
 
   await step('the list in the main window leads back here', async () => {

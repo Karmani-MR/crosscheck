@@ -62,8 +62,8 @@ export class FakeStore implements Store {
   ];
 
   constructor(private app: App) {
-    this.pages.set(MAIN, { view: { path: MAIN, status: 'ready', why: '', page: kayak(), run: null } });
-    app.workspace.onLayoutReady(() => { void this.note(MAIN); });
+    // Like the real one, it lists a chat only once its note is there.
+    app.workspace.onLayoutReady(() => { void this.add(MAIN, kayak()); });
   }
 
   /** The UI knows a page by its note, so each has an empty one in the vault. */
@@ -162,11 +162,10 @@ export class FakeStore implements Store {
     return () => { this.watchers.delete(watcher); };
   }
 
-  async createPage({ title, goal }: { title: string; goal: string }) {
-    this.calls.push(['createPage', title, goal]);
-    const path = `Crosscheck/${title}.md`;
-    if (this.pages.has(path)) return no('There is already a page with that name.');
-    await this.add(path, { title, goal, sample: false, decisions: [], questions: [], next: [], turns: [] });
+  async newChat() {
+    this.calls.push(['newChat']);
+    const path = 'Crosscheck/New chat.md';
+    if (!this.pages.has(path)) await this.add(path, { title: 'New chat', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] });
     return ok(path);
   }
   async createSample() {

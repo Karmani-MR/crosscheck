@@ -206,7 +206,7 @@ try {
     await o.shot(`ui-reading-${look}-unreadable`);
     await page.getByRole('button', { name: 'Paste a chat' }).locator('visible=true').click();
     await page.locator('.crosscheck-modal textarea').fill('Use the wall rack.');
-    await page.getByRole('button', { name: 'Add to page' }).click();
+    await page.getByRole('button', { name: 'Add to chat' }).click();
     await see('.crosscheck-modal .crosscheck-error', why);
     assert.equal(await page.locator('.crosscheck-modal textarea').inputValue(), 'Use the wall rack.');
     await o.shot(`ui-reading-${look}-paste`);

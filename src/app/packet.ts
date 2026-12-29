@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { MAX_PROPOSALS, REPLY_FENCE } from '../page/contract';
 import type { Page, Turn } from '../page/model';
+import { NEW_CHAT } from '../page/title';
 import type { Packet } from './store';
 
 const TURNS = 6;
@@ -73,7 +74,9 @@ function describe(page: Page) {
   const add = (label: string, text: string) => { sections.push(text); parts.push({ label, characters: text.length }); };
   const line = (item: { id: string | null; text: string; restsOn: string[]; checkAgain: string[] }, extra = '') =>
     `- ${item.id ? `${item.id}: ` : ''}${item.text}${item.restsOn.length ? ` (rests on ${item.restsOn.join(', ')})` : ''}${item.checkAgain.length ? ` (needs another look: ${item.checkAgain.join(', ')} was reopened)` : ''}${extra}`;
-  add('Goal', `# ${page.title}\n\nGoal:\n${cut(page.goal, RAW_LIMIT) || '(none written)'}`);
+  const title = page.title === NEW_CHAT ? '' : page.title;
+  if (page.goal) add('Goal', `${title && `# ${title}\n\n`}Goal:\n${cut(page.goal, RAW_LIMIT)}`);
+  else if (title) add('Title', `# ${title}`);
 
   const unread = new Set(page.turns.filter(t => t.damaged || t.missing).map(t => t.id));
   const missing = page.turns.filter(t => t.missing).length, damaged = unread.size - missing;
@@ -98,6 +101,7 @@ function describe(page: Page) {
   }
   if (recent.length) add(recent.length === 1 ? 'last turn' : `last ${recent.length} turns`, `Recent turns, oldest first:\n\n${recent.join('\n\n')}`);
   if (unread.size) sections.push(unread.size === 1 ? 'One turn that could not be read was left out.' : `${unread.size} turns that could not be read were left out.`);
+  if (!sections.length) sections.push('(Nothing is on the page yet.)');
   return { sections, parts, omittedTurns: usable.length - recent.length, damagedTurns: damaged, missingTurns: missing };
 }
 

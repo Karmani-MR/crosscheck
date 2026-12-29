@@ -12,9 +12,10 @@ export interface Store {
   /** Loads a page and keeps it current while the returned handle is open. */
   watch(path: string, changed: (view: PageView) => void): () => void;
 
-  createPage(input: { title: string; goal: string }): Promise<Result<string>>;
+  /** An empty chat to type into. Gives the one that is still untouched, if there is one. It is named after its first question. */
+  newChat(): Promise<Result<string>>;
   createSample(): Promise<Result<string>>;
-  /** Copies the note's text into a new page's goal. The note itself is not changed. */
+  /** Copies the note's text into a new chat's goal. The note itself is not changed. */
   startFromNote(path: string): Promise<Result<{ path: string; provider?: string }>>;
 
   /** Builds exactly what `send` would send. Free: nothing runs. */

@@ -1,35 +1,36 @@
 # Crosscheck
 
-Crosscheck is an Obsidian plugin that keeps one Markdown page for each piece of work, where every AI answer proposes changes, you accept or reject them, and another AI can challenge what you decided.
+Crosscheck is an Obsidian plugin that keeps one chat for each piece of work as a Markdown note, where every AI answer proposes changes, you accept or reject them, and another AI can challenge what you decided.
 
-![A page in dark mode. An amber line joins a new challenge from Perplexity to the decision it questions.](images/challenge-dark.png)
+![A chat in dark mode. An amber line joins a new challenge from Perplexity to the decision it questions.](images/challenge-dark.png)
 
 The kayak shop and the answers in these pictures are made up. No real AI was asked.
 
 A challenge names one of your decisions and gives a reason. The decision turns amber until you keep it or reopen it. Reopening strikes it through, adds it to the open questions and flags whatever rested on it. Nothing is deleted.
 
-![The same page after reopening. The decision is struck through, it is listed under Open, and the step that rested on it asks whether it still holds.](images/reopened-dark.png)
+![The same chat after reopening. The decision is struck through, it is listed under Open, and the step that rested on it asks whether it still holds.](images/reopened-dark.png)
 
 ## The first two minutes
 
-You need Obsidian 1.10.6 or newer on a desktop computer and at least one of [Codex, Claude Code or the Perplexity CLI](#what-each-ai-tool-needs), signed in. To look around without any of them, run **Crosscheck: Open a sample page** from the command palette. The sample is labelled as a sample and asks no AI anything.
+You need Obsidian 1.10.6 or newer on a desktop computer and at least one of [Codex, Claude Code or the Perplexity CLI](#what-each-ai-tool-needs), signed in. To look around without any of them, run **Crosscheck: Open a sample chat** from the command palette. The sample is labelled as a sample and asks no AI anything.
 
-![The sample page in light mode, with one challenge and one proposed question waiting.](images/sample-light.png)
+![The sample chat in light mode, with one challenge and one proposed question waiting.](images/sample-light.png)
 
 1. [Install the plugin](#install-by-hand) and enable it.
 2. Open **Settings → Crosscheck** and check that your tool is found. **Send test question** asks it one tiny question, which counts against your plan.
-3. Run **Crosscheck: New page**. Give it a title and a goal, such as "Pick a booking system" and "Choose one before April".
-4. Ask a question. **Show the text** shows the text of the message, and you can edit it. The tool may add its own instructions. Then press the send button, which names the AI, such as **Send to Codex**.
+3. Run **Crosscheck: New chat** and ask a question. The chat is named after your first question. There is nothing to fill in first, and you can add a goal in the note later.
+4. **Show the text** shows the text of the message, and you can edit it. The tool may add its own instructions. Then press the send button, which names the AI, such as **Send to Codex**.
 5. When the answer arrives, accept, edit or reject each proposed change. An answer proposes at most two, and often none. Anything beyond that, or about something that isn't open any more, stays in the answer as text.
 6. Pick another AI, or another model of the same one, and ask it to check what you decided.
 
 Other ways in and out:
 
-- When a page is open as a plain note, **Crosscheck: Open this note in Crosscheck**, also in the note's file menu, shows it as a page again.
-- **Crosscheck: Start a page from this note** copies the open note's text into the goal of a new page, which links to the original. The result stays on the page: nothing is written back to the note you started from. A new page never takes the name of a note you already have, so a page started from "Price list" is called "Price list 2".
-- If you keep task notes in one folder, enter it as **Task folder** in the settings. Notes there with `to: codex`, `to: claude` or `to: perplexity` and `status: pending` in their properties appear under Needs you, and clicking one starts a page. The answer is not written back to the task note, and its status is not changed.
-- **Crosscheck: Copy page for any AI** copies the page for an AI that has no command line, and **Crosscheck: Paste a chat** brings the conversation back as part of the page.
-- **Crosscheck: Show my pages** lists every page under Needs you, Running or Quiet.
+- When a chat is open as a plain note, **Crosscheck: Open this note in Crosscheck**, also in the note's file menu, shows it as a chat again.
+- **Crosscheck: Start a chat from this note** copies the open note's text into the goal of a new chat, which links to the original. The result stays in the chat: nothing is written back to the note you started from. A new chat never takes the name of a note you already have, so a chat started from "Price list" is called "Price list 2".
+- If you keep task notes in one folder, enter it as **Task folder** in the settings. Notes there with `to: codex`, `to: claude` or `to: perplexity` and `status: pending` in their properties appear under Needs you, and clicking one starts a chat. The answer is not written back to the task note, and its status is not changed.
+- **Crosscheck: Copy chat for any AI** copies the chat for an AI that has no command line, and **Crosscheck: Paste a chat** brings that conversation back into it.
+- **Crosscheck: New chat** opens the chat you left empty, if there is one, instead of making another. The name comes from the words of your first question or of the chat you pasted first, on your computer, without asking an AI. A chat that you titled or whose note you renamed keeps your name, and so does the note of a chat that another note links to.
+- **Crosscheck: Show my chats** lists every chat under Needs you, Running or Quiet.
 
 ## Install by hand
 
@@ -76,14 +77,14 @@ Nothing is sent until you press the send button (**Send to Codex**, for example)
 It contains:
 
 - short instructions about the reply
-- the page's title and goal
+- the chat's title, and its goal if you wrote one
 - your decisions, open and answered questions, and unfinished next steps
 - up to six recent answers or pasted chats, shortened if long
 - your question
 
-Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you have one. A goal started from a note holds a copy of that note, so it is sent with the page. A turn that is damaged or not on this device is left out, and a page that cannot be read is not sent. **Show the text** shows the text of the message before it goes. The tool may add its own instructions, and Codex also gets a fixed reply format, which holds field names and nothing from your notes.
+Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you have one. A goal started from a note holds a copy of that note, so it is sent with the chat. A turn that is damaged or not on this device is left out, and a chat that cannot be read is not sent. **Show the text** shows the text of the message before it goes. The tool may add its own instructions, and Codex also gets a fixed reply format, which holds field names and nothing from your notes.
 
-If you edit a message before sending it, the page says so. The next message on that page is built from the whole page again, so Crosscheck shows it to you before it can go out.
+If you edit a message before sending it, the chat says so. The next message in that chat is built from the whole chat again, so Crosscheck shows it to you before it can go out.
 
 The plugin makes no network requests of its own and collects no analytics. It starts the tool without a shell, in an empty temporary folder, with the question on standard input. The tool inherits your environment variables, as it would in a terminal. If a tool is not in a usual place, Crosscheck runs your login shell once to read its `PATH`.
 
@@ -103,13 +104,13 @@ For Claude, we have only seen these settings take effect in the start message of
 
 Stopping a local tool ends its process. Stopping a Perplexity question, losing the connection or closing Obsidian may leave it running online. Crosscheck says "stopped" only when Perplexity confirms it, so check the session before asking again.
 
-An answer goes only where its own question is still waiting. If the page is deleted, its contents are replaced or you remove the waiting question by hand, the run stays listed with a Stop button. What arrives goes into a new page called "Answer from ...", which names the page it came from and holds the question, the answer and its proposals. A challenge, or an answer to one of the old page's open questions, is kept there as a comment without buttons.
+An answer goes only where its own question is still waiting. If the chat is deleted, its contents are replaced or you remove the waiting question by hand, the run stays listed with a Stop button. What arrives goes into a new chat called "Answer from ...", which names the chat it came from and holds the question, the answer and its proposals. A challenge, or an answer to one of the old chat's open questions, is kept there as a comment without buttons.
 
-Sources are given by the model. Nobody checks them, and the page says so next to each one.
+Sources are given by the model. Nobody checks them, and the chat says so next to each one.
 
-## What a page looks like on disk
+## What a chat looks like on disk
 
-A page is an ordinary note that you can read and edit without the plugin. The full format is in [docs/PAGE_FORMAT.md](docs/PAGE_FORMAT.md).
+A chat is an ordinary note that you can read and edit without the plugin. The full format is in [docs/PAGE_FORMAT.md](docs/PAGE_FORMAT.md).
 
 ```markdown
 ---
@@ -139,7 +140,7 @@ Each question, answer and pasted chat is a file of its own in the folder **Cross
 
 - Without the plugin, your decisions, questions and next steps are readable in the note. The answers are readable in any text editor, as JSON.
 - If you use Obsidian Sync, turn on **All other types** in its settings on each device. Without it, the answer files stay behind. Crosscheck then says "This answer hasn't arrived on this device yet" and shows it once it has.
-- Back up both folders. If you share only a note, its answers do not go with it. If you delete a page, its answer files stay until you delete them.
+- Back up both folders. If you share only a note, its answers do not go with it. If you delete a chat, its answer files stay until you delete them.
 - You can rename or move the answers folder. Crosscheck finds a file by its name anywhere in the vault. A folder whose name starts with a dot does not work.
 
 The name of a file is a checksum of its text. If the text was changed, that turn is shown as damaged and is not sent to an AI. Crosscheck never changes or deletes an answer file.
@@ -154,32 +155,32 @@ If Obsidian closes during a run, the question is already saved. The next start m
 
 ## How to remove it
 
-Disable Crosscheck under **Settings → Community plugins**, then delete `.obsidian/plugins/crosscheck`. Your pages stay as ordinary Markdown notes, and your answer files stay beside them.
+Disable Crosscheck under **Settings → Community plugins**, then delete `.obsidian/plugins/crosscheck`. Your chats stay as ordinary Markdown notes, and your answer files stay beside them.
 
 The plugin keeps the folder names and the last-used provider in `data.json`, which is deleted with its folder. Program paths, model choices and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
 
 ## Limits
 
 - Desktop only. There is no mobile version.
-- One run at a time on each page, with a ten-minute limit.
+- One run at a time in each chat, with a ten-minute limit.
 - Answers appear when they are finished. While you wait you see the elapsed time and whatever the tool reports.
 - No boards, schedules, automatic runs, API keys or local models, and no tool edits your files.
 - A challenge is one model's opinion. It can be wrong, and so can the decision it leaves standing.
 - How often the proposals are worth accepting has not been measured.
 - Web links in an answer can be clicked. Nobody checks where they lead. When a link's words aren't its address, the address is shown beside it. This doesn't apply to links in the goal and in items you wrote, which Obsidian draws itself.
 - An ID can be used again if you delete every trace of it from the note.
-- If a sync tool or another program changes a page at the same instant as Crosscheck, one of the two edits can be lost. Obsidian gives plugins no way to rule that out.
-- When you edit a page by hand, indent the lines that continue an item, and use `#` headings, because `===` underlines don't end a section.
-- If Obsidian is killed at the exact moment an answer is being saved, the answer can be in the answers folder while its page says "Interrupted".
+- If a sync tool or another program changes a chat at the same instant as Crosscheck, one of the two edits can be lost. Obsidian gives plugins no way to rule that out.
+- When you edit a chat by hand, indent the lines that continue an item, and use `#` headings, because `===` underlines don't end a section.
+- If Obsidian is killed at the exact moment an answer is being saved, the answer can be in the answers folder while its chat says "Interrupted".
 - A fault in Electron, which Obsidian is built on, can break off work when a second Obsidian window closes. Settings is one from Obsidian 1.16. If you close it again and again while an answer arrives, that answer can get stuck or be cut short. Crosscheck then doesn't call it answered. Press Stop, and what had arrived is kept. The fault is [fixed in Electron 42.10.0](https://releases.electronjs.org/release/v42.10.0).
 - If the answers folder can't be written to when an answer arrives, that answer is lost. A notice says so.
-- When a tool fails after its answer arrived, the page says there was no answer, and then shows the text it kept.
+- When a tool fails after its answer arrived, the chat says there was no answer, and then shows the text it kept.
 - Invisible characters in a note you use as a goal are sent to the AI along with the rest, and nothing on screen shows them.
-- If a note's name has signs that could run code, such as `$`, `<` or `&`, a page started from it gives the name without a link. If it is a task note, it also stays in the list after you start it.
+- If a note's name has signs that could run code, such as `$`, `<` or `&`, a chat started from it gives the name without a link. If it is a task note, it also stays in the list after you start it.
 - Checked with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
-- Some formatters put a space into an ID, as in `^d 1`. Crosscheck names the line and the repair on the page, and does not give the line a new ID.
-- A question you have not sent is cleared when its page is deleted. It is also lost if another program renames the note, or when Obsidian closes.
-- If a page is deleted or replaced while you are editing a proposal on it, the wording you typed is lost.
+- Some formatters put a space into an ID, as in `^d 1`. Crosscheck names the line and the repair in the chat, and does not give the line a new ID.
+- A question you have not sent is cleared when its chat is deleted. It is also lost if another program renames the note, or when Obsidian closes.
+- If a chat is deleted or replaced while you are editing a proposal in it, the wording you typed is lost.
 - If you remove `crosscheck: 2` from the top of a note while an answer is on its way, the run has no Stop button until it ends. The answer is then saved in a new note.
 - Most testing was on Linux. On macOS, the unit tests and a short run with Codex passed on one Mac with Obsidian 1.16.2. On Windows, the unit tests pass, but those that start and stop a tool are skipped there, and the plugin has never been used on it.
 - On Windows, a tool left running by a crash of Obsidian is not cleaned up at the next start.

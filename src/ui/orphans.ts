@@ -7,7 +7,7 @@ export function drawOrphans(parent: HTMLElement, orphans: OrphanRun[], store: St
     const row = parent.createDiv({ cls: 'crosscheck-orphan', attr: { 'data-orphan': id } });
     row.createSpan({ cls: 'crosscheck-ring', attr: { 'aria-hidden': 'true' } });
     const words = row.createDiv();
-    words.createDiv({ text: stopping ? `Stopping ${provider}` : `${provider} is still working on a question that is no longer on its page: ${title}` });
+    words.createDiv({ text: stopping ? `Stopping ${provider}` : `${provider} is still working on a question that is no longer in its chat: ${title}` });
     if (!stopping) words.createDiv({ cls: 'crosscheck-faint', text: 'If it answers, the answer goes into a new note.' });
     const stop = button(row, { text: 'Stop', run: () => store.stopOrphan(id) });
     stop.dataset.cc = 'stop-orphan';

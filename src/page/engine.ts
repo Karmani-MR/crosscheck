@@ -4,7 +4,8 @@ import { Edits } from './edits';
 import { noteGoal, noteLine } from './markdown';
 import { check, readReply } from './reply';
 import { asQuestion, blockId, damagedId, flag, scan } from './scan';
-import { decode, indexLine, receipt, record } from './records';
+import { untouched } from './title';
+import { decode, exact as wording, indexLine, receipt, record } from './records';
 import type { Saved } from './records';
 
 const notOurs = 'This note does not have the Crosscheck property.';
@@ -90,7 +91,7 @@ export const engine: PageEngine = {
   apply(text, edit, written) {
     if (text !== edit.before) return no('The note changed. Check the latest version and try again.');
     if (edit.record && (written?.name !== edit.record.name || written.body !== edit.record.body ||
-        !decode(written.name, written.body))) return no('The answer file could not be verified.');
+        !(decode(written.name, written.body) || wording(written.name, written.body)))) return no('The answer file could not be verified.');
     return edit;
   },
 
@@ -100,6 +101,18 @@ export const engine: PageEngine = {
     const saved = completed('t1', turn, result, doc.page, edits);
     const file = record(saved);
     return { text: text + '\n' + index(saved, file) + '\n', record: file, ...(exact ? { exact } : {}) };
+  },
+
+  name(text, title) {
+    const doc = scan(text), { titleLine, propertiesEnd } = doc;
+    if (!doc.ours || doc.problem) return no(doc.problem ?? notOurs);
+    // The first turn is there by now, and nothing else may be.
+    if (!untouched({ ...doc.page, turns: doc.page.turns.slice(1) }) || doc.names.length > doc.turns.size || !titleLine || !propertiesEnd) return no('This chat already has a title.');
+    const edits = new Edits(text, doc), heading = noteLine(title);
+    const file = heading === title ? undefined : record({ title, goal: '' });
+    if (file) edits.change(propertiesEnd.start, propertiesEnd.start, 'exact: ' + file.name + '\n');
+    edits.change(titleLine.start, titleLine.end, '# ' + heading);
+    return edits.done(undefined, file);
   },
 
   begin(text, turn, run, records) {
