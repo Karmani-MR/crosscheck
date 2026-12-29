@@ -1,91 +1,80 @@
-import type { AgentRun, AgentsView } from '../../app/agents-contract';
-import { Rows, button, fill } from '../dom';
-import { Pane, type Desk } from './desk';
-import { BLOCKED, Progress, RUN_STATES, disclosure, live, section, when } from './progress';
+import type { AgentRun } from '../../app/agents-contract';
+import { Row, Rows, button, fill } from '../dom';
+import type { Desk } from './desk';
+import { BLOCKED, RUN_STATES, live, when } from './progress';
+import { Waiting } from './overview';
 import { ChangeCard, type Shown } from './review';
 import { RunActions, lock } from './run-actions';
 
-export class RunPane extends Pane {
-  private title = this.el.createEl('h1', { attr: { tabindex: '-1' } });
-  private about = this.el.createDiv({ cls: 'crosscheck-faint' });
-  private actions = new RunActions(this.desk, this.el, () => this.next());
-  private running = section(this.el, 'Running now').el;
-  private progress = this.addChild(new Progress(this.running, this.desk));
-  private waits = this.group('Needs you');
-  private notice = this.el.createDiv({ cls: 'crosscheck-faint crosscheck-blocked', text: BLOCKED });
-  private notes = this.group('Notes');
-  private undo = button(this.notes.el, { text: 'Undo the whole run', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo-run', run: e => {
-    if (this.run) this.actions.undo(this.run, e.currentTarget as HTMLElement);
+interface Turn { run: AgentRun; blocked: boolean }
+
+/** This run's controls always act on the version shown, never the latest run by this agent. */
+export class RunTurn extends Row<Turn> {
+  readonly el = createEl('article', { cls: 'crosscheck-turn', attr: { tabindex: '-1' } });
+  private task = this.el.createDiv({ cls: 'crosscheck-bubble' });
+  private by = this.el.createDiv({ cls: 'crosscheck-author' });
+  private running = this.el.createDiv();
+  private bar = this.el.createDiv({ cls: 'crosscheck-outcome' });
+  private result = this.bar.createDiv();
+  private undo = button(this.bar, { text: 'Undo run', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo-run', run: e => {
+    this.actions.undo(this.run, e.currentTarget as HTMLElement);
   } });
-  private result = this.el.createDiv({ cls: 'crosscheck-result' });
-  private details = disclosure(this.el, 'Run details').details;
-  private info: HTMLElement;
-  private run?: AgentRun;
+  private notice = this.el.createDiv({ cls: 'crosscheck-faint', text: BLOCKED });
+  private actions: RunActions;
+  private waits = this.el.createDiv();
+  private waiting = this.addChild(new Rows<Shown>(this.waits, s => String(s.index), () => new Waiting(this.desk, this.actions, true)));
+  private notes = this.addChild(new Rows<Shown>(this.el.createDiv(), s => String(s.index), () => new ChangeCard(this.desk, this.actions)));
+  private run!: AgentRun;
 
-  constructor(desk: Desk, private id: string) {
-    super(desk);
-    this.details.addClass('crosscheck-audit');
-    this.info = this.details.createDiv();
-    this.waits.show(0);
-    this.notes.show(0);
+  constructor(private desk: Desk) {
+    super();
+    this.actions = new RunActions(desk, this.el, () => this.next());
   }
 
-  private group(title: string) {
-    const group = section(this.el, title);
-    const rows = this.addChild(new Rows<Shown>(group.body, s => String(s.index), () => new ChangeCard(this.desk, this.actions)));
-    return { ...group, rows };
-  }
-
-  draw(view: AgentsView) {
-    const run = view.runs.find(r => r.id === this.id);
-    if (!run) return false;
-    const stopping = this.running.contains(this.el.doc.activeElement);
+  draw({ run, blocked }: Turn) {
     this.run = run;
-    this.title.setText(run.agent);
-    this.about.setText(['Started ' + when(run.startedAt), 'Codex', run.model || 'Default model'].join(' · '));
+    this.el.dataset.turn = run.id;
+    this.task.toggle(!!run.task);
+    fill(this.task, run.task, () => this.task.setText(run.task));
+    fill(this.by, [run.agent, run.startedAt, run.model], () => {
+      this.by.createEl('strong', { text: run.agent });
+      this.by.createSpan({ cls: 'crosscheck-faint', text: [when(run.startedAt), run.model || 'Default model'].join(' · ') });
+    });
     this.running.toggle(live(run));
-    this.progress.draw(live(run) ? run : undefined, view.seconds);
-    this.details.toggle(!live(run) && !!run.task);
-    this.result.toggle(!live(run));
-    if (live(run)) { this.notice.hide(); return true; }
+    this.bar.toggle(!live(run));
+    if (live(run)) {
+      fill(this.running, [run.written, run.stopping, run.state], () => {
+        for (const path of run.written) this.running.createDiv({ text: 'Written: ' + path });
+        if (run.stopping && run.state === 'changing') this.running.createDiv({ text: 'A change already under way may finish.' });
+      });
+      this.notice.hide();
+      return;
+    }
 
-    const blocked = view.runs.some(live);
-    const waiting: Shown[] = [], rest: Shown[] = [];
+    const waiting: Shown[] = [], notes: Shown[] = [];
     run.changes.forEach((c, index) => {
       const space = this.actions.height(run, index);
       if (c.state === 'held' || space) waiting.push({ run, index, blocked, space });
-      if (c.state !== 'held') rest.push({ run, index, blocked });
+      if (c.state !== 'held') notes.push({ run, index, blocked });
     });
-    const pending = waiting.filter(s => !s.space).length;
-    this.waits.show(pending, waiting.length - pending);
-    this.waits.rows.set(waiting);
-    this.notes.show(rest.length);
-    this.notes.rows.set(rest);
+    this.waiting.set(waiting);
+    this.notes.set(notes);
     const undoable = run.changes.some(c => c.canUndo);
     this.undo.toggle(undoable);
     lock(this.undo, blocked);
-    this.notice.toggle(blocked && (!!pending || undoable));
-
+    this.notice.toggle(blocked && (!!waiting.length || undoable));
     const failed = run.state !== 'done' && run.state !== 'needs-you';
-    if (failed) this.running.after(this.result);
-    const warning = failed || run.changes.some(c => ['interrupted', 'conflict', 'stopped', 'undone', 'left-out'].includes(c.state));
-    fill(this.result, [warning, run.message, run.state], () => {
-      if (failed) this.result.createEl('h2', { text: RUN_STATES[run.state] });
-      if (warning || !run.changes.length) this.result.createDiv({ text: run.message || 'No record of changes.' });
-    });
-    fill(this.info, [run.task, run.message, warning], () => {
-      this.info.createDiv({ cls: 'crosscheck-plain', text: run.task });
-      if (!warning && run.changes.length) this.info.createDiv({ cls: 'crosscheck-faint', text: run.message });
-    });
-    if (stopping) this.focus();
-    return true;
+    const message = run.message || 'No record of changes.';
+    this.result.setText(failed ? RUN_STATES[run.state] + ' · ' + message : message);
+    const single = !failed && !waiting.length && notes.length === 1 && run.changes[0]!.state === 'applied'
+      && run.changes[0]!.steps.every(step => step.state === 'done');
+    this.result.toggle(!single);
+    this.bar.toggleClass('is-single', single);
   }
 
-  focus() { this.title.focus(); }
-
   private next() {
-    const first = this.waits.el.find('[data-change]');
-    if (!first) { this.title.focus({ preventScroll: true }); return; }
-    first.focus({ preventScroll: true });
+    const target = this.waits.findAll('[data-state="held"]').find(el => el.isShown()) ?? this.waits.find('.crosscheck-pending:not(.crosscheck-receipt)') ?? this.el;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
   }
 }

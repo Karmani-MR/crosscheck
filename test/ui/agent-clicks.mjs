@@ -76,15 +76,18 @@ try {
       const run = await job(notes, files.map((file, i) => i < 3 ? {kind: 'delete', file} : {kind:'append', file, text:'Added.'}));
       await front(false);
       await desk.locator('[data-place="run:' + run + '"]:visible').first().click();
+      const turn = desk.locator('[data-turn="' + run + '"]:visible');
+      for (const b of await action('review', turn).all()) await b.click();
       await front(true);
       const rows = desk.locator('.crosscheck-pending:visible').filter({has: page.locator('[data-place="run:' + run + '"]')});
       for (let i = 0; i < 3; i++) await action('review', rows.nth(i)).click();
       const inline = name !== 'undo' && sample % 2 === 1;
       await front(inline);
-      if (name === 'undo') for (const b of await action('expand').all()) await b.click();
-      const group = inline ? rows : desk;
+      if (name === 'undo') for (const b of await action('expand', turn).all()) await b.click();
+      const group = inline ? rows : turn;
       const buttons = action(name, group);
       assert.equal(await buttons.count(), 3);
+      await buttons.first().scrollIntoViewIfNeeded();
       await until(() => buttons.first().isEnabled());
       const before = await buttons.nth(1).boundingBox();
       // A click delivered without a matching pointerdown must not work.
@@ -116,7 +119,7 @@ try {
   // Stay on the older run as another run finishes. The Undo button unlocks under a resting pointer.
   const older = (await get())[0].id;
   await desk.locator('[data-place="run:' + older + '"]:visible').first().click();
-  const undo = action('undo-run');
+  const undo = action('undo-run', desk.locator('[data-turn="' + older + '"]:visible'));
   await undo.focus();
   await job([], [], true);
   assert.ok(await undo.isDisabled());

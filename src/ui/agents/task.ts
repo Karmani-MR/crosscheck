@@ -18,9 +18,7 @@ function noteName(row: HTMLElement, path: string) {
 /** The draft and the exact plan are both local to this tab. */
 export class TaskPane extends Pane {
   private agent?: AgentView;
-  private head = this.el.createDiv();
   private task!: HTMLTextAreaElement;
-  private count!: HTMLElement;
   private search!: HTMLInputElement;
   private picker!: HTMLElement;
   private add!: HTMLButtonElement;
@@ -38,22 +36,25 @@ export class TaskPane extends Pane {
   private problem = '';
   private timer = 0;
 
-  constructor(desk: Desk, private id: string) {
+  constructor(desk: Desk, private id: string, private tools: HTMLElement, private menu: HTMLElement) {
     super(desk);
+    this.el.removeClass('crosscheck-pane');
+    this.el.addClass('crosscheck-next-task');
     this.draft = this.draftFor(desk.drafts.tasks, id, { task: '', notes: [] }, () => desk.agents.get().agents.some(a => a.id === id));
   }
 
   onload() {
     const { el, draft } = this;
-    const field = el.createEl('label', { cls: 'crosscheck-field' });
-    field.createSpan({ text: 'Task' });
+    const input = el.createDiv({ cls: 'crosscheck-task-input' });
+    const field = input.createEl('label', { cls: 'crosscheck-field' });
+    field.createSpan({ text: 'Next task' });
     this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: 'Add an owner to each open point and make a handoff note.' } });
     this.task.value = draft.task;
     this.task.addEventListener('input', () => { draft.task = this.task.value; this.later(); });
 
-    this.count = el.createEl('h2', { cls: 'crosscheck-section', text: 'Notes' }).createSpan({ cls: 'crosscheck-count' });
-    this.chosen = el.createDiv({ cls: 'crosscheck-chosen' });
-    this.add = button(el, { text: 'Add notes', icon: 'plus', cls: 'crosscheck-quiet crosscheck-add', action: 'add-notes', run: () => this.togglePicker() });
+    const files = input.createDiv({ cls: 'crosscheck-task-files' });
+    this.chosen = files.createDiv({ cls: 'crosscheck-chosen' });
+    this.add = button(files, { text: 'Add notes', icon: 'plus', cls: 'crosscheck-quiet', action: 'add-notes', run: () => this.togglePicker() });
     this.add.setAttr('aria-expanded', 'false');
     this.picker = el.createDiv({ cls: 'crosscheck-picker' });
     this.picker.hide();
@@ -75,8 +76,8 @@ export class TaskPane extends Pane {
     this.error = box.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
     this.busy = box.createDiv({ cls: 'crosscheck-notice', attr: { role: 'status' } });
     const bar = box.createDiv({ cls: 'crosscheck-run-bar' });
-    this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
     this.where = bar.createDiv({ cls: 'crosscheck-faint' });
+    this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
 
     // A note open in another tab can't be used, even if it hasn't changed.
     const { workspace, vault } = this.desk.app, again = () => this.later();
@@ -92,14 +93,14 @@ export class TaskPane extends Pane {
     if (!agent) return false;
     const changed = JSON.stringify(agent) !== JSON.stringify(this.agent);
     this.agent = agent;
-    fill(this.head, agent, () => this.drawHead(agent));
+    fill(this.tools, agent, () => this.drawTools(agent));
     this.start.lastElementChild!.setText('Run ' + agent.name);
     this.where.setText(where + ' · Codex, ' + (agent.model || 'default model'));
     const active = runs.find(live);
     fill(this.busy, active?.id, () => {
       if (!active) return;
-      this.busy.createSpan({ text: 'An agent is working. You can prepare this task, but only one run can start at a time.' });
-      button(this.busy, { text: 'Open its run', cls: 'crosscheck-text', action: 'open-live', run: () => this.desk.go({ kind: 'run', id: active.id }) });
+      this.busy.createSpan({ text: active.agent + ' is working. You can prepare this task, but only one run can start at a time.' });
+      if (active.agentId !== this.id) button(this.busy, { text: 'Open run', cls: 'crosscheck-text', action: 'open-live', run: () => this.desk.go({ kind: 'run', id: active.id }) });
     });
     this.busy.toggle(!!active);
     if (changed) this.refresh();
@@ -110,27 +111,24 @@ export class TaskPane extends Pane {
   shown() { this.refresh(); }
   focus() { this.task.focus(); }
 
-  private drawHead(agent: AgentView) {
-    const { head, desk, id } = this;
-    const row = head.createDiv({ cls: 'crosscheck-pane-head' });
-    row.createEl('h1', { text: agent.name });
-    const toggle = button(row, { text: '', icon: 'ellipsis', cls: 'crosscheck-quiet', action: 'agent-tools', run: () => {
+  private drawTools(agent: AgentView) {
+    const { tools, menu, desk, id } = this;
+    menu.empty();
+    const toggle = button(menu, { text: '', icon: 'ellipsis', cls: 'crosscheck-quiet', action: 'agent-tools', run: () => {
       const open = toggle.getAttribute('aria-expanded') !== 'true';
       toggle.setAttr('aria-expanded', String(open));
       tools.toggle(open);
+      if (open) tools.scrollIntoView({ block: 'nearest' });
       this.desk.hold();
     } });
     named(toggle, 'Agent settings and folder access');
     toggle.setAttr('aria-expanded', 'false');
-    if (agent.job) head.createDiv({ cls: 'crosscheck-faint', text: agent.job });
-    const tools = head.createDiv({ cls: 'crosscheck-rights' });
     tools.hide();
     for (const f of agent.folders) tools.createDiv({ cls: 'crosscheck-faint', text: f.path + ': ' + (f.create ? 'read, edit and make new notes' : f.edit ? 'read and edit' : 'read only') });
     const actions = tools.createDiv({ cls: 'crosscheck-actions' });
     button(actions, { text: 'Change', action: 'edit', run: () => desk.go({ kind: 'edit', id }) });
     button(actions, { text: 'Duplicate', action: 'copy', run: () => desk.go({ kind: 'copy', id }) });
     button(actions, { text: 'Remove', cls: 'crosscheck-quiet', action: 'remove', run: event => this.remove(agent, event.currentTarget as HTMLElement) });
-    if (agent.problem) head.createDiv({ cls: 'crosscheck-error', text: agent.problem });
   }
 
   private togglePicker() {
@@ -146,7 +144,6 @@ export class TaskPane extends Pane {
 
   private drawNotes() {
     const { draft, plan } = this;
-    this.count.setText(String(draft.notes.length));
     fill(this.chosen, [draft.notes, plan?.files, plan?.skipped], () => {
       for (const path of draft.notes) {
         const row = this.chosen.createDiv({ cls: 'crosscheck-pick', attr: { 'data-chosen': path } });
@@ -223,8 +220,8 @@ export class TaskPane extends Pane {
         details.createDiv({ cls: 'crosscheck-faint', text: hint });
       };
       const read = plan.files.filter(f => !f.edit).map(f => f.path);
-      line('Sends', 'Your task' + (plan.files.length ? ' and ' + plural(plan.files.length, 'whole note') : ' and no notes') + ' to Codex.',
-        'Also the agent’s name, job and instructions' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
+      line('Sends', 'Your task' + (plan.files.length ? ' and ' + plural(plan.files.length, 'whole note') : ' and no notes') + ' to Codex. Earlier messages are not sent.',
+        'Also sent: the agent’s name, job and instructions' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
       const edits = plan.files.filter(f => f.edit).map(f => f.path);
       const changes = [edits.length && 'It may change ' + list(edits) + '.', plan.folders.length && 'It may make new notes in ' + list([...plan.folders]) + '.'].filter(Boolean);
       line('May change', [changes.join(' ') || 'Nothing.', read.length && 'It may only read ' + list(read) + '.'].filter(Boolean).join(' '),

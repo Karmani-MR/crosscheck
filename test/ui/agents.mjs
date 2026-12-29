@@ -31,7 +31,7 @@ const holdModels = () => page.evaluate(id => {
 const press = async action => {
   const tools = pane('[data-action="agent-tools"][aria-expanded="false"]');
   if (['copy', 'remove', 'edit'].includes(action) && await tools.count()) await tools.click();
-  await pane(`[data-action="${action}"]`).first().click();
+  await pane(`[data-action="${action}"]:visible`).last().click();
   const more = pane('.crosscheck-agent-form details:not([open]) summary');
   if (['edit', 'copy'].includes(action) && await more.count()) await more.click();
 };
@@ -55,7 +55,13 @@ const choose = async (note, add = true) => {
     await choice(note).click();
   }
 };
-const card = i => pane(`[data-change="${i}"]`);
+const latest = () => pane('[data-turn]').last();
+const review = async () => {
+  for (const b of await latest().locator('[data-action="review"]').all()) {
+    if (await b.getAttribute('aria-expanded') === 'false') await b.click();
+  }
+};
+const card = i => latest().locator(`[data-change="${i}"]`);
 const expand = async i => {
   const fold = card(i).locator('[data-action="expand"][aria-expanded="false"]');
   if (await fold.count()) await fold.click();
@@ -110,6 +116,7 @@ async function doubleClicks() {
     assert.ok(started.ok, started.message);
     await ran();
     await place('run:' + started.value);
+    await review();
     await card(0).evaluate(el => el.scrollIntoView({block: 'start'}));
     await wait(800);
     const at = async i => card(i).locator(`[data-action="${action}"]`).boundingBox({timeout: 1000});
@@ -246,13 +253,14 @@ try {
   await place('task:' + agent.id);
   await press('run');
   await ran();
+  await review();
   await until('the result shows', () => card(4).isVisible());
   assert.deepEqual(await lines(0), ['+- Owner: Ana', '+- Backup: Ben']);
   assert.deepEqual(await lines(1), [`-${first}`, `+${changed}`, '+- Who calls the school group?']);
   assert.deepEqual(await lines(2), ['+# Handoff', '+', '+- Call Ana first']);
   assert.deepEqual(await lines(4), fleet.replace(/\n$/, '').split('\n').map(l => `-${l}`));
   assert.ok((await lines(3)).includes('+supplier: North pier'));
-  assert.equal(await pane('section:visible').first().locator('[data-state="held"]').count(), 2, 'what waits comes first');
+  assert.deepEqual(await latest().locator('[data-change]').evaluateAll(nodes => nodes.slice(0, 2).map(el => el.dataset.state)), ['held','held'], 'what waits comes first');
   await noOverflow();
   await shot('result');
   const nameless = await page.evaluate(() => [...document.querySelectorAll('.crosscheck-desk :is(button, input, select, textarea)')].filter(e => e.checkVisibility()
@@ -445,9 +453,10 @@ try {
   await wait(400);
   await press('run');
   await ran();
+  await review();
   await until('the result shows', () => card(1).isVisible());
   const gone = fleet.replace(/\n$/, '').split('\n');
-  assert.match(await card(0).innerText(), /^Wants to move\s+Harbor\/Fleet\.md to Harbor\/Boats\.md/);
+  assert.match(await latest().locator('[data-pending="0"]').innerText(), /^Wants to move\s+Harbor\/Fleet\.md to Harbor\/Boats\.md/);
   assert.deepEqual(await lines(0), [...gone.map(l => `+${l}`), ...gone.map(l => `-${l}`)], 'the new place and the old one');
   assert.match(await card(1).innerText(), /Price\s*U\+200B\s* list/);
   assert.match(await card(2).innerText(), /Skipped[\s\S]*already exists/);
@@ -481,6 +490,7 @@ try {
   await pane('[data-field="job"]').fill('Keep the harbor notes up to date');
   await press('save');
   await place(moved);
+  await review();
   assert.match(await text(), /changed after this run, so what still waits can only be left out/);
   assert.equal(await pane('[data-action="approve"]').count(), 0);
   await shot('no-approval');

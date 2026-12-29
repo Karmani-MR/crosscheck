@@ -3,7 +3,7 @@ import type { AgentDraft, Agents, AgentsView } from '../../app/agents-contract';
 import type { ModelChoice } from '../../app/store';
 
 /** What is open beside the list. `id` is an agent, or a run. */
-export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run'; id: string }
+export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run' | 'archive'; id: string }
 
 /** Typed but not used yet. Kept when the tab closes, until Obsidian does. */
 export interface AgentDrafts { tasks: Map<string, { task: string; notes: string[] }[]>; forms: Map<string, FormDraft[]> }

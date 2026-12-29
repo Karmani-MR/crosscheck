@@ -5,9 +5,8 @@ import type { AgentDrafts, Desk, Pane, Place } from './desk';
 import { AgentForm } from './form';
 import { ActionGuard } from './guard';
 import { Overview } from './overview';
-import { RunPane } from './run';
-import { live, RUN_STATES } from './progress';
-import { TaskPane } from './task';
+import { ThreadPane } from './thread';
+import { live, owner, RUN_STATES } from './progress';
 
 export const AGENTS_VIEW = 'crosscheck-agents';
 export const AGENTS_ICON = 'bot';
@@ -18,6 +17,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   private guard!: ActionGuard;
   private problems!: HTMLElement;
   private main!: HTMLElement;
+  private back!: HTMLElement;
   private overview!: Overview;
   private status!: HTMLElement;
   private panes = new Map<string, Pane>();
@@ -42,7 +42,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     this.overview = this.addChild(new Overview(this, this.chats));
     sheet.append(this.overview.el);
     this.main = sheet.createDiv({ cls: 'crosscheck-desk-main' });
-    button(this.main, { text: 'Agents', icon: 'chevron-left', action: 'back', cls: 'crosscheck-quiet crosscheck-desk-back', run: () => this.go() });
+    this.back = button(this.main, { text: 'Agents', icon: 'chevron-left', action: 'back', cls: 'crosscheck-quiet crosscheck-desk-back', run: () => this.go() });
     this.status = root.createDiv({ cls: 'crosscheck-live', attr: { 'aria-live': 'polite' } });
     this.register(this.agents.subscribe(() => this.draw()));
     this.draw();
@@ -52,6 +52,12 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   hold() { this.guard.hold(); }
 
   go(place?: Place) {
+    const target = place?.kind === 'run' ? place.id : undefined;
+    if (target) {
+      const view = this.agents.get(), run = view.runs.find(r => r.id === target);
+      if (!run) return;
+      place = { kind: view.agents.some(a => a.id === run.agentId) ? 'task' : 'archive', id: owner(run) };
+    }
     if (!this.place && place) {
       this.scroll = this.frame.scrollTop;
       this.from = this.overview.el.findAll('button').find(b => b === this.frame.doc.activeElement);
@@ -66,6 +72,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     }
     this.frame.scrollTop = 0;
     const pane = this.panes.get(keyOf(this.place));
+    if (pane instanceof ThreadPane) { pane.open(target); return; }
     pane?.shown();
     pane?.focus();
   }
@@ -96,14 +103,18 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   }
 
   private arrange(view: AgentsView) {
-    // Keep drafts in this tab, but not the diff of every run ever opened.
+    // Keep this tab's task draft, but not the diff of every run ever opened.
     const here = this.place && keyOf(this.place);
     for (const [key, pane] of this.panes) {
-      if ((pane instanceof RunPane && key !== here) || !pane.draw(view)) this.drop(key);
+      if (pane instanceof ThreadPane && key !== here) {
+        pane.pause();
+        if (pane.archived || !view.agents.some(a => a.id === pane.id)) this.drop(key);
+      } else if (!pane.draw(view)) this.drop(key);
     }
     if (this.place && !this.make(this.place, view)) this.place = undefined;
     for (const [key, pane] of this.panes) pane.el.toggle(!!this.place && key === here);
     this.main.toggle(!!this.place);
+    this.back.toggle(this.place?.kind !== 'task' && this.place?.kind !== 'archive');
     this.overview.el.toggle(!this.place);
     if (!this.place) this.overview.draw(view);
     else this.overview.pause();
@@ -112,7 +123,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   private make(place: Place, view: AgentsView) {
     const key = keyOf(place), known = this.panes.get(key);
     if (known) return true;
-    const pane = place.kind === 'run' ? new RunPane(this, place.id) : place.kind === 'task' ? new TaskPane(this, place.id) : new AgentForm(this, place);
+    const pane = place.kind === 'archive' || place.kind === 'task' ? new ThreadPane(this, place.id, place.kind === 'archive') : new AgentForm(this, place);
     this.addChild(pane);
     this.main.append(pane.el);
     this.panes.set(key, pane);

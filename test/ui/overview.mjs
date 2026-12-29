@@ -81,7 +81,7 @@ try {
   await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
   await action('stop').waitFor({timeout: 6000});
   assert.equal(await action('undo-run').isDisabled(), true);
-  assert.match(await action('prepare').innerText(), /Prepare/);
+  assert.match(await action('prepare').innerText(), /Working/);
   await wait(1150);
   await shots('agents');
   // Exercise a long history through the same read-only view contract. No synthetic changes are applied.
@@ -98,17 +98,18 @@ try {
   }, manifest.id);
   assert.match(await desk.innerText(), /A history entry could not be read/);
   const counts = () => desk.locator('.crosscheck-section:visible .crosscheck-count').allTextContents();
-  assert.deepEqual(await counts(), ['', '20', '180', '3']);
+  assert.deepEqual(await counts(), ['', '20', '3', '180']);
   assert.equal(await desk.locator('.crosscheck-pending:visible').count(), 4);
   assert.equal(await desk.locator('.crosscheck-past:visible').count(), 2);
   await press('more-waiting');
   assert.equal(await desk.locator('.crosscheck-pending:visible').count(), 20);
   await press('more-waiting');
   await page.evaluate(() => window.restoreHistory());
-  await press('prepare');
+  await desk.locator('[data-place="task:' + setup[2].value + '"]:visible').click();
   await desk.locator('[data-field="task"]:visible').fill('Make a checklist.');
   await action('show-text').waitFor();
   assert.equal(await action('run').isDisabled(), true);
+  await desk.locator('[data-field="task"]:visible').fill('');
   await press('open-live');
   await press('back');
   await press('review');
@@ -122,19 +123,22 @@ try {
   await press('more-runs');
   assert.equal(await desk.locator('.crosscheck-past:visible').count(), 5);
   await desk.locator('[data-place="run:' + mixed + '"]:visible').click();
+  const turn = desk.locator('[data-turn="' + mixed + '"]:visible');
+  const onTurn = action => turn.locator('[data-action="' + action + '"]:visible').first().click();
+  await onTurn('review');
   await action('approve').waitFor({timeout: 5000});
   assert.equal(await desk.locator('input[data-allow="season"]:visible').isChecked(), false);
   assert.equal(await desk.locator('.crosscheck-desk-main .crosscheck-diff:visible').count(), 1);
   await shots('run');
-  await press('expand');
+  await onTurn('expand');
   assert.match(await desk.locator('.crosscheck-desk-main').innerText(), /Wear shoes/);
-  await press('undo-run');
+  await onTurn('undo-run');
   const modal = page.locator('.crosscheck-modal');
   assert.match(await modal.innerText(), /Dock checklist.md/);
   assert.match(await modal.innerText(), /will be canceled/);
   await modal.getByRole('button', { name: 'Cancel' }).click();
   // A confirmation must never silently follow a newer version of the same run.
-  await press('undo-run');
+  await onTurn('undo-run');
   const changed = await page.evaluate(async ([id, run]) => {
     const agents = window.app.plugins.plugins[id].store.agents;
     const {version} = agents.get().runs.find(r => r.id === run);
@@ -213,7 +217,9 @@ try {
   assert.deepEqual((await status()).changes.map(c => c.state), ['applied','stopped']);
   // A copy inherits the original's setting but can be enabled independently.
   const booking = desk.locator('.crosscheck-person:visible').filter({ hasText: 'Booking assistant' });
-  await booking.locator('[data-action="edit"]').click();
+  await booking.locator('[data-action="prepare"]').click();
+  await press('agent-tools');
+  await press('edit');
   const more = desk.locator('summary:visible');
   const enabled = desk.locator('.crosscheck-agent-form input[type="checkbox"]:visible');
   await more.click();

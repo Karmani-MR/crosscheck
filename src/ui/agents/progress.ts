@@ -1,5 +1,5 @@
 import { Component, setIcon } from 'obsidian';
-import type { AgentRun, AgentsView } from '../../app/agents-contract';
+import type { AgentRun, AgentsView, AgentView } from '../../app/agents-contract';
 import { button, fill, plural } from '../dom';
 import type { Desk } from './desk';
 
@@ -7,6 +7,10 @@ export const RUN_STATES: Record<AgentRun['state'], string> = {
   working: 'Working', changing: 'Changing notes', done: 'Done', 'needs-you': 'Needs you', stopped: 'Stopped', failed: 'Failed', interrupted: 'Cut off',
 };
 export const live = (run: AgentRun) => run.state === 'working' || run.state === 'changing';
+export const owner = (run: AgentRun) => run.agentId || 'receipt:' + run.id;
+export function statusOf(agent?: AgentView) {
+  return !agent ? 'Archived' : !agent.enabled ? 'Turned off' : agent.problem ? 'Unavailable' : 'Idle';
+}
 const format = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const time = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
 export const when = (at: number, short = false) => short && new Date().toDateString() === new Date(at).toDateString() ? time.format(at) : format.format(at);
@@ -77,8 +81,8 @@ export class Progress extends Component {
     if (this.overview) this.row.firstElementChild!.setAttribute('data-place', 'run:' + run.id);
     const activity = run.stopping ? 'Stopping' : run.activity || RUN_STATES[run.state];
     this.name.setText(this.overview ? run.agent : activity);
-    fill(this.what, [activity, run.task, run.written, run.stopping], () => {
-      this.what.appendText([this.overview && activity, run.task].filter(Boolean).join(' · '));
+    if (this.overview) fill(this.what, [activity, run.task, run.written, run.stopping], () => {
+      this.what.appendText([activity, run.task].filter(Boolean).join(' · '));
       if (run.state === 'changing') for (const path of run.written) this.what.createDiv({ text: 'Written: ' + path });
       if (run.stopping && run.state === 'changing') this.what.createDiv({ text: 'A change already under way may finish.' });
     });

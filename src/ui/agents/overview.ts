@@ -1,7 +1,7 @@
-import type { AgentRun, AgentsView, AgentView } from '../../app/agents-contract';
+import type { AgentRun, AgentsView } from '../../app/agents-contract';
 import { Row, Rows, button, fill, named } from '../dom';
-import { Pane, type Desk } from './desk';
-import { BLOCKED, Progress, RUN_STATES, icon, live, section, when } from './progress';
+import { Pane, type Desk, type Place } from './desk';
+import { BLOCKED, Progress, RUN_STATES, icon, live, owner, section, statusOf, when } from './progress';
 import { RunActions, lock } from './run-actions';
 import { ChangeCard, labelOf, pathOf, receipt, type Shown } from './review';
 
@@ -40,7 +40,9 @@ export class Overview extends Pane {
   private empty: HTMLElement;
   private waiting: (items: Shown[]) => void;
   private history: (items: Past[]) => void;
-  private agents: Rows<{ agent: AgentView; blocked: boolean }>;
+  private agents: Rows<PersonInfo>;
+  private archive;
+  private past: Rows<PersonInfo>;
   private actions: RunActions;
 
   constructor(desk: Desk, chats: () => void) {
@@ -64,11 +66,13 @@ export class Overview extends Pane {
     const waiting = this.addChild(new Rows<Shown>(needs.body, item => item.run.id + ':' + item.index, () => new Waiting(desk, this.actions)));
     this.waiting = page(desk, needs, waiting, 4, 'more-waiting');
     this.notice = this.el.createDiv({ cls: 'crosscheck-faint crosscheck-blocked', text: BLOCKED });
+    this.people = section(this.el, 'Your agents');
+    this.agents = this.addChild(new Rows<PersonInfo>(this.people.body, item => item.id, () => new Person(desk)));
     const finished = section(this.el, 'Finished');
     const history = this.addChild(new Rows<Past>(finished.body, item => item.run.id, () => new Finished(desk, this.actions)));
     this.history = page(desk, finished, history, 2, 'more-runs');
-    this.people = section(this.el, 'Your agents');
-    this.agents = this.addChild(new Rows<{ agent: AgentView; blocked: boolean }>(this.people.body, item => item.agent.id, () => new Person(desk)));
+    this.archive = section(this.el, 'Removed and unknown agents');
+    this.past = this.addChild(new Rows<PersonInfo>(this.archive.body, item => item.id, () => new Person(desk)));
     this.el.addEventListener('keydown', event => {
       const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
       if (!step || !(event.target as HTMLElement).closest('button')) return;
@@ -103,7 +107,28 @@ export class Overview extends Pane {
     this.notice.toggle(blocked && !!(held.length || finished.some(r => r.run.changes.some(c => c.canUndo))));
     this.history(finished);
     this.people.show(view.agents.length);
-    this.agents.set(view.agents.map(agent => ({ agent, blocked })));
+    const agents = new Map<string, PersonInfo>(view.agents.map(a => [a.id, {
+      id: a.id, name: a.name, job: a.problem || a.job, status: statusOf(a), archived: false,
+    }]));
+    for (const run of view.runs) {
+      const id = owner(run);
+      if (!agents.has(id)) agents.set(id, { id, name: run.agent, job: when(run.startedAt), status: 'Archived', archived: true });
+    }
+    const counts = new Map<string, number>();
+    for (const item of held) if (!item.space) {
+      const id = owner(item.run);
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const past: PersonInfo[] = [], people: PersonInfo[] = [];
+    for (const person of agents.values()) {
+      const count = counts.get(person.id);
+      const states = [active && owner(active) === person.id && RUN_STATES[active.state], count && 'Needs you ' + count];
+      person.status = states.filter(Boolean).join(' · ') || person.status;
+      (person.archived ? past : people).push(person);
+    }
+    this.agents.set(people);
+    this.archive.show(past.length);
+    this.past.set(past);
     return true;
   }
 }
@@ -122,22 +147,27 @@ function link(row: HTMLElement, desk: Desk, run: AgentRun, mark: string, descrip
   }
 }
 
-class Waiting extends Row<Shown> {
+export class Waiting extends Row<Shown> {
   readonly el = createDiv({ cls: 'crosscheck-pending' });
   private line = this.el.createDiv({ cls: 'crosscheck-agent-line' });
   private info = this.el.createDiv({ cls: 'crosscheck-faint' });
   private card?: ChangeCard;
   private item!: Shown;
 
-  constructor(private desk: Desk, private actions: RunActions) { super(); }
+  constructor(private desk: Desk, private actions: RunActions, private inThread = false) { super(); }
 
   draw(item: Shown) {
     this.item = item;
     const { run, index } = item;
+    this.el.dataset.pending = String(index);
     if (item.space) { receipt(this.el, item, this.actions); return; }
     const change = run.changes[index]!;
     fill(this.line, [run.id, index, pathOf(change), change.kind], () => {
-      link(this.line, this.desk, run, 'circle-alert', labelOf(change) + ' ' + pathOf(change));
+      const label = labelOf(change) + ' ' + pathOf(change);
+      if (this.inThread) {
+        icon(this.line, 'circle-alert');
+        this.line.createSpan({ cls: 'crosscheck-info', text: label });
+      } else link(this.line, this.desk, run, 'circle-alert', label);
       const review = button(this.line, { text: 'Review', action: 'review', run: () => {
         const open = review.getAttribute('aria-expanded') !== 'true';
         review.setAttr('aria-expanded', String(open));
@@ -152,7 +182,7 @@ class Waiting extends Row<Shown> {
       } });
       review.setAttr('aria-expanded', 'false');
     });
-    const warning = run.state === 'interrupted' || run.changes.some(c => ['conflict', 'stopped', 'interrupted'].includes(c.state));
+    const warning = !this.inThread && (run.state === 'interrupted' || run.changes.some(c => ['conflict', 'stopped', 'interrupted'].includes(c.state)));
     this.info.setText([warning && summary(run), run.noApproval].filter(Boolean).join(' '));
     this.info.toggle(warning || !!run.noApproval);
     this.card?.draw(item);
@@ -183,23 +213,23 @@ class Finished extends Row<Past> {
   }
 }
 
-class Person extends Row<{ agent: AgentView; blocked: boolean }> {
+interface PersonInfo { id: string; name: string; job: string; status: string; archived: boolean }
+
+class Person extends Row<PersonInfo> {
   readonly el = createDiv({ cls: 'crosscheck-agent-line crosscheck-person' });
+  private link = button(this.el, { text: '', cls: 'crosscheck-row-link', action: 'prepare', run: () => this.desk.go(this.place) });
+  private place!: Place;
   constructor(private desk: Desk) { super(); }
-  draw({ agent, blocked }: { agent: AgentView; blocked: boolean }) {
-    const { id, name, job, problem } = agent;
-    fill(this.el, [name, job, problem, blocked], () => {
-      icon(this.el, 'bot');
-      const info = this.el.createDiv({ cls: 'crosscheck-info' });
+  draw({ id, name, job, status, archived }: PersonInfo) {
+    this.place = { kind: archived ? 'archive' : 'task', id };
+    this.link.dataset.place = this.place.kind + ':' + id;
+    fill(this.link, [name, job, status], () => {
+      icon(this.link, archived ? 'archive' : 'bot');
+      const info = this.link.createSpan({ cls: 'crosscheck-info' });
       info.createEl('strong', { text: name });
-      info.createDiv({ cls: 'crosscheck-faint', text: problem || job });
-      const actions = this.el.createDiv({ cls: 'crosscheck-row-actions' });
-      const text = blocked || problem ? 'Prepare' : 'Run';
-      const task = button(actions, { text, action: 'prepare', run: () => this.desk.go({ kind: 'task', id }) });
-      task.dataset.place = 'task:' + id;
-      named(task, text + ' ' + name);
-      const edit = button(actions, { text: '', icon: 'pencil', cls: 'crosscheck-quiet', action: 'edit', run: () => this.desk.go({ kind: 'edit', id }) });
-      named(edit, 'Change ' + name);
+      if (job) info.createSpan({ cls: 'crosscheck-faint', text: job });
+      this.link.createSpan({ cls: 'crosscheck-agent-time', text: status });
+      icon(this.link, 'chevron-right');
     });
   }
 }
