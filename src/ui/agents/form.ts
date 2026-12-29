@@ -1,15 +1,30 @@
 import { FuzzySuggestModal, type App } from 'obsidian';
-import type { AgentDraft } from '../../app/agents-contract';
+import type { AgentDraft, AgentView } from '../../app/agents-contract';
 import { button, named } from '../dom';
-import { Pane, type Desk, type Place } from './desk';
+import { Pane, type Desk, type FormDraft, type Place } from './desk';
 
 const EMPTY: AgentDraft = { name: '', job: '', instructions: '', model: '', folders: [], enabled: true };
 const ACCESS = [['read', 'Read only'], ['edit', 'Read and edit'], ['create', 'Read, edit and make new notes']] as const;
 const LATER = ['Search the web', 'Run commands on this computer', 'Work in the cloud'];
 
+function accessChanges(saved: AgentDraft, draft: AgentDraft) {
+  const access = (a: AgentDraft) => new Map(a.folders.map(f => [f.path, ACCESS[f.create ? 2 : f.edit ? 1 : 0][1].toLowerCase()]));
+  const before = access(saved), after = access(draft), changes: string[] = [];
+  for (const path of new Set([...before.keys(), ...after.keys()])) {
+    const from = before.get(path) ?? 'no access', to = after.get(path) ?? 'no access';
+    if (from !== to) changes.push(`${path}: from ${from} to ${to}.`);
+  }
+  return changes;
+}
+
 /** Makes an agent or changes one. What was typed goes straight into the draft, so an update never touches it. */
 export class AgentForm extends Pane {
-  private readonly draft: AgentDraft;
+  private draft!: AgentDraft;
+  private version!: number;
+  private start!: string;
+  private waiting: FormDraft[];
+  private older?: FormDraft;
+  private stale!: HTMLElement;
   private finished = false;
   private name!: HTMLInputElement;
   private folders!: HTMLElement;
@@ -18,17 +33,51 @@ export class AgentForm extends Pane {
   constructor(desk: Desk, private place: Place) {
     super(desk);
     const { kind, id } = place, key = `${kind}:${id}`, { forms } = desk.drafts;
-    const from = desk.agents.get().agents.find(a => a.id === id);
-    const { name, job, instructions, model, folders, enabled } = from ?? EMPTY;
-    this.draft = this.draftFor(forms, key, {
-      name: kind === 'copy' ? `${name} copy` : name, job, instructions, model, folders: folders.map(f => ({ ...f })), enabled,
-    }, () => this.draw());
+    this.waiting = forms.get(key) ?? [];
+    forms.set(key, this.waiting);
+    this.loadSaved(this.current());
+    const closed = this.waiting.pop();
+    if (closed?.version === this.version) this.draft = closed.fields;
+    else this.older = closed;
+    this.register(() => {
+      if (this.older) this.waiting.push(this.older);
+      if (this.draw()) this.keepEdits();
+    });
   }
 
-  onload() {
+  private keepEdits() {
+    if (JSON.stringify(this.draft) !== this.start) this.waiting.push({ version: this.version, fields: structuredClone(this.draft) });
+  }
+
+  private current() { return this.desk.agents.get().agents.find(a => a.id === this.place.id); }
+
+  private loadSaved(from?: AgentView) {
+    const { name, job, instructions, model, folders, enabled } = from ?? EMPTY;
+    this.version = from?.version ?? 0;
+    this.draft = { name: this.place.kind === 'copy' ? `${name} copy` : name, job, instructions, model, folders: folders.map(f => ({ ...f })), enabled };
+    this.start = JSON.stringify(this.draft);
+  }
+
+  onload() { this.render(); }
+
+  private render() {
     const { el, draft, place: { kind } } = this;
+    el.empty();
     const form = el.createDiv({ cls: 'crosscheck-agent-form' });
     form.createEl('h2', { text: kind === 'edit' ? `Change ${draft.name}` : 'New agent' });
+    if (this.older) {
+      const older = this.older;
+      const offer = form.createDiv({ cls: 'crosscheck-notice', text: 'An older draft was left in a closed tab. The saved version was loaded instead.' });
+      button(offer, { text: 'Open older draft', action: 'open-older', run: () => {
+        this.keepEdits();
+        this.older = undefined;
+        this.version = older.version;
+        this.draft = older.fields;
+        this.start = '';
+        this.render();
+        this.focus();
+      } });
+    }
     this.name = this.text(form, 'Name', 'Editor', 'name');
     this.text(form, 'Job', 'Keep the plans up to date', 'job');
     const what = this.field(form, 'Instructions').createEl('textarea', { attr: { rows: '5', placeholder: 'How it should work, for every task. Keep lines short. Never change a date.' } });
@@ -53,18 +102,25 @@ export class AgentForm extends Pane {
     if (kind === 'edit') {
       const box = form.createEl('label', { cls: 'crosscheck-tick' }), on = box.createEl('input', { type: 'checkbox' });
       on.checked = draft.enabled;
-      on.addEventListener('change', () => { draft.enabled = on.checked; });
+      on.addEventListener('change', () => { draft.enabled = on.checked; this.error.hide(); });
       box.createSpan({ text: 'This agent may be run' });
       form.createDiv({ cls: 'crosscheck-faint', text: 'If you save a change, what still waits in its earlier runs can only be left out.' });
     }
-    this.error = form.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
+    this.stale = form.createDiv({ cls: 'crosscheck-notice', attr: { 'data-stale': '', role: 'status' },
+      text: 'This agent was changed in another tab. Choose Save to review folder access before replacing the saved version.' });
+    this.draw();
+    this.error = form.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert', tabindex: '-1' } });
     this.error.hide();
     const actions = form.createDiv({ cls: 'crosscheck-actions' });
     button(actions, { text: 'Save', cls: 'crosscheck-main', action: 'save', run: () => this.save() });
     button(actions, { text: 'Cancel', action: 'cancel', run: () => this.leave(kind === 'new' ? undefined : { kind: 'task', id: this.place.id }) });
   }
 
-  draw() { return !this.finished && (this.place.kind === 'new' || this.desk.agents.get().agents.some(a => a.id === this.place.id)); }
+  draw() {
+    const saved = this.current();
+    this.stale?.toggle(this.place.kind === 'edit' && !!saved && this.version !== saved.version);
+    return !this.finished && (this.place.kind === 'new' || !!saved);
+  }
   focus() { this.name.focus(); }
 
   private field(form: HTMLElement, label: string) {
@@ -112,9 +168,38 @@ export class AgentForm extends Pane {
     }
   }
 
-  private save() {
-    const { kind, id } = this.place, done = this.desk.agents.saveAgent(this.draft, kind === 'edit' ? id : undefined);
+  private save(confirmed?: string) {
+    const { kind, id } = this.place, saved = this.current();
+    if (kind === 'edit' && saved && saved.version !== this.version) {
+      // Another save or a change in this form invalidates the confirmation.
+      const shown = JSON.stringify([saved.version, this.draft]);
+      if (confirmed !== shown) { this.confirmSave(saved, shown); return; }
+    }
+    const done = this.desk.agents.saveAgent(this.draft, kind === 'edit' ? id : undefined);
     if (done.ok) this.leave({ kind: 'task', id: done.value }); else this.wrong(done.message);
+  }
+
+  private confirmSave(saved: AgentView, shown: string) {
+    const changes = accessChanges(saved, this.draft), box = this.error;
+    box.removeClass('crosscheck-error');
+    box.setText('Nothing was saved. Saving anyway replaces the saved version with this form.');
+    box.createDiv({ text: changes.length ? 'Folder access would change:' : 'Folder access would stay the same.' });
+    if (changes.length) {
+      const list = box.createEl('ul');
+      for (const text of changes) list.createEl('li', { text });
+    }
+    if (saved.enabled !== this.draft.enabled) box.createDiv({ text: this.draft.enabled ? 'This would turn the agent on.' : 'This would turn the agent off.' });
+    box.createDiv({ text: 'Loading the saved version replaces your edits in this tab.' });
+    const actions = box.createDiv({ cls: 'crosscheck-actions' });
+    button(actions, { text: 'Load the saved version', action: 'load-saved', run: () => {
+      this.loadSaved(this.current());
+      this.render();
+      this.focus();
+    } });
+    button(actions, { text: 'Save anyway', action: 'save-anyway', run: () => this.save(shown) });
+    box.show();
+    box.focus();
+    box.scrollIntoView({ block: 'nearest' });
   }
 
   private leave(to?: Place) {
@@ -122,7 +207,7 @@ export class AgentForm extends Pane {
     this.desk.go(to);
   }
 
-  private wrong(message: string) { this.error.setText(message); this.error.show(); this.error.scrollIntoView({ block: 'nearest' }); }
+  private wrong(message: string) { this.error.addClass('crosscheck-error'); this.error.setText(message); this.error.show(); this.error.scrollIntoView({ block: 'nearest' }); }
 }
 
 class FolderPicker extends FuzzySuggestModal<string> {

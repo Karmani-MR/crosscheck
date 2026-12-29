@@ -419,7 +419,7 @@ try {
   assert.equal(await tabModel().inputValue(), '');
   await shot('saving-form');
   await press('save');
-  assert.deepEqual(await savedReader(), { ...beforeTabs, instructions: 'Keep the original dates.' });
+  assert.deepEqual(await savedReader(), { ...beforeTabs, version: beforeTabs.version + 1, instructions: 'Keep the original dates.' });
 
   step('saving in one tab leaves the other draft intact through navigation and a closed tab');
   await switchTab(true);
@@ -430,6 +430,8 @@ try {
   await otherTab();
   await openAgent(reader.id);
   await press('edit');
+  assert.equal(await instructions().inputValue(), 'Keep the original dates.');
+  await press('open-older');
   assert.equal(await instructions().inputValue(), 'Group the notes by topic.');
   assert.equal(await tabModel().inputValue(), 'stand-in-large');
   assert.equal(await level('Notes').inputValue(), 'create');
@@ -439,6 +441,90 @@ try {
   assert.equal(await pane('input[type="checkbox"]').isChecked(), false);
   await press('cancel');
   await closeOther();
+
+  step('an open form cannot restore folder rights removed in another tab without a warning');
+  const full = { ...beforeTabs, folders: [{ path: 'Notes', edit: true, create: true }, { path: 'Harbor', edit: true, create: false }] };
+  const revoke = async () => {
+    await pane('[data-folder="Harbor"] button').click();
+    await level('Notes').selectOption('read');
+    await press('save');
+  };
+  const stale = () => pane('[data-stale]:visible');
+  const startForms = async () => {
+    assert.ok((await engine('saveAgent', full, reader.id)).ok);
+    await openAgent(reader.id);
+    await press('edit');
+    await otherTab();
+    await openAgent(reader.id);
+    await press('edit');
+    await instructions().fill('Do not lose this wording.');
+    assert.equal(await stale().count(), 0);
+  };
+  await startForms();
+  await switchTab(false);
+  await revoke();
+  await switchTab(true);
+  assert.match(await stale().innerText(), /changed in another tab/);
+  assert.equal(await instructions().inputValue(), 'Do not lose this wording.');
+  const restricted = await savedReader();
+  await press('save');
+  assert.deepEqual(await savedReader(), restricted);
+  const conflict = () => pane('[role="alert"]').innerText();
+  assert.match(await conflict(), /Harbor: from no access to read and edit/);
+  assert.match(await conflict(), /Notes: from read only to read, edit and make new notes/);
+  await noOverflow();
+  await shot('stale');
+  await press('load-saved');
+  assert.equal(await stale().count(), 0);
+  assert.equal(await level('Harbor').count(), 0);
+  assert.equal(await level('Notes').inputValue(), 'read');
+  assert.equal(await instructions().inputValue(), restricted.instructions);
+  await press('cancel');
+  await closeOther();
+
+  step('Change shows the saved access first when an older draft was closed before the newer save');
+  await startForms();
+  await closeOther();
+  await revoke();
+  await press('edit');
+  assert.equal(await level('Harbor').count(), 0);
+  assert.equal(await level('Notes').inputValue(), 'read');
+  assert.equal(await stale().count(), 0);
+  assert.match(await text(), /older draft was left in a closed tab/);
+  await shot('older');
+  await press('open-older');
+  assert.equal(await instructions().inputValue(), 'Do not lose this wording.');
+  assert.equal(await level('Harbor').inputValue(), 'edit');
+  assert.equal(await stale().count(), 1);
+  await press('save');
+  assert.deepEqual((await savedReader()).folders, beforeTabs.folders);
+  assert.match(await conflict(), /Harbor: from no access to read and edit/);
+
+  step('Save anyway is for the version shown, not one saved since the warning');
+  assert.ok((await engine('saveAgent', { ...beforeTabs, enabled: false }, reader.id)).ok);
+  await press('save-anyway');
+  assert.equal((await savedReader()).enabled, false);
+  assert.match(await conflict(), /turn the agent on/);
+  await press('save-anyway');
+  assert.deepEqual((await savedReader()).folders, full.folders);
+  assert.equal((await savedReader()).instructions, 'Do not lose this wording.');
+
+  step('a current draft reopens normally, but even an on/off change needs a warning');
+  await otherTab();
+  await openAgent(reader.id);
+  await press('edit');
+  await instructions().fill('A current draft.');
+  await closeOther();
+  await press('edit');
+  assert.equal(await instructions().inputValue(), 'A current draft.');
+  assert.equal(await pane('[data-action="open-older"]').count(), 0);
+  assert.equal(await stale().count(), 0);
+  assert.ok((await engine('saveAgent', { ...await savedReader(), enabled: false }, reader.id)).ok);
+  assert.equal(await stale().count(), 1);
+  await press('save');
+  assert.equal((await savedReader()).enabled, false);
+  assert.match(await conflict(), /turn the agent on/);
+  await press('cancel');
   const narrowRun = await page.locator('[data-place^="run:"]').nth(2).getAttribute('data-place');
 
   step('Run sends only this tab’s task and notes, with the exact text hidden or open');
