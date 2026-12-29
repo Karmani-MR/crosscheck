@@ -358,7 +358,7 @@ export class AgentRuns implements Agents {
       // The new place of a moved note comes first in its steps.
       const names = entry.steps.map(s => s.name).reverse();
       for (const name of names) notes.add(name);
-      return `- ${[entry.kind, names.join(' to ')].filter(Boolean).join(' ')}: ${TOLD[entry.steps.some(s => s.state === 'uncertain') ? 'interrupted' : stateOf(entry)]}`;
+      return `- ${[entry.kind, names.join(' to ')].filter(Boolean).join(' ')}: ${told(entry)}`;
     });
     const changes = lines.length ? `Changes, from the record:\n${lines.join('\n')}` : noteChanges === 'none' ? 'No notes were changed.' : 'There is no record of its changes.';
     const body = [`How it ended: ${ENDED[state]}`, changes, part('Task', run.task), run.reply ? part('Reply', run.reply, run.replyLength) : 'There was no reply.'].join('\n\n');
@@ -510,8 +510,14 @@ const ENDED: Record<AgentRun['state'], string> = {
 };
 const TOLD: Record<Entry['state'], string> = {
   applied: 'made', held: 'waits for the user', undone: 'undone by the user', 'left-out': 'left out by the user',
-  ready: 'not finished', conflict: 'not finished', stopped: 'not finished', interrupted: 'cut off, so it is not clear whether it was made',
+  ready: 'not made', conflict: 'not made', stopped: 'not made', interrupted: 'cut off, so it is not clear whether it was made',
 };
+function told(entry: Entry) {
+  if (entry.steps.some(s => s.state === 'uncertain')) return TOLD.interrupted;
+  const state = stateOf(entry);
+  // A move that stopped halfway, or an Undo that failed.
+  return (state === 'conflict' || state === 'stopped') && entry.steps.some(s => s.state === 'done') ? 'made, at least in part' : TOLD[state];
+}
 
 /** Without control, direction and other invisible characters, which could hide text from the user. The joiners in emoji and some scripts stay. */
 const visible = (text: string) => text.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}\p{Cs}]/gu, '').trim();

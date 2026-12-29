@@ -273,6 +273,14 @@ test('An earlier message that changed after the text was shown stops the press',
   assert.equal(s.asked(), 1);
 });
 
+test('A change that could not be undone is not told as one that never happened', async t => {
+  const s = setup(t, both), { id, runId, run } = await s.go();
+  s.write(monday, `${s.read(monday)}- My own words.\n`);
+  refused(await s.agents.undo(runId, run.version, { change: 0 }), /changed after this run/);
+  assert.match(planned(s, id, [runId]).text, /- append Monday\.md: made, at least in part\n/);
+  assert.equal(s.last().noteChanges, 'some');
+});
+
 test('A run that still works is left out, and one that ends between the text and the press stops the press', async t => {
   const s = setup(t, () => says('Hello.')), id = s.on();
   const runId = value(s.agents.run(value(s.agents.prepare({ agent: id, task: 'x', notes: [monday] }))));
