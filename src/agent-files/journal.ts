@@ -15,6 +15,7 @@ const full = 'The private run history is full. Keep or clear old history before 
 // The caller supplies a dedicated device-local location, not a vault setting.
 // Exports, synced notes and fabricated receipts never authorize restoration.
 export class Journal {
+  propertyProblem?: string;
   private readonly key: Buffer;
   private readonly identity: string;
 
@@ -25,8 +26,8 @@ export class Journal {
     try { mkdirSync(dir, { mode: 0o700 }); }
     catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
     this.identity = this.directory();
-    if (!readdirSync(dir).length) this.write('key', randomBytes(32));
-    this.key = this.read('key');
+    if (readdirSync(dir).every(name => name === '.DS_Store')) this.write('key', randomBytes(32));
+    this.key = this.readKey();
     check(this.key.length === 32, lost);
     // macOS can renumber a disk. Do not mistake all receipts for damaged
     // ones, or silently trust a different volume mounted at the same path.
@@ -77,24 +78,36 @@ export class Journal {
     return createHmac('sha256', this.key).update(this.vault + '\n' + body).digest('hex');
   }
 
+  private readKey() {
+    try { return this.read('key'); }
+    catch { throw new Error('The private history key is missing or unreadable. Keep the history and restore the original key.'); }
+  }
+
   properties(): string[] {
-    check(this.directory() === this.identity && this.read('key').equals(this.key), lost);
-    if (!readdirSync(this.dir).includes('properties')) return [];
-    const data = this.read('properties').toString('utf8'), body = data.slice(65);
-    check(data.slice(0, 65) === this.sign('properties\n' + body) + '\n', lost);
-    const names = JSON.parse(body);
-    check(Array.isArray(names) && names.every(n => typeof n === 'string'), lost);
-    return names;
+    check(this.readKey().equals(this.key), lost);
+    this.propertyProblem = undefined;
+    try {
+      if (!readdirSync(this.dir).includes('properties')) return [];
+      const data = this.read('properties').toString('utf8'), body = data.slice(65);
+      check(data.slice(0, 65) === this.sign('properties\n' + body) + '\n', lost);
+      const names = JSON.parse(body);
+      check(Array.isArray(names) && names.every(n => typeof n === 'string'), lost);
+      return names;
+    } catch {
+      this.propertyProblem = 'Cannot verify the local property list. No remembered properties were used.';
+      return [];
+    }
   }
 
   allow(names: string[]) {
     const body = JSON.stringify([...new Set([...this.properties(), ...names])]);
     check(Buffer.byteLength(body) <= 8192, 'The local property list is full.');
     this.write('properties', Buffer.from(this.sign('properties\n' + body) + '\n' + body));
+    this.propertyProblem = undefined;
   }
 
   save(run: Receipt) {
-    check(UUID.test(run.id) && this.read('key').equals(this.key), lost);
+    check(UUID.test(run.id) && this.readKey().equals(this.key), lost);
     const body = JSON.stringify(run);
     const bytes = Buffer.from(this.sign(body) + '\n' + body);
     const name = run.id + '.json';

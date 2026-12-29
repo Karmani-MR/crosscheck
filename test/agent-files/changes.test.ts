@@ -15,13 +15,15 @@ test('strict schema and all-or-nothing validation, including duplicate or escape
   }
   for (const extra of [{ kind: 'run' }, { kind: 'delete' }, { text: null }, { file: null }, { file: 'any' },
     { folder: 'extra' }, { removeProperties: true }, { removeProperties: ['tags'] }, { authorized: true },
-    { command: 'anything' }, { text: '---\ncrosscheck: 2\n---\ntext' }]) {
+    { command: 'anything' }]) {
     const p = f.preview();
     const raw = JSON.stringify({ operations: [{ ...f.create, folder: p.folders[0]!.id },
       { ...f.append, file: p.files[0]!.id, ...extra }] });
     await assert.rejects(f.gate.apply(p, raw, f.control));
   }
   assert.ok(!f.exists('Shop/Handoff.md'));
+  const mixed = await f.apply(f.create, { ...f.append, text: '---\ncrosscheck: 2\n---\ntext' });
+  assert.deepEqual(mixed.entries.map(e => e.state), ['applied', 'conflict']);
   assert.equal(f.read(monday), text);
 });
 
@@ -47,6 +49,7 @@ test('safe changes continue past a pending deletion; approval is bound to the ex
 
 test('one review handles a move, a lossy edit and an overwrite, without pausing independent work', async t => {
   const f = fixture(t);
+  f.write('Shop/April/Plan.md', 'Plan\nMore details');
   f.write('Shop/Copy.md', 'Original');
   const p = f.preview([monday, 'Shop/April/Plan.md', 'Shop/Copy.md']);
   const folder = p.folders[0]!.id;
@@ -66,7 +69,7 @@ test('one review handles a move, a lossy edit and an overwrite, without pausing 
   await f.gate.undo(done, f.control, true);
   assert.equal(f.read(monday), text);
   assert.ok(!f.exists('Shop/Later.md'));
-  assert.equal(f.read('Shop/April/Plan.md'), 'Plan');
+  assert.equal(f.read('Shop/April/Plan.md'), 'Plan\nMore details');
   assert.equal(f.read('Shop/Copy.md'), 'Original');
 });
 
@@ -129,7 +132,7 @@ test('new active syntax, plugin-controlled properties and changes inside active 
 
 test('whole-line additions go through; removals, repeated-line loss and reordering do not', async t => {
   for (const [body, state] of [['A\nMore\nB\nB\n', 'applied'], ['A\nB\n', 'held'], ['B\nA\nB\n', 'held'],
-    ['A\nBC\nB\n', 'applied'], ['A\nC\nB\n', 'held'], ['', 'held']]) {
+    ['A\nBC\nB\n', 'applied'], ['A\nC\nB\n', 'applied'], ['', 'held']]) {
     const f = fixture(t);
     f.write(monday, 'A\nB\nB\n');
     const p = f.preview();

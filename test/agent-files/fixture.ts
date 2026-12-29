@@ -30,11 +30,13 @@ export function fixture(t: TestContext) {
   const busy = new Set<string>();
   const trashed: string[] = [];
   const host: Host = {
+    resolvesNote: name => exists('Shop/' + name.replace(/\.md$/, '') + '.md'),
     // Stand-in for these small fixtures only. The adapter suite uses Obsidian's reader.
     parseYaml(source) {
       const result: Record<string, unknown> = {};
       let key = '';
       for (const line of source.trimEnd().split(/\r?\n/)) {
+        if (!line.trim() || line.trimStart().startsWith('#')) continue;
         const item = /^\s*-\s+(.+)$/.exec(line);
         if (item) { ((result[key] ??= []) as string[]).push(item[1]!); continue; }
         const part = /^([^:]+):\s*(.*)$/.exec(line);

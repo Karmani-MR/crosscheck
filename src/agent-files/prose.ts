@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { check, fold, MAX_NOTE } from './guard';
-import type { Host } from './contract';
+import type { Host, Replacement } from './contract';
+import { bodyChanges, invisible, plain } from './markdown';
 
 function bounded(text: string) {
   check(typeof text === 'string' && Buffer.byteLength(text) <= MAX_NOTE &&
@@ -9,9 +10,9 @@ function bounded(text: string) {
 }
 
 const lines = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-const keyPattern = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} _.-]*$/u;
 function property(key: string) {
-  check(keyPattern.test(key) && fold(key.trim()) !== 'crosscheck', 'Crosscheck pages and ambiguous properties are protected.');
+  check(key.trim() && !invisible(key) && !/^['"!#%&*{}>|@]|^[[\]]|^[-?] |:| #/.test(key) &&
+    fold(key.trim()) !== 'crosscheck', 'Protected or ambiguous property: ' + key.slice(0, 100));
   return fold(key.trim());
 }
 
@@ -22,32 +23,33 @@ export function note(text: string) {
   const bom = text.startsWith('\ufeff') ? '\ufeff' : '';
   const content = text.slice(bom.length);
   const fields = new Map<string, string>();
-  if (!/^---[ \t]*(?:\r?\n|$)/.test(content)) return { bom, start: '', fields, end: '', body: content };
+  if (!/^---[ \t]*(?:\r?\n|$)/.test(content)) return { bom, start: '', prefix: '', fields, end: '', body: content };
   const rows = lines(content);
   const start = rows.shift()!;
   check(/^---[ \t]*\r?\n$/.test(start), 'Unrecognized properties.');
-  let current = '';
+  let current = '', prefix = '';
   for (const [i, row] of rows.entries()) {
     if (/^---[ \t]*(?:\r?\n)?$/.test(row)) {
-      return { bom, start, fields, end: row, body: rows.slice(i + 1).join('') };
+      return { bom, start, prefix, fields, end: row, body: rows.slice(i + 1).join('') };
     }
+    if (!current && /^ *(?:#.*)?\r?\n$/.test(row)) { prefix += row; continue; }
     check(!/^\s*(?:\.\.\.|---)(?:\s|$)|\t|(?:^|:\s+|-\s+)[&*!][^\s]+/.test(row),
-      'Use plain properties without document markers, tabs, tags or aliases.');
+      'Use plain properties without document markers, tabs, tags or aliases: ' + row.split(':')[0]!.slice(0, 100));
     if (/^(?:[ \t]|- |#|\r?\n)/.test(row)) {
-      check(current && !/^\s*(?:crosscheck\s*:|<<:)/i.test(row), 'Unrecognized property continuation.');
+      check(current && !/^\s*(?:crosscheck\s*:|<<:)/i.test(row), 'Unrecognized property continuation: ' + current);
       fields.set(current, fields.get(current)! + row);
       continue;
     }
     const key = /^([^:\r\n]+):(?:[ \t]|\r?\n|$)/.exec(row)?.[1];
-    check(key, 'Use ordinary note properties without aliases or quoted keys.');
+    check(key, 'Unrecognized property: ' + row.split(':')[0]!.slice(0, 100));
     current = property(key);
-    check(!fields.has(current), 'Duplicate property.');
+    check(!fields.has(current), 'Duplicate property: ' + current);
     fields.set(current, row);
   }
   throw new Error('The properties are not closed.');
 }
 
-const invalid = 'Invalid properties. No changes were made.';
+const invalid = 'Invalid properties. This note was not changed.';
 
 // Use the same YAML reader as the editor, both before and after merging.
 export function values(parsed: ReturnType<typeof note>, parseYaml?: Host['parseYaml']) {
@@ -56,7 +58,13 @@ export function values(parsed: ReturnType<typeof note>, parseYaml?: Host['parseY
   check(parseYaml, invalid);
   let data: unknown;
   try { data = parseYaml([...parsed.fields.values()].join('')); }
-  catch { throw new Error(invalid); }
+  catch {
+    for (const [name, field] of parsed.fields) {
+      try { parseYaml(field); }
+      catch { throw new Error(invalid + ' Check: ' + name); }
+    }
+    throw new Error(invalid + ' Check: ' + [...parsed.fields.keys()].join(', ').slice(0, 180));
+  }
   check(data && typeof data === 'object' && !Array.isArray(data), invalid);
   for (const [key, value] of Object.entries(data)) {
     const name = property(key);
@@ -70,13 +78,21 @@ export function values(parsed: ReturnType<typeof note>, parseYaml?: Host['parseY
 const common = /^(?:tags?|aliases|alias|owner|people|author|status|priority|dates?|due|created|updated|type|summary|course|source|related|title|description|project|category|categories|start|end|cost|price)$/;
 const sensitive = /publish|shar|permalink|plugin|template|cssclass|banner|draft|private|public|visibility|obsidian|kanban|excalidraw|dataview|experimental|sync|export|redirect|position|script|command|garden|deploy|upload|webhook|automation|^dg/;
 export function canRemember(name: string) {
-  return keyPattern.test(name) && name === fold(name.trim()) && name !== 'crosscheck' &&
+  return /^[a-z][a-z0-9 _.-]*$/.test(name) && name === fold(name.trim()) && name !== 'crosscheck' &&
     !common.test(name) && !sensitive.test(name.replace(/[ _.-]/g, ''));
 }
 
-function losesValue(before: unknown, after: unknown) {
+function losesValue(name: string, before: unknown, after: unknown) {
   if (after == null || (typeof after === 'string' && !after.trim()) || (Array.isArray(after) && !after.length)) return true;
-  if (!Array.isArray(before)) return false;
+  if (before === undefined) return false;
+  if (typeof before !== typeof after || Array.isArray(before) !== Array.isArray(after)) return true;
+  if (!Array.isArray(before)) {
+    if (isDeepStrictEqual(before, after)) return false;
+    if (typeof before !== 'string') return typeof before === 'object';
+    // A single owner or status can be reassigned. Do not silently discard
+    // a series, a description, or several words of free text.
+    return /[,;|&/\n]|\s/.test(before) || /^(?:tags?|aliases|alias|summary|description|title|related)$/.test(name);
+  }
   if (!Array.isArray(after)) return true;
   const remaining = new Map<unknown, number>();
   for (const key of after) remaining.set(key, (remaining.get(key) ?? 0) + 1);
@@ -88,75 +104,32 @@ function losesValue(before: unknown, after: unknown) {
   return false;
 }
 
-const hidden = /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}\u034f\u00a0]/u;
-const active = /<%|%>|<\/?(?!https?:\/\/)[a-z][\w:.-]*(?:[\s/>]|$)|<!--|%%|(?:^|\s)\$=|`\s*\$?=|!\[\[\s*(?:https?:|\/\/)|(?:^|\s)crosscheck\s*:/i;
-const remoteImage = /!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\s*\(\s*<?(?:[a-z][\w+.-]*:|\/\/)[^\s)>]*/i;
-const suspicious = (line: string) => hidden.test(line.replace(/\t|(?<=\p{Extended_Pictographic}\ufe0f?)\u200d(?=\p{Extended_Pictographic})/gu, '')) || active.test(line);
-
-function addedOnly(old: string, line: string) {
-  if (line.length <= old.length || !old.trim()) return false;
-  if (old.endsWith('\n') && (!line.endsWith('\n') || old.endsWith('\r\n') !== line.endsWith('\r\n'))) return false;
-  if (line.includes(old.replace(/\r?\n$/, ''))) return true;
-  let start = 0;
-  while (start < old.length && line[start] === old[start]) start++;
-  return line.endsWith(old.slice(start));
-}
-
-// Match original lines in order, including duplicates. An added line inside
-// executable markup changes that block even if its opening line is unchanged.
-function bodyChanges(before: string, after: string, reasons: Set<string>) {
-  if (before === after) return;
-  const original = lines(before);
-  const references = /!\[/.test(after) && /^\s*\[[^\]\r\n]+\]:\s*<?(?:[a-z][\w+.-]*:|\/\/)/im.test(after);
-  // A new ! can turn an old link into an image, even across a line break.
-  const embeds = (text: string) => text.match(new RegExp(remoteImage, 'gi')) ?? [];
-  if (!isDeepStrictEqual(embeds(before), embeds(after))) reasons.add('Check remote embeds.');
-  let i = 0, fence = '', template = false, tag = false, attributes = false;
-  for (const line of lines(after)) {
-    const old = original[i];
-    const kept = line === old || (old && !old.endsWith('\n') && line.replace(/\r?\n$/, '') === old);
-    const content = line.replace(/\r?\n$/, '');
-    const mark = /^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}|~{3,})(.*)$/.exec(content);
-    if (kept) i++;
-    else {
-      if (old && addedOnly(old, line)) i++;
-      if (fence || template || tag || attributes || mark || suspicious(content) ||
-          (references && /!\[|^\s*\[[^\]]+\]:/.test(content))) reasons.add('Check active markup or hidden text.');
-    }
-    if (mark) {
-      const token = mark[1]!;
-      if (!fence) fence = token;
-      else if (token.startsWith(fence) && !mark[2]!.trim()) fence = '';
-    }
-    if (content.includes('>')) attributes = false;
-    if (/<[a-z][\w:.-]*(?:\s[^<>]*)?$/i.test(content)) attributes = true;
-    for (const m of content.matchAll(/<%|%>|<script\b|<\/script\s*>|<style\b|<\/style\s*>/gi)) {
-      if (m[0] === '<%' || m[0] === '%>') template = m[0] === '<%';
-      else tag = !m[0].startsWith('</');
-    }
-  }
-  if (i !== original.length) reasons.add('Replace or remove existing text.');
+const publicValue = /\b(?:publish(?:ed|ing)?|public|shared?|sharing|visible|live|listed)\b/i;
+function risky(value: string) {
+  return !plain(value.replace(/^\[([^\[\]]*)\]$/, '$1')) || publicValue.test(value);
 }
 
 export function prepare(before: string | null, action: 'append' | 'replace' | 'create', proposed: string,
-  remove: string[], parseYaml?: Host['parseYaml'], allowed: readonly string[] = []) {
+  remove: string[], parseYaml?: Host['parseYaml'], allowed: readonly string[] = [], resolve?: (name: string) => boolean) {
   bounded(proposed);
   const old = note(before ?? '');
   const next = note(proposed);
   const reasons = new Set<string>(), allowProperties: string[] = [];
+  const replacements: Replacement[] = [];
   const fields = new Map(old.fields);
   check(action !== 'append' || !next.start, 'Use a replacement to change properties.');
   for (const [name, field] of next.fields) fields.set(name, field);
   for (const raw of remove) {
     const name = property(raw);
     check(action === 'replace' && !next.fields.has(name) && fields.delete(name), 'Name only existing properties to remove.');
-    reasons.add('Remove properties.');
+    reasons.add('Remove property: ' + name);
   }
   const nl = before?.includes('\r\n') ? '\r\n' : '\n';
   const body = action === 'append' ? old.body + (old.body && !old.body.endsWith('\n') ? nl : '') + proposed : next.body;
   let header = '';
   if (old.start || next.start) {
-    header = (old.start || next.start) + [...fields.values()].join('') + (old.end || next.end);
+    if (next.prefix && next.prefix !== old.prefix) reasons.add('Check hidden property comments.');
+    header = (old.start || next.start) + (next.prefix || old.prefix) + [...fields.values()].join('') + (old.end || next.end);
     if (body && !header.endsWith('\n')) header += nl;
   }
   const text = (old.bom || (before === null ? next.bom : '')) + header + body;
@@ -167,24 +140,30 @@ export function prepare(before: string | null, action: 'append' | 'replace' | 'c
     for (const [name, field] of fields) {
       const value = merged.get(name);
       check(isDeepStrictEqual(value, (patch.has(name) ? patch : prior).get(name)), invalid);
-      if (old.fields.get(name) === field) continue;
-      const plain = (v: unknown) => v == null || ['string', 'number', 'boolean'].includes(typeof v);
+      const previous = old.fields.get(name);
+      if (previous === field) continue;
+      if (previous) replacements.push({ before: previous, after: field, property: name });
+      const scalar = (v: unknown) => v != null && ['string', 'number', 'boolean'].includes(typeof v);
       const list = Array.isArray(value) ? value : [value];
-      if (!list.every(plain) || field.split(/\r?\n/).some(suspicious) ||
-          list.some(v => typeof v === 'string' && (suspicious(v) || remoteImage.test(v)))) {
-        reasons.add('Check active or complex properties.');
-      } else if (losesValue(prior.get(name), value)) {
-        reasons.add('Remove property values.');
+      const raw = field.slice(0, field.indexOf(':')).trim();
+      if (!list.every(scalar) || field.split(/\r?\n/).slice(0, -1).some((line, i) =>
+          risky(i ? line.trim() : line.slice(line.indexOf(':') + 1).trim())) ||
+          /(?:^|\s)#/.test(field) || list.some(v => typeof v === 'string' && risky(v))) {
+        reasons.add('Check sensitive or complex property: ' + name);
+      } else if (losesValue(name, prior.get(name), value) || (previous && /(?:^|\s)#/.test(previous))) {
+        reasons.add('Check removed values or changed type: ' + name);
+      } else if (!/^[a-zA-Z][a-zA-Z0-9 _.-]*$/.test(raw)) {
+        reasons.add('Check property: ' + raw);
       } else if (!common.test(name)) {
-        if (!canRemember(name)) reasons.add('Check plugin-sensitive properties.');
+        if (!canRemember(name)) reasons.add('Check plugin-sensitive property: ' + name);
         else if (!allowed.includes(name)) {
-          reasons.add('Check unfamiliar properties.');
+          reasons.add('Check unfamiliar property: ' + name);
           allowProperties.push(name);
         }
       }
     }
   }
-  bodyChanges(old.body, body, reasons);
+  bodyChanges(old.body, body, reasons, replacements, resolve);
   if (!text.trim()) reasons.add('Empty the note.');
-  return { text, reasons: [...reasons], allowProperties };
+  return { text, reasons: [...reasons], allowProperties, replacements };
 }

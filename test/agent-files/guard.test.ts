@@ -37,17 +37,21 @@ test('only selected writable notes and opaque identifiers can be changed', async
   assert.equal(f.read(monday), text);
 });
 
-test('invalid destination in a mixed change set cancels even earlier safe operations', async t => {
-  const f = fixture(t);
+test('a refused destination skips that operation without canceling independent edits', async t => {
   for (const name of ['../a.md', 'sub/a.md', 'sub\\a.md', 'a//b.md', 'A\u0000.md', '.hidden.md', '..', 'a..md',
     '/a.md', 'C:a.md', 'file://a.md', '%2e%2e.md', 'a.md ', 'a.md.', 'CLAUDE.md', 'AgEnTs.md',
     'a.js', 'data.json', 'a'.repeat(64) + '.json', 'a.markdown', 'a.png', 'ＡＧＥＮＴＳ.md', 'a\u202eb.md',
-    'a∕b.md', 'monday.md', 'e\u0301.md', 'New folder/Note.md']) {
+    'a∕b.md', 'e\u0301.md', 'New folder/Note.md']) {
+    const f = fixture(t);
     const p = f.preview();
-    await assert.rejects(f.gate.apply(p, reply({ ...f.append, file: p.files[0]!.id },
-      { ...f.create, name, folder: p.folders[0]!.id }), f.control), Error, name);
-    assert.equal(f.read(monday), text);
+    const run = await f.gate.apply(p, reply({ ...f.append, file: p.files[0]!.id },
+      { ...f.create, name, folder: p.folders[0]!.id }), f.control);
+    assert.deepEqual(run.entries.map(e => e.state), ['applied', 'conflict'], name);
+    assert.equal(run.entries[1]!.steps.length, 0);
+    assert.equal(f.read(monday), text + f.append.text);
   }
+  const f = fixture(t);
+  await assert.rejects(f.apply(f.append, { ...f.create, name: 'monday.md' }));
   assert.equal(f.gate.history().length, 0);
 });
 

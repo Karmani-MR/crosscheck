@@ -25,6 +25,7 @@ export interface Operation {
 }
 
 export interface Preview {
+  skipped?: { path: string; message: string }[];
   files: { id: string; path: string; text: string; edit: boolean }[];
   folders: { id: string; path: string; create: boolean }[];
 }
@@ -38,6 +39,7 @@ export interface Control {
 }
 
 export interface Host {
+  resolvesNote(name: string, source: string): boolean;
   parseYaml(text: string): unknown;
   busy(path: string): boolean;
   process(path: string, compare: (before: string) => string): Promise<void>;
@@ -54,7 +56,13 @@ export interface Step {
   state: 'planned' | 'writing' | 'done' | 'undoing' | 'undone' | 'conflict' | 'uncertain';
 }
 
+export type Replacement = { before: string; after: string } &
+  ({ beforeLine: number; afterLine: number } | { property: string });
+
 export interface Entry {
+  /** Body line numbers start at 1, excluding the properties block. */
+  replacements?: Replacement[];
+  localNotes?: string[];
   kind: Operation['kind'];
   steps: Step[];
   reasons: string[];

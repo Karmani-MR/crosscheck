@@ -39,12 +39,12 @@ function stamp(s: BigIntStats) {
 
 function component(name: string) {
   check(typeof name === 'string' && name.length > 0 && Buffer.byteLength(name) <= 200 &&
-    /^[\p{L}\p{N}\p{Extended_Pictographic}()][\p{L}\p{M}\p{N}\p{Extended_Pictographic} &!,()'_.-]*$/u.test(name) && !/[ .]$/.test(name) &&
-    !name.includes('..') && name.normalize('NFKC') === name, 'Use an unambiguous visible name.');
+    /^[\p{L}\p{N}\p{Extended_Pictographic}()][\p{L}\p{M}\p{N}\p{Extended_Pictographic} &!,()'’+%_.-]*$/u.test(name) && !/[ .]$/.test(name) &&
+    !name.includes('..') && !/%[a-f0-9]{2}/i.test(name) && name.normalize('NFKC') === name, 'Use an unambiguous visible name.');
   const key = fold(name);
   check(key !== 'crosscheck answers' &&
-    !/^(?:agents?|claude|gemini|skills?|copilot|codex|cursor|windsurf|clinerules|instructions?|rules)(?:[._-].+)?\.md$/.test(key) &&
-    !/[._-](?:instructions?|agents?|rules|skills?)(?:[._-].+)?\.md$/.test(key),
+    !/^(?:agents?|claude|gemini|skills?|copilot|codex|cursor|windsurf|clinerules)(?:\..+|[-_](?:instructions?|rules|override|local))?(?:[ _-]+(?:copy|of|\(?\d+\)?))*\.md$/.test(key) &&
+    !/\.(?:instructions?|agent|prompt|chatmode)(?:\..+)?\.md$/.test(key),
     'This name is reserved for configuration or instructions.');
 }
 

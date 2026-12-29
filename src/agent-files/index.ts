@@ -5,7 +5,7 @@ import { Journal } from './journal';
 import { canRemember, note, prepare, values } from './prose';
 
 export { CHANGE_SCHEMA } from './contract';
-export type { Control, Entry, Host, Operation, Preview, Receipt, Step } from './contract';
+export type { Control, Entry, Host, Operation, Preview, Receipt, Replacement, Step } from './contract';
 export type { Grant } from './guard';
 
 type Selected = { grant: Grant; name: string; image: Image };
@@ -52,6 +52,8 @@ export class FileGate {
   private receipts = new WeakMap<Receipt, string>();
   private running = false;
 
+  get propertyProblem() { return this.journal.propertyProblem; }
+
   constructor(options: Options) {
     check(options.localPilot === true, 'Choose a separate, local, unsynced pilot vault first.');
     this.host = options.host;
@@ -74,11 +76,21 @@ export class FileGate {
       const slash = path.lastIndexOf('/');
       check(slash > 0, 'Choose a note in a granted folder.');
       const grant = this.guard.within(grants, path.slice(0, slash)), name = path.slice(slash + 1);
-      noteName(name);
+      try { noteName(name); }
+      catch (error) {
+        if (paths.length === 1 || !(error instanceof Error)) throw error;
+        (result.skipped ??= []).push({ path, message: error.message });
+        continue;
+      }
       check(!this.host.busy(path), conflict);
       const image = this.guard.read(grant, name);
       check(image && (total += Buffer.byteLength(image.text)) <= MAX_TOTAL, 'Missing note or too much selected text.');
-      values(note(image.text), this.host.parseYaml);
+      try { values(note(image.text), this.host.parseYaml); }
+      catch (error) {
+        if (paths.length === 1 || !(error instanceof Error)) throw error;
+        (result.skipped ??= []).push({ path, message: error.message });
+        continue;
+      }
       const id = randomUUID();
       files.set(id, { grant, name, image });
       result.files.push({ id, path, text: image.text, edit: grant.edit });
@@ -123,9 +135,21 @@ export class FileGate {
     }
     return operations.map(op => {
       const entry: Entry = { kind: op.kind, state: 'ready', steps: [], reasons: [] };
-      const prepareText = (before: string | null, action: 'create' | 'append' | 'replace') => {
-        const prepared = prepare(before, action, op.text!, op.removeProperties, this.host.parseYaml, allowed);
+      const refuse = (name: string, error: unknown): Entry => {
+        if (operations.length === 1 || !(error instanceof Error)) throw error;
+        return { kind: op.kind, state: 'conflict', steps: [], reasons: [],
+          message: 'Skipped ' + name.slice(0, 200) + ': ' + error.message };
+      };
+      const prepareText = (path: string, before: string | null, action: 'create' | 'append' | 'replace') => {
+        const local = new Set<string>();
+        const prepared = prepare(before, action, op.text!, op.removeProperties, this.host.parseYaml, allowed, name => {
+          if (!this.host.resolvesNote(name, path)) return false;
+          local.add(name);
+          return true;
+        });
         entry.reasons.push(...prepared.reasons);
+        if (prepared.replacements.length) entry.replacements = prepared.replacements;
+        if (!entry.reasons.length && local.size) entry.localNotes = [...local];
         if (prepared.allowProperties.length) entry.allowProperties = prepared.allowProperties;
         return prepared.text;
       };
@@ -138,8 +162,8 @@ export class FileGate {
         const grant = snapshot.folders.get(op.folder!);
         check(grant?.create && grant.edit, 'Choose an existing allowed destination folder. New folders are not supported.');
         const name = op.name!;
-        check(!/[\\/]/.test(name), 'Choose an existing destination folder. Creating folders is not supported.');
-        noteName(name);
+        try { noteName(name); }
+        catch (error) { return refuse(name, error); }
         const path = grant.path + '/' + name;
         reserve(path);
         const previous = [...snapshot.files.values()].find(f => pathOf(f) === path);
@@ -155,14 +179,16 @@ export class FileGate {
           entry.reasons.push('Move a note and trash the original.');
           body = source!.image.text;
         } else {
-          body = prepareText(previous?.image.text ?? null, 'create');
+          try { body = prepareText(path, previous?.image.text ?? null, 'create'); }
+          catch (error) { return refuse(name, error); }
         }
         entry.steps.push(step(grant, name, previous?.image ?? null, body));
       }
       if (source) {
         const { grant, name, image } = source;
         if (op.kind === 'append' || op.kind === 'replace') {
-          entry.steps.push(step(grant, name, image, prepareText(image.text, op.kind)));
+          try { entry.steps.push(step(grant, name, image, prepareText(pathOf(source), image.text, op.kind))); }
+          catch (error) { return refuse(name, error); }
         } else {
           if (op.kind === 'delete') entry.reasons.push('Move the note to trash.');
           entry.steps.push(step(grant, name, image, null));
@@ -197,10 +223,11 @@ export class FileGate {
     return image;
   }
 
-  private async change(s: Step, undo: boolean, control: Control, start: () => void, copy?: Step, mode?: number) {
+  private async change(s: Step, undo: boolean, control: Control, start: () => void, copy?: Step, mode?: number, localNotes?: string[]) {
     const path = pathOf(s), intended = undo ? s.before : s.after;
     const verify = () => {
       check(permitted(control), stopped);
+      if (!undo && localNotes) check(localNotes.every(name => this.host.resolvesNote(name, path)), conflict);
       const current = this.current(s, undo);
       // A move uses two independently recoverable operations. Don't discard
       // the remaining copy if the first one changed before the second write.
@@ -238,13 +265,14 @@ export class FileGate {
     }
   }
 
-  private async execute(run: Receipt, control: Control, mode: 'apply' | 'approve' | 'undo', trashCreated = false) {
+  private async execute(run: Receipt, control: Control, mode: 'apply' | 'approve' | 'undo', trashCreated = false, only?: Entry) {
     check(!this.running, 'Another file operation is in progress.');
     this.running = true;
     const undo = mode === 'undo';
     try {
       this.journal.save(run);
       for (const entry of run.entries) {
+        if (only && entry !== only) continue;
         if (!permitted(control) || (undo && entry.state === 'held')) {
           if (undo && entry.state === 'held') entry.message = 'Undo canceled this pending change. Nothing was written.';
           if (entry.state === 'ready' || entry.state === 'held') entry.state = 'stopped';
@@ -277,7 +305,7 @@ export class FileGate {
             const copy = undo && entry.kind === 'move' && s === entry.steps[0] && entry.steps[1]?.state === 'undone'
               ? entry.steps[1] : steps[i - 1];
             const mode = entry.kind === 'move' ? entry.steps[1]?.before?.mode : undefined;
-            await this.change(s, undo, control, () => { started = true; }, copy, mode);
+            await this.change(s, undo, control, () => { started = true; }, copy, mode, entry.localNotes);
             s.state = undo ? 'undone' : 'done';
           } catch (error) {
             entry.state = permitted(control) ? 'conflict' : 'stopped';
@@ -335,10 +363,19 @@ export class FileGate {
     return this.execute(this.verified(receipt), control, 'undo', trashCreated);
   }
 
+  async undoEntry(receipt: Receipt, control: Control, index: number, trashCreated = false) {
+    const run = this.verified(receipt);
+    const only = run.entries[index];
+    check(Number.isInteger(index) && only?.state === 'applied', 'Choose an applied edit from this run.');
+    return this.execute(run, control, 'undo', trashCreated, only);
+  }
+
   /** Reconcile locally; never continue a write or grant a missing approval on startup. */
   history() {
     check(!this.running, 'Wait for the current file operation.');
     this.historyProblems.length = 0;
+    this.journal.properties();
+    if (this.propertyProblem) this.historyProblems.push(this.propertyProblem);
     const receipts: Receipt[] = [];
     for (const id of this.journal.ids()) {
       let run: Receipt;

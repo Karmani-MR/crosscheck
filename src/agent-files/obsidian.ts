@@ -45,6 +45,10 @@ export function obsidianFiles(app: App, history: string, localPilot: boolean, pr
     root, history, localPilot,
     excluded: () => [vault.configDir, ...templateFolders(app), ...protectedPaths()],
     host: {
+      resolvesNote(name, source) {
+        const dest = app.metadataCache.getFirstLinkpathDest(name, source);
+        return !!dest && dest.extension === 'md' && vault.getFileByPath(dest.path) === dest;
+      },
       parseYaml: (require('obsidian') as typeof import('obsidian')).parseYaml,
       busy(path) {
         verify(path);

@@ -9,6 +9,7 @@ import { fixture, monday, op, reply, text } from './fixture';
 
 test('ordinary edits to 24 different notes go straight through the file gate', async t => {
   const f = fixture(t);
+  f.write('Shop/notes.md', '# Part two');
   const cases = [
     ['# Monday\n- [ ] Call [[Ana]]', '- [x] Book room'],
     ['# Launch\n**Owner**: Ben', 'See [[Delivery|shipping date]].'],
@@ -114,7 +115,14 @@ test('only approved unfamiliar plain properties can be remembered locally', asyn
   const other = new FileGate({ ...f.options, history: join(f.dir, 'other-device') });
   assert.equal((await edit(other, 'semester: summer')).entries[0]!.state, 'held');
   writeFileSync(path, '["cohort"]');
-  await assert.rejects(edit(again, 'cohort: senior'));
+  assert.equal((await edit(again, 'cohort: senior')).entries[0]!.state, 'held');
+  assert.match(again.propertyProblem!, /property list/);
+  const p = again.preview(f.grants, [monday]);
+  const run2 = await again.apply(p, reply({ ...f.append, file: p.files[0]!.id }), f.control);
+  assert.equal(run2.entries[0]!.state, 'applied');
+  await again.undo(run2, f.control);
+  again.history();
+  assert.match(again.historyProblems[0]!, /property list/);
 });
 
 test('instruction file families are protected and template settings use normalized paths', async t => {
