@@ -1,10 +1,14 @@
-# Page format, version 1
+# Crosscheck page format
 
-One piece of work is one ordinary Markdown note. It stays readable without the plugin. This file is the specification for `src/page/`.
+A page is a Markdown note plus JSON files in the vault. The note holds the working plan, links and the state of each proposal. The JSON files hold the original questions, answers, pasted chats and proposed wording. Copy the note and its referenced files together to keep the history.
+
+## Example
+
+The kayak shop agreed to use a hosted calendar. A second opinion led the shop to reopen that decision. The task that depends on it now needs another look.
 
 ~~~~markdown
 ---
-crosscheck: 1
+crosscheck: 2
 created: 2026-12-29
 ---
 # Pick a booking system
@@ -13,138 +17,82 @@ created: 2026-12-29
 Choose one before April.
 
 ## Decided
-- Use a hosted calendar ^d1
-  - from [[#^t1|Codex]]
-  - challenged in [[#^p3|Perplexity]]: the free plan has no deposits
-- ~~Take cards only~~ ^d2
+- Allow walk-ins ^d1
+- ~~Use a hosted calendar~~ ^d2
   - reopened as [[#^q2]]
+  - from [[#^t1]]
+  - rests on [[#^d1]]
 
 ## Open
-- Does it take deposits? ^q1
+- Can we take deposits? ^q1
   - answered: only on the paid plan
-- Take cards only? ^q2
+- Use a hosted calendar? ^q2
   - from [[#^d2]]
 
 ## Next
-- [ ] Compare two paid plans ^n1
-  - rests on [[#^d1]]
+- [ ] Compare calendars ^n1
   - check again: [[#^d2]] was reopened
+  - from [[#^t2]]
+  - rests on [[#^d2]]
 
 ## Thread
 
-### 2026-12-29 09:14 Codex (gpt-6.2-sol) ^t1
+- 2026-12-29 09:14 · Codex · answered · ea7a104dd4f767c2e47636914a2c3d8c27195503d305ef675ef0104ddac5f28d.json ^t1
+  - Decision, accepted · [[#^d1]] → [[#^d2]] ^p1
+  - Answer, accepted · [[#^q1]] → [[#^q1]] ^p2
 
-> [!question] You asked
-
-````crosscheck-answer
-Stored as plain text by Crosscheck.
-Compare the options.
-````
-
-> [!quote] Codex answered
-
-````crosscheck-answer
-Stored as plain text by Crosscheck.
-A hosted calendar is quickest.
-````
-
-- **Accepted** decide: Use a hosted calendar ^p1
-  - became [[#^d1]]
-- **Proposed** open: Does it take deposits? ^p2
-  - rests on [[#^d1]]
-
-### 2026-12-29 09:20 Perplexity ^t2
-
-> [!question] You asked
-
-````crosscheck-answer
-Stored as plain text by Crosscheck.
-Check this.
-````
-
-> [!quote] Perplexity answered
-
-````crosscheck-answer
-Stored as plain text by Crosscheck.
-The free plan has no deposits.
-````
-
-- **Challenge** to [[#^d1]]: the free plan has no deposits ^p3
-  - source given by the model, not checked: https://example.com/plans
+- 2026-12-29 09:20 · Perplexity · answered · 57387d326ec264eeb51eb0b72f09c41fc115ed2669b5a6decdc3fe13a6f70f0e.json ^t2
+  - Challenge, reopened · [[#^d2]] → [[#^q2]] ^p3
+  - Next step, accepted · [[#^d2]] → [[#^n1]] ^p4
 ~~~~
 
-## Rules
+Here are the two corresponding files in order. Each file contains one line with no trailing newline.
 
-- Read the current note for each edit. Insert or replace only the affected spans. Preserve other bytes, including a byte order mark, mixed line endings, tabs, unknown lines, extra sections and properties.
-- Only notes with `crosscheck: 1` in their properties are ever changed. A sample page also has `sample: true`.
-- A section starts at an unindented `## ` heading and ends at the next unindented `# ` or `## ` heading or the end of the file. Underlining a title with `===` does not end a section. Goal, Decided, Open, Next and Thread may be in any order. Other sections are allowed. A missing Decided, Open or Next is inserted before Thread when an item first needs it.
-- Ignore headings and list markers inside fenced code. The opening fence must be within three spaces of the left edge or the content of a list item. Code can start on a list marker or below it. Indent the body with spaces or tabs (four-column tab stops). Close the fence before ending the list item. A bullet that opens a fence is not a decision, question or task.
-- An item is an unindented list entry in Decided, Open or Next, not a horizontal rule. Indent continuation lines. Put the ID at the end of the paragraph, before indented list details. Unknown details are kept. A new detail goes after the last line of text.
-- When a turn begins, an item without a block ID gets one: `^d` for Decided, `^q` for Open or `^n` for Next, followed by a number. An item with a personal ID or an ID from another section still appears in its current section with `id: null`. It keeps the old anchor and cannot be targeted by proposals.
-- Number each prefix separately, including turns (`t`) and proposals (`p`). Count unescaped IDs and references in the current file, including links and literal examples in hand-written code. A reference like `[[#^t1|Codex]]` or `[April](#%5Et1)` reserves `t1` even after the whole turn is deleted. Text inside stored turn blocks does not reserve IDs. Reserve IDs and check for duplicates without regard to case: `^D1` stops Crosscheck assigning `^d1`. Crosscheck's own IDs use lowercase prefixes. Start above the highest number with up to nine digits and skip any longer IDs already present. A number can be reused if all traces of it are deleted.
-- An open item is closed by an `answered:` detail or a ticked checkbox. The plugin writes no checkbox there, because Obsidian strikes through the answer under a ticked item. Next uses checkboxes.
-- Keeping a decision resolves only the selected challenge. Its detail changes from `challenged in` to `kept after`.
-- Reopening strikes through the decision, keeps its ID and links it to one new question with `reopened as`. All pending challenges on the decision change to `Reopened`, gain a `became` link to that question, and their details change to `reopened after`. Copy the decision's stored wording to the new question without unescaping it. If it ends in a literal `<`, write that last character as `&lt;` before the closing `~~` and the new `?`. Model links stay plain text and hand-written links stay links. Give an empty decision some text first.
-- Reopening adds `check again:` to items that rest on the decision, directly or through others. The same check runs when a proposal is accepted later. Confirming an item removes its check-again details, not its dependencies.
+```json
+{"version":2,"id":"t1","at":"2026-12-29 09:14","by":"Codex","question":"How can we take deposits?","state":"answered","reply":"Use a paid calendar.","proposals":[{"kind":"decide","text":"Use a hosted calendar","target":null,"restsOn":["d1"],"id":"p1"},{"kind":"close","text":"only on the paid plan","target":"q1","restsOn":[],"id":"p2"}]}
+```
 
-## Turns
+```json
+{"version":2,"id":"t2","at":"2026-12-29 09:20","by":"Perplexity","question":"Check the plan.","state":"answered","reply":"What if we lose service?","proposals":[{"kind":"challenge","text":"What about offline bookings?","target":"d2","restsOn":[],"id":"p3"},{"kind":"next","text":"Compare calendars","target":null,"restsOn":["d2"],"id":"p4"}]}
+```
 
-A turn is a `### ` heading, a question label and block (unless pasted), an outcome label and its text, then its proposals. The outcome callout gives the state:
+## Editing the board
 
-| Callout | State |
-| --- | --- |
-| `[!todo] Waiting for Codex` | waiting. Its body is `Run <device>, gives up at <ISO time>` |
-| `[!quote] Codex answered` | answered |
-| `[!failure] No answer from Codex` | failed. The first block is the reason. A partial reply follows a `[!quote] Partial answer` label |
-| `[!failure] You stopped Codex` | stopped |
-| `[!warning] Interrupted` | interrupted |
-| `[!quote] Pasted from ChatGPT` | pasted. There is no question callout |
+Use exactly one top-level `crosscheck: 2` property in the opening YAML block. The optional `sample: true` marks a sample. Version 1 was an unreleased format and is not edited. Keep the five level-two headings as shown. They may be reordered. Thread is required, and a missing item section can be inserted when needed. Duplicate known headings, duplicate block IDs, an unclosed code fence or an ambiguous thread line can prevent edits. For an unclosed fence, the error identifies the opening line.
 
-Only the callout labels and the waiting marker start with `> `. Text blocks are outside the quotation. The first recognized outcome sets the state; unrelated quotations are not outcomes. You can append a note to an answer title, for example `Codex answered (useful!)`. Keep the callout type and the word `answered`.
+- The first level-one heading is the title. Goal can have multiple lines, including lists. A source note can be linked with a `From` paragraph supplied by Obsidian.
+- Top-level list entries in Decided, Open and Next are items. The prefixes `d`, `q` and `n` identify their block IDs. A checked next step is done. A question with an `answered:` detail is closed.
+- Keep the IDs and nested links. The next question sent to a tool assigns IDs to hand-written items lacking an anchor. Crosscheck does not replace foreign anchors.
+- A space inside an ID, as in `^d 1`, produces a warning with the line number and the suggested repair, `^d1`. Crosscheck reserves that number and does not assign a second ID to the line. A damaged turn or proposal ID disables the turn's actions until repaired.
+- A `from` detail points back to a turn or reopened decision. A `rests on` detail names dependencies. Reopening a decision creates a question and marks every direct and indirect dependent for review, even if dependencies form a cycle. Confirming one item clears its review flags, not anyone else's.
+- Hand-written wording is not converted. When reopening a decision, Crosscheck leaves the original words in place, normally adds strikethrough markers and makes a separate note-safe copy in Open. A final period is removed before adding a question mark.
 
-Finishing a turn matches the ID, minute and provider. When both sides have a run marker, the device and deadline must match too. If a marker is missing or unreadable, use the other checks. A deleted or replaced turn gets a new copy of the question and answer; an already finished turn is not overwritten. On a match, replace the waiting lines, not the question or nearby notes.
+## Thread and files
 
-Proposal lines start with `**Proposed**`, `**Accepted**` or `**Rejected**`. Accepting adds a `became` link. A close proposal names its open question, for example `- **Proposed** close [[#^q1]]: Only on the paid plan ^p4`. Challenges use `**Challenge** to`, `**Reopened**` or `**Kept**`. A valid challenge adds a `challenged in` detail on the decision. Keep at most two proposals, challenges first, plus up to two invalid challenges as `**Comment**` lines without IDs.
+The turn line gives local time, provider and optional model (or `Pasted chat`), state, filename and a `t` block ID. States are `waiting`, `answered`, `failed`, `stopped`, `interrupted` and `pasted`. A waiting file includes a run mark with a random device ID and expiry. A stopped, failed or interrupted file can contain partial output and a message. Pasted chats do not create proposals.
 
-## Stored turn text
+An answered turn can have up to two proposals, prioritizing challenges. Each nested line has a kind (Decision, Question, Answer, Next step or Challenge), a status and a `p` ID. Links after the dot give the target, if any, followed by dependencies. An arrow points to the resulting item. Ordinary proposals go from pending to accepted or rejected. A challenge goes from pending to kept or reopened. For example:
 
-Each question, reply, pasted chat, failure message or partial answer is one unindented fenced code block, with its own label and a blank line above it. Don't put it in a quotation or a list. Obsidian shows plain code in the note, with or without Crosscheck. Crosscheck's own view can format the decoded text; the note has no Crosscheck code-block renderer.
+```text
+  - Challenge, pending · [[#^d1]] ^p1
+```
 
-- Normalize CRLF and lone carriage returns to LF first. Use the note's local line endings on insertion. Reading accepts Windows line endings.
-- Use at least four backticks and one more than the longest run anywhere in the text, whichever is greater. The language is `crosscheck-answer` and the closing fence has the same length. The first line inside is always `Stored as plain text by Crosscheck.` so Dataview won't see a leading `=` or `$=`.
-- Add one backslash inside `<%` and each pair of consecutive colons, including overlapping pairs. Templater can read raw files; Dataview can index fields even inside code. For example, `std::vector` becomes `std:\:vector`.
-- Add one backslash between a backtick and `=` or `$=` directly after it. This also covers a block someone later quotes. Don't mark a comparison after a space.
-- For every mark, if backslashes are already between the characters, add one more. Reading removes exactly one. Don't unescape Markdown in decoded text. Blank lines, indentation, inner code fences and trailing spaces are part of the text.
+The answers folder is a setting, not part of the note. Each filename is the lowercase SHA-256 digest of the exact UTF-8 bytes followed by `.json`, never a path. Records are at most 4 MiB. Writers use one line, no byte order mark and no final newline. The hash checks for changed bytes, not authorship. Treat file contents as untrusted plain text.
 
-## One-line text
+A record must match its name, shape, turn line and proposal lines. A record referenced twice on one page damages both turns. An absent file makes the turn missing; an unreadable, oversized, invalid or mismatched one makes it damaged. Neither provides text or actions. A pending challenge still marks its decision as challenged, with no objection text, until the correct record returns. Other turns remain usable.
 
-For proposals, sources, comments, accepted wording (even if edited) and the name of a pasted chat, join lines and collapse whitespace. Put a space after every colon followed by another colon, and between `<` and `%`. Write `<` as `&lt;` and put a backslash before every other ASCII punctuation character, including original backslashes and ampersands. For example, the displayed text of `:::` becomes `: : :`. An escaped character or HTML entity alone cannot block a template that runs on displayed text.
+Write and verify a new file before changing its reference in the note. The edit applies only to the note snapshot it was prepared against. Finishing a run requires the same waiting turn and key, even if that file has since gone missing. If the waiting turn is lost, save the result separately rather than overwrite an unrelated question. Changing accepted wording creates a new record retaining both the proposal and the edit; it does not overwrite a file another page might use.
 
-Split every pair of consecutive colons in any title or goal Crosscheck writes, whether typed, copied from another note or saved during recovery. Dataview can read a field across lines and render the value again. For example, `due:: Friday` becomes `due: : Friday` and `::::` becomes `: : : :`. Keep ordinary links, escape embeds, block IDs, backticks and HTML, and escape just the first hash of a copied heading (`\## April`). As a final step, separate `<` from `%` so earlier cleanup cannot join them into a template opener.
+## Exact wording and note wording
 
-The source note stays unchanged. Existing fields written by hand on a page stay as written, including when a decision is copied to a new question on reopening.
+Questions, replies, pasted chats and proposal bodies stay out of Markdown. Generated titles, goal lines, accepted items and copied questions use these rules:
 
-The page model keeps the stored spelling of fields so a stale click can be detected. For display and packets, undo escapes once, not recursively, and keep hand-written code intact. These rules cover specific Dataview and Templater behavior, not every plugin that might read a file.
+- Keep ASCII letters, digits, spaces and `. , ; ? ( ) ' " - / + % :`. Convert other ASCII signs to full-width forms, including every dollar sign: `$400` becomes `＄400`, `x != 0` becomes `x ！＝ 0`, and `C#` becomes `C＃`. Use a full-width colon or percent sign after another of its kind.
+- Keep non-ASCII letters, marks, numbers, punctuation and symbols. Preserve U+200C and U+200D between non-ASCII characters. Replace other controls, format characters, separators, private-use characters and unpaired surrogate halves with spaces. Collapse whitespace within each line.
+- Always replace `://` with `：//` and `www.` with `www．` in generated text. This prevents clickable addresses in the note. The view uses the original spelling from the record. The source note link in the `From` paragraph is unchanged.
+- Allow list markers in Goal, but omit nonblank goal lines without a letter, number or symbol. This prevents a line of dashes from turning the previous line into a heading.
+- Strip leading list markers from titles and items, not signs in `-5` or `--force`. Write `3. Buy` as `3 Buy`. Use `…` when nothing remains.
 
-## Damage and refusals
+When the note form differs from the original title or goal, an extra property `exact: <digest>.json` points to a record with `version`, `title` and `goal`. The goal includes any source paragraph. Compare each field independently to its note form. If it matches, the view and outgoing text use the exact recorded wording. If it differs, the hand edit wins. A missing or damaged exact file leaves the note usable as written.
 
-A missing or changed fixed line, a missing expected block or a block that doesn't match after decoding and encoding again means a damaged turn. This is a format check, not a checksum: ordinary text edits can be valid. Preserve the block on disk. Keep the state, author, time and proposals, but return empty question, reply and message strings. Skip that turn and its challenges when copying or building a packet, and say how many damaged turns were left out. A damaged waiting turn cannot be finished but doesn't prevent a new question.
-
-A missing Thread heading, repeated known section, duplicate block ID or unclosed fence (including one on a list marker) makes the note unreadable. A `crosscheck-answer` block must belong to a turn in Thread. If you remove or break the turn heading but leave its block, the engine refuses the note and names the block's line.
-
-Reading view, Live Preview and the index can disagree about where HTML, comments and formulas end. Outside closed fences, check the whole note body, including indented lines, text between turns and sections after Thread. Refuse the note and name the line if it contains either of these:
-
-- `<` immediately followed by any non-whitespace character, including `<%` and `<3`. A space after `<` or a line ending there is fine.
-- `%%` or `$$` anywhere, even in a complete one-line comment or formula such as `%% note %%` or `$$ x $$`.
-
-Use a fenced code block for examples, including multiline comments and formulas. The same checks apply before the first turn.
-
-If the last turn other than a pasted chat is damaged, require a packet preview: the damage may hide a record that the user removed text before sending.
-
-On an unreadable note all edits refuse without writing anything, including starting, finishing and pasting. Never append even at the end. Don't send an unreadable note; manual copying can still use the raw text. Saving an answer separately is the caller's responsibility. If a fence is left open, refusing the whole note takes precedence over treating a single turn as damaged.
-
-## Checking storage
-
-`npm test` runs the sample corpus and seeded random text tests without Obsidian or community plugins. Use `STORAGE_CASES=1000000 npx tsx --test test/page/storage.test.ts` for a longer run.
-
-For a desktop check, set `OBSIDIAN_APP` to the Obsidian executable and run `npx tsx test/page/obsidian.mjs`. It uses a throwaway vault, compares code section ranges in Obsidian's index with the saved blocks, and checks reading view and Live Preview. Optionally set `DATAVIEW_DIR` and `TEMPLATER_DIR` to unpacked releases containing `main.js`, `styles.css` and `manifest.json`. The test enables JavaScript and new-file templates only in that vault. Never point the test at a personal vault.
+The same comparison applies to accepted wording, including edited acceptances and answers to open questions. The exact text is for plain-text display, never for execution or Markdown rendering.

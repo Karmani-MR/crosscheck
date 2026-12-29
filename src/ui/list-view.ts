@@ -1,6 +1,5 @@
 import { ItemView, Keymap, type WorkspaceLeaf } from 'obsidian';
 import type { PageSummary, Snapshot, Store, TaskNote } from '../app/store';
-import { plain } from '../page/markdown';
 import type { Actions } from './actions';
 import { Row, Rows, button, fill } from './dom';
 import { ICON } from './host';
@@ -25,7 +24,7 @@ export class CrosscheckListView extends ItemView {
     const root = this.contentEl;
     root.addClass('crosscheck-list');
     const bar = root.createDiv({ cls: 'crosscheck-list-bar' });
-    button(bar, { text: 'New page', icon: 'plus', run: () => this.actions.newPage() });
+    button(bar, { text: 'New page', icon: 'plus', run: event => this.actions.newPage(event.currentTarget as HTMLElement) });
     this.orphans = root.createDiv();
     this.empty = root.createDiv({ cls: 'crosscheck-list-empty' });
     for (const [id, title] of GROUPS) {
@@ -97,7 +96,7 @@ class EntryRow extends Row<Entry> {
 
   draw(entry: Entry) {
     this.entry = entry;
-    const task = entry.kind === 'task', title = task ? entry.task.title : plain(entry.page.title);
+    const task = entry.kind === 'task', title = task ? entry.task.title : entry.page.title;
     if (task) this.el.dataset.task = entry.task.path; else this.el.dataset.page = entry.page.path;
     fill(this.el, task ? entry : [title, entry.page.sample, entry.page.group, entry.page.reason], () => {
       const line = this.el.createSpan({ cls: 'crosscheck-entry-title' });

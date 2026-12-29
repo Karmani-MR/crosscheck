@@ -59,35 +59,46 @@ export type TurnResult =
   | { state: 'answered'; answer: CheckedReply }
   | { state: 'failed' | 'stopped' | 'interrupted'; message: string; partial: string };
 
+export const MAX_RECORD_BYTES = 4 * 1024 * 1024;
+/** name is the digest plus .json. Write body exactly as UTF-8, no BOM. */
+export interface AnswerFile { name: string; body: string }
+export type Records = ReadonlyMap<string, string | null>;
+export type Prepared<T> = { ok: true; before: string; text: string; value: T; record?: AnswerFile };
 export type Edit<T = undefined> =
-  | { ok: true; text: string; value: T }
+  | Prepared<T>
   /** Nothing to write. `why` is a sentence for the user. */
   | { ok: false; why: string };
 
-export type Parsed =
+export type Parsed = { names: string[] } & (
   | { ok: true; page: Page }
   /** 'not-ours' files are never written to, not even appended. */
-  | { ok: false; reason: 'not-ours' | 'unreadable'; why: string };
+  | { ok: false; reason: 'not-ours' | 'unreadable'; why: string });
 
 /**
  * Pure text in, text out. No Obsidian, no clock, no randomness.
- * The caller runs each edit inside `vault.process`, so `text` is always current.
+ * Prepare outside vault.process. Create and reread any returned record first.
+ * Inside vault.process call apply(currentText, prepared, verifiedRecord).
  */
 export interface PageEngine {
-  create(input: { title: string; goal: string; date: string; sample?: boolean }): string;
-  parse(text: string): Parsed;
+  create(input: { title: string; goal: string; date: string; sample?: boolean; from?: string }): { text: string; record?: AnswerFile };
+  /** Without records, returns all required names and missing placeholders. */
+  parse(text: string, records?: Records): Parsed;
+  /** Refuses any change to the note snapshot or mismatch with the record read back. */
+  apply<T>(text: string, edit: Prepared<T>, written?: AnswerFile): Edit<T>;
+  /** For a lost or replaced page. Save the record before creating the new page. */
+  rescue(page: { title: string; goal: string; date: string; from?: string }, turn: NewTurn, result: TurnResult): { text: string; record: AnswerFile; exact?: AnswerFile };
   /** Saves the question before anything runs. Also gives hand-written items their IDs. */
-  begin(text: string, turn: NewTurn, run: RunMark): Edit<TurnId>;
+  begin(text: string, turn: NewTurn, run: RunMark, records?: Records): Edit<TurnId>;
   /**
-   * `turn` is passed again so the answer survives even if the user deleted the waiting turn.
+   * Refuses a missing or changed waiting turn. Save a recovery record instead.
    * `run` is what `begin` was given. It tells two questions asked in the same minute apart.
    */
-  finish(text: string, id: TurnId, turn: NewTurn, result: TurnResult, run?: RunMark): Edit<{ turn: TurnId; proposals: ProposalId[] }>;
+  finish(text: string, id: TurnId, turn: NewTurn, result: TurnResult, run: RunMark | undefined, records: Records, waitingName?: string): Edit<{ turn: TurnId; proposals: ProposalId[] }>;
   /** Adds an outside conversation as a turn. */
-  paste(text: string, turn: { from: string; at: string; chat: string }): Edit<TurnId>;
+  paste(text: string, turn: { from: string; at: string; chat: string }, records?: Records): Edit<TurnId>;
   /** For decide, open, close and next. `text` in the choice is the user's edited wording. */
-  settle(text: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }): Edit<ItemId | null>;
-  answerChallenge(text: string, id: ProposalId, answer: 'keep' | 'reopen'): Edit<{ flagged: ItemId[] }>;
+  settle(text: string, id: ProposalId, choice: { accept: true; text?: string } | { accept: false }, records: Records): Edit<ItemId | null>;
+  answerChallenge(text: string, id: ProposalId, answer: 'keep' | 'reopen', records: Records): Edit<{ flagged: ItemId[] }>;
   /** The user looked at a flagged item and says it still holds. */
   stillHolds(text: string, item: ItemId): Edit;
   readReply(raw: string, page: Page): CheckedReply;

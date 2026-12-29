@@ -5,7 +5,7 @@ import type { Provider } from '../providers/types';
 import { exec, posix } from './process';
 
 export type Located =
-  | { found: true; file: string; from: 'setting' | 'PATH' | 'common folder' | 'login shell' }
+  | { found: true; file: string; from: 'setting' | 'PATH' | 'common folder' | 'login shell' | 'app' }
   | { found: false; reason: 'missing' | 'bad-setting'; message: string };
 
 export interface Host {
@@ -78,7 +78,7 @@ const search = (folders: string[], names: string[]) => {
 };
 const split = (value = '') => value.split(path.delimiter).filter(Boolean);
 
-export async function locate(provider: Pick<Provider, 'name' | 'binaries'>, setting = '', on: Host = host): Promise<Located> {
+export async function locate(provider: Pick<Provider, 'name' | 'binaries' | 'macApp'>, setting = '', on: Host = host): Promise<Located> {
   const chosen = setting.trim().replace(/^~(?=[/\\])/, on.home);
   if (chosen) {
     if (path.isAbsolute(chosen) && runnable(chosen) && (posix || /\.exe$/i.test(chosen))) {
@@ -91,6 +91,8 @@ export async function locate(provider: Pick<Provider, 'name' | 'binaries'>, sett
     ['PATH', () => split(on.env.PATH ?? on.env.Path)],
     ['common folder', () => commonFolders(on.home, on.env)],
     ['login shell', async () => split(await on.shellPath())],
+    // Last, so a normal install always wins.
+    ['app', () => provider.macApp ? ['/Applications', path.join(on.home, 'Applications')].map(folder => path.join(folder, provider.macApp!)) : []],
   ] as const;
   for (const [from, folders] of steps) {
     const file = search(await folders(), provider.binaries);

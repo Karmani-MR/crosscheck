@@ -1,4 +1,4 @@
-import type { Edit } from './contract';
+import type { AnswerFile, Edit } from './contract';
 import type { Document, Line } from './scan';
 
 type Prefix = 't' | 'p' | 'd' | 'q' | 'n';
@@ -12,11 +12,9 @@ export class Edits {
 
   constructor(private text: string, private doc: Document) {
     this.newline = /\r\n?|\n/.exec(text)?.[0] ?? '\n';
+    for (const id of doc.reserved) this.reserved.add(id);
     // Reserve even unusually long IDs, but never turn arbitrary prose into huge counters.
-    let block = 0;
-    for (const match of text.matchAll(/(?:(?<!\\)\^|#%5e)([tpdqn])(\d+)\b/gi)) {
-      while (doc.blocks[block] && doc.blocks[block]!.end <= match.index!) block++;
-      if (doc.blocks[block] && doc.blocks[block]!.start <= match.index!) continue;
+    for (const match of text.matchAll(/(?:(?<!\\)\^|#%5e)([tpdqn])[ \t]*(\d+)\b/gi)) {
       const prefix = match[1]!.toLowerCase(), digits = match[2]!;
       if (digits.length > 9) this.reserved.add(prefix + digits);
       else if (+digits > (this.highest.get(prefix) ?? 0)) this.highest.set(prefix, +digits);
@@ -39,11 +37,6 @@ export class Edits {
     this.change(line.end, line.end, '\n' + value);
   }
 
-  status(line: Line, old: string, value: string) {
-    const start = line.start + '- **'.length;
-    this.change(start, start + old.length, value);
-  }
-
   add(section: string, value: string) {
     const last = this.doc.sections.get(section);
     if (last) {
@@ -61,7 +54,7 @@ export class Edits {
     this.change(line.start - (before?.length ?? 0), line.end, '');
   }
 
-  done<T>(value: T): Edit<T> {
+  done<T>(value: T, record?: AnswerFile): Edit<T> {
     let result = '', pos = 0;
     this.changes.sort((a, b) => a.start - b.start);
     for (const change of this.changes) {
@@ -69,6 +62,6 @@ export class Edits {
       result += this.text.slice(pos, change.start) + change.value;
       pos = change.end;
     }
-    return { ok: true, text: result + this.text.slice(pos), value };
+    return { ok: true, before: this.text, text: result + this.text.slice(pos), value, ...(record ? { record } : {}) };
   }
 }

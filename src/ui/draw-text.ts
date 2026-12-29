@@ -69,7 +69,7 @@ function copyExactly(event: ClipboardEvent, el: HTMLElement) {
   if (first !== last) {
     const before = nodes[nodes.indexOf(first) - 1], after = nodes[nodes.indexOf(last) + 1];
     // Marks next to something that is only partly selected belong to its neighbour.
-    if (from === origins.get(first) && !(first.previousSibling instanceof HTMLElement)) {
+    if (from === origins.get(first) && !first.previousSibling?.instanceOf(HTMLElement)) {
       from = before ? Math.max(text.lastIndexOf('\n', from - 1) + 1, origins.get(before)! + before.nodeValue!.length) : 0;
     }
     if (ends(last) === last.nodeValue!.length && (!after || !last.nextSibling)) {

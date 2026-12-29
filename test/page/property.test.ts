@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { engine } from '../../src/page/engine';
-import { store, newlines } from '../../src/page/markdown';
+import { memory } from './memory';
+const engine = memory();
+import { noteLine } from '../../src/page/markdown';
 import type { Edit, RawProposal } from '../../src/page/contract';
 import type { Page } from '../../src/page/model';
 
@@ -34,7 +35,6 @@ function ok<T>(edit: Edit<T>) {
 // Every preexisting line, including its whitespace, must remain in order.
 // The caller supplies only the replacements allowed by this particular edit.
 function unchanged(before: string, after: string, newline: string) {
-  assert.equal(after.endsWith(newline), before.endsWith(newline));
   assert.equal(after.startsWith('\ufeff'), before.startsWith('\ufeff'));
   assert.doesNotMatch(after.split(newline).join(''), /[\r\n]/);
   const lines = after.split(newline);
@@ -63,7 +63,7 @@ function editSequence(seed: number) {
   const decision = bullet + label + space + '^d1' + space;
   const sections = [
     ['## Decided', decision, space + '- note: in April' + space, manual],
-    ['## Goal', 'Compare plans', '````md', '## Thread', '- Not an item ^q8', '```', '````'],
+    ['## Goal', 'Compare plans', '````md', '## Thread', '- Not an item ^q8', '````'],
     ['## Other', 'See [[#^d6]], [[#^p9]], [[#^t5]]', '~~~', '## Next', '~~~'],
     ['## Next', bullet + '[ ] ' + edges('Ask the shop') + ' ^n1', space + '- rests on [[#^d1]]'],
     ['## Thread', '> Old calendar' + space],
@@ -74,7 +74,7 @@ function editSequence(seed: number) {
     const j = pick(i + 1);
     [sections[i], sections[j]] = [sections[j]!, sections[i]!];
   }
-  let text = (pick(2) ? '\ufeff' : '') + ['---', 'crosscheck: 1', 'boats: 12', '---', '# Bookings',
+  let text = (pick(2) ? '\ufeff' : '') + ['---', 'crosscheck: 2', 'boats: 12', '---', '# Bookings',
     ...sections.flatMap(section => ['', ...section])].join(nl).replace(/[\r\n]+$/, '') + (pick(2) ? nl : '');
   // Only insert outside code regions and properties so this part always has well-defined semantics.
   const hand = () => {
@@ -83,6 +83,7 @@ function editSequence(seed: number) {
   };
   const change = <T>(edit: Edit<T>, expected: string = text) => {
     const saved = ok(edit);
+    assert.equal(saved.text.endsWith(nl), text.endsWith(nl));
     unchanged(expected, saved.text, nl);
     text = saved.text;
     return page(text);
@@ -99,9 +100,8 @@ function editSequence(seed: number) {
   const kind = pick(2) ? 'open' : 'next';
   const answer = engine.readReply(JSON.stringify({ reply: 'Check the plan.', proposals: [review,
     { kind, target: 'Open', text: 'Check the plans', source: null, restsOn: ['d1', 'q8'] }] }), waiting);
-  const marker = '> [!todo] Waiting for Codex' + nl + '> Run dock, gives up at ' + run.until;
-  const finished = change(engine.finish(text, 't6', turn, { state: 'answered', answer }),
-    text.replace(marker, '> [!quote] Codex answered' + nl + nl + store('Check the plan.').replaceAll('\n', nl)));
+  const ignored = (...ids: string[]) => text.split(nl).filter(line => !ids.some(id => line.endsWith(' ^' + id))).join(nl);
+  const finished = change(engine.finish(text, 't6', turn, { state: 'answered', answer }), ignored('t6'));
   assert.deepEqual(shape(finished), [2, initial, 1, 1, 2]);
   assert.equal(finished.decisions[0]!.state, 'challenged');
   assert.equal(finished.turns[0]!.proposals[1]!.id, 'p11');
@@ -109,22 +109,20 @@ function editSequence(seed: number) {
   hand();
   const accept = pick(4) !== 0;
   const settled = change(engine.settle(text, 'p11', accept ? { accept, text: 'Check prices' } : { accept }),
-    text.replace('**Proposed**', accept ? '**Accepted**' : '**Rejected**'));
+    ignored('t6', 'p11'));
   const questions = initial + Number(accept && kind === 'open'), tasks = 1 + Number(accept && kind === 'next');
   assert.deepEqual(shape(settled), [2, questions, tasks, 1, 2]);
   if (accept) assert.equal((kind === 'open' ? settled.questions : settled.next).at(-1)!.text, 'Check prices');
   assert.equal(engine.settle(text, 'p11', { accept: true }).ok, false);
   hand();
   const reopen = pick(3) !== 0;
-  const stored = reopen ? label.replace(/<$/, '&lt;') : label;
+  const stored = label;
   const reviewed = change(engine.answerChallenge(text, 'p10', reopen ? 'reopen' : 'keep'),
-    text.replace('challenged in', reopen ? 'reopened after' : 'kept after')
-      .replace('**Challenge**', reopen ? '**Reopened**' : '**Kept**')
-      .replace(decision, reopen ? decision.replace(label, '~~' + stored + '~~') : decision));
+    ignored('p10').replace(decision, reopen ? decision.replace(label, '~~' + stored + '~~') : decision));
   assert.deepEqual(shape(reviewed), [2, questions + Number(reopen), tasks, 1, 2]);
   assert.equal(reviewed.decisions[0]!.state, reopen ? 'reopened' : 'standing');
   assert.equal(reviewed.decisions[0]!.text, stored);
-  if (reopen) assert.equal(reviewed.questions.at(-1)!.text, stored + '?');
+  if (reopen) assert.equal(reviewed.questions.at(-1)!.text, noteLine(stored + '?'));
   assert.equal(reviewed.next[0]!.checkAgain.length, Number(reopen));
   assert.equal(engine.answerChallenge(text, 'p10', 'keep').ok, false);
   if (reopen) {
@@ -163,6 +161,7 @@ const hostile = [
   '$$', '[season:: spring]', '#calendar', '> [!question] You asked', '- ## Thread', '```js\n$= calendar\n```',
   '%%%%', '$$$$', '<div>', '<!--', '<?', '</div>', '%% price in $$ %%', '[k:: `$= calendar`]', '    $$',
   '<%', '    indented\n$$ x $$', '<3', '<=', '<',
+  'was $40, 10% off, now $36', '$x%$', '## Sale: $5, 20% off for 6$', '## ```js', '## ~~~',
 ];
 
 function hostileCase(seed: number) {
@@ -170,7 +169,11 @@ function hostileCase(seed: number) {
   const input = Array.from({ length: 12 }, () => hostile[pick(hostile.length)]!)
     .join(['\n', '\r', '\r\n', '\u2028', '\u2029', '\u0085'][pick(6)]!);
   const note = engine.create({ title: input, goal: input, date: '2026-12-29' });
-  assert.deepEqual(shape(page(note)), [0, 0, 0, 0, 0]);
+  const created = page(note);
+  assert.deepEqual(shape(created), [0, 0, 0, 0, 0]);
+  assert.equal(created.title, input);
+  assert.equal(created.goal, input);
+  assert.doesNotMatch(note.split('## Goal')[1]!.split('## Decided')[0]!, /[<`~#^$]|%%|::/);
   const request = { ...turn, question: input };
   const waiting = ok(engine.begin(note, request, run));
   const answer = engine.readReply(JSON.stringify({ reply: input, proposals: [
@@ -185,9 +188,9 @@ function hostileCase(seed: number) {
   assert.equal(p.decisions[0]!.state, 'standing');
   assert.equal(p.turns[0]!.state, 'answered');
   assert.equal(p.turns[1]!.state, 'pasted');
-  assert.equal(p.turns[0]!.question, newlines(input));
-  assert.equal(p.turns[0]!.reply, newlines(input));
-  assert.equal(p.turns[1]!.reply, newlines(input));
+  assert.equal(p.turns[0]!.question, input);
+  assert.equal(p.turns[0]!.reply, input.replace(/\r\n?/g, '\n'));
+  assert.equal(p.turns[1]!.reply, input);
   for (const word of ['fails', 'custom', 'setup']) {
     if (!input.includes(word)) continue;
     for (const saved of [p.title, p.goal, p.turns[0]!.question, p.turns[0]!.reply, p.turns[1]!.reply]) {
@@ -208,8 +211,8 @@ function fenceCase(seed: number) {
   const saved = ok(engine.paste(note, { ...pasted, chat: raw }));
   const p = page(saved.text);
   assert.ok(p.goal.includes('Kayaks'));
-  assert.equal(p.turns[0]!.reply, newlines(raw));
-  assert.ok(saved.text.includes(store(raw)));
+  assert.equal(p.turns[0]!.reply, raw);
+  assert.ok(!saved.text.includes(raw));
 }
 
 function shuffledEdits(seed: number) {
@@ -253,6 +256,7 @@ function shuffledEdits(seed: number) {
 test(cases + ' seeded edit sequences: punctuation at hand-written item edges stays readable after every edit', () => {
   for (let seed = first; seed < first + cases; ++seed) {
     try {
+      engine.files.clear();
       editSequence(seed);
       hostileCase(seed);
       fenceCase(seed);
@@ -264,7 +268,7 @@ test(cases + ' seeded edit sequences: punctuation at hand-written item edges sta
   }
 });
 
-test('a long pasted chat stays inside its literal block', () => {
+test('a long pasted chat stays in its JSON record', () => {
   const chat = 'A'.repeat(200000) + ' ^d12\n```dataviewjs\ncalendar';
   const saved = ok(engine.paste(engine.create({ title: 'Bookings', goal: '', date: '2026-12-29' }), { ...pasted, chat }));
   assert.equal(page(saved.text).turns[0]!.reply, chat);

@@ -9,6 +9,8 @@ export interface Provider {
   name: string;
   /** Executable names to look for, without an extension. */
   binaries: string[];
+  /** Folder inside a Mac app that brings the tool along. It is on no PATH. */
+  macApp?: string;
   /** Found in what the real tool prints for `--version`, so another program is not taken for it. */
   identity: RegExp;
   installUrl: string;

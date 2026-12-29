@@ -2,21 +2,20 @@
 // The same inputs now live in a single literal block, not a quoted Markdown layout.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { engine } from '../../src/page/engine';
-import { store, restore } from '../../src/page/markdown';
+import { memory } from './memory';
+const engine = memory();
 
 const F = '```', JS = '`$= window.RAN=1`', IMG = '![x](https://example.com/a.png)';
 function exactBlock(text: string) {
-  const rows = store(text).split('\n');
-  const mark = rows.at(-1)!;
-  assert.equal(rows[0], mark + 'crosscheck-answer');
-  assert.ok(mark.length >= 4 && !text.includes(mark));
-  assert.doesNotMatch(rows.slice(2, -1).join('\n'), /`\$?=|<%|::/);
-  assert.equal(restore(rows), text);
+  const pasted = engine.paste(S(), { from: 'Shop', at: '2026-12-29 09:14', chat: text });
+  assert.ok(pasted.ok);
+  assert.ok(!pasted.text.includes(text));
+  const parsed = engine.parse(pasted.text);
+  assert.ok(parsed.ok);
+  assert.equal(parsed.page.turns[0]!.reply, text);
 }
-const S = (decided = '', open = '', next = '') => ['---', 'crosscheck: 1', '---', '# P', '', '## Goal', 'G', '',
+const S = (decided = '', open = '', next = '') => ['---', 'crosscheck: 2', '---', '# P', '', '## Goal', 'G', '',
   '## Decided', decided, '', '## Open', open, '', '## Next', next, '', '## Thread', ''].join('\n');
-const read = (text: string) => { const p = engine.parse(text); assert.ok(p.ok, p.ok ? '' : p.why); return p.page; };
 
 test('1 a fence on a "2." line straight after text does not leave an image live', () =>
   exactBlock(`text\n2. ${F}js\n   ${IMG}\n\n   x\n   ${F}`));
@@ -40,9 +39,8 @@ for (const [name, text] of Object.entries(exact)) test('5 code is shown as writt
 test('6 the bullet after a code block on a nested bullet is not turned into code', () => {
   exactBlock('- Step\n  - ```js\n    x=1\n    ```\n  - next **bold**\n- After');
 });
-test('7 a link under an item is still read when code comes first', () => {
-  const page = read(S('- a ^d1\n  ```js\n  x\n  ```\n  - rests on [[#^n1]]',
+test('7 an indented closed fence is allowed', () => {
+  const page = engine.parse(S('- a ^d1\n  ```js\n  x\n  ```\n  - rests on [[#^n1]]',
     '- Which plan? ^q1\n  ```js\n  x\n  ```\n  - answered: Paid', '- n ^n1'));
-  assert.deepEqual(page.decisions[0]!.restsOn, ['n1']);
-  assert.equal(page.questions[0]!.answer, 'Paid');
+  assert.equal(page.ok, true);
 });

@@ -1,6 +1,5 @@
 import { ItemView, Keymap, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import type { PageView, Store } from '../app/store';
-import { plain } from '../page/markdown';
 import type { ProposalId } from '../page/model';
 import type { Actions } from './actions';
 import { Belief } from './belief';
@@ -10,7 +9,7 @@ import { button, fill, name, plural } from './dom';
 import { ICON, type Host } from './host';
 import { drawOrphans } from './orphans';
 import { drawStart } from './start';
-import { Thread } from './thread';
+import { DAMAGED, MISSING, Thread } from './thread';
 
 export const PAGE_VIEW = 'crosscheck-page';
 
@@ -30,6 +29,7 @@ export class CrosscheckPageView extends ItemView {
   private header!: HTMLElement;
   private banner!: HTMLElement;
   private scroll!: HTMLElement;
+  private awayRow!: HTMLElement;
   private away!: HTMLElement;
   private live!: HTMLElement;
   private start!: HTMLElement;
@@ -37,17 +37,21 @@ export class CrosscheckPageView extends ItemView {
   private seen?: Set<ProposalId>;
   private line?: { svg: SVGElement; row: HTMLElement; from: HTMLElement; to: HTMLElement; at: string };
   private arrived: { proposal: ProposalId; decision: string } | null = null;
+  /** The one that waits for its line. */
+  private arriving: typeof this.arrived = null;
   /** True while the reader is at the end of the thread, so new text may follow. */
   private following = false;
   /** Where `follow` last put the thread, and how large everything was then. */
   private placed = { top: -1, size: '' };
   private offscreen?: IntersectionObserver;
+  private grown?: ResizeObserver;
 
   constructor(leaf: WorkspaceLeaf, readonly store: Store, private actions: Actions, private drafts: Drafts) { super(leaf); }
 
   getViewType() { return PAGE_VIEW; }
   getIcon() { return ICON; }
-  getDisplayText() { return plain(this.view?.page?.title ?? '') || this.path.split('/').pop()?.replace(/\.md$/, '') || 'Crosscheck'; }
+  getDisplayText() { return this.view?.page?.title || this.path.split('/').pop()?.replace(/\.md$/, '') || 'Crosscheck'; }
+  get readable() { return this.view?.status === 'ready'; }
   getState() { return { ...super.getState(), path: this.path }; }
   async setState(state: unknown, result: ViewStateResult) {
     await super.setState(state, result);
@@ -62,8 +66,9 @@ export class CrosscheckPageView extends ItemView {
     this.frame = root.createDiv({ cls: 'crosscheck-frame' });
     this.header = this.frame.createDiv({ cls: 'crosscheck-header' });
     this.banner = this.frame.createDiv({ cls: 'crosscheck-banner' });
+    this.awayRow = this.frame.createDiv({ cls: 'crosscheck-away-row' });
     this.scroll = this.frame.createDiv({ cls: 'crosscheck-scroll' });
-    this.away = button(this.frame, { text: 'Challenged', icon: 'arrow-up', cls: 'crosscheck-away', run: () => {
+    this.away = button(this.awayRow, { text: 'Challenged', icon: 'arrow-up', cls: 'crosscheck-away', run: () => {
       const id = this.away.dataset.target;
       if (id) this.goTo(id);
     } });
@@ -96,10 +101,17 @@ export class CrosscheckPageView extends ItemView {
       if (this.following && (Math.abs(el.scrollTop - this.placed.top) < 2 || sizeOf(el) !== this.placed.size)) return;
       this.following = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     }, { capture: true });
+    this.register(root.onWindowMigrated(() => {
+      if (!this.belief) return;
+      this.observe();
+      // Its timers stayed behind in the other window.
+      this.arrived ??= this.arriving;
+      this.playArrival();
+    }));
     this.show(this.path);
   }
 
-  async onClose() { this.offscreen?.disconnect(); }
+  async onClose() { this.offscreen?.disconnect(); this.grown?.disconnect(); }
 
   onResize() {
     this.belief?.measure();
@@ -160,12 +172,13 @@ export class CrosscheckPageView extends ItemView {
     this.file = file;
     this.view = undefined;
     this.seen = undefined;
-    this.arrived = null;
+    this.arrived = this.arriving = null;
     this.dropLine();
     for (const part of [this.belief, this.thread, this.composer]) if (part) { this.removeChild(part); part.el.remove(); }
     this.belief = this.thread = this.composer = undefined;
     this.offscreen?.disconnect();
-    this.away.hide();
+    this.grown?.disconnect();
+    this.awayRow.hide();
     this.away.removeClass('is-arriving');
     this.live.empty();
     // Their buttons would act on the new page under the old one's name until it has loaded.
@@ -185,11 +198,19 @@ export class CrosscheckPageView extends ItemView {
     this.composer = this.addChild(new Composer(host, file, draft, () => this.enterStrip()));
     this.scroll.append(this.belief.el, this.thread.el);
     this.frame.append(this.composer.el);
-    this.offscreen = new IntersectionObserver(() => this.drawAway());
-    const grown = new ResizeObserver(() => { this.follow(); this.drawAway(); this.checkLine(); });
-    for (const el of [this.belief.el, this.thread.el, this.thread.el.lastElementChild!, this.scroll]) grown.observe(el);
-    this.thread.register(() => grown.disconnect());
+    this.observe();
     this.stopWatching = this.store.watch(path, view => this.update(view));
+  }
+
+  /** Observers only work in the window they were made in. */
+  private observe() {
+    const win = this.contentEl.win as Window & typeof globalThis;
+    this.offscreen?.disconnect();
+    this.grown?.disconnect();
+    this.offscreen = new win.IntersectionObserver(() => this.drawAway());
+    this.grown = new win.ResizeObserver(() => { this.follow(); this.drawAway(); this.checkLine(); });
+    for (const el of [this.belief!.el, this.thread!.el, this.thread!.el.lastElementChild!, this.scroll]) this.grown.observe(el);
+    this.watchChallenges();
   }
 
   private update(view: PageView) {
@@ -251,28 +272,34 @@ export class CrosscheckPageView extends ItemView {
       if (page?.sample) title.createSpan({ cls: 'crosscheck-sample', text: 'Sample' });
       const tools = this.header.createDiv({ cls: 'crosscheck-tools' });
       button(tools, { text: 'Open note', icon: 'file-text', cls: 'crosscheck-quiet', run: () => this.store.openNote(this.path) });
-      button(tools, { text: '', icon: 'copy', cls: 'crosscheck-quiet', label: 'Copy page for any AI', run: () => this.actions.copy(this.path) });
-      button(tools, { text: '', icon: 'clipboard-paste', cls: 'crosscheck-quiet', label: 'Paste a chat', run: () => this.actions.paste(this.path) });
+      button(tools, { text: '', icon: 'copy', cls: 'crosscheck-quiet', label: 'Copy page for any AI', run: event => this.actions.copy(this.path, event.currentTarget as HTMLElement) });
+      button(tools, { text: '', icon: 'clipboard-paste', cls: 'crosscheck-quiet', label: 'Paste a chat', run: event => this.actions.paste(this.path, event.currentTarget as HTMLElement) });
       if (page?.sample) this.header.createDiv({ cls: 'crosscheck-sample-note', text: 'The shop and both answers are made up. No AI was asked.' });
     });
   }
 
-  private drawBanner({ status, why }: PageView) {
+  private drawBanner({ status, why, page }: PageView) {
     // The page may be gone, or hold other work by now.
-    const orphans = this.store.get().orphans.filter(run => run.path === this.path);
-    this.banner.toggle(status === 'missing' || status === 'unreadable' || orphans.length > 0);
-    fill(this.banner, [status, why, orphans], () => {
+    const orphans = this.store.get().orphans.filter(run => run.path === this.path), problems = page?.problems ?? [];
+    this.banner.toggle(status === 'missing' || status === 'unreadable' || orphans.length > 0 || problems.length > 0);
+    fill(this.banner, [status, why, orphans, problems], () => {
       if (status === 'missing') {
         this.banner.createEl('strong', { text: 'This note is gone' });
         this.banner.createDiv({ text: `${why} If you put it back, this page returns by itself.` });
         const actions = this.banner.createDiv({ cls: 'crosscheck-actions' });
         button(actions, { text: 'Show my pages', run: () => this.actions.openList() });
-        button(actions, { text: 'New page', run: () => this.actions.newPage() });
+        button(actions, { text: 'New page', run: event => this.actions.newPage(event.currentTarget as HTMLElement) });
       } else if (status === 'unreadable') {
         this.banner.createEl('strong', { text: 'This page cannot be read' });
         this.banner.createDiv({ text: why });
         this.banner.createDiv({ text: 'Fix it in the note and it will show here again. Until then nothing can be sent or added. What you typed stays here.' });
         button(this.banner.createDiv({ cls: 'crosscheck-actions' }), { text: 'Open note', cls: 'crosscheck-main', run: () => this.store.openNote(this.path) });
+      } else if (problems.length) {
+        this.banner.createEl('strong', { text: 'Something in this note needs repair' });
+        // The page itself must stay in sight. Mending these brings up the next ones.
+        for (const problem of problems.slice(0, 4)) this.banner.createDiv({ cls: 'crosscheck-problem', text: problem });
+        if (problems.length > 4) this.banner.createDiv({ cls: 'crosscheck-faint', text: `And ${problems.length - 4} more.` });
+        button(this.banner.createDiv({ cls: 'crosscheck-actions' }), { text: 'Open note', run: () => this.store.openNote(this.path) });
       }
       drawOrphans(this.banner, orphans, this.store);
     });
@@ -286,8 +313,7 @@ export class CrosscheckPageView extends ItemView {
     const turn = page.turns.find(t => t.id === before.run!.turn);
     if (!turn) return;
     const challenge = turn.proposals.find(p => p.kind === 'challenge');
-    const by = plain(turn.by);
-    const words = turn.damaged ? "This turn was changed by hand and can't be read safely."
+    const { by } = turn, words = turn.missing ? MISSING : turn.damaged ? DAMAGED
       : { answered: `${by} answered.`, failed: `No answer from ${by}. ${turn.message ?? ''}`, stopped: `${by} was stopped.`, interrupted: 'Interrupted.', waiting: '', pasted: '' }[turn.state];
     this.host?.say(`${words}${challenge?.target ? ` It challenges ${name(challenge.target)}.` : ''}${turn.proposals.length ? ` ${plural(turn.proposals.length, 'change')} to settle. Press Escape in the question field to reach them.` : ''}`);
   }
@@ -322,40 +348,53 @@ export class CrosscheckPageView extends ItemView {
 
   /** A challenged decision that is scrolled out of sight stays one click away, and so do changes further down. */
   private drawAway() {
-    if (!this.view?.page) { this.away.hide(); return; }
+    if (!this.view?.page) { this.awayRow.hide(); return; }
+    // Behind another tab nothing has a place, so nothing can be said about what is in sight.
+    if (!this.contentEl.isShown()) return;
     const last = this.frame.findAll('.crosscheck-proposal[data-state="pending"]').at(-1);
     this.composer?.wayInEl.toggleClass('is-below', !!last && last.getBoundingClientRect().bottom > this.scroller().getBoundingClientRect().bottom + 1);
     const hidden = this.frame.findAll('.crosscheck-item[data-state="challenged"]').filter(el => !this.inSight(el));
-    this.away.toggle(hidden.length > 0);
     const id = hidden[0]?.dataset.item;
-    if (!id) return;
-    this.away.dataset.target = id;
-    this.away.find('span:last-child').setText(`${name(id)} is challenged`);
+    if (id) {
+      this.away.dataset.target = id;
+      this.away.find('span:last-child').setText(`${name(id)} is challenged`);
+    }
+    this.showAway(!!id);
+  }
+
+  /** The button has a row of its own, so it covers nothing. What is being read stays where it is when the row comes or goes. */
+  private showAway(shown: boolean) {
+    if (this.awayRow.isShown() === shown) return;
+    const el = this.isWide() ? this.belief!.el : this.scroll, from = el.scrollTop, top = el.getBoundingClientRect().top;
+    this.awayRow.toggle(shown);
+    // At the very top the text moves down instead, or its first line would be cut off.
+    if (from) el.scrollTop = from + el.getBoundingClientRect().top - top;
   }
 
   /** Waits for the view to be visible if it is behind another tab, and for the text to stop moving. */
   private playArrival() {
     if (!this.arrived || !this.contentEl.isShown()) return;
-    const { proposal, decision } = this.arrived, { win } = this.contentEl, { host } = this;
+    const arrival = this.arriving = this.arrived, { proposal, decision } = arrival, { win } = this.contentEl;
     this.arrived = null;
     this.dropLine();
     // The decision turns amber when the line reaches it, not before.
     this.find(`[data-item="${decision}"]`)?.addClass('is-awaited');
     let before = '', still = 0, tries = 0;
     const look = () => {
-      // Another page can have the same IDs.
-      if (this.host !== host) return;
+      // Another page, a newer challenge or another window took over.
+      if (this.arriving !== arrival) return;
       const row = this.find(`[data-proposal="${proposal}"][data-state="pending"]`), item = this.find(`[data-item="${decision}"]`);
-      if (!row || !item || !this.composer) { item?.removeClass('is-awaited'); return; }
+      if (!row || !item || !this.composer) { this.arriving = null; item?.removeClass('is-awaited'); return; }
       const now = whereabouts(row, item);
       still = now === before ? still + 1 : 0;
       before = now;
       if (still < 3 && ++tries < 25) { win.setTimeout(look, 40); return; }
+      this.arriving = null;
       this.drawAway();
       const from = this.inSight(row) ? row : this.composer.wayInEl, to = this.inSight(item) ? item : this.away;
       item.removeClass('is-awaited');
       to.addClass('is-arriving');
-      win.setTimeout(() => to.removeClass('is-arriving'), 2500);
+      window.setTimeout(() => to.removeClass('is-arriving'), 2500);
       const svg = drawChallengeLine(this.frame, from, to);
       this.line = svg && { svg, row, from, to, at: whereabouts(from, to) };
     };

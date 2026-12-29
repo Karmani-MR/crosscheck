@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { open, wait } from '../obsidian/harness.mjs';
-import { engine } from '../../src/page/engine.ts';
-import { scan } from '../../src/page/scan.ts';
+import { memory } from './memory.ts';
+import { noteLine } from '../../src/page/markdown.ts';
 
+const engine = memory();
 const cases = JSON.parse(readFileSync(new URL('./storage-cases.json', import.meta.url), 'utf8'));
 const note = engine.create({ title: 'Pick a booking system', date: '2026-12-29',
-  goal: 'From [[Booking questions]]\nPlan for April. <%* window.RAN=1 %>' });
+  from: '[[Booking questions]]', goal: 'Plan for April. <%* window.RAN=1 %>' });
 const turn = { by: 'Codex', at: '2026-12-29 09:14', question: 'Compare the options. ^d9' };
 const run = { device: 'dock', until: '2026-12-29T10:14:00Z' };
 const label = 'Pay $12.50 on 2026-12-29: plans.md, C++, a_b_c, 50% at https://example.com/boats';
@@ -46,14 +47,17 @@ async function plugin(id, source, settings) {
   await wait(1000);
 }
 
-// Compare the engine's line offsets with Obsidian's independent section index.
+// The note must contain no code sections, even with hostile record bodies.
 async function index(name, text) {
-  const doc = scan(text);
-  assert.equal(doc.problem, undefined);
-  const expected = doc.blocks.map(({ start, end }) =>
-    [start, end].map(offset => text.slice(0, offset).split(/\r\n?|\n/).length - 1));
-  assert.ok(expected.length);
-  const result = await o.page.evaluate(async ({ name, text }) => {
+  const doc = ok(engine.parse(text));
+  const records = doc.names.map(file => [file, engine.files.get(file)]);
+  const result = await o.page.evaluate(async ({ name, text, records }) => {
+    const dir = 'Crosscheck answers';
+    if (!app.vault.getAbstractFileByPath(dir)) await app.vault.createFolder(dir);
+    for (const [key, body] of records) {
+      const path = dir + '/' + key;
+      if (!app.vault.getAbstractFileByPath(path)) await app.vault.create(path, body);
+    }
     const file = await app.vault.create(name + '.md', text);
     for (let i = 0; i < 100; ++i) {
       const cache = app.metadataCache.getFileCache(file);
@@ -64,8 +68,8 @@ async function index(name, text) {
       };
       await new Promise(r => setTimeout(r, 50));
     }
-  }, { name, text });
-  assert.deepEqual(result.ranges, expected, name);
+  }, { name, text, records });
+  assert.deepEqual(result.ranges, [], name);
   assert.equal(o.read(name + '.md'), text);
   assert.deepEqual(result.embeds, []);
   assert.deepEqual(result.tags, []);
@@ -137,13 +141,14 @@ try {
   const cache = await index('Calendar', saved);
   assert.deepEqual(cache.ids, ['d1', 'p1', 't1']);
   assert.deepEqual(cache.headings.slice(0, 6), ['Pick a booking system', 'Goal', 'Decided', 'Open', 'Next', 'Thread']);
-  assert.equal(cache.headings.length, 7);
+  assert.equal(cache.headings.length, 6);
   assert.deepEqual(cache.links, ['Booking questions', '#^t1', '#^d1']);
   const rendered = await show('Calendar', 'preview', 'reading');
-  assert.ok(rendered.includes(label), rendered);
+  assert.ok(rendered.includes(noteLine(label)), rendered);
   await show('Calendar', 'source', 'reading');
 
-  const hostile = answer(note, sample, '[status:: ![[Booking questions]]] <%*+ window.RAN=1 %> `$= window.RAN=1`');
+  const challenge = answer(note, sample, '[status:: ![[Booking questions]]] <%*+ window.RAN=1 %> `$= window.RAN=1`');
+  const hostile = ok(engine.settle(challenge, 'p1', { accept: true })).text;
   await index('April', hostile);
   await show('April', 'preview', 'hostile');
   await show('April', 'source', 'hostile');
@@ -155,10 +160,9 @@ try {
       text = ok(engine.paste(text, { at: turn.at, from: 'Shop', chat })).text;
     }
     const cache = await index('Plans ' + i, i % 40 ? text.replace(/\n/g, '\r\n') : text);
-    assert.equal(cache.ranges.length, Math.min(20, texts.length - i));
     assert.deepEqual(cache.links, ['Booking questions']);
-    assert.equal(cache.ids.length, cache.ranges.length);
-    assert.equal(cache.headings.length, 6 + cache.ranges.length);
+    assert.equal(cache.ids.length, Math.min(20, texts.length - i));
+    assert.equal(cache.headings.length, 6);
   }
   await wait(700);
   assert.deepEqual(requests, []);

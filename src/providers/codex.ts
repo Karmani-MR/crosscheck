@@ -30,6 +30,7 @@ export const codex: Provider = {
   id: 'codex',
   name: 'Codex',
   binaries: ['codex'],
+  macApp: 'ChatGPT.app/Contents/Resources/codex-cli/bin',
   identity: /^codex-cli \d/m,
   installUrl: 'https://github.com/openai/codex',
   signInCommand: 'codex login',

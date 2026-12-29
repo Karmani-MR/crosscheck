@@ -10,10 +10,11 @@ Only the latest release is fixed.
 
 A way around any of these is a security problem:
 
-- It changes only notes that have `crosscheck: 1` in their properties, and creates new ones.
+- It changes only notes that have `crosscheck: 2` in their properties, and creates new notes and answer files. It never changes or deletes an answer file.
 - It never writes an answer or a question into a page it doesn't belong to.
 - Text you removed from a message being sent is not sent later without being shown to you.
-- Text from a model or a pasted chat does not run code, load anything from the internet or forge parts of a page when you open the page. Crosscheck saves it in code blocks or escapes it, and marks what Dataview and Templater would act on. This was tested with Dataview 0.5.68 and Templater 2.16.4; other plugins that read raw text inside code blocks are not covered. Web links open only when clicked.
+- Text from a model or a pasted chat does not run code, load anything from the internet or forge parts of a page when you open the page. Questions and answers are saved in JSON files beside the note, which are read only as data, with a size limit and a strict check. In the short lines that stay in the note, every sign Markdown could act on is written in its wide form. This was tested with Dataview 0.5.68, with its JavaScript on, and Templater 2.16.4. Web links open only when clicked.
+- An answer file whose text no longer matches its name is shown as damaged. It is not sent and cannot be acted on. This shows that a file changed, not who wrote it: someone who can write to your vault can also add a page with answers.
 - It starts only the tool you chose, without a shell. Question and note text go on standard input, never into arguments.
 - It reads, stores and prints no keys.
 - It sends nothing by itself, and never repeats a run on its own.

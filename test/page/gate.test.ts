@@ -1,161 +1,195 @@
-// Regressions from the release review of c1c1c25.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { engine } from '../../src/page/engine';
-import { externalField, field, plain } from '../../src/page/markdown';
+import { noteLine } from '../../src/page/markdown';
+import { memory } from './memory';
 
-const input = { title: 'Booking', date: '2026-12-29', goal: 'Check dates' };
+const engine = memory();
+const input = { title: 'Booking', goal: 'Check dates', date: '2026-12-29' };
 const note = engine.create(input);
 const turn = { at: '2026-12-29 09:14', by: 'Codex', question: 'Which plan?' };
-const chat = { at: turn.at, from: 'Shop', chat: 'April' };
 const run = { device: 'dock', until: '2026-12-29T10:14:00Z' };
 const ok = <T extends { ok: boolean }>(e: T) => {
-  assert.ok(e.ok, (e as { why?: string }).why);
+  assert.ok(e.ok, 'why' in e ? String(e.why) : undefined);
   return e as Extract<T, { ok: true }>;
 };
 const read = (text: string) => ok(engine.parse(text)).page;
-const first = ok(engine.paste(note, chat)).text;
-const second = ok(engine.begin(first, turn, run)).text;
-function refuses(text: string, line: number) {
-  const parsed = engine.parse(text);
-  assert.ok(!parsed.ok && parsed.reason === 'unreadable', text);
-  assert.match(parsed.why, new RegExp('line ' + line + '\\b'));
-  assert.equal(engine.begin(text, turn, run).ok, false);
-  assert.equal(engine.paste(text, chat).ok, false);
+function ask(text: string, kind: string, wording: string) {
+  const waiting = ok(engine.begin(text, turn, run));
+  const target = kind === 'challenge' ? 'd1' : kind === 'close' ? 'q1' : null;
+  const answer = engine.readReply(JSON.stringify({ reply: 'April', proposals: [
+    { kind, text: wording, source: null, target, restsOn: [] },
+  ] }), read(waiting.text));
+  return ok(engine.finish(waiting.text, waiting.value, turn, { state: 'answered', answer })).text;
 }
 
-test('clipped Dataview fields with active values become plain text, not fields', () => {
-  const ordinary = ['due:: 2026-01-01', '[due:: Friday]'];
-  const risky = ['[k:: `$= window.RAN=1`]', '(k:: `= 2`)', 'status::: ![[Booking questions]]',
-    'image:: ![plan](https://example.com/plan.png)', 'plan:: <img>', 'price:: 2 < 3'];
-  const goal = ['````text', ...ordinary, ...risky, '````'].join('\n');
-  const saved = read(engine.create({ ...input, goal })).goal.split('\n');
-  assert.deepEqual(saved.slice(1, -1).map(plain), [...ordinary, ...risky].map(value => value.replace(/:(?=:)/g, ': ')));
-  assert.equal(read(engine.create({ ...input, goal: ordinary.join('\n') })).goal, 'due: : 2026-01-01\n[due: : Friday]');
+function safe(line: string, goal = false) {
+  assert.match(line, /^[\p{L}\p{M}\p{N}\p{P}\p{S}\u200c\u200d ]*$/u);
+  assert.match(line.replace(/[^\x00-\x7F]/gu, ''), /^[a-zA-Z0-9 .,:;?()'"\/+%-]*$/);
+  assert.doesNotMatch(line, /::|%%|^-(?: *-)+$/);
+  if (!goal) assert.doesNotMatch(line, /^(?:[-+]|\d+[.)])(?: |$)/);
+}
+
+test('goals keep list markers; generated titles and item lines cannot become lists or rules', () => {
+  const text = engine.create({ ...input, title: '- Title', goal: '- [ ] do\n1. do\n+ next\n---', from: '[[Booking questions]]' });
+  assert.ok(text.includes('# Title\n\n## Goal\nFrom [[Booking questions]]\n\n- ［ ］ do\n1. do\n+ next\n\n## Decided'));
+  assert.equal(read(text).title, '- Title');
+  assert.equal(noteLine('3. Buy'), '3 Buy');
+  assert.equal(noteLine('+ Buy'), 'Buy');
+  for (const s of ['-5 °C is fine', '--force is allowed', '+5 °C']) assert.equal(noteLine(s), s);
+  assert.equal(noteLine('-'), '…');
+  assert.equal(noteLine('---', true), '');
 });
 
-test('goals split multiline fields, including blank lines and code before the field', () => {
-  for (const goal of ['[k:: a\n`$= code`]', '[k:: a\n\n`$= code`]', '`code`\nApril\n[due:: Friday]',
-    '[k:: a\r\n![plan](plans.png)]', '<b>\rprice:: 12', 'price:: 12\n&lt;plan&gt;', '[k:: a\n~~~dataviewjs\nx\n~~~]']) {
-    const saved = read(engine.create({ ...input, goal })).goal;
-    assert.doesNotMatch(saved, /::/);
-    assert.equal(plain(saved), goal.replace(/\r\n?/g, '\n').replace('::', ': :'));
-  }
+test('full-width signs preserve comparisons, currencies, punctuation and non-ASCII symbols', () => {
+  const ascii = Array.from({ length: 94 }, (_, i) => String.fromCharCode(i + 33)).join('');
+  assert.equal(noteLine(ascii), '！"＃＄%＆\'()＊+,-./0123456789:;＜＝＞?＠ABCDEFGHIJKLMNOPQRSTUVWXYZ［＼］＾＿｀abcdefghijklmnopqrstuvwxyz｛｜｝～');
+  assert.equal(noteLine('x != 0 < 5% C# :: %% $400'), 'x ！＝ 0 ＜ 5% C＃ :： %％ ＄400');
+  assert.equal(noteLine('Café 中文 ४५ £ ≤ → \u{1F6F6}'), 'Café 中文 ४५ £ ≤ → \u{1F6F6}');
+  assert.equal(noteLine('a\u0000b\u202Ec\ud800d\uE000e\u2028f'), 'a b c d e f');
+  assert.equal(noteLine('https://example.com/boats https://example.com/?n=3&d=$5'),
+    'https：//example.com/boats https：//example.com/?n＝3＆d＝＄5');
+  assert.equal(noteLine('http://example.com/a_b'), 'http：//example.com/a＿b');
+  assert.equal(noteLine('www.a.b/x?v=1 www.a.b/x'), 'www．a.b/x?v＝1 www．a.b/x');
+  assert.equal(noteLine('می\u200cروم ک\u200dک a\u200cb ب\u200da'), 'می\u200cروم ک\u200dک a b ب a');
 });
 
-test('copied headings escape only their first hash, without adding a page section', () => {
-  const headings = ['## Thread', '### April', '###### Rates'];
-  const p = read(engine.create({ ...input, goal: headings.join('\n') }));
-  assert.equal(p.goal, headings.map(h => '\\' + h).join('\n'));
-  assert.equal(plain(p.goal), headings.join('\n'));
-  assert.equal(field('Plan #kayaks'), 'Plan \\#kayaks');
+test('addresses stay exact in the view and safe in generated lines, leaving the source link alone', () => {
+  const title = 'www.example.com', goal = 'https://www.example.com/boats', from = '[[www.example.com]]';
+  const text = engine.create({ ...input, title, goal, from });
+  assert.ok(text.includes('# www．example.com\n\n## Goal\nFrom [[www.example.com]]\n\nhttps：//www．example.com/boats'));
+  assert.equal(read(text).title, title);
+  assert.equal(read(text).goal, 'From ' + from + '\n\n' + goal);
+  const saved = ok(engine.settle(ask(text, 'decide', goal), 'p1', { accept: true })).text;
+  assert.ok(saved.includes('- https：//www．example.com/boats ^d1'));
+  assert.equal(read(saved).decisions[0]!.text, goal);
 });
 
-test('all written titles and goals split every colon pair and separate template marks after cleanup', () => {
-  for (const value of ['R&D:: 5', 'price::::12', 'plan:: &lt;', 'plan:: &#x3C;', 'plan:: &amp;lt;', '<\u202e% title %>', ':\u0000:']) {
-    const source = Object.freeze({ ...input, title: value, goal: value });
-    const p = read(engine.create(source));
-    const expected = value.replace(/[\u0000\u202e]/g, '').replace(/:(?=:)/g, ': ').replace('<%', '< %');
-    assert.equal(plain(p.title), expected);
-    assert.equal(plain(p.goal), expected);
-    assert.equal(source.goal, value);
-  }
+test('spaced item IDs get repair suggestions, never a second ID, and reserve the number', () => {
+  const text = note.replace('## Decided', '## Decided\n- Calendar ^d 1\n- Walk-ins')
+    .replace('## Open', '## Open\n- Deposit? ^q 3')
+    .replace('## Next', '## Next\n- [ ] Compare\n  plans ^n 5') + '\n```\n- Code ^q 9\n```';
+  const expected = ['^d 1', '^q 3', '^n 5'].map(id => 'Line ' +
+    (text.split('\n').findIndex(line => line.endsWith(id)) + 1) + ' ends in "' + id +
+    '", which looks like a damaged ID. Write "' + id.replace(' ', '') + '" to repair it.');
+  assert.deepEqual(read(text).problems, expected);
+  const waiting = ok(engine.begin(text, turn, run));
+  assert.ok(waiting.text.includes('Calendar ^d 1\n- Walk-ins ^d2\n'));
+  assert.ok(waiting.text.includes('Deposit? ^q 3\n'));
+  assert.ok(waiting.text.includes('  plans ^n 5\n'));
+  assert.deepEqual(read(waiting.text).problems, expected);
 });
 
-test('reopening preserves hand-written fields and links without reviving model links', () => {
-  const proposal = { kind: 'decide', target: null, source: null, restsOn: [],
-    text: '[plan](obsidian://open?vault=shop) [[Booking questions]] https://example.com <% &lt;% <script> &amp;lt;' };
-  function ask(text: string, change: object) {
-    const waiting = ok(engine.begin(text, turn, run));
-    const answer = engine.readReply(JSON.stringify({ reply: 'April', proposals: [change] }), read(waiting.text));
-    return ok(engine.finish(waiting.text, waiting.value, turn, { state: 'answered', answer })).text;
+test('spaced turn or proposal IDs withhold actions and leave an unread challenge until repaired', () => {
+  const original = ask(note.replace('## Decided', '## Decided\n- Calendar ^d1'), 'challenge', 'Check terms');
+  for (const id of ['t', 'p']) {
+    const text = original.replace('^' + id + '1\n', '^' + id + ' 1\n');
+    const page = read(text);
+    assert.equal(page.problems?.length, 1);
+    assert.ok(page.problems![0]!.includes('Write "^' + id + '1" to repair it.'));
+    assert.equal(page.turns[0]!.damaged, true);
+    assert.equal(page.decisions[0]!.challenges[0]!.unread, true);
+    assert.ok(!engine.answerChallenge(text, 'p1', 'keep').ok);
+    assert.equal(ok(engine.begin(text, turn, run)).value, 't2');
   }
-  const accepted = ok(engine.settle(ask(note, proposal), 'p1', { accept: true })).text;
-  const expected = proposal.text.replace('<%', '< %');
-  assert.equal(plain(read(accepted).decisions[0]!.text), expected);
-  const manual = '[[Booking questions]] [due:: Friday]';
-  for (const text of [accepted, note.replace('## Decided', '## Decided\n- ' + manual + ' ^d1')]) {
-    const challenged = ask(text, { ...proposal, kind: 'challenge', target: 'd1', text: 'No deposits' });
-    const id = read(challenged).turns.at(-1)!.proposals[0]!.id;
-    const p = read(ok(engine.answerChallenge(challenged, id, 'reopen')).text);
-    assert.equal(p.questions[0]!.text, p.decisions[0]!.text + '?');
-    if (text === accepted) assert.equal(plain(p.questions[0]!.text), expected + '?');
-    else assert.equal(p.questions[0]!.text, manual + '?');
-  }
+  assert.equal(read(original).problems, undefined);
 });
 
-test('outside fences, refuse a hand-written template opener and even a complete formula after indentation', () => {
-  for (const line of ['<%', '    indented\n$$ x $$', '%% note %%', '  $$rate + tax$$ ', '<3', '<=', '<_', '<é']) {
-    const text = note + line;
-    refuses(text, text.split('\n').length);
-    ok(engine.paste(note + '```text\n' + line + '\n```', chat));
+test('all hostile samples meet the same written-line rule; handwritten wording stays verbatim', () => {
+  const lines: string[] = JSON.parse(readFileSync('test/page/gate-lines.json', 'utf8'));
+  for (const text of [...lines, '![the plan](https://example.com)', '`$= work`', '<% x %>', '[k:: a\n~~~dataviewjs]',
+    '$x%$', 'Boats: $400, 20% off for A$', '::::', '%%%%', '$$$$', '+ - - plans']) {
+    safe(noteLine(text));
+    safe(noteLine(text, true), true);
   }
+  const manual = '[[Booking questions]] [due:: Friday] <b>price</b> $$ %% $x%$';
+  const plan = note.replace('## Decided', () => '## Decided\n- ' + manual + ' ^d1');
+  const reviewed = ask(plan, 'challenge', 'Check terms');
+  assert.equal(read(reviewed).decisions[0]!.text, manual);
+  const reopened = ok(engine.answerChallenge(reviewed, 'p1', 'reopen')).text;
+  assert.ok(reopened.includes('~~' + manual + '~~'));
+  assert.equal(read(reopened).questions[0]!.text, noteLine(manual + '?'));
 });
 
-test('reopening a decision ending in < keeps both the struck decision and the new question readable', () => {
-  for (const label of ['Less than <', '<', 'Multiple lines\n  ending in <']) {
-    const text = note.replace('## Decided', '## Decided\n- ' + label + ' ^d1');
-    const waiting = ok(engine.begin(text, turn, run));
-    const answer = engine.readReply(JSON.stringify({ reply: 'Check', proposals: [
-      { kind: 'challenge', target: 'd1', text: 'Check', source: null, restsOn: [] },
-    ] }), read(waiting.text));
-    const saved = ok(engine.finish(waiting.text, waiting.value, turn, { state: 'answered', answer }));
-    const reopened = ok(engine.answerChallenge(saved.text, 'p1', 'reopen')).text;
-    const page = read(reopened);
-    assert.ok(reopened.includes('&lt;~~ ^d1'));
-    assert.ok(reopened.includes('&lt;? ^q1'));
-    assert.equal(plain(page.decisions[0]!.text), label.replace('\n  ', ' '));
-    assert.equal(plain(page.questions[0]!.text), label.replace('\n  ', ' ') + '?');
-  }
-});
-
-test('unsafe lines refuse writes, including all 137 hidden or live examples', () => {
-  const cases: string[] = JSON.parse(readFileSync('test/page/gate-lines.json', 'utf8'));
-  for (const pre of [...cases, 'if a <b then', 'a <b>bold', '<center>text', '<details>', 'a <b title="',
-    '%% price in $$ %%', '$$ %% $$', '$%%$ %%', 'The price is in `$$` and $$ is fine',
-    'text\n    $$', 'text\n    <!--', '%%%%', '$$$$', '%%  %%', '%% outside %% after', '$$a$b$$',
-    '<br>', '</a>', '<!X>', '<?x?>', '$$\nformula\n$$', '%%\ncomment\n%%']) {
-    const offset = pre.split('\n').findIndex(s => /<\S|%%|\$\$/.test(s));
-    assert.notEqual(offset, -1, pre);
-    const text = note.replace('## Goal\n', () => '## Goal\n' + pre + '\n');
-    refuses(text, text.split('## Goal')[0]!.split('\n').length + 1 + offset);
-  }
-  const between = second.replace('### ' + turn.at + ' Codex', () => '    <div>\n### ' + turn.at + ' Codex');
-  refuses(between, between.split('    <div>')[0]!.split('\n').length);
-  assert.equal(engine.finish(between, 't2', turn, { state: 'failed', message: 'No plan', partial: '' }).ok, false);
-  for (const allowed of ['2 < 3', 'x <\t3', 'x <', 'x <\n3', '5% of $40', '```text\n<div>\n%%%%\n$$\n```']) {
-    ok(engine.paste(note + allowed, chat));
-  }
-});
-
-test('a stored block missing its turn heading is refused at the block, even after a previous turn', () => {
-  for (const text of [first, second]) {
-    const heading = text.split('\n').filter(line => line.startsWith('### ')).at(-1)!;
-    for (const edit of ['', heading.slice(1), heading.replace(/ \^t\d+$/, ''), heading.replace('09:', '9:')]) {
-      const bad = text.replace(heading, edit);
-      const block = bad.indexOf('````crosscheck-answer', text.indexOf(heading));
-      refuses(bad, bad.slice(0, block).split('\n').length);
-    }
-  }
-  // A heading typed under Thread ends that section, so the turns below it would vanish.
-  for (const mine of ['# Mine', '## Mine']) {
-    const bad = second.replace('## Thread\n', '## Thread\n' + mine + '\n');
-    refuses(bad, bad.slice(0, bad.indexOf('````crosscheck-answer')).split('\n').length);
+test('verified wording wins only while the matching board line is unchanged, including edited acceptances', () => {
+  const wording = 'Try **this** [calendar](https://example.com).\nPrice:: $5 #shop';
+  for (const kind of ['decide', 'open', 'next', 'close']) for (const edited of [false, true]) {
+    const base = kind === 'close' ? note.replace('## Open', '## Open\n- Deposit? ^q1') : note;
+    const reviewed = ask(base, kind, wording);
+    assert.ok(!reviewed.includes('calendar'));
+    const exact = edited ? 'Edited: <20% & Plan_A' : wording;
+    const edit = ok(engine.settle(reviewed, 'p1', { accept: true, ...(edited ? { text: exact } : {}) }));
+    assert.equal(!!edit.record, edited);
+    assert.ok(edit.text.includes(noteLine(exact)));
+    assert.ok(!edit.text.includes(exact));
+    const parsed = read(edit.text);
+    const item = parsed.decisions[0] ?? parsed.questions[0] ?? parsed.next[0]!;
+    if (kind !== 'close') assert.equal(item.quoted, true);
+    const get = (text: string) => {
+      const p = read(text);
+      return kind === 'close' ? p.questions[0]!.answer : (p.decisions[0] ?? p.questions[0] ?? p.next[0]!).text;
+    };
+    assert.equal(get(edit.text), exact);
+    assert.equal(get(edit.text.replace(noteLine(exact), 'My [[calendar]]')), 'My [[calendar]]');
+    assert.equal(read(reviewed).turns[0]!.proposals[0]!.state, 'pending');
+    const key = parsed.turns[0]!.file!;
+    const body = engine.files.get(key)!;
+    engine.files.delete(key);
+    assert.equal(get(edit.text), noteLine(exact));
+    engine.files.set(key, body);
   }
 });
 
-test('deleting a whole turn cannot reuse a surviving reference, even in an encoded Markdown link', () => {
-  const deleted = first.slice(0, first.indexOf('### '));
+test('a copied page keeps its history while its own edited proposal points to a different record', () => {
+  const original = ask(note, 'decide', 'Check [[closures]].');
+  const first = ok(engine.settle(original, 'p1', { accept: true })).text;
+  const second = ok(engine.settle(original, 'p1', { accept: true, text: 'My own words' })).text;
+  assert.notEqual(read(first).turns[0]!.file, read(second).turns[0]!.file);
+  const reopened = ok(engine.answerChallenge(ask(first, 'challenge', 'Why?'), 'p2', 'reopen')).text;
+  const question = read(reopened).questions[0]!;
+  assert.equal(question.text, 'Check [[closures]]?');
+  assert.equal(question.quoted, true);
+  assert.ok(!reopened.includes('[[closures]]'));
+});
+
+test('unreleased notes and unclosed fences are never changed; closed hand-written code is ignored', () => {
+  for (const [text, why] of [[note.replace('crosscheck: 2', 'crosscheck: 1'), /unreleased/],
+    [note + '```js\nx', /line \d+/], [note + '- ~~~\n  example', /line \d+/]] as const) {
+    const parsed = engine.parse(text);
+    assert.ok(!parsed.ok && parsed.reason === 'unreadable');
+    assert.match(parsed.why, why);
+    assert.ok(!engine.begin(text, turn, run).ok);
+    assert.ok(!engine.paste(text, { from: 'Shop', at: turn.at, chat: 'text' }).ok);
+  }
+  assert.equal(read(note + '  ```js title\n## Decided\n```').decisions.length, 0);
+});
+
+test('deleted turn IDs cannot be reused through surviving links', () => {
   for (const ref of ['[[#^t1|Codex]]', '[[#^T1]]', '[April](#^t1)', '[April](#%5Et1)']) {
-    const text = deleted.replace('## Decided', '## Decided\n- Calendar ^d1\n  - from ' + ref);
-    assert.equal(ok(engine.paste(text, chat)).value, 't2', ref);
+    const text = note.replace('## Decided', '## Decided\n- Calendar ^d1\n  - from ' + ref);
     assert.equal(ok(engine.begin(text, turn, run)).value, 't2', ref);
   }
 });
 
-test('model fields cannot trip the raw HTML rule on the next edit', () => {
-  const label = '<script> <div> </div> <!-- $$ %% <3 <=';
-  assert.doesNotMatch(externalField(label), /<\S|%%|\$\$/);
-  assert.equal(plain(externalField(label)), label);
+const attempts = Number(process.env.STORAGE_CASES ?? 5000);
+test(attempts + ' random lines and record bodies: exact JSON text, allowed note text', () => {
+  const tokens = [...'``~\\$%<:a\n\r\t!|^+()- …0.', '## Thread', '```', '![', '::', '<%', '---', '$x%$', '中文', '\u2028'];
+  for (let seed = 1; seed <= attempts; ++seed) {
+    let n = seed;
+    function pick(max: number) {
+      n = (Math.imul(n, 1664525) + 1013904223) >>> 0;
+      return Math.floor((n / 2 ** 32) * max);
+    }
+    const value = Array.from({ length: pick(60) + 1 }, () => tokens[pick(tokens.length)]).join('');
+    try {
+      safe(noteLine(value));
+      safe(noteLine(value, true), true);
+      const vault = memory();
+      const e = ok(vault.paste(note, { from: value, chat: value, at: turn.at }));
+      assert.equal(ok(vault.parse(e.text)).page.turns[0]!.reply, value);
+    } catch (cause) {
+      console.error('Storage test failed at seed ' + seed);
+      throw cause;
+    }
+  }
 });

@@ -22,7 +22,7 @@ export function drawStart(el: HTMLElement, store: Store, actions: Actions) {
       step.appendText(` ${rest}`);
     }
     const buttons = box.createDiv({ cls: 'crosscheck-actions' });
-    button(buttons, { text: 'New page', cls: 'crosscheck-main', run: () => actions.newPage() });
+    button(buttons, { text: 'New page', cls: 'crosscheck-main', run: event => actions.newPage(event.currentTarget as HTMLElement) });
     button(buttons, { text: 'Open a sample page', run: () => { void actions.sample(); } });
     if (pages.length) button(buttons, { text: 'Show my pages', run: () => { void actions.openList(); } });
 

@@ -1,15 +1,18 @@
 // Starts a real Obsidian on a throwaway copy of the demo vault with the built plugin enabled.
-// Linux only. Needs xvfb. Set OBSIDIAN_APP to an unpacked app's executable to skip the download.
+// Linux only. Needs xvfb. OBSIDIAN_VERSION picks another version. Set OBSIDIAN_APP to an unpacked
+// app's executable to skip the download.
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import { createServer } from 'node:net';
 import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
 
-const VERSION = '1.12.7';
+// The app updates itself separately from its installer, and not every version has an installer.
+const INSTALLER = '1.12.7', VERSION = process.env.OBSIDIAN_VERSION ?? '1.16.2';
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const manifest = JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 export const fakeCli = path.join(root, 'test/fixtures/fake-cli.mjs');
@@ -17,13 +20,19 @@ export const wait = ms => new Promise(r => setTimeout(r, ms));
 
 function app() {
   if (process.env.OBSIDIAN_APP) return process.env.OBSIDIAN_APP;
-  const cache = path.join(root, '.cache'), file = path.join(cache, 'squashfs-root/obsidian');
+  const cache = path.join(root, '.cache', `obsidian-${VERSION}`), file = path.join(cache, 'squashfs-root/obsidian');
   if (existsSync(file)) return file;
-  mkdirSync(cache, { recursive: true });
-  const image = path.join(cache, 'Obsidian.AppImage');
-  execFileSync('curl', ['-fsSL', '-o', image, `https://github.com/obsidianmd/obsidian-releases/releases/download/v${VERSION}/Obsidian-${VERSION}.AppImage`]);
+  rmSync(cache, { recursive: true, force: true });
+  const making = `${cache}-${process.pid}`, image = path.join(making, 'Obsidian.AppImage'), code = path.join(making, 'app.gz');
+  mkdirSync(making, { recursive: true });
+  const get = (to, name) => execFileSync('curl', ['-fsSL', '-o', to, `https://github.com/obsidianmd/obsidian-releases/releases/download/${name}`]);
+  get(image, `v${INSTALLER}/Obsidian-${INSTALLER}.AppImage`);
+  get(code, `v${VERSION}/obsidian-${VERSION}.asar.gz`);
   chmodSync(image, 0o755);
-  execFileSync(image, ['--appimage-extract'], { cwd: cache, stdio: 'ignore' });
+  execFileSync(image, ['--appimage-extract'], { cwd: making, stdio: 'ignore' });
+  writeFileSync(path.join(making, 'squashfs-root/resources/obsidian.asar'), gunzipSync(readFileSync(code)));
+  rmSync(image); rmSync(code);
+  renameSync(making, cache);
   return file;
 }
 
@@ -53,7 +62,8 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
   mkdirSync(path.join(config, 'obsidian'), { recursive: true });
   writeFileSync(path.join(config, 'obsidian/obsidian.json'), JSON.stringify({ updateDisabled: true, vaults: { demo: { path: folder, ts: 1, open: true } } }));
 
-  const child = spawn('xvfb-run', ['-a', '-s', `-screen 0 ${size}x24`, app(), '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`],
+  const child = spawn('xvfb-run', ['-a', '-s', `-screen 0 ${size}x24`, app(), '--no-sandbox', '--disable-gpu',
+    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', `--remote-debugging-port=${port}`],
     { detached: true, stdio: 'ignore', env: { ...process.env, XDG_CONFIG_HOME: config, ...env } });
   if (child.pid) started.add(child.pid);
   const url = `http://127.0.0.1:${port}`;
@@ -63,22 +73,39 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
   let page;
   for (let i = 0; i < 40 && !page; i++) { page = browser.contexts()[0]?.pages().find(p => p.url().startsWith('app://')); if (!page) await wait(250); }
   const errors = [];
-  page.on('pageerror', error => errors.push(String(error)));
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  const listen = page => {
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  };
+  listen(page);
+  page.context().on('page', listen);
   await page.waitForFunction(() => window.app?.workspace?.layoutReady, null, { timeout: 30000 });
   const trust = page.getByRole('button', { name: /trust author/i });
   if (await trust.isVisible({ timeout: 3000 }).catch(() => false)) await trust.click();
   await page.waitForFunction(id => window.app.plugins.plugins[id], manifest.id, { timeout: 15000 });
   await wait(300);
-  if (await page.locator('.modal-container').count()) await page.keyboard.press('Escape');
+  // Trusting the vault opens the settings, in a window of their own from 1.16 on.
+  await page.evaluate(() => window.app.setting.close());
   const [w, h] = size.split('x').map(Number);
   await page.evaluate(([w, h]) => { window.resizeTo(w, h); window.moveTo(0, 0); }, [w, h]);
 
+  // What the running app says, not what was asked for.
+  const version = /Obsidian v?([\d.]+)/.exec(await page.title())?.[1];
+  if (!process.env.OBSIDIAN_APP && version !== VERSION) throw new Error(`Obsidian ${version} started instead of ${VERSION}`);
+
   return {
-    page, errors, vault: folder,
+    page, errors, version, vault: folder,
     read: name => readFileSync(path.join(folder, name), 'utf8'),
-    shot: async name => { mkdirSync(path.join(root, 'artifacts'), { recursive: true }); await page.screenshot({ path: path.join(root, 'artifacts', `${name}.png`) }); },
-    openSettings: () => page.evaluate(id => { window.app.setting.open(); window.app.setting.openTabById(id); }, manifest.id),
+    shot: async (name, from = page) => { mkdirSync(path.join(root, 'artifacts'), { recursive: true }); await from.screenshot({ path: path.join(root, 'artifacts', `${name}.png`) }); },
+    /** Newer versions open settings in a window of their own. Returns the page that shows them. */
+    openSettings: async () => {
+      await page.evaluate(id => { window.app.setting.open(); window.app.setting.openTabById(id); }, manifest.id);
+      for (let i = 0; i < 75; i++, await wait(200))
+        for (const p of browser.contexts().flatMap(c => c.pages()))
+          if (await p.locator('.crosscheck-provider').count().catch(() => 0)) return p;
+      throw new Error('Settings did not open');
+    },
+    closeSettings: () => page.evaluate(() => window.app.setting.close()),
     /** `kill` imitates a crash: no cleanup code runs in the app. */
     close: async ({ kill = false, keep = false } = {}) => {
       if (!kill) await page.evaluate(() => window.close()).catch(() => {});

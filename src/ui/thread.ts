@@ -1,9 +1,10 @@
-import { Notice, setIcon } from 'obsidian';
+import { setIcon } from 'obsidian';
+import { stay } from '../notice';
 import type { PageView } from '../app/store';
 import type { Page, Proposal, Turn } from '../page/model';
 import { answerChallenge, plainKey } from './belief';
-import { plain } from '../page/markdown';
-import { PagePart, Rows, button, fill, list, name, named, source } from './dom';
+import { noteLine } from '../page/markdown';
+import { PagePart, Rows, SYNC, button, fill, list, name, named, savedAs, source, tell } from './dom';
 import { drawText } from './draw-text';
 import type { Host } from './host';
 
@@ -36,31 +37,32 @@ class TurnRow extends PagePart<TurnData> {
   constructor(host: Host, private open: boolean) { super(host); }
 
   onload() {
-    button(this.reply, { text: 'Copy text', icon: 'copy', cls: 'crosscheck-quiet crosscheck-copy', run: () => { void this.copy(); } });
+    button(this.reply, { text: 'Copy text', icon: 'copy', cls: 'crosscheck-quiet crosscheck-copy', run: event => { void this.copy(event.currentTarget as HTMLElement); } });
     this.head.addEventListener('click', () => { this.open = !this.open; if (this.data) this.draw(this.data); });
   }
 
   gone() { this.proposals.gone(); }
 
-  private async copy() {
+  private async copy(button: HTMLElement) {
     try {
-      await navigator.clipboard.writeText(this.data!.turn.reply);
-      new Notice('Text copied.');
-    } catch { new Notice('The text could not be copied.'); }
+      // The clipboard only takes text from the window in use.
+      await this.el.win.navigator.clipboard.writeText(this.data!.turn.reply);
+      tell(button, 'Text copied.');
+    } catch { tell(button, 'The text could not be copied.'); }
   }
 
   draw(data: TurnData) {
     this.data = data;
     const { turn, page, running, stopping } = data;
     this.el.dataset.turn = turn.id;
-    // A damaged turn that says it is waiting is not running, so it must not look like it.
-    this.el.dataset.state = turn.damaged ? 'damaged' : turn.state;
+    // A turn that cannot be read may say it is waiting. It is not running, so it must not look like it.
+    this.el.dataset.state = turn.missing ? 'missing' : turn.damaged ? 'damaged' : turn.state;
     this.el.toggleClass('is-open', this.open);
     this.head.setAttr('aria-expanded', String(this.open));
     fill(this.head, [turn.by, turn.model, turn.at, turn.state === 'pasted'], () => {
       setIcon(this.head.createSpan({ cls: 'crosscheck-fold', attr: { 'aria-hidden': 'true' } }), 'chevron-right');
-      this.head.createSpan({ cls: 'crosscheck-by', text: turn.state === 'pasted' ? `Pasted from ${plain(turn.by)}` : plain(turn.by) });
-      if (turn.model) this.head.createSpan({ cls: 'crosscheck-model', text: plain(turn.model) });
+      this.head.createSpan({ cls: 'crosscheck-by', text: turn.state === 'pasted' ? `Pasted from ${turn.by}` : turn.by });
+      if (turn.model) this.head.createSpan({ cls: 'crosscheck-model', text: turn.model });
       this.head.createEl('time', { cls: 'crosscheck-time', text: shortTime(turn.at) });
     });
     this.question.toggle(!!turn.question);
@@ -68,11 +70,12 @@ class TurnRow extends PagePart<TurnData> {
 
     const words = statusOf(turn, running, stopping);
     this.status.toggle(!!words);
-    fill(this.status, [words, turn.state, turn.question, turn.damaged], () => {
+    fill(this.status, [words, turn.state, turn.question, turn.missing, turn.damaged, turn.file], () => {
       if (!words) return;
       this.status.createDiv({ text: words });
-      if (turn.damaged) {
-        button(this.status, { text: 'Open note', icon: 'file-text', run: () => this.host.store.openNote(this.host.path) });
+      if (turn.missing || turn.damaged) {
+        if (turn.missing) this.status.createDiv({ cls: 'crosscheck-faint', text: SYNC });
+        if (turn.file) this.status.createDiv({ cls: 'crosscheck-faint', text: `File: ${turn.file}` });
         return;
       }
       if (turn.question && turn.state !== 'waiting') {
@@ -91,6 +94,8 @@ class TurnRow extends PagePart<TurnData> {
   }
 }
 
+export const MISSING = "This answer hasn't arrived on this device yet.";
+export const DAMAGED = 'The file with this answer was changed or is damaged, so the answer is not shown or sent.';
 const REPLACED = 'This proposal changed in the note while you were editing. Cancel to see it as it is now.';
 const VERB = { decide: 'Decide', open: 'Open question', close: 'Answers', next: 'Next step', challenge: 'Challenges' };
 
@@ -136,7 +141,7 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   /** The user's own wording, if it is not what the edit field started with. */
   private get typed() {
     const words = this.editing && this.input ? oneLine(this.input.value) : '';
-    return this.editing && words !== oneLine(plain(this.editing.text)) ? words : '';
+    return this.editing && words !== oneLine(this.editing.text) ? words : '';
   }
 
   /** The proposal was settled elsewhere or left the page, so the edit field goes. While an action runs, its result decides what to say. */
@@ -149,7 +154,7 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   focus() { this.el.focus(); }
 
   private show() {
-    const proposal = this.proposal!, { kind, state, target, became } = proposal, text = plain(proposal.text);
+    const proposal = this.proposal!, { kind, state, target, became } = proposal, text = proposal.text;
     const about = (target && [...this.page!.decisions, ...this.page!.questions].find(item => item.id === target)?.text) ?? '';
     this.label.setText(`${VERB[kind]}${target ? ` ${name(target)}` : ''}: ${text}`);
     fill(this.body, [proposal, about], () => {
@@ -159,7 +164,7 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
       else head.createSpan({ text: kind === 'challenge' ? (state === 'accepted' ? 'Reopened' : 'Kept') : state === 'accepted' ? 'Accepted' : 'Rejected' });
       const link = target ?? became;
       if (link) button(head, { text: name(link), cls: 'crosscheck-text', label: `Show ${name(link)}`, run: () => this.host.goTo(link) });
-      if (about && state === 'pending') words.createDiv({ cls: 'crosscheck-about', text: plain(about) });
+      if (about && state === 'pending') words.createDiv({ cls: 'crosscheck-about', text: about });
       words.createDiv({ cls: 'crosscheck-proposal-text', text });
       if (state !== 'pending') return;
       if (proposal.restsOn.length) words.createDiv({ cls: 'crosscheck-meta', text: `Rests on ${list(proposal.restsOn.map(name))}` });
@@ -194,8 +199,9 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   private edit() {
     this.editing = this.proposal;
     fill(this.body, 'editing', () => {
-      const input = this.input = this.body.createEl('textarea', { cls: 'crosscheck-edit', text: plain(this.proposal!.text), attr: { rows: '2' } });
+      const input = this.input = this.body.createEl('textarea', { cls: 'crosscheck-edit', text: this.proposal!.text, attr: { rows: '2' } });
       named(input, 'Your wording');
+      savedAs(input, text => noteLine(oneLine(text)));
       const accept = () => { void this.settle({ accept: true, text: oneLine(input.value) }); };
       const cancel = () => { this.editing = undefined; this.error.hide(); this.show(); this.focus(); };
       const actions = this.body.createDiv({ cls: 'crosscheck-actions' });
@@ -249,17 +255,20 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 /** The field they were typed in is gone, and nobody should have to think of them twice. */
 function keepWords(words: string, why: string) {
   if (!words) return;
-  const text = createFragment(), box = text.createDiv({ cls: 'crosscheck-kept' });
-  box.createDiv({ text: `Your wording was not used. ${why}` });
-  box.createDiv({ cls: 'crosscheck-kept-words', text: words });
-  button(box, { text: 'Copy your wording', run: () => { void navigator.clipboard.writeText(words); } });
-  new Notice(text, 0);
+  stay(() => {
+    const text = createFragment(), box = text.createDiv({ cls: 'crosscheck-kept' });
+    box.createDiv({ text: `Your wording was not used. ${why}` });
+    box.createDiv({ cls: 'crosscheck-kept-words', text: words });
+    button(box, { text: 'Copy your wording', run: () => { void box.win.navigator.clipboard.writeText(words); } });
+    return text;
+  });
 }
 
 function statusOf(turn: Turn, running: boolean, stopping: boolean): string {
-  const by = plain(turn.by);
+  const by = turn.by;
   // Whatever else the note says about it can't be relied on.
-  if (turn.damaged) return "This turn was changed by hand and can't be read safely.";
+  if (turn.missing) return MISSING;
+  if (turn.damaged) return DAMAGED;
   if (turn.state === 'waiting') {
     if (running) return stopping ? `Stopping ${by}` : `Waiting for ${by}`;
     const until = turn.run && new Date(turn.run.until);

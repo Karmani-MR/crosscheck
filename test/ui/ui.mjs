@@ -5,7 +5,8 @@ import { open, wait } from '../obsidian/harness.mjs';
 
 const MAIN = 'Crosscheck/Pick a booking system.md';
 const step = name => console.log('-', name);
-const o = await open({ entry: 'test/ui/main.ts', dark: !process.argv.includes('light') });
+const look = process.argv.includes('light') ? 'light' : 'dark';
+const o = await open({ entry: 'test/ui/main.ts', dark: look === 'dark' });
 const { page } = o, keys = page.keyboard;
 
 /** Runs `fn(fake, arg)` against the stand-in store. */
@@ -92,7 +93,11 @@ try {
   await focused('p4');
   await keys.press('e');
   await keys.press('End');
-  await keys.type(' Ask first.');
+  await keys.type(' Ask first. *');
+  assert.equal(await page.locator('.crosscheck-proposal .crosscheck-saved:visible').count(), 1);
+  await o.shot(`ui-edit-saved-as-${look}`);
+  await keys.press('Backspace');
+  await keys.press('Backspace');
   // An update in the middle of an edit must not take the words away.
   await fake((f, path) => f.edit(path, p => { p.goal += ' Soon.'; }), MAIN);
   await wait(200);
@@ -179,8 +184,12 @@ try {
   const good = await fake((f, path) => { const { page } = f.pages.get(path).view; f.update(path, { status: 'unreadable', page: null, why: 'Line 3 is broken.' }); return page; }, moved);
   await page.getByText('Line 3 is broken.').waitFor();
   assert.equal(await question(), 'One more thing');
+  const copied = async () => { await page.locator('[aria-label="Copy page for any AI"]:visible').click(); const note = page.locator('.notice').last(); await note.waitFor(); const text = await note.innerText(); await note.click(); await wait(500); return text; };
+  // A chat can't be pasted into a page that can't be read, so it is not advised.
+  assert.equal(await copied(), 'Page copied. Paste it into any AI.');
   await fake((f, [path, page]) => f.update(path, { status: 'ready', page, why: '' }), [moved, good]);
   await see('[data-item="d2"]');
+  assert.equal(await copied(), 'Page copied. Paste it into any AI, then use "Paste a chat" to bring the answer back.');
   await fake((f, path) => f.update(path, { status: 'missing', page: null, why: 'This page was deleted.' }), moved);
   await page.getByText('This note is gone').waitFor();
 
@@ -189,9 +198,16 @@ try {
   await see('.crosscheck-modal');
   await keys.press('Enter');
   await page.getByText('Give the page a title first.').waitFor();
-  await keys.type('Winter storage');
+  const saved = () => page.locator('.crosscheck-modal .crosscheck-saved:visible').allInnerTexts();
+  await keys.type('Winter storage *');
+  assert.equal(await page.getByText('Give the page a title first.').isVisible(), false);
+  assert.deepEqual(await saved(), ['Saved in the note as: Winter storage \uff0a']);
+  await o.shot(`ui-saved-as-${look}`);
+  await keys.press('Backspace');
+  await keys.press('Backspace');
   await keys.press('Tab');
   await keys.type('Keep twelve kayaks dry.');
+  assert.deepEqual(await saved(), []);
   await keys.press('Control+Enter');
   await focused('question');
   assert.deepEqual((await calls('createPage')).at(-1).slice(1), ['Winter storage', 'Keep twelve kayaks dry.']);
@@ -222,22 +238,89 @@ try {
   await command('open-list');
   for (const [name, spoil] of [['Scrolled', () => { [...document.querySelectorAll('.crosscheck-thread')].find(el => el.offsetParent).scrollTop -= 60; }], ['Answered', () => [...document.querySelectorAll('[data-proposal="p1"] [data-action="keep"]')].at(-1).click()]]) {
     const path = `Crosscheck/${name}.md`;
-    await fake((f, [path, title]) => f.add(path, { title, goal: 'Plan\n\n\\## The **winter** ##\n\n```text\n\\## code\n```', sample: false, questions: [], next: [], turns: Array.from({ length: 2 }, (_, i) => f.answer(i + 1, 'Codex', '09:00', 'Go on?', Array(9).fill('Yes.').join('\n\n'))), decisions: [{ id: 'd1', text: 'Close in winter', line: 9, restsOn: [], checkAgain: [], state: 'standing', challenges: [] }] }), [path, name]);
+    await fake((f, [path, title]) => f.add(path, { title, goal: 'Plan the winter.', sample: false, questions: [], next: [], turns: Array.from({ length: 2 }, (_, i) => f.answer(i + 1, 'Codex', '09:00', 'Go on?', Array(9).fill('Yes.').join('\n\n'))), decisions: [{ id: 'd1', text: 'Close in winter', line: 9, restsOn: [], checkAgain: [], state: 'standing', challenges: [] }] }), [path, name]);
     await command('open-list');
     await page.evaluate(path => document.querySelector(`[data-page="${path}"]`).focus(), path);
     await keys.press('Enter');
     await focused('question');
-    assert.deepEqual(await page.locator('.crosscheck-goal:visible').evaluate(el => [el.querySelector('h2').textContent, el.querySelector('code').textContent.trim()]), ['The winter', '\\## code']);
     await keys.type('Check.');
     await keys.press('Enter');
     await see('[data-cc="stop"]');
-    await fake((f, path) => f.finish(path, { reply: 'No.', proposals: [f.proposal(1, 'challenge', 'Winter had &lt;9 trips, 50\\%\\% down', { target: 'd1' })] }), path);
+    await fake((f, path) => f.finish(path, { reply: 'No.', proposals: [f.proposal(1, 'challenge', 'Winter had <9 trips, 50%% down', { target: 'd1' })] }), path);
     await page.getByText('Winter had <9 trips, 50%% down').locator('visible=true').first().waitFor();
     await see('.crosscheck-line');
     await page.evaluate(spoil);
     await wait(250);
     assert.equal(await page.locator('.crosscheck-line').count(), 0, name);
   }
+
+  step('in a narrow page the button for a challenged decision and the line to it cover no words');
+  const roomy = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  await page.setViewportSize({ width: 860, height: 700 });
+  const narrow = 'Crosscheck/Narrow.md';
+  await fake((f, path) => f.add(path, { title: 'Narrow', goal: Array(6).fill('Take bookings before spring.').join('\n\n'), sample: false, questions: [], next: [], decisions: [{ id: 'd1', text: 'Close in winter', line: 9, restsOn: [], checkAgain: [], state: 'standing', challenges: [] }],
+    turns: [1, 2, 3].map(i => f.answer(i, 'Codex', '09:00', 'How many kayaks do we own, and which day of the week are we closed? Answer in one sentence, please.', Array(5).fill('You own twelve kayaks and are closed on Tuesdays, and that is true all year round.').join('\n\n'))) }), narrow);
+  await command('open-list');
+  await page.evaluate(path => document.querySelector(`[data-page="${path}"]`).focus(), narrow);
+  await keys.press('Enter');
+  await focused('question');
+  await keys.type('Check.');
+  await keys.press('Enter');
+  await see('[data-cc="stop"]');
+  await fake((f, path) => f.finish(path, { reply: 'It does not hold.', proposals: [f.proposal(1, 'challenge', 'Winter is busy', { target: 'd1' })] }), narrow);
+  await see('.crosscheck-line');
+  await see('.crosscheck-away');
+  /** Words that share a spot with the button or the line, and are not cut off by the edge of the part that scrolls. */
+  const covered = () => page.evaluate(() => {
+    const frame = [...document.querySelectorAll('.crosscheck-frame')].find(e => e.offsetParent), box = frame.getBoundingClientRect(), found = new Set();
+    const spots = [], path = frame.querySelector('.crosscheck-line path'), away = frame.querySelector('.crosscheck-away').getBoundingClientRect();
+    if (path) for (let i = 0, all = path.getTotalLength(); i <= all; i += 2) { const p = path.getPointAtLength(i); spots.push([p.x + box.left, p.y + box.top]); }
+    for (let x = away.left; x <= away.right; x += 3) for (let y = away.top; y <= away.bottom; y += 3) spots.push([x, y]);
+    const walk = document.createTreeWalker(frame, NodeFilter.SHOW_TEXT), range = document.createRange();
+    while (walk.nextNode()) {
+      const { parentElement: el } = walk.currentNode, scroller = el.closest('.crosscheck-thread, .crosscheck-belief'), clip = [scroller, frame.querySelector('.crosscheck-scroll')].filter(Boolean).map(e => e.getBoundingClientRect()).filter(r => r.height);
+      if (el.closest('.crosscheck-away') || !el.checkVisibility()) continue;
+      range.selectNodeContents(walk.currentNode);
+      for (const r of range.getClientRects()) {
+        const top = Math.max(r.top, ...(scroller ? clip : []).map(c => c.top)), bottom = Math.min(r.bottom, ...(scroller ? clip : []).map(c => c.bottom));
+        if (spots.some(([x, y]) => x > r.left && x < r.right && y > top && y < bottom)) found.add(walk.currentNode.data.slice(0, 40));
+      }
+    }
+    return { line: !!path, found: [...found] };
+  });
+  assert.deepEqual(await covered(), { line: true, found: [] });
+  // The line has reached the button by now.
+  await wait(500);
+  await o.shot(`ui-challenged-narrow-${look}`);
+
+  step('the button comes and goes without moving the words');
+  const words = () => page.evaluate(() => { const frame = [...document.querySelectorAll('.crosscheck-frame')].find(e => e.offsetParent); return { top: Math.round(frame.querySelector('[data-turn="t1"]').getBoundingClientRect().top), away: frame.querySelector('.crosscheck-away').checkVisibility() }; });
+  /** Scrolls until the button shows or hides, and says how far the words moved more than they were scrolled. */
+  const slip = away => page.evaluate(async away => {
+    const frame = [...document.querySelectorAll('.crosscheck-frame')].find(e => e.offsetParent), scroll = frame.querySelector('.crosscheck-scroll'), first = frame.querySelector('[data-turn="t1"]'), button = frame.querySelector('.crosscheck-away');
+    const frames = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 30))));
+    for (let i = 0; i < 200; i++) {
+      if (button.checkVisibility() === away) return 'already there';
+      const top = first.getBoundingClientRect().top;
+      scroll.scrollTop += away ? 6 : -6;
+      await frames();
+      if (button.checkVisibility() === away) return Math.round(first.getBoundingClientRect().top - top + (away ? 6 : -6));
+    }
+    return 'never';
+  }, away);
+  assert.equal((await words()).away, true);
+  assert.equal(await slip(false), 0);
+  assert.equal(await slip(true), 0);
+  assert.deepEqual(await covered(), { line: false, found: [] });
+
+  step('a wide page covers no words either');
+  await page.setViewportSize(roomy);
+  await fake((f, path) => f.edit(path, p => { for (let i = 1; i < 30; i++) p.questions.push({ id: `q${i}`, text: `Question number ${i}?`, line: 20 + i, restsOn: [], checkAgain: [], state: 'open' }); }), narrow);
+  await see('[data-item="q29"]');
+  await page.evaluate(() => { const belief = [...document.querySelectorAll('.crosscheck-belief')].find(e => e.offsetParent); belief.scrollTop = 500; });
+  await see('.crosscheck-away');
+  await o.shot(`ui-challenged-wide-${look}`);
+  assert.deepEqual((await covered()).found, []);
 
   step('no motion for those who ask for none');
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -256,12 +339,27 @@ try {
   assert.equal(await page.locator('.crosscheck-line').count(), 0);
 
   step('settings: a typed path is saved before the test question is asked');
-  await o.openSettings();
-  await page.locator('[data-provider="codex"] input').fill('/opt/codex');
-  await page.locator('[data-provider="codex"]').getByRole('button', { name: 'Send test question' }).click();
-  await see('[data-provider="codex"][data-state="testing"]');
+  const settings = await o.openSettings(), codex = settings.locator('[data-provider="codex"]');
+  await codex.locator('input').fill('/opt/codex');
+  await codex.getByRole('button', { name: 'Send test question' }).click();
+  await settings.locator('[data-provider="codex"][data-state="testing"]').waitFor();
   const order = await fake(f => f.calls.filter(c => c[1] === 'codex').map(c => c[0]));
   assert.deepEqual(order.slice(-2), ['setProvider', 'testProvider']);
+
+  step('settings: an answers folder that Obsidian cannot see is refused');
+  const answers = settings.locator('.setting-item').filter({ hasText: 'Answers folder' });
+  for (const hidden of ['.answers', 'Work/.answers']) {
+    await answers.locator('input').fill(hidden);
+    await answers.locator('input').blur();
+    await answers.getByText('was not saved').waitFor();
+  }
+  await answers.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await o.shot(`ui-settings-${look}`, settings);
+  assert.deepEqual(await calls('setSettings').then(all => all.filter(c => 'answers' in c[1])), []);
+  await answers.locator('input').fill('Work/Answers');
+  await answers.locator('input').blur();
+  assert.equal(await answers.getByText('was not saved').count(), 0);
+  assert.deepEqual((await calls('setSettings')).at(-1)[1], { answers: 'Work/Answers' });
 
   assert.deepEqual(o.errors, []);
   console.log('The UI works by keyboard.');

@@ -1,20 +1,31 @@
 import { FuzzySuggestModal, Modal, type App } from 'obsidian';
 import type { PageSummary } from '../app/store';
-import { plain } from '../page/markdown';
-import { button } from './dom';
+import { noteGoal, noteLine } from '../page/markdown';
+import { button, savedAs } from './dom';
 
 /** A small form. `submit` returns a sentence if something went wrong, and nothing the user typed is lost. */
 abstract class FormModal extends Modal {
   private error?: HTMLElement;
   private busy = false;
+  constructor(app: App, private at?: HTMLElement) { super(app); }
+
+  open() {
+    super.open();
+    if (!this.at || this.containerEl.doc === this.at.doc) return;
+    this.at.doc.body.append(this.containerEl);
+    this.at.win.focus();
+    // Moving it took the focus out of it.
+    this.contentEl.querySelector('input')?.focus();
+  }
+
   protected abstract send(): Promise<string>;
 
   protected field(label: string, tag: 'input' | 'textarea', placeholder: string, rows = 3) {
     const box = this.contentEl.createEl('label', { cls: 'crosscheck-field' });
     box.createSpan({ text: label });
-    const el = box.createEl(tag, { attr: { placeholder } });
-    if (el instanceof HTMLInputElement) el.type = 'text';
-    if (el instanceof HTMLTextAreaElement) el.rows = rows;
+    const el = box.createEl(tag, { attr: tag === 'input' ? { placeholder, type: 'text' } : { placeholder, rows } });
+    // It was about what the fields held before.
+    el.addEventListener('input', () => this.error?.hide());
     box.addEventListener('keydown', event => {
       // Enter in a text area is a new line, so there it needs the modifier.
       if (event.key !== 'Enter' || event.isComposing || (tag === 'textarea' && !event.metaKey && !event.ctrlKey)) return;
@@ -49,11 +60,13 @@ abstract class FormModal extends Modal {
 export class NewPageModal extends FormModal {
   private name?: HTMLInputElement | HTMLTextAreaElement;
   private goal?: HTMLInputElement | HTMLTextAreaElement;
-  constructor(app: App, private create: (input: { title: string; goal: string }) => Promise<string>) { super(app); }
+  constructor(app: App, at: HTMLElement | undefined, private create: (input: { title: string; goal: string }) => Promise<string>) { super(app, at); }
   onOpen() {
     this.setTitle('New page');
     this.name = this.field('Title', 'input', 'Pick a booking system');
     this.goal = this.field('Goal', 'textarea', 'Choose one before April.');
+    savedAs(this.name, noteLine);
+    savedAs(this.goal, noteGoal);
     this.finish('Create page');
     this.name.focus();
   }
@@ -67,7 +80,7 @@ export class NewPageModal extends FormModal {
 export class PasteChatModal extends FormModal {
   private from?: HTMLInputElement | HTMLTextAreaElement;
   private chat?: HTMLInputElement | HTMLTextAreaElement;
-  constructor(app: App, private paste: (input: { from: string; chat: string }) => Promise<string>) { super(app); }
+  constructor(app: App, at: HTMLElement | undefined, private paste: (input: { from: string; chat: string }) => Promise<string>) { super(app, at); }
   onOpen() {
     this.setTitle('Paste a chat');
     this.from = this.field('Where it came from', 'input', 'ChatGPT');
@@ -88,6 +101,6 @@ export class PagePicker extends FuzzySuggestModal<PageSummary> {
     this.setPlaceholder('Open a page');
   }
   getItems() { return this.pages; }
-  getItemText(page: PageSummary) { return page.sample ? `${plain(page.title)} (sample)` : plain(page.title); }
+  getItemText(page: PageSummary) { return page.sample ? `${page.title} (sample)` : page.title; }
   onChooseItem(page: PageSummary) { this.choose(page.path); }
 }

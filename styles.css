@@ -111,7 +111,7 @@
 .crosscheck-frame {
   position: relative;
   display: grid;
-  grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  grid-template: auto auto auto minmax(0, 1fr) auto / minmax(0, 1fr);
   height: 100%;
 }
 .crosscheck-header { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 12px 18px 10px; border-bottom: 1px solid var(--background-modifier-border); }
@@ -121,20 +121,23 @@
 .crosscheck-sample-note { flex-basis: 100%; color: var(--text-muted); font-size: var(--font-ui-small); }
 .crosscheck-banner { grid-row: 2; padding: 14px 18px; border-bottom: 1px solid var(--background-modifier-border); line-height: 1.5; }
 .crosscheck-banner > div { max-width: 640px; }
+.crosscheck-problem { overflow-wrap: anywhere; }
 .crosscheck-frame[data-status='missing'] .crosscheck-banner { border: 0; }
-.crosscheck-scroll { grid-row: 3; overflow-y: auto; }
+.crosscheck-away-row { grid-row: 3; padding: 6px 18px; border-bottom: 1px solid var(--background-modifier-border); }
+.crosscheck-scroll { grid-row: 4; overflow-y: auto; }
 .crosscheck-belief { padding: 16px 18px 20px; border-bottom: 1px solid var(--background-modifier-border); }
 .crosscheck-thread { padding: 16px 18px 20px; }
-.crosscheck-composer { grid-row: 4; }
+.crosscheck-composer { grid-row: 5; }
 
 @container crosscheck (min-width: 860px) {
   .crosscheck-frame { grid-template-columns: minmax(300px, 5fr) minmax(0, 8fr); }
   .crosscheck-header, .crosscheck-banner { grid-column: 1 / -1; }
   .crosscheck-scroll { display: contents; }
   .crosscheck-belief, .crosscheck-thread { overflow-y: auto; }
-  .crosscheck-belief { grid-area: 3 / 1 / 5 / 2; padding: 20px 26px 32px 24px; border-bottom: 0; border-inline-end: 1px solid var(--background-modifier-border); }
-  .crosscheck-thread { grid-area: 3 / 2; padding: 20px 26px 24px; }
-  .crosscheck-composer { grid-area: 4 / 2; }
+  .crosscheck-away-row { grid-column: 1; padding-inline: 24px; border-inline-end: 1px solid var(--background-modifier-border); }
+  .crosscheck-belief { grid-area: 4 / 1 / 6 / 2; padding: 20px 26px 32px 24px; border-bottom: 0; border-inline-end: 1px solid var(--background-modifier-border); }
+  .crosscheck-thread { grid-area: 3 / 2 / 5 / 3; padding: 20px 26px 24px; }
+  .crosscheck-composer { grid-area: 5 / 2; }
   .crosscheck-header, .crosscheck-banner { padding-inline: 24px; }
   .crosscheck-frame:is([data-status='unreadable'], [data-status='missing']) .crosscheck-composer { grid-column: 1 / -1; }
 }
@@ -142,6 +145,8 @@
 /* What you now believe */
 
 .crosscheck-goal { max-height: 9em; overflow: hidden; line-height: 1.5; font-size: 1.05em; overflow-wrap: anywhere; }
+/* Drawn as it was written, line breaks too. */
+.crosscheck-exact { white-space: pre-wrap; }
 .crosscheck-goal.is-cut:not(.is-open) { mask-image: linear-gradient(#000 70%, transparent); }
 .crosscheck-goal.is-open { max-height: none; }
 .crosscheck-view .crosscheck-more { margin: 4px 0 0 -7px; }
@@ -302,18 +307,10 @@
 /* A challenged decision that is out of sight */
 
 .crosscheck-view .crosscheck-away {
-  position: absolute;
-  z-index: 2;
-  grid-row: 3;
-  top: 8px;
-  /* In a narrow pane the left side would cover who answered. */
-  right: 18px;
   border: 1px solid var(--crosscheck-amber-line);
   background: var(--background-primary);
   color: var(--crosscheck-amber);
 }
-
-@container crosscheck (min-width: 860px) { .crosscheck-view .crosscheck-away { right: auto; left: 18px; } }
 
 /* Motion: a line from a new challenge to its decision, which turns amber as the line lands. */
 
@@ -394,6 +391,7 @@
 
 .crosscheck-field { display: block; margin-bottom: 14px; }
 .crosscheck-field > span { display: block; margin-bottom: 4px; font-size: var(--font-ui-small); color: var(--text-muted); }
+.crosscheck-saved { max-height: 6em; margin-top: 4px; overflow-y: auto; color: var(--text-muted); font-size: var(--font-ui-smaller); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .crosscheck-field > :is(input, textarea) { width: 100%; resize: vertical; }
 
 /* Settings */

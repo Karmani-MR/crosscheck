@@ -1,6 +1,7 @@
 import { MarkdownView, Notice, type App, type PaneType, type Plugin } from 'obsidian';
 import type { Store } from '../app/store';
 import type { Drafts } from './composer';
+import { tell } from './dom';
 import { LIST_VIEW } from './list-view';
 import { NewPageModal, PagePicker, PasteChatModal } from './modals';
 import { CrosscheckPageView, PAGE_VIEW } from './page-view';
@@ -10,8 +11,9 @@ export class Actions {
   private app: App;
   constructor(plugin: Plugin, private store: Store, private drafts: Drafts) { this.app = plugin.app; }
 
-  newPage() {
-    new NewPageModal(this.app, async input => {
+  /** `at` is the button that was pressed, if there was one. */
+  newPage(at?: HTMLElement) {
+    new NewPageModal(this.app, at, async input => {
       const made = await this.store.createPage(input);
       if (made.ok) await this.openPage(made.value);
       return made.ok ? '' : made.message;
@@ -64,15 +66,18 @@ export class Actions {
     new Notice('Page started. Answers stay on it and are not written back to the note.');
   }
 
-  async copy(path: string) {
+  async copy(path: string, at?: HTMLElement) {
+    const view = this.app.workspace.getActiveViewOfType(CrosscheckPageView);
+    // Nothing can be pasted into a page that can't be read.
+    const back = view?.path === path && view.readable ? ', then use "Paste a chat" to bring the answer back' : '';
     const done = await this.store.copyPage(path);
-    new Notice(done.ok ? 'Page copied. Paste it into any AI, then use "Paste a chat" to bring the answer back.' : done.message);
+    if (done.ok) tell(at, 'Page copied.', `Page copied. Paste it into any AI${back}.`); else tell(at, done.message);
   }
 
-  paste(path: string) {
+  paste(path: string, at?: HTMLElement) {
     // The dialog can stay open while the note gets a new name.
     const { vault } = this.app, file = vault.getFileByPath(path), now = () => file?.path ?? path;
-    new PasteChatModal(this.app, async input => {
+    new PasteChatModal(this.app, at, async input => {
       if (vault.getFileByPath(now()) !== file) return 'This page was deleted or replaced while you were here. Nothing was added.';
       const done = await this.store.pasteChat(now(), input);
       if (!done.ok) return done.message;

@@ -1,6 +1,6 @@
 import { Component, Notice, type TFile } from 'obsidian';
 import type { Ask, ModelChoice, Packet, PageView, ProviderView, Result } from '../app/store';
-import { button, fill, inFront, named, plural } from './dom';
+import { button, fill, inFront, list, named, plural } from './dom';
 import type { Host } from './host';
 import { LIMITS, label, remedy, usable } from './providers';
 
@@ -62,6 +62,7 @@ export class Composer extends Component {
   private version = 0;
   private built = -1;
   private pending = 0;
+  private stopClock?: () => void;
 
   /** `file` is the page this was made for. Its tab may show another page by the time something has been waited for. */
   constructor(private host: Host, private file: TFile | null, private draft: Draft, private enterStrip: () => void) { super(); }
@@ -97,7 +98,9 @@ export class Composer extends Component {
     const on = this.draft.shownBy ??= new Set();
     on.add(this);
     this.register(() => { on.delete(this); window.clearTimeout(this.pending); window.clearTimeout(this.wake); });
-    this.registerInterval(window.setInterval(() => this.tick(), 1000));
+    this.startClock();
+    this.register(this.el.onWindowMigrated(() => this.startClock()));
+    this.register(() => this.stopClock?.());
     this.register(this.host.store.subscribe(() => this.drawProviders()));
     this.drawProviders();
   }
@@ -270,8 +273,9 @@ export class Composer extends Component {
 
   /** Why this text has to be looked at before it goes. */
   private get mustShow() {
-    const damaged = this.view?.page?.turns.filter(t => t.state !== 'pasted').at(-1)?.damaged;
-    return `${damaged ? 'The last turn is damaged and left out, and you may have edited what you sent then.' : 'You edited the last message.'} This one is built from the whole page again, so check it before sending.`;
+    const last = this.view?.page?.turns.filter(t => t.state !== 'pasted').at(-1);
+    const unread = last?.missing ? "The last answer isn't on this device yet" : last?.damaged ? 'The last answer is damaged' : '';
+    return `${unread ? `${unread}, so it is left out. You may have edited what you sent then.` : 'You edited the last message.'} This one is built from the whole page again, so check it before sending.`;
   }
 
   private drawPacket() {
@@ -284,7 +288,8 @@ export class Composer extends Component {
     if (!offer && this.previewButton === this.el.doc.activeElement) this.focus();
     this.previewButton.toggle(offer);
     const parts = packet?.parts.filter(p => p.characters).map(p => p.label.toLowerCase()) ?? [];
-    const left = packet?.damagedTurns ? `. ${plural(packet.damagedTurns, 'damaged turn')} left out` : '';
+    const unread = [packet?.missingTurns && plural(packet.missingTurns, 'missing answer'), packet?.damagedTurns && plural(packet.damagedTurns, 'damaged answer')].filter(it => typeof it === 'string');
+    const left = unread.length ? `. ${list(unread)} left out` : '';
     this.summary.setText(unreadable ? 'Nothing can be sent until the note is fixed.' : this.problem || (!edited ? parts.length ? `Sends ${parts.join(', ')}${left}` : '' : open && !stale ? 'Sends the text as you edited it' : 'Your edited text is kept'));
 
     const words = stale ? STALE : this.why || (packet?.mustShow && !edited ? this.mustShow : '');
@@ -415,6 +420,13 @@ export class Composer extends Component {
     this.changed();
     const { activeElement, body } = this.el.doc;
     if (inFront(this.el) && (activeElement === body || this.el.contains(activeElement))) this.focus();
+  }
+
+  /** Runs in the window the page is in, because a window that is out of sight slows its timers down. */
+  private startClock() {
+    this.stopClock?.();
+    const { win } = this.el, id = win.setInterval(() => this.tick(), 1000);
+    this.stopClock = () => win.clearInterval(id);
   }
 
   private tick() {

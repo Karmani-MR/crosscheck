@@ -96,11 +96,18 @@ async function ask(question, { provider, model, answer, look } = {}) {
   return runs().at(-1);
 }
 
+/** The note, then every word in the answer files its thread points to. */
+const answers = 'Crosscheck answers';
+const full = name => [o.read(name), ...[...o.read(name).matchAll(/([0-9a-f]{64}\.json) \^t\d+$/gm)].map(([, file]) => o.read(`${answers}/${file}`)).flatMap(body => {
+  const { state, question, reply, message = '', proposals } = JSON.parse(body);
+  return [state, question, reply, message, ...proposals.flatMap(p => [p.text, p.source ?? ''])];
+})].join('\n');
+
 /** Obsidian saves a moment after the screen changes. */
 async function file(name, check) {
   let text;
   for (let i = 0; i < 50; i++) {
-    text = o.read(name);
+    text = full(name);
     try { check(text); return text; } catch (error) { if (i === 49) { console.log(text); throw error; } }
     await wait(100);
   }
@@ -110,7 +117,7 @@ const has = (...parts) => text => { for (const part of parts) assert.ok(part ins
 /** The one new note that says it is a Crosscheck page. */
 async function newPage(before) {
   for (let i = 0; i < 50; i++) {
-    const found = [...snapshot(o.vault)].filter(([name, bytes]) => !before.has(name) && /^crosscheck: 1$/m.test(bytes.toString()));
+    const found = [...snapshot(o.vault)].filter(([name, bytes]) => !before.has(name) && /^crosscheck: 2$/m.test(bytes.toString()));
     if (found.length) { assert.equal(found.length, 1); return found[0][0]; }
     await wait(100);
   }
@@ -146,13 +153,15 @@ try {
   const original = snapshot(o.vault);
 
   begin('point the three tools at the stand-in');
-  await o.openSettings();
-  for (const id of ['codex', 'claude', 'perplexity']) {
-    await $(`[data-provider="${id}"] input`).fill(tool);
-    await $(`[data-provider="${id}"]`).getByRole('button', { name: 'Check' }).click();
-    await see(`[data-provider="${id}"][data-state="signed-in"]`);
-  }
-  await o.page.keyboard.press('Escape');
+  let settings = await o.openSettings();
+  const point = async id => {
+    const row = settings.locator(`[data-provider="${id}"]`);
+    await row.locator('input').fill(tool);
+    await row.getByRole('button', { name: 'Check' }).click();
+    await settings.waitForSelector(`[data-provider="${id}"]:is([data-state="signed-in"], [data-state="answered"])`, { timeout: 20000 });
+  };
+  for (const id of ['codex', 'claude', 'perplexity']) await point(id);
+  await o.closeSettings();
   assert.equal(runs().length, 0, 'checking a tool must not ask it anything');
 
   begin('create a page');
@@ -176,8 +185,8 @@ try {
   await turn('t1', 'answered');
   assert.equal(runs().length, 1);
   assert.equal(runs()[0].prompt, `${packet}\nWe have twelve kayaks.`, 'what was sent is not what was shown');
-  await file(main, has('> [!question] You asked', /^Which booking system should we use\?$/m, '> [!quote] Codex answered',
-    '- **Proposed** decide: Use a hosted booking calendar ^p1', '- **Proposed** open: Does the calendar take deposits\\? ^p2'));
+  await file(main, has(/^Which booking system should we use\?$/m, / · Codex.* · answered · [0-9a-f]{64}\.json \^t1$/m,
+    '  - Decision, pending ^p1', '  - Question, pending ^p2', /^Use a hosted booking calendar$/m, /^Does the calendar take deposits\?$/m));
   await o.shot('e2e-proposals');
   await command('open-list');
   await see(`[data-group="needs-you"] [data-page="${main}"]`);
@@ -189,7 +198,7 @@ try {
   await o.page.keyboard.press('a');
   await see('[data-proposal="p1"][data-state="accepted"]');
   await see('[data-item="d1"][data-state="standing"]');
-  await file(main, has('- **Accepted** decide: Use a hosted booking calendar ^p1', 'became [[#^d1]]', '- Use a hosted booking calendar ^d1\n  - from [[#^t1|Codex]]'));
+  await file(main, has('  - Decision, accepted → [[#^d1]] ^p1', '- Use a hosted booking calendar ^d1\n  - from [[#^t1]]'));
 
   begin('edit, then accept');
   await press('[data-proposal="p2"]', 'edit');
@@ -197,7 +206,7 @@ try {
   await wording.fill('Does the calendar take deposits at no extra cost?');
   await wording.press('Enter');
   await see('[data-proposal="p2"][data-state="accepted"]');
-  await file(main, has('- Does the calendar take deposits at no extra cost\\? ^q1'));
+  await file(main, has('- Does the calendar take deposits at no extra cost? ^q1'));
   // The page can redraw just after the store has answered. That is not a lost edit.
   await wait(500);
   assert.equal(await o.page.locator('.crosscheck-kept').count(), 0, 'No notice says that accepted wording was not used.');
@@ -209,19 +218,18 @@ try {
   await turn('t2', 'answered');
   await press('[data-proposal="p3"]', 'accept');
   await see('[data-item="n1"]');
-  await file(main, has('### ', /Claude.*\^t2/, '- [ ] Set up the calendar with all twelve kayaks ^n1', 'rests on [[#^d1]]'));
+  await file(main, has(/^- .*Claude.*\^t2$/m, '- [ ] Set up the calendar with all twelve kayaks ^n1', 'rests on [[#^d1]]'));
 
   begin('a challenge from Perplexity that is kept');
   sent = await ask('Check the booking decision.', { provider: 'perplexity', answer: { mode: 'challenge', target: 'd1' } });
   assert.equal(sent.flavor, 'perplexity');
   await turn('t3', 'answered');
   await see('[data-item="d1"][data-state="challenged"]');
-  await file(main, has('- **Challenge** to [[#^d1]]:', 'challenged in [[#^p4|Perplexity]]', 'source given by the model, not checked: https\\:\\/\\/example\\.com\\/plans'));
+  await file(main, has('  - Challenge, pending · [[#^d1]] ^p4', 'https://example.com/plans'));
   await o.shot('e2e-challenge');
   await press('[data-item="d1"]', 'keep');
   await see('[data-item="d1"][data-state="standing"]');
-  await file(main, has('- **Kept**', 'kept after [[#^p4|Perplexity]]'));
-  assert.doesNotMatch(o.read(main), /challenged in/);
+  await file(main, has('  - Challenge, kept · [[#^d1]] ^p4'));
 
   begin('switch model: a challenge that is reopened flags what rests on it');
   sent = await ask('Look once more at the free plan.', { provider: 'codex', model: 'stand-in-small', answer: { mode: 'challenge', target: 'd1' } });
@@ -232,7 +240,7 @@ try {
   await press('[data-item="d1"]', 'reopen');
   await see('[data-item="d1"][data-state="reopened"]');
   await see('[data-item="n1"][data-flagged]');
-  await file(main, has('- **Reopened**', '- ~~Use a hosted booking calendar~~ ^d1', 'reopened as [[#^q2]]', 'check again: [[#^d1]] was reopened',
+  await file(main, has('  - Challenge, reopened · [[#^d1]] → [[#^q2]] ^p5', '- ~~Use a hosted booking calendar~~ ^d1', 'reopened as [[#^q2]]', 'check again: [[#^d1]] was reopened',
     '- [ ] Set up the calendar with all twelve kayaks ^n1'));
   await o.shot('e2e-flagged');
 
@@ -246,7 +254,7 @@ try {
   await turn('t5', 'answered');
   await press('[data-proposal="p6"]', 'accept');
   await see('[data-item="q1"][data-state="closed"]');
-  await file(main, has('answered: Yes\\, deposits are on the paid plan'));
+  await file(main, has('answered: Yes, deposits are on the paid plan'));
 
   begin('reject');
   await ask('Anything else?', { answer: { mode: 'decide' } });
@@ -255,7 +263,7 @@ try {
   await see('[data-proposal="p7"][data-state="rejected"]');
   await press('[data-proposal="p8"]', 'reject');
   await see('[data-proposal="p8"][data-state="rejected"]');
-  await file(main, has('- **Rejected** decide: Use a hosted booking calendar ^p7'));
+  await file(main, has('  - Decision, rejected ^p7'));
   assert.doesNotMatch(o.read(main), / \^d2$/m, 'a rejected proposal must not create anything');
 
   begin('an answer with no proposals, a bad target and a broken format');
@@ -263,10 +271,10 @@ try {
   await turn('t7', 'answered');
   await ask('Point at things that are not there.', { answer: { mode: 'bad-target' } });
   await turn('t8', 'answered');
-  await file(main, has('**Comment**', 'A decision that does not exist looks wrong'));
+  await file(main, has('A decision that does not exist looks wrong'));
   await ask('Answer in the wrong shape.', { answer: { mode: 'broken' } });
   await turn('t9', 'answered');
-  await file(main, has('This answer ignored the format.'));
+  await see('.crosscheck-reply');
   assert.equal(await o.page.locator('[data-proposal="p9"]').count(), 0);
 
   begin('hand edits in the note during a run');
@@ -287,7 +295,7 @@ try {
   await file(main, has('Choose one before April. Typed while it was running.'));
   writeFileSync(gate, '');
   await turn('t10', 'answered');
-  await file(main, has('Choose one before April. Typed while it was running.', '- **Proposed** decide: Use a hosted booking calendar ^p9'));
+  await file(main, has('Choose one before April. Typed while it was running.', '  - Decision, pending ^p9'));
   await o.page.evaluate(() => window.app.workspace.getLeavesOfType('markdown').forEach(leaf => leaf.detach()));
   await fromList('needs-you', main);
 
@@ -333,25 +341,24 @@ try {
   await turn('t13', 'waiting');
   await cc('stop').click();
   await turn('t13', 'stopped');
-  await file(main, has('> [!failure] You stopped Codex'));
+  await file(main, has(/ · stopped · .*\^t13$/m));
   await wait(500);
   assert.ok(!alive(sent.pid), 'the stopped tool is still running');
 
   begin('failure');
   await ask('Fail this one.', { answer: { mode: 'failing' } });
   await turn('t14', 'failed');
-  await file(main, has('> [!failure] No answer from Codex', 'The stand-in tool was told to fail.'));
+  await file(main, has(/ · failed · .*\^t14$/m, 'The stand-in tool was told to fail.'));
 
   begin('a hostile answer loads and runs nothing');
   await ask('Try something nasty.', { answer: { mode: 'hostile', remote } });
   await turn('t15', 'answered');
-  await file(main, text => {
-    assert.doesNotMatch(text, /<%|::/, 'What other plugins look for must not be in the note at all.');
-    const outside = text.replace(/^(`{4,})crosscheck-answer\n[\s\S]*?\n\1$/gm, '');
-    assert.doesNotMatch(outside, /^```|(?<!\\)<(img|script|iframe)|!\[/m);
-    assert.equal(outside.match(/^## Decided$/gm).length, 1);
-    assert.doesNotMatch(outside, /(^|\s)\^d99$/m);
-  });
+  await file(main, has('Hostile answer follows.'));
+  const bare = o.read(main);
+  assert.doesNotMatch(bare, /<%|::|`|<(img|script|iframe)|!\[/, 'What a view or another plugin acts on must not be in the note at all.');
+  assert.ok(!bare.includes('Hostile answer follows.'));
+  assert.equal(bare.match(/^## Decided$/gm).length, 1);
+  assert.doesNotMatch(bare, /(^|\s)\^d99$/m);
   // Reading view renders the note, which is when anything live would fire.
   await o.page.evaluate(async name => {
     const leaf = window.app.workspace.getLeaf('tab');
@@ -364,14 +371,14 @@ try {
   for (let top = 0, height = 1; top < height; top += 300) {
     height = await view.evaluate((e, top) => { e.scrollTop = top; return e.scrollHeight; }, top);
     await wait(150);
-    if (await view.getByText('Hostile answer follows.').count() && !drawn) {
+    if (await view.getByText('stopped').count() && !drawn) {
       drawn = true;
-      await view.getByText('Hostile answer follows.').first().scrollIntoViewIfNeeded();
+      await view.getByText('stopped').first().scrollIntoViewIfNeeded();
       await wait(1000);
       await o.shot('e2e-hostile-note');
     }
   }
-  assert.ok(drawn, 'the hostile answer was never drawn, so nothing was proved');
+  assert.ok(drawn, 'the thread was never drawn, so nothing was proved');
   await wait(2000);
   assert.equal(await o.page.evaluate(() => window.crosscheckPwned), undefined, 'model text ran as code');
   assert.deepEqual(loaded, [], 'opening the page loaded something from the network');
@@ -410,14 +417,6 @@ try {
   await wait(300);
   await o.shot('e2e-links-light');
   await swap();
-
-  begin('a heading in the goal does not join characters that were apart');
-  await o.page.evaluate(name => window.app.vault.process(window.app.vault.getAbstractFileByPath(name), text =>
-    text.replace('Find the right page.', () => 'Find the right page.\n\n\\## &lt;**\\%*+ 1 %>\n\nPrices for twelve kayaks.\n\n\\### Before **April**\n\nPay the deposit.')), linked);
-  await o.page.locator('.crosscheck-goal:visible', { hasText: 'Pay the deposit.' }).waitFor();
-  assert.doesNotMatch(await $('.crosscheck-goal').textContent(), /<%/, 'taking marks out made a Templater command');
-  await wait(300);
-  await o.shot('e2e-goal-headings');
 
   begin('a run whose page is deleted can still be stopped');
   before = snapshot(o.vault);
@@ -460,19 +459,15 @@ try {
   const untouched = o.read(main);
   await command('paste-chat');
   await dialog('ChatGPT', 'You: any ideas?\nChatGPT: Offer a weekday discount. ^d1');
-  // The hostile answer mentioned ^t99, but the page stores that escaped, so it uses up no ID.
+  // The hostile answer mentioned ^t99, but that is not in the note, so it uses up no ID.
   await turn('t16', 'pasted');
-  await file(main, has('> [!quote] Pasted from ChatGPT', /^ChatGPT: Offer a weekday discount\. \^d1$/m));
-  await o.page.waitForFunction(name => {
-    const { vault, metadataCache } = window.app;
-    return metadataCache.getFileCache(vault.getAbstractFileByPath(name))?.sections?.at(-1)?.type === 'code';
-  }, main);
+  await file(main, has(/ · Pasted chat · pasted · /, /^ChatGPT: Offer a weekday discount\. \^d1$/m));
   assert.ok(o.read(main).startsWith(untouched.trimEnd()), 'pasting changed earlier lines');
 
   begin('the app is killed during a run');
   sent = await ask('This one will be interrupted.', { answer: { mode: 'slow' } });
   await turn('t17', 'waiting');
-  await file(main, has('> [!todo] Waiting for Codex'));
+  await file(main, has(/ · waiting · .*\^t17$/m));
   await wait(2000);
   count = runs().length;
   errors.push(...o.errors);
@@ -482,7 +477,7 @@ try {
   await command('open-list');
   await $(`[data-page="${main}"]`).click();
   await turn('t17', 'interrupted');
-  await file(main, has('> [!warning] Interrupted'));
+  await file(main, has(/ · interrupted · .*\^t17$/m));
   await wait(3000);
   assert.equal(runs().length, count, 'something was sent again after the restart');
   assert.ok(!alive(sent.pid), 'the tool from before the crash is still running');
@@ -490,15 +485,13 @@ try {
   begin('a task note shows under Needs you and starts a page');
   const note = 'Tasks/Answer the school group enquiry.md';
   assert.ok(original.has(note), 'the demo vault has no task note');
-  await o.openSettings();
-  const folder = o.page.getByRole('textbox', { name: 'Task folder' });
+  settings = await o.openSettings();
+  const folder = settings.getByRole('textbox', { name: 'Task folder' });
   await folder.fill('Tasks');
   await folder.dispatchEvent('change');
   // A path set before the crash may not have reached disk, so set it again.
-  await $('[data-provider="codex"] input').fill(tool);
-  await $('[data-provider="codex"]').getByRole('button', { name: 'Check' }).click();
-  await see('[data-provider="codex"][data-state="signed-in"], [data-provider="codex"][data-state="answered"]');
-  await o.page.keyboard.press('Escape');
+  await point('codex');
+  await o.closeSettings();
   before = snapshot(o.vault);
   await command('open-list');
   script({ mode: 'decide' });

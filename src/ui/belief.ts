@@ -1,16 +1,16 @@
 import { setIcon } from 'obsidian';
 import type { Challenge, DecisionId, ItemId, Page, TurnId } from '../page/model';
-import { plain } from '../page/markdown';
 import { Markdown, PagePart, Rows, button, fill, inFront, list, name, source } from './dom';
 import type { Host } from './host';
 
 interface ItemData {
   id: ItemId | null;
   text: string;
+  quoted: boolean;
   line: number;
   state: string;
   from?: { turn: TurnId; by: string };
-  challenges: Challenge[];
+  challenges: (Challenge & { why: string })[];
   /** What became of it, such as the answer to a question. */
   outcome: string;
   restsOn: ItemId[];
@@ -35,7 +35,7 @@ export class Belief extends PagePart<Page> {
 
   draw(page: Page) {
     this.goal.toggleClass('crosscheck-empty', !page.goal);
-    void this.goalText.set(page.goal || 'No goal yet. Write one under Goal in the note.').then(() => this.measure());
+    void this.goalText.set(page.goal || 'No goal yet. Write one under Goal in the note.', page.goalQuoted).then(() => this.measure());
     const items = describe(page);
     for (const { title, rows, empty } of this.groups) {
       rows.set(items[title]);
@@ -76,11 +76,13 @@ class ItemRow extends PagePart<ItemData> {
     this.error.hide();
     this.id.addEventListener('click', () => this.host.store.openNote(this.host.path, this.item?.line));
     this.el.addEventListener('keydown', event => {
-      const challenge = this.item?.challenges[0];
+      const readable = this.item?.challenges.filter(c => !c.unread) ?? [], challenge = readable[0];
       if (!challenge || !plainKey(event) || !['k', 'o'].includes(event.key.toLowerCase())) return;
       event.preventDefault();
       const box = (event.target as HTMLElement).closest<HTMLElement>('[data-challenge]');
-      void this.answer(this.item!.challenges.find(c => c.proposal === box?.dataset.challenge) ?? challenge, event.key.toLowerCase() === 'k' ? 'keep' : 'reopen');
+      // Nobody can answer what they cannot read.
+      if (box && !readable.some(c => c.proposal === box.dataset.challenge)) return;
+      void this.answer(readable.find(c => c.proposal === box?.dataset.challenge) ?? challenge, event.key.toLowerCase() === 'k' ? 'keep' : 'reopen');
     });
   }
 
@@ -98,9 +100,9 @@ class ItemRow extends PagePart<ItemData> {
       else setIcon(this.id, 'pencil-line');
       this.id.setAttr('aria-label', label ? `Show ${label} in the note` : 'Written by hand. Show it in the note');
     });
-    void this.text.set(item.text);
+    void this.text.set(item.text, item.quoted);
     this.outcome.toggle(!!item.outcome);
-    this.outcome.setText(plain(item.outcome));
+    this.outcome.setText(item.outcome);
 
     const meta = !item.checkAgain.length && !item.shaky.length && item.restsOn.length > 0;
     this.meta.toggle(!!item.from || meta);
@@ -125,11 +127,12 @@ class ItemRow extends PagePart<ItemData> {
     if (focused && inFront(this.el) && this.el.doc.activeElement === this.el.doc.body) this.el.focus({ preventScroll: true });
   }
 
-  private challenge(challenge: Challenge) {
+  private challenge(challenge: ItemData['challenges'][number]) {
     const box = this.challenges.createDiv({ cls: 'crosscheck-challenge', attr: { 'data-challenge': challenge.proposal } });
     const line = box.createDiv();
-    line.createEl('strong', { text: `Challenged by ${plain(challenge.by)}` });
-    box.createDiv({ cls: 'crosscheck-challenge-text', text: plain(challenge.text) });
+    line.createEl('strong', { text: `Challenged by ${challenge.by}` });
+    if (challenge.unread) { box.createDiv({ cls: 'crosscheck-faint', text: challenge.why }); return; }
+    box.createDiv({ cls: 'crosscheck-challenge-text', text: challenge.text });
     if (challenge.source) source(box, challenge.source);
     const actions = box.createDiv({ cls: 'crosscheck-actions' });
     button(actions, { text: 'Keep', key: 'k', action: 'keep', run: () => { void this.answer(challenge, 'keep'); } });
@@ -189,12 +192,12 @@ function describe(page: Page): Record<'Decided' | 'Open' | 'Next', ItemData[]> {
   const common = (item: (typeof all)[number]) => {
     const turn = page.turns.find(t => t.id === item.from);
     return {
-      id: item.id, text: item.text, line: item.line, restsOn: item.restsOn, checkAgain: item.checkAgain, shaky: shaky(item),
-      from: turn && { turn: turn.id, by: plain(turn.by) }, challenges: [], outcome: '',
+      id: item.id, text: item.text, quoted: !!item.quoted, line: item.line, restsOn: item.restsOn, checkAgain: item.checkAgain, shaky: shaky(item),
+      from: turn && { turn: turn.id, by: turn.by }, challenges: [], outcome: '',
     };
   };
   return {
-    Decided: page.decisions.map(d => ({ ...common(d), state: d.state, challenges: d.challenges, outcome: d.reopenedAs ? `Reopened as ${name(d.reopenedAs)}` : '' })),
+    Decided: page.decisions.map(d => ({ ...common(d), state: d.state, challenges: d.challenges.map(c => ({ ...c, why: page.turns.find(t => t.id === c.turn)?.damaged ? 'The file with its wording was changed or is damaged.' : "Its wording hasn't arrived on this device yet." })), outcome: d.reopenedAs ? `Reopened as ${name(d.reopenedAs)}` : '' })),
     Open: page.questions.map(q => ({ ...common(q), state: q.state, outcome: q.answer ?? '' })),
     Next: page.next.map(n => ({ ...common(n), state: n.done ? 'done' : 'open' })),
   };

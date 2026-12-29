@@ -29,7 +29,7 @@ if (mode === 'split') {
   const bytes = Buffer.from(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'café 🌊 été' } }) + '\n' + JSON.stringify({ type: 'turn.completed' }));
   for (const byte of bytes) { process.stdout.write(Buffer.from([byte])); if (byte > 127) await new Promise(r => setTimeout(r, 3)); }
 }
-if (mode === 'flood') { process.on('SIGINT', () => process.exit(1)); const c = 'x'.repeat(1 << 20); setInterval(() => process.stdout.write(c), 1); }
+if (mode === 'flood') { process.on('SIGINT', () => process.exit(1)); const c = 'x'.repeat(1 << 20); const more = () => process.stdout.write(c, more); more(); }
 if (mode === 'stubborn') {
   for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => {});
   const helper = spawn(process.execPath, ['-e', "for(const s of ['SIGINT','SIGTERM'])process.on(s,()=>{});setInterval(()=>{},1e3)"], { stdio: 'inherit' });

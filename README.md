@@ -61,13 +61,13 @@ Crosscheck has no account, server or API key of its own. It starts a command-lin
 
 | Tool | Sign in with | Where it runs | What has been tested with the real tool |
 | --- | --- | --- | --- |
-| [Codex](https://github.com/openai/codex) | `codex login` | On your computer, asking OpenAI's models | It answered real questions from its command line on a Mac, in a small test |
+| [Codex](https://github.com/openai/codex) | `codex login` | On your computer, asking OpenAI's models | It answered three real questions inside Obsidian on one Mac, with two models |
 | [Claude Code](https://code.claude.com/docs) | `claude auth login` | On your computer, asking Anthropic's models | Real answers have not been tested |
 | [Perplexity CLI](https://github.com/perplexityai/perplexity) | `perplexity login` | In Perplexity's cloud. Needs a plan with access to Computer | Real answers have not been tested |
 
 The automated tests use a stand-in program in place of all three.
 
-If Crosscheck cannot find a tool, enter its full path in the settings. Settings shows a tool as signed in when its own status command says so, and as having answered only after it has really answered. On Windows, only `.exe` programs are started, so a tool installed as a `.cmd` script is not found.
+On a Mac, Crosscheck also finds the Codex that comes with the ChatGPT app. It uses that copy only if no other is installed. If Crosscheck cannot find a tool, enter its full path in the settings. Settings shows a tool as signed in when its own status command says so, and as having answered only after it has really answered. On Windows, only `.exe` programs are started, so a tool installed as a `.cmd` script is not found.
 
 ## What is sent where
 
@@ -81,7 +81,7 @@ It contains:
 - up to six recent answers or pasted chats, shortened if long
 - your question
 
-Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you have one. A goal started from a note holds a copy of that note, so it is sent with the page. A damaged turn is left out, and a page that cannot be read is not sent. **Show the text** shows the text of the message before it goes. The tool may add its own instructions, and Codex also gets a fixed reply format, which holds field names and nothing from your notes.
+Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you have one. A goal started from a note holds a copy of that note, so it is sent with the page. A turn that is damaged or not on this device is left out, and a page that cannot be read is not sent. **Show the text** shows the text of the message before it goes. The tool may add its own instructions, and Codex also gets a fixed reply format, which holds field names and nothing from your notes.
 
 If you edit a message before sending it, the page says so. The next message on that page is built from the whole page again, so Crosscheck shows it to you before it can go out.
 
@@ -97,7 +97,7 @@ These are the settings Crosscheck passes. They depend on the tool honouring them
 | Claude | Its tools, connected MCP servers, skills and custom commands turned off at the start, safe mode, and a request not to save a session you can resume | It is a program on your computer with your user's access. It may still write some session files to disk |
 | Perplexity | Runs in the cloud, with no project, no saved assets, and failing rather than waiting when it wants your approval | We found no read-only switch. It may use services connected to your account |
 
-We checked the Codex settings with Codex 0.170.0 on Linux, with a local stand-in for the model and all 11 models it listed: attempts to read or write a file outside that folder failed. This has not been checked on macOS or Windows. `npm run test:codex` runs the check on your own installation.
+We checked the Codex settings with Codex 0.170.0 on Linux, with a local stand-in for the model and all 11 models it listed: attempts to read or write a file outside that folder failed. The same check passed on one Mac with Codex 0.180.0-alpha.5.1 and the 12 models it listed. It has not been run on Windows. `npm run test:codex` runs the check on your own installation.
 
 For Claude, we have only seen these settings take effect in the start message of a signed-out Claude.
 
@@ -113,7 +113,7 @@ A page is an ordinary note that you can read and edit without the plugin. The fu
 
 ```markdown
 ---
-crosscheck: 1
+crosscheck: 2
 created: 2026-12-29
 ---
 # Pick a booking system
@@ -123,38 +123,40 @@ Choose one before April.
 
 ## Decided
 - Use a hosted calendar ^d1
-  - from [[#^t1|Codex]]
-  - challenged in [[#^p3|Perplexity]]: the free plan has no deposits
 
 ## Open
 - Does it take deposits? ^q1
 
 ## Next
 - [ ] Compare two paid plans ^n1
-  - rests on [[#^d1]]
 
 ## Thread
 ```
 
-Each question and answer is added under Thread. Your own edits win: the plugin changes only the lines it needs to, and only in notes that have `crosscheck: 1` in their properties.
+The note holds what you decided, what is open and what comes next. Your own edits win: the plugin changes only the lines it needs to, and only in notes that have `crosscheck: 2` in their properties.
 
-Each question, answer and pasted chat is saved in full, in a code block of its own. In the note it reads as plain text, with or without the plugin, and its links are not live there. Only Crosscheck's own view formats answers, and links there open only when you click them. Quotes, images, HTML, wiki links, strikethrough and task boxes in answers show as written.
+Each question, answer and pasted chat is a file of its own in the folder **Crosscheck answers**. The note has one line for each, with the time, the tool, the state and the file's name. An answer is kept out of the note because Obsidian and other plugins can act on text in a note, for example by loading an image or running a script. That means:
 
-Dataview and Templater can act on text even inside a code block. In the raw note, `<%`, `::` and a backtick directly before `=` or `$=` therefore carry one extra backslash, so `std::vector` appears as `std:\:vector`. Crosscheck's view shows these exactly, and **Copy text** under each answer copies the original.
+- Without the plugin, your decisions, questions and next steps are readable in the note. The answers are readable in any text editor, as JSON.
+- If you use Obsidian Sync, turn on **All other types** in its settings on each device. Without it, the answer files stay behind. Crosscheck then says "This answer hasn't arrived on this device yet" and shows it once it has.
+- Back up both folders. If you share only a note, its answers do not go with it. If you delete a page, its answer files stay until you delete them.
+- You can rename or move the answers folder. Crosscheck finds a file by its name anywhere in the vault. A folder whose name starts with a dot does not work.
 
-Short texts from an AI, such as proposals, have their punctuation escaped in the raw note and look normal when read. In these, `::` and `<%` get a space inside, and that is not undone.
+The name of a file is a checksum of its text. If the text was changed, that turn is shown as damaged and is not sent to an AI. Crosscheck never changes or deletes an answer file.
 
-We tested this with Dataview 0.5.68 and Templater 2.16.4. Other plugins that read raw text inside code blocks are not covered.
+In the lines that stay in the note, signs that Markdown or a plugin could act on are written in their wide form, so `<` appears as `＜` and `$` as `＄`. Web addresses get a wide dot or colon, so they are not links there. The exact text is in the answer file. Crosscheck's view shows it, sends it and copies it, as long as you have not edited the line. If you have, your line counts.
 
-If a hand edit breaks a saved block, that turn is shown as damaged and is not sent to an AI. The rest of the page still works. If something is left open in the note, such as a comment or a code fence, Crosscheck names the line and neither sends nor writes there until you close it. An answer already on its way goes into a new note.
+Only Crosscheck's own view formats answers, and links there open only when you click them. Quotes, images, HTML, wiki links, strikethrough and task boxes in answers show as written.
+
+If a code block is left open in the note, Crosscheck names the line and neither sends nor writes there until you close it. An answer already on its way goes into a new note.
 
 If Obsidian closes during a run, the question is already saved. The next start marks the turn "Interrupted". Nothing is ever sent again by itself.
 
 ## How to remove it
 
-Disable Crosscheck under **Settings → Community plugins**, then delete `.obsidian/plugins/crosscheck`. Your pages stay as ordinary Markdown notes.
+Disable Crosscheck under **Settings → Community plugins**, then delete `.obsidian/plugins/crosscheck`. Your pages stay as ordinary Markdown notes, and your answer files stay beside them.
 
-The plugin keeps the two folder names and the last-used provider in `data.json`, which is deleted with its folder. Program paths, model choices and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
+The plugin keeps the folder names and the last-used provider in `data.json`, which is deleted with its folder. Program paths, model choices and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
 
 ## Limits
 
@@ -168,10 +170,11 @@ The plugin keeps the two folder names and the last-used provider in `data.json`,
 - An ID can be used again if you delete every trace of it from the note.
 - If a sync tool or another program changes a page at the same instant as Crosscheck, one of the two edits can be lost. Obsidian gives plugins no way to rule that out.
 - When you edit a page by hand, indent the lines that continue an item, and use `#` headings, because `===` underlines don't end a section.
-- Keep HTML, comments (`<!--` or `%%`), Templater commands and `$$` formulas out of a page, or put them in a closed code block. If Crosscheck finds one, or a code block that is never closed, it stops sending and writing on that page and names the line. It is strict because Obsidian's views disagree about where these end.
-- Crosscheck puts a space inside every `::` in the titles and goals it writes, so a Dataview field there doesn't work: `due:: 2026-01-01` shows as `due: : 2026-01-01`. The same goes for text copied by **Start a page from this note**; the note itself is not changed. If you want a field, add it to the page by hand. Crosscheck never rewrites that.
+- If Obsidian is killed at the exact moment an answer is being saved, the answer can be in the answers folder while its page says "Interrupted".
+- Checked with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
+- Some formatters put a space into an ID, as in `^d 1`. Crosscheck names the line and the repair on the page, and does not give the line a new ID.
 - A question you have not sent is cleared when its page is deleted. It is also lost if another program renames the note, or when Obsidian closes.
-- Crosscheck has only been tested on Linux. How it behaves on macOS and Windows is not known.
+- Most testing was on Linux. On macOS, the unit tests and a short run with Codex passed on one Mac with Obsidian 1.16.2. Crosscheck has not been tested on Windows.
 - On Windows, a tool left running by a crash of Obsidian is not cleaned up at the next start.
 
 ## Add a provider

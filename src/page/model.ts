@@ -1,6 +1,5 @@
 /**
- * A page, as read from Markdown. The Markdown is the only source of truth:
- * nothing here is ever written back whole. See docs/PAGE_FORMAT.md.
+ * A Markdown board and its verified JSON turn records. See docs/PAGE_FORMAT.md.
  */
 export type DecisionId = `d${number}`;
 export type QuestionId = `q${number}`;
@@ -14,6 +13,8 @@ interface Item<Id extends ItemId> {
   id: Id | null;
   /** One line of Markdown, without the bullet, checkbox or ID. */
   text: string;
+  /** Exact wording from the record. Draw as plain text, never Markdown. */
+  quoted?: boolean;
   /** Zero-based line in the file, for "show in note". */
   line: number;
   /** The turn it was accepted from. Absent for hand-written items. */
@@ -25,6 +26,8 @@ interface Item<Id extends ItemId> {
 }
 
 export interface Challenge {
+  /** The index records an objection, but its record cannot be read. */
+  unread?: boolean;
   proposal: ProposalId;
   turn: TurnId;
   /** Provider name as written on the page. */
@@ -75,7 +78,11 @@ export interface Turn {
   state: TurnState;
   /** Decoded plain text. For unfinished turns, whatever arrived. */
   reply: string;
-  /** At least one stored block is damaged. Do not send this turn. */
+  /** SHA-256 digest followed by .json, never a path. */
+  file?: string;
+  /** Not on this device. Never send or act on a missing or damaged turn. */
+  missing?: boolean;
+  /** Record found but unreadable, invalid, or mismatched with its index. */
   damaged?: boolean;
   /** Why there is no answer. */
   message?: string;
@@ -84,8 +91,12 @@ export interface Turn {
 }
 
 export interface Page {
+  /** Repair suggestions for hand-edited lines. The rest of the board is readable. */
+  problems?: string[];
   title: string;
   goal: string;
+  titleQuoted?: boolean;
+  goalQuoted?: boolean;
   sample: boolean;
   decisions: Decision[];
   questions: Question[];

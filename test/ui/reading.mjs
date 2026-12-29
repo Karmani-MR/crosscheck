@@ -154,22 +154,37 @@ try {
     assert.deepEqual(seen, { cells: Array(9).fill(1), code: 1, scroll: [true, true], thread: 0 });
   });
 
-  await test('a damaged turn says so, also when it says it is waiting', async () => {
-    await fake((f, [path, page]) => f.add(path, { ...page, turns: [
-      f.answer(1, 'Codex', '09:14', '', '', [f.proposal(1, 'next', 'Measure the wall')], { damaged: true }),
-      f.answer(2, 'Claude', '09:20', '', '', [], { damaged: true, state: 'waiting', run: { device: 'x', until: '2026-03-02T09:30' } })] }), [path, empty]);
+  await test('a missing and a damaged answer say so, name their file and offer nothing', async () => {
+    const [gone, broken] = ['a1', 'b2'].map(end => `${'0'.repeat(62)}${end}.json`);
+    await fake((f, [path, page, gone, broken]) => f.add(path, { ...page, turns: [
+      f.answer(1, 'Codex', '09:14', '', '', [], { damaged: true, file: broken }),
+      f.answer(2, 'Claude', '09:20', '', '', [], { missing: true, file: gone, state: 'waiting', run: { device: 'x', until: '2026-03-02T09:30' } })],
+    decisions: [['d1', 't2', 'Claude'], ['d2', 't1', 'Codex']].map(([id, turn, by], i) => ({ id, text: `Decision ${i + 1}`, line: 9, restsOn: [], checkAgain: [], state: 'challenged', challenges: [{ proposal: `p${i + 1}`, turn, by, text: '', unread: true }] })) }), [path, empty, gone, broken]);
     await show(path);
-    await see('.crosscheck-status', 'This turn was changed by hand');
+    await see('.crosscheck-status', "hasn't arrived");
     const turns = page.locator('.workspace-leaf.mod-active .crosscheck-turn');
-    assert.deepEqual(await turns.locator('.crosscheck-status').allInnerTexts(), Array(2).fill("This turn was changed by hand and can't be read safely.\nOpen note"));
-    assert.equal(await turns.getByText('Put the question back').count(), 0);
-    assert.equal(await turns.locator('.crosscheck-copy:visible').count(), 0);
+    assert.deepEqual((await turns.locator('.crosscheck-status').allInnerTexts()).map(text => text.split('\n')), [
+      ['The file with this answer was changed or is damaged, so the answer is not shown or sent.', `File: ${broken}`],
+      ["This answer hasn't arrived on this device yet.", 'If you use Obsidian Sync, turn on "all other types" on this device.', `File: ${gone}`]]);
+    assert.equal(await turns.locator('button:visible:not(.crosscheck-turn-head)').count(), 0);
+    const items = page.locator('.workspace-leaf.mod-active .crosscheck-challenge');
+    assert.deepEqual((await items.allInnerTexts()).map(text => text.split('\n')), [
+      ['Challenged by Claude', "Its wording hasn't arrived on this device yet."], ['Challenged by Codex', 'The file with its wording was changed or is damaged.']]);
+    assert.equal(await items.locator('button').count(), 0);
+    // The keys do what the buttons do, so without buttons they do nothing.
+    await page.evaluate(() => document.querySelector('.workspace-leaf.mod-active [data-item="d1"]').focus());
+    await keys.press('k');
+    await keys.press('o');
     await cc('question').fill('Which rack?');
     await cc('preview').click();
-    await see('.crosscheck-summary', '. 2 damaged turns left out');
+    await see('.crosscheck-summary', '. 1 missing answer and 1 damaged answer left out');
+    assert.deepEqual(await fake(f => f.calls.filter(c => c[0] === 'answerChallenge')), []);
     await o.shot(`ui-reading-${look}-damaged`);
-    await turns.last().getByRole('button', { name: 'Open note' }).click();
-    assert.deepEqual((await fake(f => f.calls.filter(c => c[0] === 'openNote'))).at(-1).slice(1, 2), [path]);
+    // The file arrives.
+    await fake((f, path) => f.edit(path, p => { Object.assign(p.turns[1], { missing: undefined, state: 'answered', question: 'Which one?', reply: 'The steel one.' }); Object.assign(p.decisions[0].challenges[0], { unread: undefined, text: 'It rusts' }); }), path);
+    await see('.crosscheck-reply', 'The steel one.');
+    await see('.crosscheck-challenge', 'It rusts');
+    assert.equal(await items.first().locator('button').count(), 2);
   });
 
   await test('a note that cannot be read refuses, says why and keeps what was typed', async () => {
@@ -194,22 +209,45 @@ try {
     assert.deepEqual(await fake((f, path) => f.calls.filter(c => c[0] === 'send' && c[1].path === path), path), []);
   });
 
-  await test('prices, dates, file names and links from a model look normal', async () => {
-    const lines = ['Buy two racks at $240.50 (10% off) by 2026-04-01', 'Keep prices in racks_2026-v2.csv, not in C:\\shop\\old', 'Compare https://example.com/racks?size=6&wood=no#steel first', 'Ask "Who pays?" & why: 1/2 <now>, #3 [maybe] {a} ~5 | *all*'];
-    await fake((f, [path, page, lines]) => {
-      // How one line from a model is stored.
-      const stored = lines.map(text => text.replace(/[!-/:-@[-`{-~]/g, '\\$&'));
-      const item = (kind, i, more) => ({ id: `${kind}${i + 1}`, text: stored[i], line: 9 + i, restsOn: [], checkAgain: [], ...more });
-      return f.add(path, { ...page, title: stored[1], decisions: stored.map((_, i) => item('d', i, { state: 'standing', challenges: [] })), turns: [f.answer(1, 'Codex', '09:14', 'What next?', 'Four things.', stored.map((text, i) => f.proposal(i + 1, 'next', text, { source: 'https\\:\\/\\/example\\.com\\/racks\\_a\\?b\\=1' })))] });
-    }, [path, empty, lines]);
+  await test('exact wording from an answer file is drawn as text, and only lines in the note as Markdown', async () => {
+    const lines = ['Buy two racks at $240.50 (10% off) by 2026-04-01', 'Keep prices in racks_2026-v2.csv, not in C:\\shop\\old', '`= this.file.name` and `$= dv.current()` and <% tp.file.title %>',
+      '![[Harbor plan]] ![x](https://example.com/pixel.png) <img src="https://example.com/a.png"> [[Harbor plan]]', 'Ask "Who pays?" & why: 1/2 <now>, #3 [maybe] {a} ~5 | *all*'];
+    const asked = [], goal = `# Racks\n\n${lines.join('\n')}\n\n\`\`\`dataviewjs\ndv.span('ran')\n\`\`\``;
+    page.on('request', request => { if (request.url().includes('example.com')) asked.push(request.url()); });
+    await fake((f, [path, page, lines, goal]) => {
+      const item = (id, text, quoted) => ({ id, text, quoted, line: 9, restsOn: [], checkAgain: [], state: 'standing', challenges: [] });
+      return f.add(path, { ...page, title: lines[4], titleQuoted: true, goal, goalQuoted: true, decisions: [...lines.map((text, i) => item(`d${i + 1}`, text, true)), item('d9', 'By **hand**')],
+        turns: [f.answer(1, 'Codex', '09:14', 'What next?', 'Four things.', lines.map((text, i) => f.proposal(i + 1, 'next', text, { source: 'https://example.com/racks_a?b=1' })))] });
+    }, [path, empty, lines, goal]);
     await show(path);
-    await see('[data-item="d4"]');
-    await wait(300);
-    assert.deepEqual(await page.locator('.workspace-leaf.mod-active .crosscheck-item-text').allInnerTexts(), lines);
-    assert.deepEqual(await page.locator('.workspace-leaf.mod-active .crosscheck-proposal-text').allInnerTexts(), lines);
-    assert.equal(await page.locator('.workspace-leaf.mod-active .crosscheck-title h2').innerText(), lines[1]);
-    assert.equal(await page.locator('.workspace-leaf.mod-active .crosscheck-source a').first().getAttribute('href'), 'https://example.com/racks_a?b=1');
+    await see('[data-item="d9"] strong', 'hand');
+    const front = page.locator('.workspace-leaf.mod-active');
+    assert.deepEqual((await front.locator('.crosscheck-item-text').allInnerTexts()).slice(0, 5), lines);
+    assert.deepEqual(await front.locator('.crosscheck-proposal-text').allInnerTexts(), lines);
+    assert.equal(await front.locator('.crosscheck-title h2').innerText(), lines[4]);
+    assert.equal(await front.locator('.crosscheck-goal').evaluate(el => el.textContent), goal);
+    assert.equal(await front.locator('.crosscheck-exact *').count(), 0);
+    assert.equal(await front.locator('.crosscheck-source a').first().getAttribute('href'), 'https://example.com/racks_a?b=1');
+    // The same words become Markdown once the line in the note is the user's own.
+    await fake((f, path) => f.edit(path, p => { p.decisions[0].text = 'Buy **two**'; p.decisions[0].quoted = false; }), path);
+    await see('[data-item="d1"] strong', 'two');
     await o.shot(`ui-reading-${look}-lines`);
+    assert.deepEqual(asked, [], 'something was loaded');
+  });
+
+  await test('what needs repair in the note is said at the top as plain text', async () => {
+    const problems = ['Line 12 ends in "^d 1", which looks like a damaged ID. Write "^d1" to repair it.', 'Line 14 has **two** <b>IDs</b>.', 'Three.', 'Four.', 'Five.', 'Six.'];
+    await fake((f, [path, page, problems]) => f.add(path, { ...page, problems }), [path, empty, problems]);
+    await show(path);
+    const banner = page.locator('.workspace-leaf.mod-active .crosscheck-banner');
+    await see('.crosscheck-banner', 'needs repair');
+    assert.deepEqual(await banner.locator('.crosscheck-problem').allInnerTexts(), problems.slice(0, 4));
+    assert.match(await banner.innerText(), /And 2 more\./);
+    await o.shot(`ui-reading-${look}-problems`);
+    await banner.getByRole('button', { name: 'Open note' }).click();
+    assert.deepEqual((await fake(f => f.calls.filter(c => c[0] === 'openNote'))).at(-1)[1], path);
+    await fake((f, path) => f.edit(path, p => { p.problems = []; }), path);
+    await banner.waitFor({ state: 'hidden' });
   });
 
   await test('Open this note in Crosscheck: only on a page, and always the note that was clicked', async () => {

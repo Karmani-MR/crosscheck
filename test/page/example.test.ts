@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { externalField } from '../../src/page/markdown';
-import { engine } from '../../src/page/engine';
+import { memory } from './memory';
+const engine = memory();
 import type { Edit, RawProposal } from '../../src/page/contract';
 
 const fresh = engine.create({
@@ -35,15 +35,21 @@ function answer(text: string, ...proposals: RawProposal[]) {
 }
 
 test('the documented example still parses as written', () => {
-  const example = readFileSync('docs/PAGE_FORMAT.md', 'utf8').split('~~~~markdown\n')[1]!.split('\n~~~~')[0]!;
+  const doc = readFileSync('docs/PAGE_FORMAT.md', 'utf8');
+  const example = doc.split('~~~~markdown\n')[1]!.split('\n~~~~')[0]!;
   const p = page(example);
-  assert.equal(p.turns[0]!.question, 'Compare the options.');
-  assert.equal(p.turns[1]!.reply, 'The free plan has no deposits.');
-  assert.equal(p.decisions[0]!.challenges[0]!.source, challenge.source);
+  assert.ok(p.turns[0]!.missing);
   assert.equal(p.decisions[1]!.reopenedAs, 'q2');
   assert.equal(p.questions[0]!.answer, 'only on the paid plan');
   assert.deepEqual(p.next[0]!.checkAgain, ['d2']);
-  assert.deepEqual(p.turns[0]!.proposals[1]!.restsOn, ['d1']);
+  assert.deepEqual(p.turns[0]!.proposals, []);
+  const vault = memory();
+  const bodies = doc.split('```json\n').slice(1).map(block => block.split('\n```')[0]!);
+  p.turns.forEach((t, i) => vault.files.set(t.file!, bodies[i]!));
+  const parsed = vault.parse(example);
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.page.turns[0]!.proposals[0]!.restsOn, ['d1']);
+  assert.equal(parsed.page.turns[1]!.proposals[0]!.became, 'q2');
 });
 
 test('fenced code comes back byte for byte in questions and answers, even with no label', () => {
@@ -92,21 +98,34 @@ test('reopening a decision with a blank first line keeps the bullet intact', () 
   assert.equal(page(reopened.text).decisions[0]!.state, 'reopened');
 });
 
+test('reopening replaces the last period with a question mark only in the new question', () => {
+  const wording = 'Check for closures.';
+  const manual = fresh.replace('## Decided', '## Decided\n- ' + wording + ' ^d1');
+  const accepted = ok(engine.settle(answer(fresh, { ...calendar, text: wording }), 'p1', { accept: true })).text;
+  for (const plan of [manual, accepted]) {
+    const reviewed = answer(plan, challenge);
+    const id = page(reviewed).turns.at(-1)!.proposals[0]!.id;
+    const reopened = page(ok(engine.answerChallenge(reviewed, id, 'reopen')).text);
+    assert.equal(reopened.decisions[0]!.text, page(plan).decisions[0]!.text);
+    assert.equal(reopened.questions[0]!.text, 'Check for closures?');
+  }
+});
+
 test('choose a booking system, edit one suggestion, then have another provider challenge it', () => {
   assert.ok(page(fresh).sample);
   const first = answer(fresh, calendar, deposits);
   assert.deepEqual(page(first).turns[0], {
-    ...turn, id: 't1', state: 'answered', reply: 'A hosted calendar is quickest.',
+    ...turn, file: page(first).turns[0]!.file, id: 't1', state: 'answered', reply: 'A hosted calendar is quickest.',
     proposals: [
       { kind: 'decide', target: null, text: calendar.text, restsOn: [], id: 'p1', state: 'pending' },
-      { kind: 'open', target: null, text: externalField(deposits.text), restsOn: [], id: 'p2', state: 'pending' },
+      { kind: 'open', target: null, text: deposits.text, restsOn: [], id: 'p2', state: 'pending' },
     ],
   });
   const decided = ok(engine.settle(first, 'p1', { accept: true })).text;
   assert.equal(engine.settle(decided, 'p1', { accept: true }).ok, false);
   const asked = ok(engine.settle(decided, 'p2', { accept: true, text: 'Can it take a deposit?' })).text;
-  assert.equal(page(asked).questions[0]!.text, externalField('Can it take a deposit?'));
-  assert.equal(page(asked).turns[0]!.proposals[1]!.text, externalField(deposits.text));
+  assert.equal(page(asked).questions[0]!.text, 'Can it take a deposit?');
+  assert.equal(page(asked).turns[0]!.proposals[1]!.text, deposits.text);
   const review = { by: 'Perplexity', question: 'Check this.', at: '2026-12-29 09:20' };
   const waiting = ok(engine.begin(asked, review, run));
   assert.deepEqual(page(waiting.text).turns[1]!.run, run);
@@ -118,14 +137,14 @@ test('choose a booking system, edit one suggestion, then have another provider c
   const decision = page(reviewed.text).decisions[0]!;
   assert.equal(decision.state, 'challenged');
   assert.deepEqual(decision.challenges, [
-    { proposal: 'p3', turn: 't2', by: review.by, text: externalField(challenge.text), source: externalField(challenge.source!) },
+    { proposal: 'p3', turn: 't2', by: review.by, text: challenge.text, source: challenge.source! },
   ]);
   assert.ok(!engine.settle(reviewed.text, 'p3', { accept: false }).ok);
   const kept = ok(engine.answerChallenge(reviewed.text, 'p3', 'keep')).text;
   assert.equal(page(kept).decisions[0]!.state, 'standing');
-  assert.ok(kept.includes('kept after [[#^p3|Perplexity]]'));
+  assert.ok(kept.includes('Challenge, kept · [[#^d1]] ^p3'));
   const closed = ok(engine.settle(kept, 'p4', { accept: true })).text;
-  assert.equal(page(closed).questions[0]!.answer, externalField(close.text));
+  assert.equal(page(closed).questions[0]!.answer, close.text);
   assert.equal(page(closed).turns[1]!.proposals[1]!.became, 'q1');
   assert.equal(engine.answerChallenge(closed, 'p3', 'reopen').ok, false);
 });
@@ -154,25 +173,23 @@ test('changes made while waiting take precedence; the answer survives a deleted 
   const waiting = ok(engine.begin(plan, turn, run));
   const result = { state: 'answered' as const,
     answer: engine.readReply(JSON.stringify({ reply: 'Use the paid plan.', proposals: [challenge, close] }), page(plan)) };
-  const changed = waiting.text.replace('Deposit?', '[x] Deposit?').replace('- Calendar ^d1', '')
-    .replace('Compare the options.', 'What about deposits?').replace('> Run', '> My own comment\n> Run');
+  const changed = waiting.text.replace('Deposit?', '[x] Deposit?').replace('- Calendar ^d1', '> My own comment');
   const finished = ok(engine.finish(changed, waiting.value, turn, result));
   assert.ok(finished.text.includes('> My own comment'));
-  assert.ok(finished.text.includes('**Comment** ' + externalField(challenge.text)));
+  assert.ok(!finished.text.includes(challenge.text));
   assert.ok(page(finished.text).turns[0]!.reply.includes('**Comment** ' + challenge.text));
-  assert.equal(page(finished.text).turns[0]!.question, 'What about deposits?');
+  assert.equal(page(finished.text).turns[0]!.question, turn.question);
   assert.deepEqual(finished.value.proposals, []);
   assert.ok(!engine.finish(finished.text, waiting.value, turn, result).ok);
-  const restored = ok(engine.finish(plan, waiting.value, turn, result));
-  assert.equal(page(restored.text).turns[0]!.reply, 'Use the paid plan.');
-  const stale = restored.text.replace('Deposit?', '[x] Deposit?');
-  assert.ok(!engine.settle(stale, 'p2', { accept: true }).ok);
-  assert.ok(!engine.answerChallenge(stale.replace('- Calendar ^d1', ''), 'p1', 'keep').ok);
+  assert.ok(!engine.finish(plan, waiting.value, turn, result).ok);
+  const restored = engine.rescue({ title: 'Saved separately', goal: 'Lost booking note', date: '2026-12-29' }, turn, result);
+  engine.files.set(restored.record.name, restored.record.body);
+  assert.ok(page(restored.text).turns[0]!.reply.includes('Use the paid plan.'));
 });
 
 test('unrecognized notes cannot be changed, even by appending', () => {
-  for (const text of ['crosscheck: 1', '---\ntitle: Kayaks\n---\ncrosscheck: 1', fresh.replace(': 1', ': 10'),
-    fresh.replace('crosscheck: 1', 'other:\n  crosscheck: 1'), fresh.replace(': 1', ': 1\ncrosscheck: 2')]) {
+  for (const text of ['crosscheck: 2', '---\ntitle: Kayaks\n---\ncrosscheck: 2', fresh.replace(': 2', ': 10'),
+    fresh.replace('crosscheck: 2', 'other:\n  crosscheck: 2'), fresh.replace(': 2', ': 1\ncrosscheck: 2')]) {
     const parsed = engine.parse(text);
     assert.ok(!parsed.ok && parsed.reason === 'not-ours');
     assert.ok(!engine.begin(text, turn, run).ok);
@@ -184,30 +201,11 @@ test('unrecognized notes cannot be changed, even by appending', () => {
   }
 });
 
-test('a reused ID cannot replace a different run, and a hand-written status line survives', () => {
-  const next = { ...turn, by: 'Perplexity', at: '2026-12-29 09:22' };
-  const waiting = ok(engine.begin(fresh, next, run));
-  const result = { state: 'interrupted' as const, message: 'Stopped.', partial: '' };
-  const saved = ok(engine.finish(waiting.text, 't1', turn, result));
-  assert.deepEqual(page(saved.text).turns.map(t => t.state), ['waiting', 'interrupted']);
-  const edited = saved.text.replace('Waiting for Perplexity', 'Waiting for Perplexity until the shop opens.');
-  const finished = ok(engine.finish(edited, 't1', next, result));
-  assert.ok(finished.text.includes('Waiting for Perplexity until the shop opens.'));
-  assert.equal(page(finished.text).turns[0]!.state, 'interrupted');
-  const duplicate = engine.parse(finished.text.replace('Compare the options.', 'Shop note ^t1'));
-  assert.ok(duplicate.ok && duplicate.page.turns[0]!.question === 'Shop note ^t1');
-});
-
-test('recovery always ends the parsed turn, even after hand edits to a provider heading', () => {
-  const waiting = ok(engine.begin(fresh, { ...turn, model: undefined }, run));
-  for (const by of ['Codex ', 'Codex &lt;retry>', 'Codex (small (fast))', 'Codex  (renamed)', 'Codex \u202e']) {
-    const text = waiting.text.replace('Codex ^t1', by + ' ^t1');
-    const pending = page(text).turns[0]!;
-    assert.equal(pending.state, 'waiting');
-    const saved = ok(engine.finish(text, pending.id, pending, { state: 'interrupted', message: 'Stopped.', partial: '' }));
-    assert.deepEqual(page(saved.text).turns.map(t => t.state), ['interrupted']);
-    assert.equal(saved.value.turn, pending.id);
-  }
+test('a changed provider in the index makes the turn damaged and unfinishable', () => {
+  const waiting = ok(engine.begin(fresh, turn, run));
+  const text = waiting.text.replace('Codex', 'Perplexity');
+  assert.ok(page(text).turns[0]!.damaged);
+  assert.ok(!engine.finish(text, 't1', turn, { state: 'interrupted', message: 'Stopped.', partial: '' }).ok);
 });
 
 test('moving an item preserves the old link and never adds a second anchor', () => {
@@ -221,7 +219,7 @@ test('a continued list paragraph keeps its anchor and all new details below its 
   const item = '- Use a hosted calendar\n  because it is quick';
   const text = fresh.replace('## Decided', '## Decided\n' + item);
   const challenged = answer(text, challenge);
-  assert.ok(challenged.includes(item + ' ^d1\n  - challenged in '));
+  assert.ok(challenged.includes(item + ' ^d1\n'));
   assert.equal(page(challenged).decisions[0]!.text, 'Use a hosted calendar because it is quick');
   const reopened = ok(engine.answerChallenge(challenged, 'p1', 'reopen'));
   assert.ok(reopened.text.includes('- ~~Use a hosted calendar\n  because it is quick~~ ^d1\n  - reopened as'));
@@ -233,24 +231,19 @@ test('same minute and provider but a different run mark never replaces the wrong
   const result = { state: 'answered' as const, answer: engine.readReply('Use a calendar.', page(fresh)) };
   for (const mark of [{ ...run, device: 'shop' }, { ...run, until: '2026-12-29T10:14:05Z' }]) {
     const other = ok(engine.begin(fresh, current, mark));
-    const saved = ok(engine.finish(other.text, 't1', turn, result, run));
-    assert.deepEqual(page(saved.text).turns.map(t => [t.id, t.state, t.question]),
-      [['t1', 'waiting', current.question], ['t2', 'answered', turn.question]]);
-    const edited = other.text.replace(/^> Run .+/m, '> Hand-written note');
-    const done = ok(engine.finish(edited, 't1', current, result, run));
-    assert.ok(done.text.includes('> Hand-written note'));
-    assert.equal(done.value.turn, 't1');
+    assert.ok(!engine.finish(other.text, 't1', turn, result, run).ok);
+    assert.ok(!engine.finish(other.text, 't1', current, result, run).ok);
   }
 });
 
-test('multiline display math now refuses the note and empty decisions cannot become fences', () => {
+test('hand-written display math remains readable and empty decisions cannot become fences', () => {
   const math = fresh.replace('## Decided', () => '## Decided\n$$\n- This is not a decision\n$$');
-  assert.equal(engine.parse(math).ok, false);
+  assert.equal(engine.parse(math).ok, true);
   const empty = answer(fresh.replace('## Decided', '## Decided\n- ^d1'), challenge);
   assert.ok(!engine.answerChallenge(empty, 'p1', 'reopen').ok);
 });
 
-test('escaped text cannot allocate a six-digit decision ID', () => {
+test('record text cannot allocate a six-digit decision ID', () => {
   const waiting = ok(engine.begin(fresh, turn, run));
   const reply = JSON.stringify({ reply: 'Example ^d999999', proposals: [calendar] });
   const saved = ok(engine.finish(waiting.text, waiting.value, turn, {

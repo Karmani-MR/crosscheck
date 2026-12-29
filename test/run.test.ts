@@ -96,15 +96,18 @@ test('Missing, wrong and signed-out tools are told apart', posixOnly, async () =
   assert.ok(Date.now() - started < 3000);
 });
 
-test('Finds a tool through a symlink, a common folder, or only the login shell', posixOnly, async () => {
+test('Finds a tool through a symlink, a common folder, only the login shell, or a Mac app', posixOnly, async () => {
   const home = path.join(box, 'home dir');
   mkdirSync(path.join(home, '.local/bin'), { recursive: true });
-  const tool = { name: 'Tool', binaries: ['some-tool'] };
+  const tool = { name: 'Tool', binaries: ['some-tool'], macApp: 'Some.app/Contents/bin' };
   const bare: Host = { env: { PATH: '/usr/bin:/bin' }, home, shellPath: async () => '' };
   assert.equal((await locate(tool, '', bare)).found, false);
-  const odd = path.join(box, 'odd');
-  mkdirSync(odd);
-  copyFileSync(fake, path.join(odd, 'some-tool')); chmodSync(path.join(odd, 'some-tool'), 0o755);
+  const odd = path.join(box, 'odd'), inApp = path.join(home, 'Applications/Some.app/Contents/bin');
+  for (const folder of [odd, inApp]) {
+    mkdirSync(folder, { recursive: true });
+    copyFileSync(fake, path.join(folder, 'some-tool')); chmodSync(path.join(folder, 'some-tool'), 0o755);
+  }
+  assert.deepEqual(await locate(tool, '', bare), { found: true, file: path.join(inApp, 'some-tool'), from: 'app' });
   assert.deepEqual(await locate(tool, '', { ...bare, shellPath: async () => odd }), { found: true, file: path.join(odd, 'some-tool'), from: 'login shell' });
   symlinkSync(path.join(odd, 'some-tool'), path.join(home, '.local/bin/some-tool'));
   assert.equal((await locate(tool, '', bare) as { from: string }).from, 'common folder');
@@ -126,7 +129,7 @@ test('Obsidian internals are not passed to the tool', () => {
   const env = childEnv({ ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--inspect', PATH: '/a', LANG: 'C' }, ['/b']);
   assert.equal(env.ELECTRON_RUN_AS_NODE, undefined);
   assert.equal(env.NODE_OPTIONS, undefined);
-  assert.equal(env.PATH, '/b:/a');
+  assert.equal(env.PATH, ['/b', '/a'].join(path.delimiter));
 });
 
 test('Work left by a crash is stopped, but a reused process number is not', posixOnly, async () => {

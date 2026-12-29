@@ -668,13 +668,13 @@ try {
     await says('You edited the last message');
   });
 
-  await test('12. after a damaged turn the text is shown before anything goes', async () => {
-    await fake((f, path) => f.edit(path, p => p.turns.push(f.answer(1, 'Codex', '09:14', '', '', [], { damaged: true }))), path);
+  for (const [mark, says12, left] of [['damaged', 'The last answer is damaged, so it is left out', /1 damaged answer left out/], ['missing', "The last answer isn't on this device yet, so it is left out", /1 missing answer left out/]]) await test(`12. after a ${mark} answer the text is shown before anything goes`, async () => {
+    await fake((f, [path, mark]) => f.edit(path, p => p.turns.push(f.answer(1, 'Codex', '09:14', '', '', [], { [mark]: true }))), [path, mark]);
     await cc('question').fill('And the paddles?');
     await keys.press('Enter');
-    await says('The last turn is damaged and left out');
+    await says(says12);
     await nothingSent();
-    assert.match(await page.locator('.crosscheck-summary:visible').textContent(), /1 damaged turn left out/);
+    assert.match(await page.locator('.crosscheck-summary:visible').textContent(), left);
     await read();
     await keys.press('Enter');
     await cc('stop').waitFor();

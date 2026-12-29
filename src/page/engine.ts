@@ -1,57 +1,36 @@
-import type { NewTurn, PageEngine, TurnResult } from './contract';
-import type { DecisionId, ItemId, Page, ProposalId, TurnId } from './model';
+import type { AnswerFile, NewTurn, PageEngine, TurnResult } from './contract';
+import type { DecisionId, ItemId, Page, ProposalId, RunMark, TurnId } from './model';
 import { Edits } from './edits';
-import { externalField, field, newlines, plain, store } from './markdown';
+import { noteGoal, noteLine } from './markdown';
 import { check, readReply } from './reply';
-import { blockId, challenged, flag, scan } from './scan';
-import type { Document } from './scan';
+import { asQuestion, blockId, damagedId, flag, scan } from './scan';
+import { decode, indexLine, receipt, record } from './records';
+import type { Saved } from './records';
 
 const notOurs = 'This note does not have the Crosscheck property.';
 const no = (why: string) => ({ ok: false as const, why });
-const link = (id: string, by?: string) => '[[#^' + id + (by ? '|' + field(by).replace(/[\]|]/g, '') : '') + ']]';
-const rests = (ids: ItemId[]) => ids.length ? '\n  - rests on ' + ids.map(id => link(id)).join(', ') : '';
+const link = (id: string) => '[[#^' + id + ']]';
+const rests = (ids: ItemId[]) => ids.length ? '\n  - rests on ' + ids.map(link).join(', ') : '';
 
-function heading(turn: Omit<NewTurn, 'question'>, id: TurnId, by = field(turn.by)) {
-  const model = turn.model ? ' (' + field(turn.model) + ')' : '';
-  return '### ' + field(turn.at) + ' ' + by + model + ' ^' + id + '\n\n';
+function waiting(id: TurnId, turn: NewTurn, run: RunMark): Saved {
+  const { at, by, model, question } = turn;
+  return { id, at, by, model, question, state: 'waiting', run: { device: run.device, until: run.until }, reply: '', proposals: [] };
 }
 
-function question(turn: NewTurn, id: TurnId) {
-  return heading(turn, id) + '> [!question] You asked\n\n' + store(turn.question) + '\n\n';
-}
-
-function outcome(result: TurnResult, by: string): string {
-  if (result.state === 'answered') {
-    return '> [!quote] ' + by + ' answered\n\n' + store(result.answer.reply);
+function completed(id: TurnId, turn: NewTurn, result: TurnResult, page: Page, edits: Edits): Saved {
+  const { at, by, model, question } = turn;
+  const base = { id, at, by, model, question };
+  if (result.state !== 'answered') {
+    return { ...base, state: result.state, reply: result.partial, message: result.message, proposals: [] };
   }
-  const title = result.state === 'failed' ? '[!failure] No answer from ' + by
-    : result.state === 'stopped' ? '[!failure] You stopped ' + by : '[!warning] Interrupted';
-  return '> ' + title + '\n\n' + store(result.message) +
-    (result.partial ? '\n\n> [!quote] Partial answer\n\n' + store(result.partial) : '');
+  const comments = [...result.answer.comments];
+  const proposals = check(page, result.answer.proposals, comments).map(p => ({ ...p, id: edits.next('p') }));
+  const reply = [result.answer.reply, ...comments.map(c => '**Comment** ' + c)].filter(Boolean).join('\n\n');
+  return { ...base, state: 'answered', reply, proposals };
 }
 
-function suggestions(doc: Document, edits: Edits, result: TurnResult, by: string, ids: ProposalId[]) {
-  if (result.state !== 'answered') return '';
-  const comments = [...result.answer.comments];
-  const candidates = check(doc.page, result.answer.proposals, comments);
-  const rows = candidates.map(p => {
-    const id = edits.next('p');
-    const labelText = externalField(p.text);
-    ids.push(id);
-    let label = '**Proposed** ' + p.kind;
-    if (p.kind === 'challenge') {
-      label = '**Challenge** to';
-      const decision = doc.page.decisions.find(d => d.id === p.target);
-      if (decision) {
-        edits.after(doc.items.get(decision)!.last, '  - challenged in ' + link(id, by) + ': ' + labelText);
-      }
-    }
-    const target = p.target ? ' ' + link(p.target) : '';
-    const source = p.source ? '\n  - source given by the model, not checked: ' + externalField(p.source) : '';
-    return '- ' + label + target + ': ' + labelText + ' ^' + id + rests(p.restsOn) + source;
-  });
-  for (const comment of comments) rows.push('- **Comment** ' + externalField(comment));
-  return rows.length ? '\n\n' + rows.join('\n') : '';
+function index(t: Saved, file: AnswerFile) {
+  return [indexLine(t, file.name), ...t.proposals.map(p => receipt(p))].join('\n');
 }
 
 function restingOn(page: Page, id: DecisionId): ItemId[] {
@@ -90,91 +69,108 @@ function dependencies(page: Page, ids: ItemId[], flagged: DecisionId[] = []) {
 export const engine: PageEngine = {
   readReply, restingOn,
 
-  create({ title, date, goal, sample }) {
-    return ['---', 'crosscheck: 1', 'created: ' + field(date), ...(sample ? ['sample: true'] : []),
-      '---', '# ' + field(title), '', '## Goal', newlines(goal).split('\n').map(field).join('\n'), '', '## Decided', '', '## Open', '',
+  create({ title, date, goal, sample, from }) {
+    const source = from && !/[\r\n]/.test(from) ? 'From ' + from + '\n\n' : '';
+    const heading = noteLine(title), lines = noteGoal(goal);
+    const file = heading !== title || lines !== goal ? record({ title, goal: source + goal }) : undefined;
+    const text = ['---', 'crosscheck: 2', 'created: ' + noteLine(date), ...(sample ? ['sample: true'] : []),
+      ...(file ? ['exact: ' + file.name] : []),
+      '---', '# ' + heading, '', '## Goal', source + lines, '', '## Decided', '', '## Open', '',
       '## Next', '', '## Thread', ''].join('\n');
+    return { text, ...(file ? { record: file } : {}) };
   },
 
-  parse(text) {
-    const doc = scan(text);
-    if (!doc.ours) return { ok: false, reason: 'not-ours', why: notOurs };
-    if (doc.problem) return { ok: false, reason: 'unreadable', why: doc.problem };
-    return { ok: true, page: doc.page };
+  parse(text, records) {
+    const doc = scan(text, records);
+    if (!doc.ours) return { ok: false, reason: 'not-ours', why: notOurs, names: [] };
+    if (doc.problem) return { ok: false, reason: 'unreadable', why: doc.problem, names: [] };
+    return { ok: true, page: doc.page, names: doc.names };
   },
 
-  begin(text, turn, run) {
-    const doc = scan(text);
-    if (!doc.ours) return no(notOurs);
-    if (doc.problem) return no(doc.problem);
+  apply(text, edit, written) {
+    if (text !== edit.before) return no('The note changed. Check the latest version and try again.');
+    if (edit.record && (written?.name !== edit.record.name || written.body !== edit.record.body ||
+        !decode(written.name, written.body))) return no('The answer file could not be verified.');
+    return edit;
+  },
+
+  rescue(input, turn, result) {
+    const { text, record: exact } = engine.create(input), doc = scan(text);
+    const edits = new Edits(text, doc);
+    const saved = completed('t1', turn, result, doc.page, edits);
+    const file = record(saved);
+    return { text: text + '\n' + index(saved, file) + '\n', record: file, ...(exact ? { exact } : {}) };
+  },
+
+  begin(text, turn, run, records) {
+    const doc = scan(text, records);
+    if (!doc.ours || doc.problem) return no(doc.problem ?? notOurs);
     const edits = new Edits(text, doc);
     for (const [item, { line, last }] of doc.items) {
-      if (item.id || blockId.test(line.text) || blockId.test(last.text)) continue;
+      if (item.id || blockId.test(line.text) || blockId.test(last.text) ||
+          damagedId.test(line.text) || damagedId.test(last.text)) continue;
       const prefix = 'challenges' in item ? 'd' : 'done' in item ? 'n' : 'q';
       edits.change(last.end, last.end, ' ^' + edits.next(prefix));
     }
-    const id = edits.next('t');
-    edits.add('Thread', question(turn, id) + '> [!todo] Waiting for ' + field(turn.by) +
-      '\n> Run ' + field(run.device) + ', gives up at ' + field(run.until));
-    return edits.done(id);
+    const id = edits.next('t'), saved = waiting(id, turn, run);
+    const file = record(saved);
+    if (!decode(file.name, file.body)) return no('The question is too large or its run details are invalid.');
+    edits.add('Thread', index(saved, file));
+    return edits.done(id, file);
   },
 
-  finish(text, id, turn, result, run) {
-    const doc = scan(text);
-    if (!doc.ours) return no(notOurs);
-    if (doc.problem) return no(doc.problem);
-    const edits = new Edits(text, doc);
+  finish(text, id, turn, result, run, records, waitingName) {
+    const doc = scan(text, records);
+    if (!doc.ours || doc.problem) return no(doc.problem ?? notOurs);
     const found = doc.turns.get(id);
-    // After deletion a new turn can have the same ID. Don't overwrite that run.
-    const mark = found?.turn.run;
-    const sameRun = !run || !mark || (mark.device === run.device && mark.until === run.until);
-    const entry = sameRun && found?.turn.at === turn.at && (found.turn.by === turn.by || found.turn.by === field(turn.by))
-      ? found : undefined;
-    if (entry?.turn.damaged) return no('The saved question is damaged. Its text was not changed.');
-    if (entry?.outcome && entry.turn.state !== 'waiting') return no('This turn is no longer waiting.');
-    const proposals: ProposalId[] = [];
-    const by = field(turn.by);
-    const content = outcome(result, by) + suggestions(doc, edits, result, by, proposals);
-    if (entry?.outcome) {
-      // Only our two lines, not the entire turn: the question may have been edited.
-      if (entry.outcome.text === '> [!todo] Waiting for ' + by) {
-        const end = (entry.mark ?? entry.outcome).end;
-        // Keep adjacent user quotations separate from the new answer.
-        const gap = /^(?:\r\n?|\n)>/.test(text.slice(end, end + 3)) ? '\n' : '';
-        edits.change(entry.outcome.start, end, content + gap);
-      } else {
-        // The user wrote on the status line itself. Keep the whole line.
-        edits.change(entry.outcome.start, entry.outcome.start, content + '\n\n');
-      }
-    } else {
-      id = edits.next('t');
-      edits.add('Thread', question(turn, id) + content);
+    if (!found || found.turn.state !== 'waiting' || found.receipts.length ||
+        !found.turn.file || found.line.text !== indexLine(waiting(id, turn, run ?? { device: '', until: '' }), found.turn.file) ||
+        (waitingName ? found.turn.file !== waitingName : !found.saved || found.saved.question !== turn.question ||
+          (run && (found.saved.run?.device !== run.device || found.saved.run.until !== run.until)))) {
+      return no('The saved question is gone or is no longer waiting for this answer.');
     }
-    return edits.done({ turn: id, proposals });
+    const edits = new Edits(text, doc);
+    const saved = completed(id, turn, result, doc.page, edits), file = record(saved);
+    if (!decode(file.name, file.body)) return no('The answer is too large or has an invalid format.');
+    edits.change(found.line.start, found.line.end, index(saved, file));
+    return edits.done({ turn: id, proposals: saved.proposals.map(p => p.id) }, file);
   },
 
-  paste(text, { from, at, chat }) {
-    const doc = scan(text);
-    if (!doc.ours) return no(notOurs);
-    if (doc.problem) return no(doc.problem);
+  paste(text, { from, at, chat }, records) {
+    const doc = scan(text, records);
+    if (!doc.ours || doc.problem) return no(doc.problem ?? notOurs);
     const edits = new Edits(text, doc), id = edits.next('t');
-    const by = externalField(from) || 'another chat';
-    edits.add('Thread', heading({ at, by: from }, id, by) + '> [!quote] Pasted from ' + by + '\n\n' + store(chat));
-    return edits.done(id);
+    const saved: Saved = { id, by: from || 'another chat', at, question: '', state: 'pasted', reply: chat, proposals: [] };
+    const file = record(saved);
+    if (!decode(file.name, file.body)) return no('The chat is too large or its date is invalid.');
+    edits.add('Thread', index(saved, file));
+    return edits.done(id, file);
   },
 
-  settle(text, id, choice) {
-    const doc = scan(text);
+  settle(text, id, choice, records) {
+    const doc = scan(text, records);
     if (!doc.ours || doc.problem) return no(doc.problem ?? notOurs);
     const row = doc.proposals.get(id);
     if (!row || row.proposal.state !== 'pending') return no('This proposal is gone or has already been settled.');
     const { proposal, line, turn } = row;
     if (proposal.kind === 'challenge') return no('Choose whether to keep or reopen this decision.');
     const edits = new Edits(text, doc);
-    edits.status(line, 'Proposed', choice.accept ? 'Accepted' : 'Rejected');
-    if (!choice.accept) return edits.done(null);
-    const label = externalField(choice.text ?? plain(proposal.text));
-    if (!label) return no('Enter some text before accepting.');
+    if (!choice.accept) {
+      edits.change(line.start, line.end, receipt(proposal, 'Rejected'));
+      return edits.done(null);
+    }
+    const words = choice.text ?? proposal.text;
+    if (!words.trim()) return no('Enter some text before accepting.');
+    const label = noteLine(words);
+    let file: AnswerFile | undefined;
+    if (words !== proposal.text) {
+      const entry = doc.turns.get(turn.id)!;
+      const saved = entry.saved!;
+      saved.proposals.find(p => p.id === id)!.accepted = words;
+      file = record(saved);
+      if (!decode(file.name, file.body)) return no('The edited proposal is too large.');
+      edits.change(entry.line.start, entry.line.end, indexLine(saved, file.name));
+    }
     let became: ItemId;
     if (proposal.kind === 'close') {
       const q = doc.page.questions.find(q => q.id === proposal.target);
@@ -186,47 +182,39 @@ export const engine: PageEngine = {
         : proposal.kind === 'open' ? ['Open', 'q'] as const : ['Next', 'n'] as const;
       became = edits.next(prefix);
       const bullet = prefix === 'n' ? '- [ ] ' : '- ';
-      edits.add(section, bullet + label + ' ^' + became + '\n  - from ' + link(turn.id, turn.by) +
+      edits.add(section, bullet + label + ' ^' + became + '\n  - from ' + link(turn.id) +
         dependencies(doc.page, proposal.restsOn));
     }
-    edits.after(line, '  - became ' + link(became));
-    return edits.done(became);
+    edits.change(line.start, line.end, receipt(proposal, 'Accepted', became));
+    return edits.done(became, file);
   },
 
-  answerChallenge(text, id, answer) {
-    const doc = scan(text);
+  answerChallenge(text, id, answer, records) {
+    const doc = scan(text, records);
     if (!doc.ours || doc.problem) return no(doc.problem ?? notOurs);
-    const row = doc.proposals.get(id);
     const decision = doc.page.decisions.find(d => d.challenges.some(c => c.proposal === id));
-    if (!row || !decision?.id) return no('This challenge is gone or has already been settled.');
-    const edits = new Edits(text, doc);
-    const { last, start, end, details } = doc.items.get(decision)!;
-    const keep = answer === 'keep';
-    // Keeping addresses one objection. Reopening resolves all with the same new question.
-    const question = keep ? undefined : edits.next('q');
-    const resolved = new Set(keep ? [id] : decision.challenges.map(c => c.proposal));
-    for (const proposal of resolved) {
-      const suggestion = doc.proposals.get(proposal)!;
-      edits.status(suggestion.line, 'Challenge', keep ? 'Kept' : 'Reopened');
-      if (question) edits.after(suggestion.line, '  - became ' + link(question));
+    if (!decision?.id) return no('This challenge is gone or has already been settled.');
+    if (decision.challenges.some(c => c.unread && (answer === 'reopen' || c.proposal === id))) {
+      return no('Restore the missing or damaged answer before resolving this challenge.');
     }
-    for (const detail of details) {
-      const proposal = challenged(detail.body);
-      if (!proposal || !resolved.has(proposal)) continue;
-      const start = detail.line.start + detail.line.text.indexOf('challenged in');
-      edits.change(start, start + 'challenged in'.length, keep ? 'kept after' : 'reopened after');
+    const edits = new Edits(text, doc);
+    const { last, start, end } = doc.items.get(decision)!;
+    const question = answer === 'keep' ? undefined : edits.next('q');
+    for (const challenge of decision.challenges) {
+      if (!question && challenge.proposal !== id) continue;
+      const { proposal, line } = doc.proposals.get(challenge.proposal)!;
+      edits.change(line.start, line.end, receipt(proposal, question ? 'Reopened' : 'Kept', question));
     }
     const flagged: ItemId[] = [];
     if (question) {
-      // A trailing < is safe only until the closing ~~ or ? is appended.
-      const label = decision.text.replace(/<$/, '&lt;');
-      if (!label) return no('Give the decision some text before reopening it.');
-      const startsTilde = text[start] === '~';
-      const tail = text[end - 1] === '<' ? '&lt;' : text[end - 1] === '~' && end - start > 1 ? '&#126;' : '';
-      edits.change(start, start + Number(startsTilde), startsTilde ? '~~&#126;' : '~~');
-      edits.change(end - (tail ? 1 : 0), end, tail + '~~');
+      if (!decision.text.trim()) return no('Give the decision some text before reopening it.');
+      // A hand-written tilde next to a strike marker could open a code fence.
+      if (text[start] !== '~' && text[end - 1] !== '~') {
+        edits.change(start, start, '~~');
+        edits.change(end, end, '~~');
+      }
       edits.after(last, '  - reopened as ' + link(question));
-      edits.add('Open', '- ' + label + (label.endsWith('?') ? '' : '?') + ' ^' + question +
+      edits.add('Open', '- ' + noteLine(asQuestion(decision.text)) + ' ^' + question +
         '\n  - from ' + link(decision.id));
       const affected = new Set(restingOn(doc.page, decision.id));
       for (const [item, { last }] of doc.items) {

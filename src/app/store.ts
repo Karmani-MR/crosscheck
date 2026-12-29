@@ -65,6 +65,8 @@ export interface Snapshot {
 export interface Settings {
   /** Where new pages go. */
   folder: string;
+  /** Where new questions and answers are saved. Old ones are found wherever they are. */
+  answers: string;
   /** Empty means off. */
   taskFolder: string;
   /** Last provider used, for new pages. */
@@ -137,8 +139,10 @@ export interface Packet {
   parts: { label: string; characters: number }[];
   /** Turns left out to keep it short. Say so when it is not zero. */
   omittedTurns: number;
-  /** Turns whose saved text was changed by hand and can't be read safely. Never sent. */
+  /** Turns whose file was changed and can't be trusted. Never sent. */
   damagedTurns: number;
-  /** The user edited the last message, and this one is built from the whole page again. It must be seen before it is sent. */
+  /** Turns whose file isn't on this device yet. Never sent. */
+  missingTurns: number;
+  /** The user edited the last message, or it can't be read, and this one is built from the whole page again. It must be seen before it is sent. */
   mustShow: boolean;
 }

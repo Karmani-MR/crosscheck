@@ -1,6 +1,5 @@
-import { Notice } from 'obsidian';
 import type { ProviderView, Store } from '../app/store';
-import { button } from './dom';
+import { button, tell } from './dom';
 
 /** A tool in one of these states cannot answer, so there is no point in sending. */
 export const usable = (p: ProviderView) => !['missing', 'bad-setting', 'signed-out'].includes(p.state);
@@ -18,8 +17,10 @@ export function remedy(parent: HTMLElement, p: ProviderView, store: Store) {
   const actions = parent.createDiv({ cls: 'crosscheck-actions' });
   if (p.state === 'signed-out') {
     actions.createEl('code', { cls: 'crosscheck-command', text: p.signInCommand });
-    button(actions, { text: 'Copy command', run: () => {
-      void navigator.clipboard.writeText(p.signInCommand).then(() => new Notice('Command copied. Paste it into a terminal.'), () => new Notice('The clipboard is not available.'));
+    button(actions, { text: 'Copy command', run: event => {
+      const pressed = event.currentTarget as HTMLElement;
+      // The clipboard only takes text from the window in use, and settings may have their own.
+      void actions.win.navigator.clipboard.writeText(p.signInCommand).then(() => tell(pressed, 'Command copied. Paste it into a terminal.'), () => tell(pressed, 'The clipboard is not available.'));
     } });
   }
   if (p.state === 'missing') actions.createEl('a', { text: `Get ${p.name}`, href: p.installUrl, attr: { target: '_blank', rel: 'noopener noreferrer' } });

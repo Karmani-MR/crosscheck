@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { asAsked, buildPacket, copyText } from '../src/app/packet';
 import type { Page, Turn } from '../src/page/model';
-import { externalField, field } from '../src/page/markdown';
 
 const turn = (n: number, more: Partial<Turn> = {}): Turn =>
   ({ id: `t${n}`, by: 'Codex', at: '2026-12-29 09:14', question: `question ${n}`, state: 'answered', reply: `reply ${n}`, proposals: [], ...more });
@@ -100,7 +99,7 @@ test('a damaged turn cannot supply a challenge, recent answer or question', () =
   assert.ok(packet.parts.every(part => part.characters > 0));
   for (const text of [packet.text, copyText(p, '')]) {
     assert.doesNotMatch(text, /Hidden|Private|reply 2|no deposits|Perplexity/);
-    assert.match(text, /One damaged turn was left out\./);
+    assert.match(text, /One turn that could not be read was left out\./);
   }
   p.turns[0]!.question = asAsked('Dates?', 'Dates?', 'Other');
   assert.equal(build(p).mustShow, true);
@@ -109,21 +108,18 @@ test('a damaged turn cannot supply a challenge, recent answer or question', () =
   assert.doesNotMatch(build(p).text, /Recent turns/);
 });
 
-test('unescape fields only once and never unescape saved blocks or hand-written code', () => {
-  const raw = 'Show \\&lt; \\! and &lt; now.';
-  const code = 'Use `\\!`\n```js\n\\! &lt;\n```';
-  const p = page({ title: field('Kayaks & <boats>'), goal: code,
-    turns: [turn(1, { by: externalField('A & B'), question: raw, reply: raw }),
-      turn(2, { by: externalField('Plans.md'), state: 'pasted', reply: raw })] });
-  p.decisions[0]!.text = externalField('C++ costs $20.');
-  p.questions[0]!.answer = externalField('50% off!');
-  const challenge = p.decisions[0]!.challenges[0]!;
-  challenge.by = externalField('April.md');
-  challenge.text = externalField('Price: $40?');
-  for (const text of [build(p).text, copyText(p, '')]) {
-    for (const value of ['Kayaks & <boats>', code, 'C++ costs $20.', '50% off!', 'April.md', 'Price: $40?', 'A & B', 'Plans.md']) {
-      assert.ok(text.includes(value), value);
-    }
-    assert.equal(text.split(raw).length, 4);
-  }
+test('a turn that has not arrived is left out like a damaged one, and counted apart', () => {
+  const p = page({ turns: [turn(1), turn(2, { missing: true, question: '', reply: '' }), turn(3, { damaged: true, question: '', reply: '' })] });
+  const packet = build(p);
+  assert.deepEqual([packet.missingTurns, packet.damagedTurns, packet.mustShow], [1, 1, true]);
+  assert.match(packet.text, /2 turns that could not be read were left out\./);
+  assert.ok(!packet.text.includes('no deposits'), 'its challenge went out');
+  assert.match(packet.text, /d1: Use a hosted calendar\n  - challenged, not settled yet\. The reason could not be read\./);
+});
+
+test('wording goes out exactly as it is on the page', () => {
+  const raw = 'Show \\&lt; \\! and &lt; `now` :: <%* x %>';
+  const p = page({ title: raw, goal: raw, turns: [turn(1, { question: raw, reply: raw })] });
+  p.decisions[0]!.text = raw;
+  for (const text of [build(p).text, copyText(p, '')]) assert.equal(text.split(raw).length, 6);
 });

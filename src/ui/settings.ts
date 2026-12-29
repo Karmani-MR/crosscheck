@@ -1,9 +1,9 @@
 import { PluginSettingTab, Setting, type App, type Plugin } from 'obsidian';
 import type { ProviderView, Settings, Store } from '../app/store';
-import { fill, named } from './dom';
+import { SYNC, fill, named } from './dom';
 import { LIMITS } from './providers';
 
-/** One row per tool, then the two folders. Everything it shows comes from the store. */
+/** One row per tool, then the folders. Everything it shows comes from the store. */
 export class CrosscheckSettings extends PluginSettingTab {
   private rows = new Map<string, { setting: Setting; file: HTMLInputElement }>();
   private stopListening?: () => void;
@@ -19,8 +19,9 @@ export class CrosscheckSettings extends PluginSettingTab {
     for (const p of store.get().providers) this.addRow(p);
 
     new Setting(el).setName('Folders').setHeading();
-    const { folder, taskFolder } = store.get().settings;
+    const { folder, answers, taskFolder } = store.get().settings;
     this.addFolder('Page folder', 'New pages are saved here.', folder, value => ({ folder: value }));
+    this.addFolder('Answers folder', `New questions and answers are saved here, one file each. Sync it and back it up with your notes. ${SYNC}`, answers, value => ({ answers: value }));
     this.addFolder('Task folder', 'Optional. Notes here with "to: codex" (or another AI) and "status: pending" in their properties appear under Needs you. Answers stay on the page and are not written back to the task note.', taskFolder, value => ({ taskFolder: value }));
     this.stopListening = store.subscribe(() => this.draw());
     this.draw();
@@ -63,12 +64,16 @@ export class CrosscheckSettings extends PluginSettingTab {
 
   private addFolder(name: string, desc: string, value: string, change: (value: string) => Partial<Settings>) {
     let saved = value;
-    new Setting(this.containerEl).setName(name).setDesc(desc).addText(text => {
+    const setting = new Setting(this.containerEl).setName(name).setDesc(desc);
+    const error = setting.descEl.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
+    setting.addText(text => {
       text.setPlaceholder(name === 'Task folder' ? 'Off' : 'Vault folder').setValue(value);
       named(text.inputEl, name);
       // Saved when done, so a half-typed folder is never used.
       text.inputEl.addEventListener('change', () => {
-        if (text.getValue().trim() === saved) return;
+        const hidden = name === 'Answers folder' && text.getValue().split(/[\\/]/).some(part => part.trim().startsWith('.'));
+        error.setText(hidden ? "Obsidian can't see files in a folder that starts with a dot, so this was not saved." : '');
+        if (hidden || text.getValue().trim() === saved) return;
         saved = text.getValue().trim();
         void this.store.setSettings(change(saved));
       });

@@ -1,6 +1,4 @@
-import { Component, MarkdownRenderer, setIcon } from 'obsidian';
-import { plain } from '../page/markdown';
-import { headings } from './headings';
+import { Component, MarkdownRenderer, Notice, setIcon } from 'obsidian';
 import type { Host } from './host';
 import { otherAddress, webAddress } from './read-text';
 
@@ -56,19 +54,26 @@ export function fill(el: HTMLElement, value: unknown, build: () => void) {
   build();
 }
 
-/** The goal and items, which are ordinary Markdown in the note. Drawn off screen first, so a change does not flash. */
+/**
+ * The goal and items. Only lines written in the note are Markdown, and Obsidian draws those. Drawn off screen first, so a change does not flash.
+ * Exact wording from an answer file may come from a model, so it must never reach a renderer that runs code.
+ */
 export class Markdown extends Component {
   private text = '';
+  private quoted = false;
   private drawn?: Component;
   constructor(private host: Host, private el: HTMLElement) { super(); }
 
-  async set(text: string) {
-    if (text === this.text) return;
+  async set(text: string, quoted = false) {
+    if (text === this.text && quoted === this.quoted) return;
     this.text = text;
+    this.quoted = quoted;
     if (this.drawn) this.removeChild(this.drawn);
+    this.drawn = undefined;
+    if (quoted) { this.el.empty(); this.el.createDiv({ cls: 'crosscheck-exact', text }); return; }
     const holder = createDiv({ cls: 'crosscheck-markdown markdown-rendered' }), drawn = this.drawn = this.addChild(new Component());
-    await MarkdownRenderer.render(this.host.app, headings(text), holder, this.host.path, drawn);
-    if (this.text !== text) return;
+    await MarkdownRenderer.render(this.host.app, text, holder, this.host.path, drawn);
+    if (this.drawn !== drawn) return;
     // Ticking a box here would not change the note.
     holder.findAll('input[type="checkbox"]').forEach(box => { (box as HTMLInputElement).disabled = true; });
     this.el.replaceChildren(holder);
@@ -93,8 +98,26 @@ export function button(parent: HTMLElement, { text, icon, key, keyName, action, 
   return el;
 }
 
-/** False once its tab has moved on or another pane is in use. */
-export const inFront = (el: HTMLElement) => !!el.closest('.workspace-leaf.mod-active');
+/** Obsidian puts dialogs and notices in the window that last had the focus. A button can be pressed in another one. */
+export const inUse = (el: HTMLElement) => el.win === activeWindow;
+
+/** False once its tab has moved on or another pane or window is in use. Every window has an active pane of its own. */
+export const inFront = (el: HTMLElement) => inUse(el) && !!el.closest('.workspace-leaf.mod-active');
+
+/** A notice, or a few words on the button itself when the notice would show in another window. */
+export function tell(button: HTMLElement | undefined, short: string, long = short) {
+  if (!button || inUse(button)) { new Notice(long); return; }
+  if (button.dataset.told) return;
+  const inside = [...button.childNodes], label = button.getAttribute('aria-label');
+  button.dataset.told = 'true';
+  button.setText(short);
+  button.removeAttribute('aria-label');
+  window.setTimeout(() => {
+    button.replaceChildren(...inside);
+    if (label) button.setAttr('aria-label', label);
+    delete button.dataset.told;
+  }, 3000);
+}
 
 let labels = 0;
 /** Names a field or group for screen readers. Obsidian shows every aria-label as a tooltip, which is only noise here. */
@@ -105,6 +128,23 @@ export function named(el: HTMLElement, text: string) {
   return label;
 }
 
+/** Shown on a missing answer and in the settings, because Sync leaves these files out until it is told to take them. */
+export const SYNC = 'If you use Obsidian Sync, turn on "all other types" on this device.';
+
+/** A line under a field that says what the note will hold, if that is not what was typed. The exact text is kept as well, in a file. */
+export function savedAs(field: HTMLInputElement | HTMLTextAreaElement, written: (text: string) => string) {
+  const el = createDiv({ cls: 'crosscheck-saved', attr: { id: `crosscheck-label-${++labels}` } });
+  field.after(el);
+  field.setAttr('aria-describedby', el.id);
+  const draw = () => {
+    const text = field.value.trim(), note = text && written(text);
+    el.toggle(note !== text);
+    el.setText(`Saved in the note as: ${note}`);
+  };
+  field.addEventListener('input', draw);
+  draw();
+}
+
 /** Follows every link to the web, unless its words are already the address. */
 export function address(parent: Node, words: string, href: string) {
   const other = otherAddress(words, href);
@@ -112,8 +152,7 @@ export function address(parent: Node, words: string, href: string) {
 }
 
 /** Only real web addresses become links, and nothing is loaded until one is clicked. */
-export function source(parent: HTMLElement, stored: string) {
-  const value = plain(stored);
+export function source(parent: HTMLElement, value: string) {
   const el = parent.createDiv({ cls: 'crosscheck-source' });
   el.createSpan({ text: 'Source given by the model, not checked: ' });
   const url = webAddress(value);

@@ -2,7 +2,10 @@ import type {
   Decision, DecisionId, ItemId, Next, NextId, Page, Proposal, ProposalId,
   Question, QuestionId, Turn, TurnId, TurnState,
 } from './model';
-import { bullet, columns, continuation, fenceEnd, fenceStart, language, plain, restore } from './markdown';
+import type { Records } from './contract';
+import { bullet, noteGoal, noteLine, fenceEnd, fenceStart } from './markdown';
+import { decode, display, exact, fileName, indexLine, receipt } from './records';
+import type { Saved } from './records';
 
 export interface Line {
   text: string;
@@ -15,14 +18,8 @@ type Item = Decision | Question | Next;
 interface Detail { body: string; line: Line }
 interface Row { line: Line; details: Detail[] }
 interface ItemRow extends Row { last: Line; start: number; end: number }
-interface Suggestion extends Row { proposal: Proposal; turn: Turn }
-interface Entry {
-  turn: Turn;
-  outcome?: Line;
-  mark?: Line;
-  expect?: 'question' | 'reply' | 'message';
-  questionRead?: boolean;
-}
+interface Suggestion { line: Line; proposal: Proposal; turn: Turn }
+interface Entry { line: Line; turn: Turn; saved?: Saved; receipts: Line[] }
 
 export interface Document {
   page: Page;
@@ -32,13 +29,15 @@ export interface Document {
   sections: Map<string, Line>;
   items: Map<Item, ItemRow>;
   proposals: Map<ProposalId, Suggestion>;
+  reserved: Set<ProposalId>;
   turns: Map<TurnId, Entry>;
-  blocks: { start: number; end: number }[];
+  names: string[];
 }
 
 const known = ['Goal', 'Decided', 'Open', 'Next', 'Thread'];
 const detail = /^[ \t]+[-*+][ \t]+(.*)$/;
 export const blockId = /(?:^|\s)\^([a-zA-Z0-9-]+)\s*$/;
+export const damagedId = /(?:^|\s)(\^([dqnpt])[ \t]+(\d+))[ \t]*$/i;
 
 function itemLine(doc: Document, section: string, line: Line, rows: Line[]): ItemRow | undefined {
   if (!['Decided', 'Open', 'Next'].includes(section) || !bullet.test(line.text) ||
@@ -53,14 +52,14 @@ function itemLine(doc: Document, section: string, line: Line, rows: Line[]): Ite
   // Obsidian indexes an item at the end of its paragraph, before nested lists.
   for (let i = line.number + 1; i < rows.length; ++i) {
     const next = rows[i]!, value = next.text.trimStart();
-    if (!value || value === next.text || bullet.test(value) || fenceStart(value) ||
+    if (!value || value === next.text || bullet.test(value) ||
         /^(?:>|#|<!--|%%|\$\$|---|\*\*\*)/.test(value)) break;
     last = next;
     if (!anchor) {
       if (!words[0] && words.length === 1) start = next.end - value.length;
       words.push(value.replace(blockId, '').trimEnd());
     }
-    if (blockId.test(value)) break;
+    if (blockId.test(value) || damagedId.test(value)) break;
   }
   const label = words.join(' ').trim();
   const id = anchor ?? blockId.exec(last.text)?.[1] ?? null;
@@ -72,7 +71,7 @@ function itemLine(doc: Document, section: string, line: Line, rows: Line[]): Ite
   if (section === 'Decided') {
     const reopened = label.startsWith('~~') && label.endsWith('~~') && label.length > 4;
     const decision: Decision = { ...base, id: id && /^d\d+$/.test(id) ? id as DecisionId : null, challenges: [],
-      text: reopened ? label.slice(2, -2).replace(/^&#126;|&#126;$/g, '~') : label,
+      text: reopened ? label.slice(2, -2) : label,
       state: reopened ? 'reopened' : 'standing' };
     page.decisions.push(decision);
     doc.items.set(decision, row);
@@ -88,70 +87,6 @@ function itemLine(doc: Document, section: string, line: Line, rows: Line[]): Ite
   return row;
 }
 
-function turnLine(text: string): Turn | undefined {
-  const m = /^### (\d{4}-\d\d-\d\d \d\d:\d\d) (.+) \^(t\d+)\s*$/.exec(text);
-  if (!m) return;
-  const name = m[2]!.trim();
-  const split = name.endsWith(')') ? name.indexOf(' (') : -1;
-  return { id: m[3] as TurnId, at: m[1]!, by: split > 0 ? name.slice(0, split) : name,
-    ...(split > 0 ? { model: name.slice(split + 2, -1) } : {}), question: '', state: 'interrupted', reply: '', proposals: [] };
-}
-
-function outcome(header: string): TurnState | undefined {
-  if (header.startsWith('[!todo] Waiting for ')) return 'waiting';
-  if (header.startsWith('[!quote] Pasted from ')) return 'pasted';
-  if (/^\[!quote\] .+ answered\b/.test(header)) return 'answered';
-  if (header.startsWith('[!failure] No answer from ')) return 'failed';
-  if (header.startsWith('[!failure] You stopped ')) return 'stopped';
-  if (header === '[!warning] Interrupted') return 'interrupted';
-}
-
-function callout(entry: Entry, rows: Line[], line: Line) {
-  const header = line.text.slice(2).trimEnd();
-  const { turn } = entry;
-  const state = outcome(header);
-  if (entry.expect && (state || header === '[!question] You asked' || header === '[!quote] Partial answer')) {
-    turn.damaged = true;
-  }
-  if (header === '[!question] You asked') entry.expect = 'question';
-  else if (header === '[!quote] Partial answer') entry.expect = 'reply';
-  else if (state && !entry.outcome) {
-    entry.outcome = line;
-    turn.state = state;
-    if (turn.model && header.includes(turn.by + ' (' + turn.model + ')')) {
-      turn.by += ' (' + turn.model + ')';
-      delete turn.model;
-    }
-    if (state === 'waiting') {
-      const m = /^> Run (.+), gives up at (\S+)$/.exec(rows[line.number + 1]?.text ?? '');
-      if (m) {
-        entry.mark = rows[line.number + 1];
-        turn.run = { device: m[1]!, until: m[2]! };
-      }
-    } else entry.expect = state === 'answered' || state === 'pasted' ? 'reply' : 'message';
-  }
-}
-
-// Reading view, Live Preview and the index disagree about where these end.
-function unsafeLine(value: string): boolean {
-  return /<\S|%%|\$\$/.test(value);
-}
-
-function proposalLine(text: string): Proposal | undefined {
-  const head = /^- \*\*(Proposed|Accepted|Rejected|Challenge|Reopened|Kept)\*\* /.exec(text);
-  const id = blockId.exec(text)?.[1];
-  if (!head || !id || !/^p\d+$/.test(id)) return;
-  const challenge = ['Challenge', 'Reopened', 'Kept'].includes(head[1]!);
-  const body = text.slice(head[0].length).replace(blockId, '').trimEnd();
-  const m = /^(decide|open|close|next|to)(?: \[\[#\^([dq]\d+)\]\])?: (.+)$/.exec(body);
-  if (!m || challenge !== (m[1] === 'to')) return;
-  const kind = challenge ? 'challenge' : m[1] as Proposal['kind'];
-  const target = (m[2] ?? null) as ItemId | null;
-  const state = head[1] === 'Proposed' || head[1] === 'Challenge' ? 'pending'
-    : head[1] === 'Accepted' || head[1] === 'Reopened' ? 'accepted' : 'rejected';
-  return { id: id as ProposalId, kind, target, text: m[3]!, state, restsOn: [] };
-}
-
 function refs(details: Detail[], ids: Set<ItemId | null>): ItemId[] {
   const result = new Set<ItemId>();
   for (const { body } of details) {
@@ -164,26 +99,60 @@ function refs(details: Detail[], ids: Set<ItemId | null>): ItemId[] {
   return [...result];
 }
 
-export function challenged(body: string): ProposalId | undefined {
-  return /^challenged in \[\[#\^(p\d+)(?:\|[^\]]*)?\]\]/.exec(body)?.[1] as ProposalId | undefined;
-}
-
 export function flag(body: string): DecisionId | undefined {
   return /^check again: \[\[#\^(d\d+)\]\] was reopened\s*$/.exec(body)?.[1] as DecisionId | undefined;
 }
 
-// Resolve links only after scanning every section: the thread can come first.
-function resolve(doc: Document) {
-  const ids = new Set([...doc.items.keys()].map(item => item.id));
-  for (const { proposal, details } of doc.proposals.values()) {
-    proposal.restsOn = refs(details, ids);
-    for (const { body } of details) {
-      const became = /^became \[\[#\^([dqn]\d+)\]\]/.exec(body);
-      if (became) proposal.became = became[1] as ItemId;
-      const source = /^source given by the model, not checked: (.+)/.exec(body);
-      if (source) proposal.source = source[1];
+const turnLine = /^- (\d{4}-\d\d-\d\d \d\d:\d\d) · (.+) · (waiting|answered|failed|stopped|interrupted|pasted) · (\S+) \^(t\d+)$/;
+const receiptLine = /^  - (?:Decision|Question|Answer|Next step|Challenge), (pending|accepted|rejected|kept|reopened)\b/;
+
+function attach(doc: Document, entry: Entry, duplicates: Set<string>, records?: Records) {
+  const { turn, line, receipts } = entry;
+  const file = turn.file!;
+  if (!fileName.test(file)) { turn.damaged = true; delete turn.file; return; }
+  if (!records?.has(file) && !duplicates.has(file)) { turn.missing = true; return; }
+  turn.damaged = true;
+  const saved = decode(file, records?.get(file));
+  if (!saved) return;
+  // A deleted proposal line does not free its ID for a different action.
+  for (const p of saved.proposals) doc.reserved.add(p.id);
+  if (duplicates.has(file) || indexLine(saved, file) !== line.text || receipts.length !== saved.proposals.length) return;
+  const shown = display(saved, file);
+  for (const [i, p] of shown.proposals.entries()) {
+    const row = receipts[i]!.text;
+    const match = receiptLine.exec(row);
+    const became = / → \[\[#\^([dqn]\d+)\]\] \^p\d+$/.exec(row)?.[1] as ItemId | undefined;
+    const status = match?.[1];
+    if (!status || receipt(p, status, became) !== row) return;
+    const challenge = p.kind === 'challenge';
+    if (status === 'accepted' || status === 'reopened') {
+      if (challenge !== (status === 'reopened') || !became ||
+          (p.kind === 'close' ? became !== p.target : became[0] !== (p.kind === 'decide' ? 'd' : p.kind === 'next' ? 'n' : 'q'))) return;
+      p.state = 'accepted';
+      p.became = became;
+    } else {
+      if (became || saved.proposals[i]!.accepted !== undefined) return;
+      if (status !== 'pending') {
+        if (challenge !== (status === 'kept')) return;
+        p.state = 'rejected';
+      }
     }
   }
+  delete turn.damaged;
+  Object.assign(turn, shown);
+  entry.saved = saved;
+  turn.proposals.forEach((proposal, i) => doc.proposals.set(proposal.id, { proposal, line: receipts[i]!, turn }));
+}
+
+export function asQuestion(text: string) {
+  const words = text.trim().replace(/\.$/, '');
+  return words + (words.endsWith('?') ? '' : '?');
+}
+
+// Resolve links only after scanning every section: the thread can come first.
+function resolve(doc: Document, records?: Records) {
+  const items = new Map([...doc.items.keys()].map(item => [item.id, item]));
+  const ids = new Set(items.keys());
   for (const [item, { details }] of doc.items) {
     item.restsOn = refs(details, ids);
     for (const { body } of details) {
@@ -197,28 +166,67 @@ function resolve(doc: Document) {
           item.state = 'reopened';
           item.reopenedAs = reopened[1] as QuestionId;
         }
-        const id = challenged(body);
-        const entry = id && doc.proposals.get(id);
-        if (!entry || entry.proposal.state !== 'pending' || entry.proposal.kind !== 'challenge' ||
-            entry.proposal.target !== item.id) continue;
-        const { turn, proposal } = entry;
-        item.challenges.push({ proposal: proposal.id, turn: turn.id, by: turn.by, text: proposal.text,
-          ...(proposal.source ? { source: proposal.source } : {}) });
       } else if ('state' in item && body.startsWith('answered:')) {
         item.state = 'closed';
         item.answer = body.slice('answered:'.length).trim();
       }
     }
-    if ('challenges' in item) {
-      if (item.state === 'reopened') item.challenges = [];
-      else if (item.challenges.length) item.state = 'challenged';
+  }
+  const names = new Set(doc.names), duplicates = new Set<string>();
+  for (const { file } of doc.page.turns) {
+    if (!file || !fileName.test(file)) continue;
+    if (names.has(file)) duplicates.add(file);
+    names.add(file);
+  }
+  doc.names = [...names];
+  for (const entry of doc.turns.values()) {
+    attach(doc, entry, duplicates, records);
+    const { turn } = entry;
+    if (turn.damaged || turn.missing) {
+      for (const row of entry.receipts) {
+        const m = /^  - Challenge, pending · \[\[#\^(d\d+)\]\].* \^(p\d+)$/.exec(row.text.replace(damagedId, ' ^$2$3'));
+        if (!m) continue;
+        const item = items.get(m[1] as DecisionId);
+        if (!item || !('challenges' in item) || item.state === 'reopened') continue;
+        item.state = 'challenged';
+        item.challenges.push({ proposal: m[2] as ProposalId, turn: turn.id, by: turn.by, text: '', unread: true });
+      }
+    }
+    for (const [i, p] of turn.proposals.entries()) {
+      const item = items.get(p.became ?? p.target);
+      if (!item) continue;
+      if (p.kind === 'challenge') {
+        if (p.state === 'pending' && 'challenges' in item && item.state !== 'reopened') {
+          item.state = 'challenged';
+          item.challenges.push({ proposal: p.id, turn: turn.id, by: turn.by, text: p.text,
+            ...(p.source ? { source: p.source } : {}) });
+        }
+        continue;
+      }
+      if (p.state !== 'accepted') continue;
+      const wording = entry.saved!.proposals[i]!.accepted ?? p.text;
+      if (p.kind === 'close') {
+        if ('answer' in item && item.answer === noteLine(wording)) item.answer = wording;
+      } else if (item.from === turn.id && item.text === noteLine(wording)) {
+        item.text = wording;
+        item.quoted = true;
+      }
+    }
+  }
+  for (const d of doc.page.decisions) {
+    if (!d.quoted || !d.reopenedAs) continue;
+    const question = items.get(d.reopenedAs), wording = asQuestion(d.text);
+    if (question && question.text === noteLine(wording)) {
+      question.text = wording;
+      question.quoted = true;
     }
   }
 }
 
-export function scan(text: string): Document {
+export function scan(text: string, records?: Records): Document {
   const page: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
-  const doc: Document = { page, ours: false, items: new Map(), proposals: new Map(), turns: new Map(), sections: new Map(), blocks: [] };
+  const doc: Document = { page, ours: false, items: new Map(), proposals: new Map(), reserved: new Set(),
+    turns: new Map(), sections: new Map(), names: [] };
   const rows: Line[] = [];
   for (const match of text.matchAll(/([^\r\n]*)(?:\r\n?|\n|$)/g)) {
     const start = match.index!, value = match[1]!;
@@ -229,7 +237,13 @@ export function scan(text: string): Document {
   if (end < 0) return doc;
   const props = rows.slice(1, end).map(l => l.text);
   const keys = props.filter(s => /^crosscheck\s*:/.test(s));
-  if (keys.length !== 1 || !/^crosscheck\s*:\s+1\s*(?: #.*)?$/.test(keys[0]!)) return doc;
+  if (keys.length !== 1) return doc;
+  if (/^crosscheck\s*:\s+1\s*(?: #.*)?$/.test(keys[0]!)) {
+    doc.ours = true;
+    doc.problem = 'This note was made by an unreleased build of Crosscheck.';
+    return doc;
+  }
+  if (!/^crosscheck\s*:\s+2\s*(?: #.*)?$/.test(keys[0]!)) return doc;
   doc.ours = true;
   page.sample = props.some(s => /^sample\s*:\s+true\s*(?: #.*)?$/.test(s));
 
@@ -241,12 +255,11 @@ export function scan(text: string): Document {
     seen.add(anchor.toLowerCase());
   }
   let section = '', fence: string | undefined;
-  let opened = 0;
+  let opened = 0, listFence = false;
   const refuse = () => {
     doc.problem = 'A block started on line ' + opened + ' is not closed. Close it before adding more text.';
     return doc;
   };
-  let listIndent = 0;
   let entry: Entry | undefined, current: Row | undefined;
   for (let i = end + 1; i < rows.length; i++) {
     const line = rows[i]!, value = line.text;
@@ -254,63 +267,21 @@ export function scan(text: string): Document {
       if (section === 'Goal') goal.push(value);
       continue;
     }
-    const saved = /^`{3,}crosscheck-answer[ \t]*$/.test(value);
-    if (fence && (saved || value.startsWith('> [!'))) return refuse();
-    let inner = continuation(value, listIndent);
-    if (inner === undefined) {
-      // An unclosed list fence still affects Live Preview outside the list.
-      if (fence) return refuse();
-      listIndent = 0;
-      inner = value;
-    }
     if (fence) {
+      if (listFence && /^\S/.test(value)) return refuse();
       if (value.trim() && section) doc.sections.set(section, line);
       if (section === 'Goal') goal.push(value);
-      if (fenceEnd(inner, fence)) fence = undefined;
+      if (fenceEnd(listFence ? value.trimStart() : value, fence)) fence = undefined;
       continue;
     }
-    if (saved) {
-      if (!entry || section !== 'Thread') {
-        doc.problem = 'The saved text on line ' + (i + 1) + ' has no turn. Restore its heading in Thread.';
-        return doc;
-      }
-      const mark = value.slice(0, value.indexOf(language));
-      const start = i;
-      opened = start + 1;
-      while (++i < rows.length && !fenceEnd(rows[i]!.text, mark)) {
-        // Never borrow the next block's closing fence. A literal example
-        // inside this block would have a shorter run of backticks.
-        const inner = rows[i]!.text;
-        if (inner.startsWith(mark) && /^`+crosscheck-answer[ \t]*$/.test(inner)) return refuse();
-      }
-      if (i === rows.length) return refuse();
-      const body = restore(rows.slice(start, i + 1).map(row => row.text));
-      doc.blocks.push({ start: line.start, end: rows[i]!.end });
-      doc.sections.set(section, rows[i]!);
-      if (body === undefined || !entry.expect || rows[start - 1]?.text.trim()) entry.turn.damaged = true;
-      else {
-        entry.turn[entry.expect] = body;
-        if (entry.expect === 'question') entry.questionRead = true;
-      }
-      entry.expect = undefined;
-      current = undefined;
-      continue;
+    const list = /^\s*(?:[-*+]|\d+[.)])[ \t]+/.exec(value);
+    const started = fenceStart(list ? value.slice(list[0].length) : value);
+    const damaged = !started && damagedId.exec(value);
+    if (damaged) {
+      const fixed = '^' + damaged[2] + damaged[3];
+      (page.problems ??= []).push('Line ' + (i + 1) + ' ends in "' + damaged[1] +
+        '", which looks like a damaged ID. Write "' + fixed + '" to repair it.');
     }
-    if (unsafeLine(value)) {
-      doc.problem = 'The marks on line ' + (i + 1) + ' could hide the thread. Put that text in a fenced code block.';
-      return doc;
-    }
-    const list = bullet.exec(value);
-    if (list) {
-      listIndent = columns(list[0]);
-      inner = value.slice(list[0].length);
-      current = undefined;
-    }
-    // Live Preview also follows a fence on an indented or nested list marker.
-    const nested = /^([ \t]+(?:[-*+]|\d+[.)])[ \t]+)/.exec(value);
-    const nestedFence = nested && fenceStart(value.slice(nested[0].length));
-    if (nestedFence && nested) listIndent = columns(nested[0]);
-    const started = nestedFence || fenceStart(inner);
     if (/^#(?:[ \t]|$)/.test(value)) {
       if (!page.title) page.title = value.slice(1).trim();
       section = '';
@@ -333,7 +304,8 @@ export function scan(text: string): Document {
     fence = started || undefined;
     if (fence) {
       opened = i + 1;
-      if (!listIndent) current = undefined;
+      listFence = !!list;
+      current = undefined;
       continue;
     }
     const d = detail.exec(value);
@@ -343,29 +315,20 @@ export function scan(text: string): Document {
     }
     if (/^\S/.test(value)) current = undefined;
     if (section === 'Thread') {
-      if (value.startsWith('### ')) {
-        const turn = turnLine(value);
-        entry = turn && { turn };
-        if (entry) {
-          doc.turns.set(entry.turn.id, entry);
-          page.turns.push(entry.turn);
-        }
-      } else if (entry && value.startsWith('> ')) {
-        // If a later heading was deleted, never give its question or chat
-        // to the previous turn. The following block must report its line.
-        if ((entry.outcome || entry.questionRead) &&
-            (value === '> [!question] You asked' || value.startsWith('> [!quote] Pasted from '))) entry = undefined;
-        else callout(entry, rows, line);
-      } else if (entry && value.startsWith('- **Comment** ')) {
-        // Comments are part of the displayed reply, not actionable proposals.
-        entry.turn.reply += (entry.turn.reply ? '\n\n' : '') + '**Comment** ' + plain(value.slice('- **Comment** '.length));
-      } else if (entry && value.startsWith('- **')) {
-        const proposal = proposalLine(value);
-        if (proposal) {
-          entry.turn.proposals.push(proposal);
-          current = { line, details: [] };
-          doc.proposals.set(proposal.id, { ...current, proposal, turn: entry.turn });
-        }
+      // Read the index, but verify against the original bytes so no action is enabled.
+      const m = turnLine.exec(damaged ? value.replace(damagedId, ' ^$2$3') : value);
+      if (m) {
+        const turn: Turn = { id: m[5] as TurnId, at: m[1]!, by: m[2]!.trim(), file: m[4]!,
+          state: m[3] as TurnState, question: '', reply: '', proposals: [] };
+        entry = { line, turn, receipts: [] };
+        if (doc.turns.has(turn.id)) doc.problem = 'The turn ID ^' + turn.id + ' appears twice.';
+        doc.turns.set(turn.id, entry);
+        page.turns.push(turn);
+      } else if (entry && receiptLine.test(value)) {
+        entry.receipts.push(line);
+      } else if (/\.json \^t\d+$| \^[tp]\d+$|^[^-]*- .* · .* · .*\.json/.test(value)) {
+        doc.problem = 'Check the turn or proposal on line ' + (i + 1) + '.';
+        return doc;
       }
     } else {
       const item = itemLine(doc, section, line, rows);
@@ -374,13 +337,27 @@ export function scan(text: string): Document {
   }
   if (fence) return refuse();
   if (!doc.sections.has('Thread')) doc.problem = 'The Thread heading is missing.';
-  for (const { turn, expect, questionRead } of doc.turns.values()) {
-    if (turn.damaged || expect || (!questionRead && turn.state !== 'pasted')) {
-      turn.damaged = true;
-      turn.question = turn.reply = turn.message = '';
-    }
-  }
   page.goal = goal.join('\n').trim();
-  resolve(doc);
+  if (!doc.problem) {
+    const keys = props.filter(s => /^exact\s*:/.test(s));
+    const key = keys.length === 1 && /^exact\s*:\s+(\S+)\s*$/.exec(keys[0]!)?.[1];
+    if (key && fileName.test(key)) {
+      doc.names.push(key);
+      const data = exact(key, records?.get(key));
+      if (data && !page.turns.some(t => t.file === key)) {
+        if (page.title === noteLine(data.title)) {
+          page.title = data.title;
+          page.titleQuoted = true;
+        }
+        const from = /^From [^\r\n]+\n\n/.exec(data.goal)?.[0] ?? '';
+        if (page.goal === noteGoal(data.goal) ||
+            (from && page.goal === (from + noteGoal(data.goal.slice(from.length))).trim())) {
+          page.goal = data.goal;
+          page.goalQuoted = true;
+        }
+      }
+    }
+    resolve(doc, records);
+  }
   return doc;
 }

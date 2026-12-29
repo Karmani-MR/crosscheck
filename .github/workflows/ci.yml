@@ -33,9 +33,16 @@ jobs:
       - run: npm run build
 
   obsidian:
-    name: Tests in a real Obsidian (Linux)
+    name: Tests in Obsidian ${{ matrix.version }} (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported version and the newest.
+        version: ['1.10.6', '1.16.2']
+    env:
+      OBSIDIAN_VERSION: ${{ matrix.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,13 +56,13 @@ jobs:
       # The harness downloads Obsidian into .cache when OBSIDIAN_APP is not set.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .cache/squashfs-root
-          key: obsidian-1.12.7-linux-x64
+          path: .cache/obsidian-${{ matrix.version }}
+          key: obsidian-${{ matrix.version }}-on-1.12.7-linux-x64
       - run: npm run test:obsidian
       - run: node test/e2e/run.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: screenshots
+          name: screenshots-${{ matrix.version }}
           path: artifacts/
           if-no-files-found: ignore

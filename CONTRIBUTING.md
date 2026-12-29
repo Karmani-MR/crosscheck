@@ -16,7 +16,7 @@ npm run build     # type check, then bundle main.js
 
 ## Test in a real Obsidian
 
-These run on Linux and need `xvfb`. Obsidian 1.12.7 is downloaded into `.cache/` the first time, or set `OBSIDIAN_APP` to an unpacked copy. Each run uses a throwaway copy of the fictional vault in `test/obsidian/vault`, never one of yours.
+These run on Linux and need `xvfb`. Obsidian 1.16.2 is downloaded into `.cache/` the first time. Set `OBSIDIAN_VERSION=1.10.6` for the oldest supported version, or `OBSIDIAN_APP` to an unpacked copy. Each run uses a throwaway copy of the fictional vault in `test/obsidian/vault`, never one of yours.
 
 ```sh
 npm run test:obsidian    # settings, crash cleanup, notes during a run, keyboard use, what gets sent, and how text is stored and drawn
