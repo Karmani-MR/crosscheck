@@ -96,7 +96,7 @@ class TurnRow extends PagePart<TurnData> {
 
 export const MISSING = "This answer hasn't arrived on this device yet.";
 export const DAMAGED = 'The file with this answer was changed or is damaged, so the answer is not shown or sent.';
-const REPLACED = 'This proposal changed in the note while you were editing. Cancel to see it as it is now.';
+const REPLACED = 'This changed in the note while you were editing. Cancel to see it as it is now.';
 const VERB = { decide: 'Decide', open: 'Open question', close: 'Answers', next: 'Next step', challenge: 'Challenges' };
 
 class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
@@ -109,6 +109,8 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   private busy = false;
   /** The proposal the edit field was opened for. */
   private editing?: Proposal;
+  /** What that proposal was about then. */
+  private editedAbout = '';
   private input?: HTMLTextAreaElement;
 
   onload() {
@@ -136,7 +138,7 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
   }
 
   /** The note can be replaced by one that uses the same IDs. */
-  private get editsThis() { return !this.editing || JSON.stringify(this.editing) === JSON.stringify(this.proposal); }
+  private get editsThis() { return !this.editing || (this.about === this.editedAbout && JSON.stringify(this.editing) === JSON.stringify(this.proposal)); }
 
   /** The user's own wording, if it is not what the edit field started with. */
   private get typed() {
@@ -203,6 +205,7 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
 
   private edit() {
     this.editing = this.proposal;
+    this.editedAbout = this.about;
     fill(this.body, 'editing', () => {
       const input = this.input = this.body.createEl('textarea', { cls: 'crosscheck-edit', text: this.proposal!.text, attr: { rows: '2' } });
       named(input, 'Your wording');

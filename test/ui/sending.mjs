@@ -591,13 +591,30 @@ try {
     await page.locator('.crosscheck-edit:visible').press('Enter');
     await wait(200);
     assert.deepEqual(await fake(f => f.calls.filter(c => c[0] === 'settle')), []);
-    await page.locator(`${row} .crosscheck-error:visible`).getByText('This proposal changed in the note').waitFor();
+    await page.locator(`${row} .crosscheck-error:visible`).getByText('This changed in the note while').waitFor();
     await page.locator('.crosscheck-edit:visible').press('Escape');
     await page.locator(`${row}:visible .crosscheck-proposal-text`).getByText('Sell the kayaks').waitFor();
     assert.equal(await page.locator(`${row} .crosscheck-error:visible`).count(), 0);
     await keys.press('a');
     await wait(200);
     assert.deepEqual(await fake(f => f.calls.filter(c => c[0] === 'settle')), [['settle', 'p1', { accept: true }]]);
+  });
+
+  await test('11. an edited answer does not go to a question that changed meanwhile', async () => {
+    await alike([path]);
+    const question = text => fake((f, [path, text]) => { f.edit(path, p => {
+      p.questions = [{ id: 'q1', text, line: 13, restsOn: [], checkAgain: [], state: 'open' }];
+      p.turns[0].proposals[0] = f.proposal(1, 'close', 'At nine', { target: 'q1' });
+    }); }, [path, text]);
+    await question('When does the shop open?');
+    await page.locator(`${row} [data-action="edit"]:visible`).click();
+    await page.locator('.crosscheck-edit:visible').fill('Eight on weekdays');
+    await question('What is the refund policy?');
+    await page.locator(`${row} .crosscheck-error:visible`).getByText('This changed in the note while').waitFor();
+    await page.locator('.crosscheck-edit:visible').press('Enter');
+    await wait(200);
+    assert.deepEqual(await fake(f => f.calls.filter(c => c[0] === 'settle')), []);
+    assert.equal(await page.locator('.crosscheck-edit:visible').inputValue(), 'Eight on weekdays');
   });
 
   for (const [name, [selector, , first]] of Object.entries(actions).filter(([name]) => /^(accept|reject|keep|reopen|still)/.test(name))) {
