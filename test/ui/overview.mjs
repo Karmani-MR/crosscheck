@@ -83,6 +83,33 @@ try {
   assert.match(await action('prepare').innerText(), /Prepare/);
   await wait(1150);
   await shots('agents');
+  // Exercise a long history through the same read-only view contract. No synthetic changes are applied.
+  await page.evaluate(id => {
+    const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view;
+    const agents = window.app.plugins.plugins[id].store.agents, get = agents.get, data = agents.get();
+    const [live, needs, done] = data.runs;
+    const runs = Array.from({ length: 200 }, (_, i) => ({
+      ...(i % 10 ? done : needs), id: 'sample-' + i, startedAt: done.startedAt - 86400000 * i,
+    }));
+    agents.get = () => ({ ...data, runs: [live, ...runs], historyProblems: ['A history entry could not be read.'] });
+    view.draw();
+    window.restoreHistory = () => { agents.get = get; view.draw(); };
+  }, manifest.id);
+  assert.match(await desk.innerText(), /A history entry could not be read/);
+  const counts = () => desk.locator('.crosscheck-section:visible .crosscheck-count').allTextContents();
+  assert.deepEqual(await counts(), ['', '20', '180', '3']);
+  assert.equal(await desk.locator('.crosscheck-pending:visible').count(), 4);
+  assert.equal(await desk.locator('.crosscheck-past:visible').count(), 2);
+  await press('more-waiting');
+  assert.equal(await desk.locator('.crosscheck-pending:visible').count(), 20);
+  await press('more-waiting');
+  await page.evaluate(() => window.restoreHistory());
+  await press('prepare');
+  await desk.locator('[data-field="task"]:visible').fill('Make a checklist.');
+  await action('show-text').waitFor();
+  assert.equal(await action('run').isDisabled(), true);
+  await press('open-live');
+  await press('back');
   await press('review');
   assert.equal(await action('approve').isDisabled(), true);
   assert.equal(await action('leave-out').isDisabled(), true);
@@ -137,6 +164,31 @@ try {
   assert.equal(await desk.locator('[data-chosen]:visible').count(), 2);
   await press('show-text');
   assert.match(await desk.locator('.crosscheck-exact-text:visible').inputValue(), /Keep the headings/);
+  await press('back');
+  // The next write can start before a Playwright round trip. Press the real Stop control on the first progress notification.
+  await page.evaluate(id => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    const off = agents.subscribe(() => {
+      if (!agents.get().runs[0]?.written?.length) return;
+      off();
+      const row = document.querySelector('.crosscheck-desk-list .crosscheck-running');
+      window.afterWrite = row.innerText;
+      row.querySelector('button[data-action="stop"]').click();
+    });
+  }, manifest.id);
+  writeFileSync(script, JSON.stringify({operations:[
+    {kind:'create',folder:'Guide',name:'First.md',text:'# First'},
+    {kind:'create',folder:'Guide',name:'Second.md',text:'# Second'},
+  ]}));
+  const started = await page.evaluate(id => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    const plan = agents.prepare({agent: agents.get().agents[1].id,task:'Make two notes.',notes:[]});
+    return agents.run(plan.value);
+  }, manifest.id);
+  assert.ok(started.ok);
+  await until(async () => (await status()).state === 'stopped');
+  assert.match(await page.evaluate(() => window.afterWrite), /Written: Guide\/First.md/);
+  assert.deepEqual((await status()).changes.map(c => c.state), ['applied','stopped']);
   assert.deepEqual(o.errors, []);
   console.log('passed');
 } catch (e) {
