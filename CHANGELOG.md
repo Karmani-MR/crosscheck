@@ -3,8 +3,11 @@
 ## Unreleased
 
 - Agents, a pilot that is off unless you turn it on: Codex may change notes in folders you choose. Simple changes are made at once and can be undone, and moves, deletions and removed lines wait for you. Use a separate vault that does not sync.
+
+## 0.2.1 (2026-12-29)
+
 - An answer from a server or service you added says that it may be missing text if an Obsidian window closed while it arrived and the server had not stated its length.
-- If Obsidian saved what you were typing in a chat at the very moment its answer was written, the chat could lose the answer and say "Interrupted". Crosscheck now lets Obsidian save first, and if the answer is still replaced, puts it back.
+- Fixed: if you typed in a chat's note, open as plain Markdown, and Obsidian saved it at the moment the answer was written, the chat could lose the answer and say "Interrupted". Crosscheck now lets Obsidian save first, and if the answer is still replaced, puts it back. The README now names a rare jump of the cursor that remains.
 
 ## 0.2.0 (2026-12-29)
 
