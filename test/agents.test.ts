@@ -1,6 +1,6 @@
 // One agent run from the text to the notes, with the real gate, the real process code and a stand-in for Codex.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { FileGate } from '../src/agent-files';
@@ -257,6 +257,14 @@ test('A list of runs that cannot be read keeps agents off and is left alone', t 
   refused(s.agents.turnOn(true), /cannot be read/);
   assert.equal(s.agents.get().on, false);
   assert.equal(readFileSync(join(s.dir, 'runs.json'), 'utf8'), 'not a list');
+  // Broken at a start, it is off with the reason, and the switch tries again.
+  s.around.save({ on: true, agents: [] });
+  const again = s.reopen();
+  assert.equal(again.get().on, false);
+  assert.match(again.get().problem, /cannot be read/);
+  rmSync(join(s.dir, 'runs.json'));
+  value(again.turnOn(true));
+  assert.equal(again.get().problem, '');
 });
 
 test('Damaged local storage gives no agent, and a folder put in place of another is not used', t => {

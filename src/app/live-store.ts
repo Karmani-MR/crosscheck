@@ -14,7 +14,7 @@ import { findProgram, forgetShell } from '../runtime/locate';
 import { stopAllNow } from '../runtime/process';
 import { check, listModels, modelProblem, run, type RunInput } from '../runtime/run';
 import { stay } from '../notice';
-import { obsidianFiles } from '../agent-files/obsidian';
+import { obsidianFiles, templateFolders } from '../agent-files/obsidian';
 import { privateFolder } from './agent-log';
 import { AgentRuns } from './agents';
 import { Answers, isAnswer } from './answers';
@@ -88,7 +88,11 @@ export class LiveStore implements Store {
         if (process.platform === 'win32') throw new Error('Agents do not work on Windows yet.');
         return privateFolder(adapter.getBasePath());
       },
-      gate: history => obsidianFiles(this.app, history, true, () => [answers()]),
+      gate: history => {
+        // Asked first, because reading the history without it would mark cut-off changes as uncertain for good.
+        templateFolders(this.app);
+        return obsidianFiles(this.app, history, true, () => [answers()]);
+      },
       load: () => this.local('agents'), save: value => this.saveLocal('agents', value),
       tool: () => this.local<Prefs>('provider-codex')?.file ?? '',
       ask: input => this.ask(input),

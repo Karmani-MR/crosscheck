@@ -6,6 +6,7 @@
 //            offline | silent (says nothing at all, as when stopped early)
 //            hang (gives its whole answer, but never says that it is done) | fails late (gives it, then fails)
 //   target   the decision or question ID that next, challenge and close name
+//   operations         answers as an agent. In each one, `file` and `folder` are names, and get the IDs from the prompt
 //   reply, proposals   replace the built-in wording
 //   delayMs, gate      wait this long, or until the gate file exists, before answering
 //   activity           names this many things it is doing, one after another (only as Codex)
@@ -139,7 +140,11 @@ const until = Date.now() + delay;
 if (script.gate) while (!existsSync(script.gate)) await new Promise(r => setTimeout(r, 100));
 else while (Date.now() < until) await new Promise(r => setTimeout(r, 100));
 
-const result = answer();
+const idOf = (name, pattern) => name && (prompt.match(new RegExp(pattern(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'm'))?.[1] ?? name);
+const result = script.operations ? { operations: script.operations.map(o => ({
+  file: null, folder: null, name: null, text: null, removeProperties: [], ...o,
+  ...(o.file && { file: idOf(o.file, name => `id="([^"]+)" name="${name}"`) }), ...(o.folder && { folder: idOf(o.folder, name => `^- (\\S+): ${name}$`) }),
+})) } : answer();
 if (mode === 'broken') {
   say('This answer ignored the format. { "reply": "cut off');
 } else if (flavor === 'codex') {

@@ -65,6 +65,8 @@ export class AgentRuns implements Agents {
     this.agents = Array.isArray(saved?.agents) ? saved.agents.filter(isAgent) : [];
     this.on = saved?.on === true;
     if (this.on) this.open();
+    // Not saved as off, so the next start tries again.
+    if (this.problem) this.on = false;
     this.emit();
   }
 

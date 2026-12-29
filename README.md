@@ -8,6 +8,8 @@ The kayak shop and the answers in these pictures are made up. No real AI was ask
 
 A challenge names one of your decisions and gives a reason. The decision turns amber until you keep it or reopen it. Reopening strikes it through, adds it to the open questions and flags whatever rested on it. Nothing is deleted.
 
+That is how chats work: an answer in a chat never changes a note without your press. [Agents](#agents-pilot) are a separate pilot, off unless you turn it on, in which Codex may change notes in folders you choose.
+
 ![The same chat after reopening. The decision is struck through, it is listed under Open, and the step that rested on it asks whether it still holds.](images/reopened-dark.png)
 
 ## The first two minutes
@@ -94,11 +96,39 @@ Some things to know:
 
 Tested with a stand-in program and a stand-in server. `llm` 0.38 was also run once with its echo model. Ollama, LM Studio and the online services themselves have not been tested, and neither has a key in the keychain of a Mac.
 
+## Agents (pilot)
+
+An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes. Codex sends back a list of changes, and Crosscheck checks them and makes them. Codex itself gets no tools and no access to your notes beyond the text it is sent.
+
+This is a pilot. Use it only in a separate vault on your own disk that does not sync, and keep a copy of that vault. It is off until you turn on **Settings → Crosscheck → Agents (pilot)**, for one vault on one computer. It works on macOS and Linux.
+
+What is sent: the agent's name, job and instructions, your task, the full text and file names of the notes you picked, the names of folders where it may make notes, and fixed rules with a reply format. You see this text before you press run, and exactly that is sent, once. If a picked note changed since, nothing is sent and you look again. The path of a note is not sent. Codex adds your global `AGENTS.md`, if you have one, and its own memory is always off for agents.
+
+What happens without asking you:
+
+- Adding text at the end of a picked note, or changing lines and simple properties in it, if you allowed editing in that folder.
+- Making a new note, if you allowed that in that folder.
+
+Changes like these can still be wrong. A changed line can have another amount, name or meaning. The run shows the text before and after each change, and each change can be undone.
+
+What waits for you: moving or deleting a note, removing lines, and anything that could run, load or hide something, as far as the check can tell. You approve or leave out each one. The check is cautious, so ordinary edits sometimes wait too. The details are in [docs/AGENT_FILES.md](docs/AGENT_FILES.md).
+
+What is never changed: chats and answer files, hidden folders, your template folders, files that instruct agents such as `AGENTS.md`, files that are not Markdown, notes that are open, and anything outside the folders you chose.
+
+- One agent runs at a time, with a ten-minute limit, and only when you press run. There are no schedules.
+- **Stop** before Codex has answered: no note is changed. **Stop** while notes are being changed: the step under way finishes, and nothing after it starts. A stopped move can leave the note in both places. What was changed stays, is shown, and can be undone. Text already sent stays with OpenAI.
+- If Obsidian closes during a run, the run is marked as cut off at the next start. Nothing is resumed or sent again.
+- **Undo** works only while the note is still as the agent left it, and is closed in every tab. Undoing a new note moves it to your system's trash, after you agree. Undo puts back the text, not other things a file can carry, such as extended attributes.
+- If you change an agent, or the path of Codex, what still waits in its earlier runs can only be left out. Undo keeps working.
+- To undo changes, Crosscheck keeps the text of changed notes before and after, unencrypted, in a private folder outside the vault: `~/Library/Application Support/Crosscheck` on a Mac, `~/.local/state/crosscheck` on Linux. It does not sync, stays when you remove the plugin, and is never cleared by itself. When it holds 32 MB, agents stop until you make room. If you delete it, nothing in it can be undone.
+- If you move or rename the vault's folder, its agents start with an empty history. The old one stays in that private folder.
+- Other plugins can react to a changed note, for example by running something in it.
+
 ## What is sent where
 
-Nothing is sent until you press the send button (**Send to Codex**, for example) or **Send test question**. The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity. An AI you added gets the same text at the address or program you set. The line under the text says where the AI runs.
+Nothing is sent until you press the send button (**Send to Codex**, for example), **Send test question** or, for an agent, run. This section is about chats. What an agent sends is [above](#agents-pilot). The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity. An AI you added gets the same text at the address or program you set. The line under the text says where the AI runs.
 
-It contains:
+The text of a message in a chat contains:
 
 - short instructions about the reply
 - the chat's title, and its goal if you wrote one
@@ -176,7 +206,7 @@ Choose one before April.
 ## Thread
 ```
 
-The note holds what you decided, what is open and what comes next. Your own edits win: the plugin changes only the lines it needs to, and only in notes that have `crosscheck: 2` in their properties.
+The note holds what you decided, what is open and what comes next. Your own edits win: the plugin changes only the lines it needs to. For chats it changes only notes that have `crosscheck: 2` in their properties, and an agent never changes those.
 
 Each question, answer and pasted chat is a file of its own in the folder **Crosscheck answers**. The note has one line for each, with the time, the tool, the state and the file's name. An answer is kept out of the note because Obsidian and other plugins can act on text in a note, for example by loading an image or running a script. That means:
 
@@ -197,16 +227,16 @@ If Obsidian closes during a run, the question is already saved. The next start m
 
 ## How to remove it
 
-Disable Crosscheck under **Settings → Community plugins**, then delete `.obsidian/plugins/crosscheck`. Your chats stay as ordinary Markdown notes, and your answer files stay beside them.
+Disable Crosscheck under **Settings → Community plugins**, then delete `.obsidian/plugins/crosscheck`. Your chats stay as ordinary Markdown notes, and your answer files stay beside them. If you used agents, their history also stays, in the private folder named [above](#agents-pilot). It holds the text of notes they changed, so delete it yourself if you no longer need to undo anything.
 
-The plugin keeps the folder names and the last-used provider in `data.json`, which is deleted with its folder. Program paths, the AIs you added, model choices, memory switches and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
+The plugin keeps the folder names and the last-used provider in `data.json`, which is deleted with its folder. Program paths, the AIs you added, agents, model choices, memory switches and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
 
 ## Limits
 
 - Desktop only. There is no mobile version.
 - One run at a time in each chat, with a ten-minute limit.
 - Answers appear when they are finished. While you wait you see the elapsed time and whatever the tool reports.
-- No boards, schedules or automatic runs, and no built-in tool edits your files.
+- No boards, schedules or automatic runs. No built-in tool edits your files itself. With agents on, Crosscheck makes the changes that Codex proposes.
 - A challenge is one model's opinion. It can be wrong, and so can the decision it leaves standing.
 - How often the proposals are worth accepting has not been measured.
 - Web links in an answer can be clicked. Nobody checks where they lead. When a link's words aren't its address, the address is shown beside it.

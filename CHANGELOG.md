@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Agents, a pilot that is off unless you turn it on: Codex may change notes in folders you choose. Simple changes are made at once and can be undone, and moves, deletions and removed lines wait for you. Use a separate vault that does not sync.
+
 ## 0.2.0 (2026-12-29)
 
 - **New chat** replaces New page. It opens at once with the cursor in the question field, without a title or a goal to fill in first.

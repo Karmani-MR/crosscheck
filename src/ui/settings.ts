@@ -205,8 +205,9 @@ export class CrosscheckSettings extends PluginSettingTab {
     setting.addToggle(toggle => {
       toggle.setValue(agents.get().on).onChange(on => {
         const done = agents.turnOn(on);
-        error.setText(done.ok ? '' : done.message);
+        // First, because this calls the function again.
         if (!done.ok && on) toggle.setValue(false);
+        error.setText(done.ok ? '' : done.message);
       });
       named(toggle.toggleEl, 'Let agents change notes in this vault');
     });
