@@ -37,6 +37,7 @@ export class LiveStore implements Store {
   private watchers = new Set<Watcher>();
   private listeners = new Set<() => void>();
   private modelLists = new Map<string, Promise<ModelChoice[]>>();
+  private probes = new Map<string, number>();
   private snapshot!: Snapshot;
   private ready = false;
   private looked = false;
@@ -209,8 +210,9 @@ export class LiveStore implements Store {
 
   private async finishRun(file: TFile, provider: Provider, turn: NewTurn, ask: Ask & { packet: string }, control: AbortController) {
     const { live } = this.runs.get(file)!;
+    const tool = this.prefs(provider).file;
     const outcome = await run({
-      provider, prompt: ask.packet, schema: REPLY_SCHEMA, model: ask.model || undefined, file: this.prefs(provider).file,
+      provider, prompt: ask.packet, schema: REPLY_SCHEMA, model: ask.model || undefined, file: tool,
       timeoutSeconds: RUN_SECONDS, signal: control.signal, leftovers: this.leftovers,
       onEvent: event => { if (event.type === 'activity' && live.activity !== event.label) { live.activity = event.label; this.changed(file); } },
     }).catch((error): Outcome => ({ status: 'failed', message: `Something went wrong. ${reason(error)}`, partial: '', mayStillBeRunning: false }));
@@ -223,7 +225,7 @@ export class LiveStore implements Store {
     });
     if (!saved.ok) await this.rescue(turn, provider, outcome);
     this.runs.delete(file);
-    this.learn(provider, outcome);
+    this.learn(provider, tool, outcome);
     if (this.file(file.path)) await this.read(file); else this.changed(file);
   }
 
@@ -283,11 +285,16 @@ export class LiveStore implements Store {
 
   async checkProvider(id: string) {
     const provider = this.provider(id);
-    if (!provider || this.views.get(id)?.state === 'testing') return;
+    if (provider && this.views.get(id)?.state !== 'testing') await this.look(provider);
+  }
+
+  private async look(provider: Provider) {
+    const newest = this.probe(provider);
     this.show(provider, 'checking', 'Looking for it...');
     forgetShellPath();
-    this.modelLists.delete(id);
+    this.modelLists.delete(provider.id);
     const health = await check(provider, this.prefs(provider).file);
+    if (!newest()) return;
     const { answeredAt } = this.prefs(provider);
     if (health.state === 'signed-in' && answeredAt) this.show(provider, 'answered', `Last answered ${minute(new Date(answeredAt))}.`);
     else this.show(provider, health.state, health.message);
@@ -296,15 +303,26 @@ export class LiveStore implements Store {
   async testProvider(id: string) {
     const provider = this.provider(id);
     if (!provider || this.views.get(id)?.state === 'testing') return;
+    this.probe(provider);
     this.show(provider, 'testing', 'Waiting for an answer...');
-    this.learn(provider, await run({
-      provider, prompt: 'Reply with the single word: ready', model: this.prefs(provider).model || undefined, file: this.prefs(provider).file,
+    const { file, model } = this.prefs(provider);
+    this.learn(provider, file, await run({
+      provider, prompt: 'Reply with the single word: ready', model: model || undefined, file,
       timeoutSeconds: TEST_SECONDS, leftovers: this.leftovers,
     }));
   }
 
-  /** Every run is evidence of whether a tool works. */
-  private learn(provider: Provider, outcome: Outcome) {
+  /** Checks and tests can overlap. Only the one started last may say how a tool is doing. */
+  private probe({ id }: Provider) {
+    const mine = (this.probes.get(id) ?? 0) + 1;
+    this.probes.set(id, mine);
+    return () => this.probes.get(id) === mine;
+  }
+
+  /** Every run is evidence of whether a tool works, but only at the path it ran from. */
+  private learn(provider: Provider, file: string | undefined, outcome: Outcome) {
+    if ((this.prefs(provider).file ?? '') !== (file ?? '')) return;
+    this.probe(provider);
     if (outcome.status === 'answered') {
       const now = Date.now();
       this.savePrefs(provider, { answeredAt: now });
@@ -327,7 +345,7 @@ export class LiveStore implements Store {
     if (!provider) return;
     const moved = change.file !== undefined && change.file.trim() !== (this.prefs(provider).file ?? '');
     this.savePrefs(provider, { ...change, ...(change.file === undefined ? {} : { file: change.file.trim() }), ...(moved ? { answeredAt: undefined } : {}) });
-    if (moved) void this.checkProvider(id);
+    if (moved) void this.look(provider);
     else { const view = this.views.get(id)!; this.show(provider, view.state, view.message); }
   }
 

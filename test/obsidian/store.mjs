@@ -1,7 +1,7 @@
 // The store in a real Obsidian with a stand-in tool: what happens to the user's
 // notes when they type, rename, delete, stop or crash while an answer is on its way.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { manifest, open, root, wait } from './harness.mjs';
@@ -50,6 +50,35 @@ await until('challenge', () => /\^p3/.test(o.read(page)));
 await until('it needs you', async () => (await call('get')).pages.find(p => p.path === page).reason.includes('1 challenge'));
 await good('answerChallenge', page, 'p3', 'reopen');
 assert.match(o.read(page), /~~.*~~|reopened/i);
+
+step('a tool counts as working only at the path that answered');
+const moved = path.join(box, 'other-tool.mjs');
+copyFileSync(path.join(root, 'test/fixtures/fake-tool.mjs'), moved);
+chmodSync(moved, 0o755);
+const codex = async () => (await call('get')).providers.find(p => p.id === 'codex');
+// `call` waits for the answer, so a test question is started without waiting.
+const testCodex = () => o.page.evaluate(id => { void window.app.plugins.plugins[id].store.testProvider('codex'); }, manifest.id);
+for (const kind of ['a test question', 'a question on a page']) {
+  await useTool();
+  tool({ mode: 'none', gate });
+  const count = asked();
+  if (kind === 'a test question') await testCodex(); else await ask(await good('createPage', { title: 'Path changes', goal: 'Stay honest' }));
+  await until('the tool starts', () => asked() > count);
+  await call('setProvider', 'codex', { file: moved });
+  await until('the new path is checked', async () => (await codex()).state === 'signed-in');
+  writeFileSync(gate, '');
+  await wait(2000);
+  const { state, answeredAt } = await codex();
+  assert.deepEqual([state, answeredAt ?? null], ['signed-in', null], `${kind} to the old path says nothing about the new one`);
+}
+await useTool();
+tool({ mode: 'none', gate });
+await o.page.evaluate(([id, file]) => { const { store } = window.app.plugins.plugins[id]; store.setProvider('codex', { file }); void store.testProvider('codex'); }, [manifest.id, moved]);
+await wait(2500);
+assert.equal((await codex()).state, 'testing', 'the check that a new path starts does not hide a running test');
+writeFileSync(gate, '');
+await until('the test answers', async () => (await codex()).state === 'answered');
+await useTool();
 
 step('typing in the note while the answer arrives');
 const typed = await good('createPage', { title: 'Typed in', goal: 'Start here' });
