@@ -229,8 +229,10 @@ try {
   await file(main, has(/^- .*Claude.*\^t2$/m, '- [ ] Set up the calendar with all twelve kayaks ^n1', 'rests on [[#^d1]]'));
 
   begin('a challenge from Perplexity that is kept');
-  sent = await ask('Check the booking decision.', { provider: 'perplexity', answer: { mode: 'challenge', target: 'd1' } });
+  sent = await ask('Check the booking decision.', { provider: 'perplexity', model: 'high', answer: { mode: 'challenge', target: 'd1' } });
   assert.equal(sent.flavor, 'perplexity');
+  assert.ok(sent.args.includes('high'), 'the tool gets the ID');
+  await file(main, has('Perplexity (High: Stand-in Large) · '));
   await turn('t3', 'answered');
   await see('[data-item="d1"][data-state="challenged"]');
   await file(main, has('  - Challenge, pending · [[#^d1]] ^p4', 'https://example.com/plans'));
