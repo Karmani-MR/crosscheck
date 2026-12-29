@@ -206,7 +206,9 @@ test('Approve accepts a note that was saved again or tagged with the text the us
     if (how === 'permissions') assert.equal(lstatSync(f.path(monday)).mode & 0o777, 0o600);
   }
   const f = fixture(t);
-  f.write(monday, text);
+  // A new file, because two saves within one tick of the file clock look like one.
+  writeFileSync(join(f.dir, 'new'), text);
+  renameSync(join(f.dir, 'new'), f.path(monday));
   const run = await f.apply(f.append);
   assert.equal(run.entries[0]!.state, 'conflict');
   assert.equal(f.read(monday), text);
