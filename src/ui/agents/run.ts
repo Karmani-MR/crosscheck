@@ -60,7 +60,7 @@ export class RunPane extends Pane {
     return { el, note, rows: this.addChild(new Rows<Shown>(el.createDiv(), s => String(s.index), () => new ChangeCard(this))) };
   }
 
-  draw({ runs }: AgentsView) {
+  draw({ runs, seconds }: AgentsView) {
     const run = runs.find(r => r.id === this.id), had = this.run, doc = this.el.doc;
     if (!run) return false;
     this.run = run;
@@ -77,7 +77,7 @@ export class RunPane extends Pane {
       const words = this.progress.createDiv({ cls: 'crosscheck-run-words' });
       words.createSpan({ cls: 'crosscheck-by', text: run.stopping ? 'Stopping' : RUN_STATES[run.state] });
       if (run.activity && !run.stopping) words.createSpan({ cls: 'crosscheck-activity', text: run.activity });
-      this.elapsed = this.progress.createSpan({ cls: 'crosscheck-elapsed', attr: { 'aria-label': 'Time so far. It gives up after 10 minutes.' } });
+      this.elapsed = this.progress.createSpan({ cls: 'crosscheck-elapsed', attr: { 'aria-label': `Time so far. It gives up after ${plural(seconds / 60, 'minute')}.` } });
       const stop = button(this.progress, { text: 'Stop', action: 'stop', run: () => this.desk.agents.stop(this.id) });
       if (run.stopping) stop.setAttr('aria-disabled', 'true');
       if (inStop) stop.focus();
