@@ -1,6 +1,7 @@
 import { Events, MarkdownView, Notice, type App, type PaneType, type Plugin } from 'obsidian';
 import type { Store } from '../app/store';
 import type { Drafts } from './composer';
+import { AGENTS_VIEW } from './agents/view';
 import { tell } from './dom';
 import { LIST_VIEW } from './list-view';
 import { PagePicker, PasteChatModal } from './modals';
@@ -40,6 +41,13 @@ export class Actions {
 
   /** The start screen, for when there is no chat to open. */
   async openStart() { await this.openPage(''); }
+
+  async openAgents() {
+    const { workspace } = this.app, open = workspace.getLeavesOfType(AGENTS_VIEW)[0], leaf = open ?? workspace.getLeaf('tab');
+    if (!open) await leaf.setViewState({ type: AGENTS_VIEW, active: true });
+    await workspace.revealLeaf(leaf);
+    workspace.setActiveLeaf(leaf, { focus: true });
+  }
 
   async openList() {
     const leaf = await this.app.workspace.ensureSideLeaf(LIST_VIEW, 'left', { active: true, reveal: true });

@@ -75,6 +75,23 @@ export class PasteChatModal extends FormModal {
   }
 }
 
+interface Question { title: string; text: string; items?: string[]; more?: string; action: string; run(): Promise<string>; closed?(): void }
+
+/** Asks before something that can't be taken back, and names what it is about. */
+export class ConfirmModal extends FormModal {
+  constructor(app: App, at: HTMLElement, private question: Question) { super(app, at); }
+  onOpen() {
+    const { title, text, items = [], more, action } = this.question;
+    this.setTitle(title);
+    if (text) this.contentEl.createEl('p', { text });
+    if (items.length) { const list = this.contentEl.createEl('ul'); for (const item of items) list.createEl('li', { text: item }); }
+    if (more) this.contentEl.createEl('p', { text: more });
+    this.finish(action);
+  }
+  onClose() { super.onClose(); this.question.closed?.(); }
+  protected send() { return this.question.run(); }
+}
+
 export class PagePicker extends FuzzySuggestModal<PageSummary> {
   constructor(app: App, private pages: PageSummary[], private choose: (path: string) => void) {
     super(app);

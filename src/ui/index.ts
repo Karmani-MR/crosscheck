@@ -2,6 +2,8 @@ import { TFile, type Plugin } from 'obsidian';
 import type { Store } from '../app/store';
 import type { Agents } from '../app/agents-contract';
 import { Actions } from './actions';
+import type { AgentDrafts } from './agents/desk';
+import { AGENTS_VIEW, CrosscheckAgentsView } from './agents/view';
 import type { Drafts } from './composer';
 import { ICON } from './host';
 import { CrosscheckListView, LIST_VIEW } from './list-view';
@@ -14,7 +16,16 @@ export function registerUi(plugin: Plugin, store: Store, agents?: Agents): void 
   const drafts: Drafts = new WeakMap();
   const actions = new Actions(plugin, store, drafts);
   plugin.registerView(PAGE_VIEW, leaf => new CrosscheckPageView(leaf, store, actions, drafts));
-  plugin.registerView(LIST_VIEW, leaf => new CrosscheckListView(leaf, store, actions));
+  plugin.registerView(LIST_VIEW, leaf => new CrosscheckListView(leaf, store, actions, agents));
+  if (agents) {
+    const typed: AgentDrafts = { tasks: new Map(), forms: new Map() };
+    plugin.registerView(AGENTS_VIEW, leaf => new CrosscheckAgentsView(leaf, agents, typed));
+    plugin.addCommand({ id: 'open-agents', name: 'Open agents (pilot)', checkCallback: checking => {
+      const { on } = agents.get();
+      if (on && !checking) void actions.openAgents();
+      return on;
+    } });
+  }
   plugin.addSettingTab(new CrosscheckSettings(plugin.app, plugin, store, agents));
   plugin.addRibbonIcon(ICON, 'Open Crosscheck', () => {
     void actions.openList().then(() => { if (!store.get().pages.length) void actions.openStart(); });
