@@ -867,7 +867,7 @@ await call('setSettings', { answers: ANSWERS });
 step('an exact title and goal stand until the user edits them in the note');
 assert.match(o.read(pair[0]), /# One ＜ two[\s\S]*a ＝ b/);
 writeFileSync(path.join(o.vault, pair[0]), o.read(pair[0]).replace('a ＝ b', 'my own goal'));
-await until('the edit wins', async () => (await view(pair[0])).page.goal === 'my own goal');
+await until('the edit wins', async () => (await view(pair[0])).page?.goal === 'my own goal');
 assert.equal((await view(pair[0])).page.title, 'One < two');
 const own = await good('preview', about1(pair[0]));
 assert.ok(own.text.includes('One < two') && own.text.includes('my own goal') && !own.text.includes('a = b'));
