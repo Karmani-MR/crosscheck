@@ -245,6 +245,8 @@ export class FileGate {
       // the remaining copy if the first one changed before the second write.
       if (copy) {
         if (!undo) this.current(copy, true);
+        // The original may never have been removed, or a crash may have left it unclear.
+        else if (copy.state !== 'undone') this.current(copy, false);
         else {
           check(copy.before && copy.restoredStamp, conflict);
           this.current({ ...copy, before: { ...copy.before, stamp: copy.restoredStamp } }, false);
@@ -315,8 +317,8 @@ export class FileGate {
           this.journal.save(run);
           let started = false;
           try {
-            const copy = undo && entry.kind === 'move' && s === entry.steps[0] && entry.steps[1]?.state === 'undone'
-              ? entry.steps[1] : steps[i - 1];
+            // The new copy of a moved note goes only when the original is known to be in its place.
+            const copy = undo && entry.kind === 'move' && s === entry.steps[0] ? entry.steps[1] : steps[i - 1];
             const mode = entry.kind === 'move' ? entry.steps[1]?.before?.mode : undefined;
             await this.change(s, undo, control, () => { started = true; }, copy, mode, entry.localNotes);
             s.state = undo ? 'undone' : 'done';
