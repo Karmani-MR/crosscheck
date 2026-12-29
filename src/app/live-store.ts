@@ -1,7 +1,7 @@
 import { FileSystemAdapter, TFile, TFolder, normalizePath, type Plugin } from 'obsidian';
 import { REPLY_SCHEMA, type Edit, type NewTurn, type TurnResult } from '../page/contract';
 import { engine } from '../page/engine';
-import type { ItemId, Page, ProposalId, TurnId } from '../page/model';
+import type { ItemId, Page, ProposalId, RunMark, TurnId } from '../page/model';
 import { providers } from '../providers';
 import type { Outcome, Provider } from '../providers/types';
 import { Leftovers } from '../runtime/leftovers';
@@ -14,6 +14,8 @@ import type { Ask, LiveRun, ModelChoice, Packet, PageSummary, PageView, Provider
 const RUN_SECONDS = 600;
 const TEST_SECONDS = 120;
 const NOTE_LIMIT = 20000;
+/** Changes the plugin may make to one page by itself before the user asks something there again. */
+const MAX_AUTOMATIC = 10;
 const DEFAULTS: Settings = { folder: 'Crosscheck', taskFolder: '', provider: '' };
 const EMPTY: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
 
@@ -38,6 +40,7 @@ export class LiveStore implements Store {
   private listeners = new Set<() => void>();
   private modelLists = new Map<string, Promise<ModelChoice[]>>();
   private probes = new Map<string, number>();
+  private automatic = new Map<TFile, number>();
   private snapshot!: Snapshot;
   private ready = false;
   private looked = false;
@@ -193,22 +196,23 @@ export class LiveStore implements Store {
     // Claimed before the first wait, so a double click cannot start two runs.
     this.runs.set(file, { live, control });
     const turn: NewTurn = { by: provider.name, model: ask.model || undefined, at: minute(), question: ask.question.trim() };
-    const until = new Date(Date.now() + (RUN_SECONDS + 60) * 1000).toISOString();
-    const begun = await this.edit(ask.path, text => engine.begin(text, turn, { device: this.device, until }));
+    const mark: RunMark = { device: this.device, until: new Date(Date.now() + (RUN_SECONDS + 60) * 1000).toISOString() };
+    const begun = await this.edit(ask.path, text => engine.begin(text, turn, mark));
     if (!begun.ok) {
       this.runs.delete(file);
       this.changed(file);
       return begun;
     }
     live.turn = begun.value;
+    this.automatic.delete(file);
     this.changed(file);
     this.savePrefs(provider, { model: ask.model });
     void this.setSettings({ provider: provider.id });
-    void this.finishRun(file, provider, turn, ask, control);
+    void this.finishRun(file, provider, turn, mark, ask, control);
     return begun;
   }
 
-  private async finishRun(file: TFile, provider: Provider, turn: NewTurn, ask: Ask & { packet: string }, control: AbortController) {
+  private async finishRun(file: TFile, provider: Provider, turn: NewTurn, mark: RunMark, ask: Ask & { packet: string }, control: AbortController) {
     const { live } = this.runs.get(file)!;
     const tool = this.prefs(provider).file;
     const outcome = await run({
@@ -221,22 +225,23 @@ export class LiveStore implements Store {
 
     const saved = await this.edit(file.path, text => {
       const parsed = engine.parse(text);
-      return engine.finish(text, live.turn, turn, result(provider, outcome, parsed.ok ? parsed.page : EMPTY));
+      return engine.finish(text, live.turn, turn, result(provider, outcome, parsed.ok ? parsed.page : EMPTY), mark);
     });
-    if (!saved.ok) await this.rescue(turn, provider, outcome);
+    if (!saved.ok) await this.rescue(file, saved.message, turn, provider, outcome);
     this.runs.delete(file);
     this.learn(provider, tool, outcome);
     if (this.file(file.path)) await this.read(file); else this.changed(file);
   }
 
   /** The page is gone or cannot be written. An answer that was paid for is still kept. */
-  private async rescue(turn: NewTurn, provider: Provider, outcome: Outcome) {
+  private async rescue(page: TFile, why: string, turn: NewTurn, provider: Provider, outcome: Outcome) {
     const text = outcome.status === 'answered' ? engine.readReply(outcome.text, EMPTY).reply : outcome.partial && engine.readReply(outcome.partial, EMPTY).reply;
     if (!text) return;
+    const cause = this.file(page.path) === page ? `This answer could not be added to [[${this.app.metadataCache.fileToLinktext(page, '')}]]. ${why}` : 'The page for this answer was gone when it arrived.';
     const quote = (body: string) => body.split(/\r\n|[\r\n\u2028\u2029]/).map(line => `> ${line}`).join('\n');
     try {
       await this.app.vault.create(await this.freePath(`Answer from ${provider.name} ${turn.at.replace(':', '.')}`),
-        `The page for this answer was gone when it arrived.\n\n${quote(text)}\n`);
+        `${cause}\n\n${quote(text)}\n`);
     } catch { /* nothing else can be done without risking the user's files */ }
   }
 
@@ -397,22 +402,26 @@ export class LiveStore implements Store {
   private async markInterrupted(file: TFile, page: Page) {
     if (this.runs.has(file) || this.closed) return;
     for (const turn of page.turns) {
+      const written = () => this.automatic.get(file) ?? 0;
+      if (written() >= MAX_AUTOMATIC) return;
       if (turn.state !== 'waiting' || !turn.run) continue;
       if (turn.run.device !== this.device && Date.now() < Date.parse(turn.run.until)) continue;
       const cloud = providers.find(p => p.name === turn.by)?.runsIn === 'cloud';
       await this.edit(file.path, text => {
         const now = engine.parse(text);
         // It may have been answered or started again since it was read.
-        if (this.runs.has(file) || !now.ok || !now.page.turns.some(t => t.id === turn.id && t.state === 'waiting')) return { ok: false, why: '' };
+        if (this.runs.has(file) || written() >= MAX_AUTOMATIC || !now.ok || !now.page.turns.some(t => t.id === turn.id && t.state === 'waiting')) return { ok: false, why: '' };
         const marked = engine.finish(text, turn.id, { by: turn.by, model: turn.model, at: turn.at, question: turn.question }, {
           state: 'interrupted', partial: '',
           message: `Obsidian closed before the answer arrived. Nothing was sent again.${cloud ? ` ${turn.by} may have finished it online, so look there before asking again.` : ''}`,
-        });
+        }, turn.run);
         // Writing here causes another read. If the turn were still waiting then, this would never end.
         const after = marked.ok && engine.parse(marked.text);
         const waiting = (p: Page) => p.turns.filter(t => t.state === 'waiting').length;
         const ended = after && after.ok && after.page.turns.length === now.page.turns.length && waiting(after.page) < waiting(now.page);
-        return ended ? marked : { ok: false, why: '' };
+        if (!ended) return { ok: false, why: '' };
+        this.automatic.set(file, written() + 1);
+        return marked;
       });
     }
   }

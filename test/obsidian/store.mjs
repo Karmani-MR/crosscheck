@@ -147,6 +147,26 @@ writeFileSync(path.join(o.vault, edited), stale);
 await wait(4000);
 assert.equal(o.read(edited).match(/^### /gm).length, 1);
 
+step('the plugin changes a page by itself only so many times');
+const many = await good('createPage', { title: 'Many waiting', goal: 'Stay small' });
+const turns = Array.from({ length: 14 }, (_, i) => `### 2026-01-02 03:${10 + i} Codex ^t${i + 1}\n\n> [!question] You asked\n> Number ${i}\n\n> [!todo] Waiting for Codex\n> Run elsewhere, gives up at 2026-01-02T03:14:00.000Z\n`);
+writeFileSync(path.join(o.vault, many), `${o.read(many).trimEnd()}\n\n${turns.join('\n')}`);
+await wait(5000);
+assert.deepEqual([o.read(many).match(/^### /gm).length, o.read(many).match(/Interrupted/g).length], [14, 10]);
+
+step('an answer the page cannot take is kept, with the real reason');
+const refused = await good('createPage', { title: 'Not a page now', goal: 'Refuse' });
+tool({ mode: 'none', gate });
+await ask(refused);
+writeFileSync(path.join(o.vault, refused), o.read(refused).replace('crosscheck: 1\n', ''));
+await wait(1500);
+const mine = o.read(refused);
+writeFileSync(gate, '');
+const kept = () => readdirSync(path.join(o.vault, 'Crosscheck')).map(n => o.read(`Crosscheck/${n}`)).find(t => t.startsWith('This answer could not be added to [[Not a page now]]'));
+await until('the answer is kept', kept);
+assert.match(kept(), /Crosscheck property[\s\S]*Morning demand/);
+assert.equal(o.read(refused), mine);
+
 step('a crash during a run');
 const crashed = await good('createPage', { title: 'Crashed', goal: 'Crash me' });
 tool({ mode: 'slow' });

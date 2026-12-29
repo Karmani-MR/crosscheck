@@ -80,8 +80,11 @@ export interface PageEngine {
   parse(text: string): Parsed;
   /** Saves the question before anything runs. Also gives hand-written items their IDs. */
   begin(text: string, turn: NewTurn, run: RunMark): Edit<TurnId>;
-  /** `turn` is passed again so the answer survives even if the user deleted the waiting turn. */
-  finish(text: string, id: TurnId, turn: NewTurn, result: TurnResult): Edit<{ turn: TurnId; proposals: ProposalId[] }>;
+  /**
+   * `turn` is passed again so the answer survives even if the user deleted the waiting turn.
+   * `run` is what `begin` was given. It tells two questions asked in the same minute apart.
+   */
+  finish(text: string, id: TurnId, turn: NewTurn, result: TurnResult, run?: RunMark): Edit<{ turn: TurnId; proposals: ProposalId[] }>;
   /** Adds an outside conversation as a turn. */
   paste(text: string, turn: { from: string; at: string; chat: string }): Edit<TurnId>;
   /** For decide, open, close and next. `text` in the choice is the user's edited wording. */
