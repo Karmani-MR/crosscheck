@@ -11,8 +11,8 @@ const IDENTITY = /transcri/i;
 const TRIES = 3;
 /** The first time, macOS may have to download a language model. */
 const LIMIT_MS = 10 * 60 * 1000;
-/** An answer takes about a second, but now and then one yap gets none from macOS while another one does. */
-export const patience = (seconds: number) => 3000 + seconds * 100;
+/** An answer takes less than a second, but often enough one yap gets none from macOS while another one does. */
+export const patience = (seconds: number) => 1500 + seconds * 100;
 const INSTALL = 'brew install yap';
 const DICTATE = 'You can also use the Dictation feature of macOS in the question field.';
 

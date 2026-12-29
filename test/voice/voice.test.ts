@@ -111,8 +111,8 @@ test('yap is asked what it is only once', async () => {
   assert.equal(readFileSync(asked, 'utf8'), 'x\n');
 });
 
-test('another try begins after 3 seconds and a tenth of the recording', () => {
-  assert.deepEqual([0, 10, 60, 300].map(patience), [3000, 4000, 9000, 33000]);
+test('another try begins after 1.5 seconds and a tenth of the recording', () => {
+  assert.deepEqual([0, 10, 60, 300].map(patience), [1500, 2500, 7500, 31500]);
 });
 
 /** What each try does, in order. Gives the result and how often another try began, and makes sure that every process is gone. */

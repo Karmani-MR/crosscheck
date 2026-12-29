@@ -571,6 +571,18 @@ try {
   assert.deepEqual(mine(), []);
   console.log('ok   closing Obsidian removes the recording');
 
+  // The same right after Cancel, while yap still needs a moment to end.
+  await start();
+  await engine({ wait: 20000, linger: 975 });
+  await talk();
+  await cc('mic').click();
+  for (let i = 0; i < 150 && !mine().length; i++) await wait(100);
+  assert.equal(mine().length, 1);
+  await cc('cancel-voice').click();
+  await o.close();
+  assert.deepEqual(mine(), []);
+  console.log('ok   closing Obsidian right after Cancel removes the recording');
+
   // It crashes, so nothing can be removed until the next start.
   await start();
   await engine({ wait: 20000 });
@@ -583,6 +595,23 @@ try {
   await start({ vault });
   assert.deepEqual(mine(), []);
   console.log('ok   after a crash, the next start removes it');
+
+  // Two were cancelled, and Obsidian quits before either yap has ended.
+  await engine({ wait: 20000, linger: 20000 });
+  for (const count of [1, 2]) {
+    await talk();
+    await cc('mic').click();
+    for (let i = 0; i < 150 && mine().length < count; i++) await wait(100);
+    await cc('cancel-voice').click();
+    await quiet();
+    assert.equal(mine().length, count, 'it was removed while yap still had it open');
+  }
+  // Asked in the same moment, because nothing runs after it when Obsidian really quits.
+  assert.deepEqual(await page.evaluate(ours => { window.app.workspace.trigger('quit'); return ours.filter(name => require('fs').existsSync(require('path').join(require('os').tmpdir(), name))); }, mine()), []);
+  await page.evaluate(async () => { const { plugins } = window.app; await plugins.disablePlugin('crosscheck'); await plugins.enablePlugin('crosscheck'); });
+  await panel();
+  await cc('question').waitFor();
+  console.log('ok   quitting right after Cancel removes every recording');
 
   // The plugin is turned off while it listens, and while yap works.
   for (const step of ['Listening', 'Writing down']) {

@@ -33,7 +33,8 @@ export class Voice {
   private recording?: Recording;
   /** Raised when there was no answer yet and another try to write it down began. */
   again = false;
-  private file?: SoundFile;
+  /** Every recording still on disk. After Cancel, one stays until yap has ended, and another can begin meanwhile. */
+  private files = new Set<SoundFile>();
   private work?: AbortController;
   private listeners = new Set<() => void>();
   private timer = 0;
@@ -87,12 +88,13 @@ export class Voice {
       if (attempt !== this.attempt) return;
       if (peak < SILENT) result = { text: '' };
       else {
-        const file = this.file = new SoundFile(wav(samples));
-        try { result = await this.engine.transcribe(file.path, samples.length / RATE, signal, () => { if (attempt === this.attempt) { this.again = true; this.tell(); } }); } finally { file.remove(); }
+        const file = new SoundFile(wav(samples));
+        this.files.add(file);
+        try { result = await this.engine.transcribe(file.path, samples.length / RATE, signal, () => { if (attempt === this.attempt) { this.again = true; this.tell(); } }); } finally { file.remove(); this.files.delete(file); }
       }
     } catch { result = { problem: { message: 'The recording could not be used. Try again.' } }; }
     if (attempt !== this.attempt) return;
-    this.file = this.work = undefined;
+    this.work = undefined;
     if ('problem' in result) { this.fail(result.problem); return; }
     if (!result.text) { this.fail({ message: NOTHING }); return; }
     this.speech = undefined;
@@ -100,7 +102,7 @@ export class Voice {
     speech!.words(result.text);
   }
 
-  /** Throws away what was said. */
+  /** Throws away what was said. finish() removes the file once nothing reads it any more. */
   cancel() {
     this.attempt++;
     window.clearInterval(this.timer);
@@ -108,8 +110,6 @@ export class Voice {
     this.recording = undefined;
     this.work?.abort();
     this.work = undefined;
-    // finish() removes the file once nothing reads it any more.
-    this.file = undefined;
     this.speech = this.problem = undefined;
     this.go('idle');
   }
@@ -117,9 +117,8 @@ export class Voice {
   /** For plugin unload and app quit, where there is no time to wait. */
   close() {
     this.closed = true;
-    const { file } = this;
     this.cancel();
-    file?.remove();
+    for (const file of this.files) file.remove();
     this.speaker.stop();
   }
 
