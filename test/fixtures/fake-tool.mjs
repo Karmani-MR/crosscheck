@@ -4,6 +4,7 @@
 // given a different answer each time: { "mode": "challenge", "target": "d1" }.
 //   mode     decide | next | challenge | close | none | blank | bad-target | broken | slow | failing | hostile
 //            offline | silent (says nothing at all, as when stopped early)
+//            hang (gives its whole answer, but never says that it is done) | fails late (gives it, then fails)
 //   target   the decision or question ID that next, challenge and close name
 //   reply, proposals   replace the built-in wording
 //   delayMs, gate      wait this long, or until the gate file exists, before answering
@@ -115,13 +116,17 @@ const say = text => {
   if (flavor === 'claude') print({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
 };
 
-if (mode === 'failing') {
-  say('Half of an answer before it went wrong.');
+const fail = () => {
   const message = 'The stand-in tool was told to fail.';
   if (flavor === 'codex') print({ type: 'turn.failed', error: { message } });
   if (flavor === 'perplexity') print({ type: 'turn.failed', error: { message } });
   if (flavor === 'claude') print({ type: 'result', subtype: 'error_during_execution', is_error: true, result: message });
   process.exit(1);
+};
+
+if (mode === 'failing') {
+  say('Half of an answer before it went wrong.');
+  fail();
 }
 
 const delay = script.delayMs ?? (mode === 'slow' ? 60000 : 0);
@@ -139,6 +144,8 @@ if (mode === 'broken') {
   // The others only get the format asked for in words: prose, then a last fenced block.
   say(`${result.reply}\n\n\`\`\`crosscheck\n${JSON.stringify({ proposals: result.proposals })}\n\`\`\``);
 }
+if (mode === 'hang') await new Promise(r => setTimeout(r, 60000));
+if (mode === 'fails late') fail();
 if (flavor === 'codex') print({ type: 'turn.completed', usage: {} });
 if (flavor === 'perplexity') print({ type: 'turn.completed' });
 if (flavor === 'claude') print({ type: 'result', subtype: 'success', is_error: false, result: '' });

@@ -335,6 +335,21 @@ await o.closeSettings();
 await lostNews(o.page).waitFor();
 await until('no longer listed', async () => !(await orphans()).length);
 
+step('an answer that had arrived is kept when its run is stopped or fails');
+for (const mode of ['hang', 'fails late']) for (const provider of ['codex', 'claude', 'perplexity']) {
+  const cut = await good('createPage', { title: `Cut off ${provider} ${mode}`, goal: 'Stop me' });
+  tool({ mode });
+  await ask(cut, undefined, provider);
+  if (mode === 'hang') {
+    await wait(1000);
+    await call('stop', cut);
+  }
+  await until('ended', async () => turnsOf(cut)[0]?.state !== 'waiting');
+  const [turn] = turnsOf(cut);
+  assert.notEqual(turn.state, 'answered');
+  assert.match(turn.reply, /^A hosted calendar is the quickest[^]*Decision: Use a hosted booking calendar\n\nQuestion: Does the calendar take deposits\?$/);
+}
+
 step('a run whose question was replaced can be stopped');
 const taken = await good('createPage', { title: 'Taken over', goal: 'Stop me' });
 tool({ mode: 'slow' });

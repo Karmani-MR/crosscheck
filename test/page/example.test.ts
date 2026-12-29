@@ -4,6 +4,7 @@ import test from 'node:test';
 import { memory } from './memory';
 const engine = memory();
 import type { Edit, RawProposal } from '../../src/page/contract';
+import { partText } from '../../src/page/reply';
 
 const fresh = engine.create({
   title: 'Pick a booking system', goal: 'Choose one before April.', date: '2026-12-29', sample: true,
@@ -313,4 +314,11 @@ test('failure states and pasted chats are preserved and never parsed for proposa
   assert.equal(t.question, '');
   assert.equal(t.state, 'pasted');
   assert.deepEqual(t.proposals, []);
+});
+
+test('Part of an answer is kept: a whole one as text, anything else as it came', () => {
+  const raw = { reply: 'Not yet.', proposals: [{ kind: 'challenge', target: 'd1', text: 'No deposits', source: null, restsOn: [] }] };
+  assert.equal(partText(JSON.stringify(raw)), 'Not yet.\n\nChallenge to d1: No deposits');
+  assert.equal(partText(JSON.stringify({ reply: '', proposals: [] })), '');
+  for (const half of ['{"reply": "Not y', '{"other": 1}', 'Half an answer']) assert.equal(partText(half), half);
 });

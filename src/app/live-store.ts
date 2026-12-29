@@ -3,6 +3,7 @@ import { REPLY_SCHEMA, type CheckedReply, type Edit, type NewTurn, type Prepared
 import { engine } from '../page/engine';
 import { noteLine } from '../page/markdown';
 import type { ItemId, Page, ProposalId, RunMark, TurnId } from '../page/model';
+import { partText } from '../page/reply';
 import { providers } from '../providers';
 import type { Outcome, Provider } from '../providers/types';
 import { Leftovers } from '../runtime/leftovers';
@@ -748,9 +749,6 @@ function result(provider: Provider, outcome: Outcome, page: Page): TurnResult {
     if (answer.reply.trim() || answer.proposals.length || answer.comments.length) return { state: 'answered', answer };
     return { state: 'failed', message: `${provider.name} finished without an answer.`, partial: '' };
   }
-  // Half of a JSON reply is not worth showing.
-  const partial = outcome.partial && !(provider.structure === 'schema' && outcome.partial.trimStart().startsWith('{'))
-    ? outcome.partial : '';
   // "You stopped it" is only said when it is known to have stopped.
-  return { state: outcome.status === 'stopped' && !outcome.mayStillBeRunning ? 'stopped' : 'failed', message: explain(outcome), partial };
+  return { state: outcome.status === 'stopped' && !outcome.mayStillBeRunning ? 'stopped' : 'failed', message: explain(outcome), partial: partText(outcome.partial) };
 }

@@ -82,11 +82,19 @@ export function check(page: Page, candidates: (RawProposal | CheckedProposal)[],
   return all;
 }
 
-export function readReply(raw: string, page: Page): CheckedReply {
+function read(raw: string): RawReply | undefined {
   const data = unpack(raw);
-  const comments: string[] = [];
-  if (!data || !Array.isArray(data.proposals) || !data.proposals.every(valid)) {
-    return { format: 'none', reply: newlines(raw), proposals: [], comments };
-  }
+  return data && Array.isArray(data.proposals) && data.proposals.every(valid) ? data : undefined;
+}
+
+export function readReply(raw: string, page: Page): CheckedReply {
+  const data = read(raw), comments: string[] = [];
+  if (!data) return { format: 'none', reply: newlines(raw), proposals: [], comments };
   return { format: 'ok', reply: newlines(data.reply), proposals: check(page, data.proposals, comments), comments };
+}
+
+/** What arrived from a run that then failed or was stopped. Nothing in it can be accepted, so proposals are only words. */
+export function partText(raw: string): string {
+  const data = read(raw);
+  return data ? [newlines(data.reply), ...data.proposals.filter(p => p.text.trim()).map(inWords)].filter(Boolean).join('\n\n') : raw;
 }
