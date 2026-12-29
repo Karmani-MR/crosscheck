@@ -8,8 +8,9 @@
 - Agents, a pilot that is off unless you turn it on. An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes, see the exact text, and press run.
 - Added lines, changed lines, simple properties and new notes are made at once, where you allowed it, and can be undone. Moves, deletions, removed lines and anything the check is unsure of wait for you.
 - Use agents only in a separate vault that does not sync, and keep a copy of it.
-- Agents do not work on Windows yet. They have not been tried on a Mac or with a real Codex.
+- Agents do not work on Windows yet. They have been tried only in part on a Mac with a real Codex.
 - If you move or rename the vault's folder, agents start there with no agents and an empty history.
+- A folder that agents must not touch stays protected when the setting spells its name with the other sharp s (ẞ or ß).
 - Fixed: after you changed the path of Perplexity, names from the earlier list could still be used.
 - Fixed: a very long, empty or malformed name in Perplexity's list is replaced by the model's ID.
 
