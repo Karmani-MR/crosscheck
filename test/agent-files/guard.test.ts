@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { linkSync, mkdirSync, renameSync, symlinkSync } from 'node:fs';
+import { linkSync, mkdirSync, readdirSync, renameSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { FileGate } from '../../src/agent-files';
 import { templateFolders } from '../../src/agent-files/obsidian';
@@ -54,15 +54,53 @@ test('a refused destination skips that operation without canceling independent e
   assert.equal(f.gate.history().length, 0);
 });
 
-test('alias collisions on disk and within a single response are refused', async t => {
-  const f = fixture(t);
-  f.write('Shop/E\u0301te.md', 'decomposed');
-  f.write('Shop/Éte.md', 'composed');
-  f.write('Shop/mOnday.md', 'other');
-  assert.throws(() => f.preview(['Shop/Éte.md']));
-  assert.throws(() => f.preview());
-  await assert.rejects(f.apply(f.create, { ...f.create, name: 'handoff.md' }));
-  assert.ok(!f.exists('Shop/Handoff.md'));
+// Most Mac disks take these two spellings for one file. Other disks keep both.
+const spellings = [
+  ['Handoff.md', 'handoff.md'], ['Éte.md', 'éte.md'], ['Éte.md', 'E\u0301te.md'], ['E\u0301te.md', 'Éte.md'],
+] as const;
+
+test('a name that differs from the one on disk only by capitals or accents never reaches that note', async t => {
+  for (const [stored, asked] of spellings) {
+    const f = fixture(t);
+    f.write('Shop/' + stored, 'Mine');
+    const sameFile = f.exists('Shop/' + asked);
+    const refused = async () => {
+      const before = readdirSync(f.path('Shop')).sort();
+      assert.throws(() => f.preview(['Shop/' + asked]));
+      for (const change of [{ ...f.create, name: asked }, op('move', { file: f.file, folder: f.folder, name: asked })]) {
+        const p = f.preview();
+        await assert.rejects(f.gate.apply(p, reply({ ...change, folder: p.folders[0]!.id, file: change.file && p.files[0]!.id }), f.control),
+          /spelling|unambiguous/);
+      }
+      assert.deepEqual(readdirSync(f.path('Shop')).sort(), before);
+      assert.equal(f.read('Shop/' + stored), 'Mine');
+      assert.equal(f.read(monday), text);
+    };
+    await refused();
+    f.write('Shop/' + asked, 'Mine');
+    assert.equal(readdirSync(f.path('Shop')).filter(name => name.endsWith('te.md') || /^handoff/i.test(name)).length, sameFile ? 1 : 2);
+    await refused();
+    // With both on disk, neither can be meant for certain.
+    if (!sameFile) assert.throws(() => f.preview(['Shop/' + stored]));
+  }
+  assert.throws(() => fixture(t).gate.bind('shop', true, true), /spelling/);
+});
+
+test('two new notes in one response that differ only by capitals or accents never share a file', async t => {
+  for (const [one, two] of spellings) {
+    const f = fixture(t);
+    const run = f.apply({ ...f.create, name: one, text: 'One' }, { ...f.create, name: two, text: 'Two' });
+    const made = () => readdirSync(f.path('Shop')).filter(name => name.endsWith('.md') && name !== 'Monday.md');
+    if (one.normalize('NFC') !== two.normalize('NFC')) {
+      await assert.rejects(run, /ambiguous spelling/);
+      assert.deepEqual(made(), []);
+      continue;
+    }
+    // The decomposed name is refused by itself, so only the other note is made.
+    assert.deepEqual((await run).entries.map(e => e.state).sort(), ['applied', 'conflict']);
+    assert.deepEqual(made(), ['Éte.md']);
+    assert.equal(f.read('Shop/Éte.md'), one === 'Éte.md' ? 'One' : 'Two');
+  }
 });
 
 test('reject both kinds of links, intermediate links, a replaced grant and a swapped subfolder', async t => {

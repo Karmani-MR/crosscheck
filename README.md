@@ -98,7 +98,7 @@ Tested with a stand-in program and a stand-in server. `llm` 0.38 was also run on
 
 ## Agents (pilot)
 
-An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes. Codex sends back a list of changes, and Crosscheck checks them and makes them. Codex itself gets no tools and no access to your notes beyond the text it is sent.
+An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes. Codex sends back a list of changes, and Crosscheck checks them and makes them. Codex is the only AI that agents can use. Crosscheck turns its tools off and sends it no path, only the text you were shown. This does not take every tool away: Codex 0.170.0 still offers most models a tool that runs scripts. See [What each tool can still reach](#what-each-tool-can-still-reach).
 
 This is a pilot. Use it only in a separate vault on your own disk that does not sync, and keep a copy of that vault. It is off until you turn on **Settings → Crosscheck → Agents (pilot)**, for one vault on one computer. It works on macOS and Linux.
 
@@ -118,7 +118,7 @@ What is never changed: chats and answer files, hidden folders, your template fol
 - One agent runs at a time, with a ten-minute limit, and only when you press run. There are no schedules.
 - **Stop** before Codex has answered: no note is changed. **Stop** while notes are being changed: the step under way finishes, and nothing after it starts. A stopped move can leave the note in both places. What was changed stays, is shown, and can be undone. Text already sent stays with OpenAI.
 - If Obsidian closes during a run, the run is marked as cut off at the next start. Nothing is resumed or sent again.
-- **Undo** works only while the note is still as the agent left it, and is closed in every tab. Undoing a new note moves it to your system's trash, after you agree. Undo puts back the text, not other things a file can carry, such as extended attributes.
+- **Undo** works only if the note was not saved again after the agent changed it, even with the same text, and is closed in every tab. Undoing a new note moves it to your system's trash, after you agree. Undo puts back the text, not other things a file can carry, such as extended attributes.
 - If you change an agent, or the path of Codex, what still waits in its earlier runs can only be left out. Undo keeps working.
 - To undo changes, Crosscheck keeps the text of changed notes before and after, unencrypted, in a private folder outside the vault: `~/Library/Application Support/Crosscheck` on a Mac, `~/.local/state/crosscheck` on Linux. It does not sync, stays when you remove the plugin, and is never cleared by itself. When it holds 32 MB, agents stop until you make room. If you delete it, nothing in it can be undone.
 - Your agents and the switch are in that private folder too. If you move or rename the vault's folder, agents are off there, with no agents and an empty history. The old ones stay in the private folder.
