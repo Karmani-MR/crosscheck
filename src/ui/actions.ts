@@ -139,11 +139,14 @@ export class Actions {
     const { vault } = this.app, file = vault.getFileByPath(path), now = () => file?.path ?? path;
     new PasteChatModal(this.app, at, async input => {
       if (vault.getFileByPath(now()) !== file) return 'This chat was deleted or replaced while you were here. Nothing was added.';
-      const done = await this.store.pasteChat(now(), input);
-      if (!done.ok) return done.message;
-      // Opening it again would take the place of whatever is in front by now.
-      if (this.current() === now()) (await this.openPage(now()))?.goTo(done.value);
-      else new Notice(`Added to "${now().split('/').pop()?.replace(/\.md$/, '')}".`);
+      const user = new Watch(this.app);
+      try {
+        const done = await this.store.pasteChat(now(), input);
+        if (!done.ok) return done.message;
+        // Opening it again would take the place of whatever is in front by now, and the focus from what he is typing.
+        if (this.current() === now() && !user.movedOn()) (await this.openPage(now(), false, user.untouched()))?.goTo(done.value);
+        else new Notice(`Added to "${now().split('/').pop()?.replace(/\.md$/, '')}".`);
+      } finally { user.stop(); }
       return '';
     }).open();
   }

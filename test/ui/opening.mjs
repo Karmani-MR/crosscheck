@@ -261,6 +261,98 @@ try {
     await arrives(['question', 'Crosscheck/Winter plan.md']);
     assert.equal(await note(), undefined);
   });
+
+  // An answer that is pasted, and an AI that is added.
+  const DEMO = 'Crosscheck/Pick a booking system.md';
+  const pasting = async () => {
+    await listed('Pick a booking system').click();
+    await arrives(['question', DEMO]);
+    const go = await hold('pasteChat');
+    await command('paste-chat');
+    await page.locator('.crosscheck-modal').waitFor();
+    await keys.type('ChatGPT');
+    await keys.press('Tab');
+    await keys.type('Use the old barn.');
+    await keys.press('Control+Enter');
+    await held();
+    return go;
+  };
+  const pasted = page.locator('.workspace-leaf.mod-active [data-state="pasted"]:visible');
+  const added = page.locator('.notice', { hasText: 'Added to "Pick a booking system".' });
+  const turns = () => fake((f, path) => f.pages.get(path).view.page.turns.filter(t => t.state === 'pasted').length, DEMO);
+
+  await test('a pasted answer is shown, also after a slow save', async () => {
+    const before = await turns(), go = await pasting();
+    await wait(300);
+    await go();
+    await page.locator('.crosscheck-modal').waitFor({ state: 'detached' });
+    // Obsidian puts the cursor back where it was when a dialog closes.
+    assert.deepEqual(await at(), ['question', DEMO]);
+    assert.ok(await pasted.last().evaluate(el => { const { top, bottom } = el.getBoundingClientRect(), page = el.closest('.view-content').getBoundingClientRect(); return top < page.bottom && bottom > page.top; }), 'the answer is out of sight');
+    assert.deepEqual([await turns(), await added.count()], [before + 1, 0]);
+  });
+
+  await test('a pasted answer: a question that is typed after the dialog was closed stays whole, and nothing is sent', async () => {
+    const before = await turns(), go = await pasting();
+    await keys.press('Escape');
+    await cc('question').click();
+    await keys.type('Where do ');
+    await go();
+    await keys.type('they go?');
+    await wait(200);
+    assert.deepEqual([await at(), await cc('question').inputValue()], [['question', DEMO], 'Where do they go?']);
+    assert.deepEqual([await turns(), await pasted.count() > 0, await added.count(), await calls('send')], [before + 1, true, 1, []]);
+    await keys.press('Control+a'); await keys.press('Delete');
+  });
+
+  await test('a pasted answer: half the name of another model is not used', async () => {
+    const go = await pasting();
+    await keys.press('Escape');
+    await cc('model').selectOption({ label: 'Another model…' });
+    await keys.type('large');
+    await go();
+    await keys.type('_9');
+    assert.deepEqual([await at(), await page.evaluate(() => document.activeElement.value)], [['model', DEMO], 'large_9']);
+    assert.deepEqual([await added.count(), await calls('send')], [1, []]);
+    await keys.press('Escape');
+  });
+
+  const adding = async s => {
+    const form = s.locator('.crosscheck-own-form');
+    await form.getByRole('button', { name: 'Add an AI' }).click();
+    await form.locator('[data-own="name"]').fill('Shop computer');
+    const go = await hold('saveOwn');
+    await form.getByRole('button', { name: 'Save' }).click();
+    await held();
+    return go;
+  };
+  const focused = s => s.evaluate(() => document.activeElement.textContent);
+
+  await test('an added AI: the cursor goes back to "Add an AI", also after a slow save', async () => {
+    const s = await o.openSettings();
+    try {
+      const go = await adding(s);
+      await go();
+      assert.equal(await focused(s), 'Add an AI');
+    } finally { await fake(f => { f.removeOwn('own-00000001'); }); await o.closeSettings(); }
+  });
+
+  await test('an added AI: a folder that is being typed is saved once, exactly as typed', async () => {
+    const s = await o.openSettings();
+    try {
+      const go = await adding(s), folder = s.getByPlaceholder('Vault folder').first();
+      await folder.click();
+      await s.keyboard.press('Control+a');
+      await s.keyboard.type('Boat');
+      await go();
+      await s.keyboard.type(' chats');
+      assert.deepEqual([await folder.inputValue(), await calls('setSettings')], ['Boat chats', []]);
+      await s.keyboard.press('Tab');
+      assert.deepEqual(await calls('setSettings'), [{ folder: 'Boat chats' }]);
+      await s.locator('[data-provider="own-00000001"]').waitFor();
+      assert.equal(await s.locator('[data-own="name"]').count(), 0);
+    } finally { await fake(f => { f.removeOwn('own-00000001'); }); await o.closeSettings(); }
+  });
   assert.deepEqual(o.errors, []);
 } finally { await o.close(); }
 if (failed.length) { console.log(`\n${failed.length} failed`); process.exit(1); }

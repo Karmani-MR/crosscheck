@@ -3,7 +3,7 @@ import { PluginSettingTab, Setting, type App, type BaseComponent, type ButtonCom
 import type { Agents } from '../app/agents-contract';
 import type { OwnSetup, ProviderView, Settings, Store } from '../app/store';
 import { starters } from '../providers/own';
-import { SYNC, fill, named, tell } from './dom';
+import { SYNC, Watch, fill, named, tell } from './dom';
 
 /** Obsidian's own field for choosing a key. It hands over only the key's name, so Crosscheck never has a field with a key in it. Since Obsidian 1.11.4. */
 type KeyField = new (app: App, el: HTMLElement) => BaseComponent & { setValue(name: string): unknown; onChange(done: (name: string) => void): unknown };
@@ -182,10 +182,12 @@ export class CrosscheckSettings extends PluginSettingTab {
       b.setDisabled(true);
       const { kind, name, url, file, env, secret } = draft;
       const setup: OwnSetup = kind === 'server' ? { kind, name, url } : kind === 'online' ? { kind, name, url, key: env.trim() ? { env } : { secret } } : { kind, name, file, args: draft.args.split('\n').map(arg => arg.trim()).filter(Boolean) };
-      const saved = await this.store.saveOwn(setup, draft.model, draft.id);
+      const user = new Watch(this.app, el.doc), saved = await this.store.saveOwn(setup, draft.model, draft.id).finally(() => user.stop());
+      // A field that loses the focus is saved, even if it is only half typed. The form itself goes away.
+      const stay = user.movedOn() && !el.contains(el.doc.activeElement);
       if (saved.ok && this.draft === draft) this.draft = undefined;
       if (!el.isConnected || !b.buttonEl.isConnected) return;
-      if (saved.ok) { this.drawForm(); el.find('button')?.focus(); return; }
+      if (saved.ok) { this.drawForm(); if (!stay) el.find('button')?.focus(); return; }
       b.setDisabled(false);
       error.setText(saved.message);
     }));
