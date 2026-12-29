@@ -51,7 +51,7 @@ export class LiveStore implements Store {
   private runs = new Set<Active>();
   private watchers = new Set<Watcher>();
   private listeners = new Set<() => void>();
-  private modelLists = new Map<string, Promise<Model[]>>();
+  private modelLists = new Map<string, { loading: Promise<Model[]>; ready?: Model[] }>();
   private probes = new Map<string, number>();
   private automatic = new Map<TFile, number>();
   /** What ended here since the start, by the file of its question, to put it back if an older text of the note is saved over it. */
@@ -268,18 +268,8 @@ export class LiveStore implements Store {
     const mark: RunMark = { device: this.device, until: new Date(Date.now() + (RUN_SECONDS + 60) * 1000).toISOString() };
     const active: Active = { file, mark, live, control, page: EMPTY, waiting: '', lost: false, fresh: false };
     this.runs.add(active);
-    // Only Perplexity supplies a separate chat name. Share the menu's lookup, not a second cache.
-    let model = ask.model;
-    if (provider.id === 'perplexity' && model) {
-      const tool = this.prefs(provider).file;
-      const choices = await this.models(provider.id);
-      if (this.closed || control.signal.aborted || this.file(ask.path) !== file || this.prefs(provider).file !== tool) {
-        this.runs.delete(active);
-        this.changed(file);
-        return no('Sending stopped before the question was saved. Check the chat and the selected program.');
-      }
-      model = choices.find(m => m.id === ask.model)?.called ?? ask.model;
-    }
+    // Never wait for a menu to send a question.
+    const model = this.modelLists.get(provider.id)?.ready?.find(m => m.id === ask.model)?.called ?? ask.model;
     const turn: NewTurn = { by: provider.name, model: model || undefined, at: minute(), question: ask.question.trim() };
     const begun = await this.edit(ask.path, (text, records) => {
       const parsed = engine.parse(text, records);
@@ -472,8 +462,8 @@ export class LiveStore implements Store {
     const newest = this.probe(provider);
     // It may have been installed since the login shell was asked.
     if (['missing', 'broken'].includes(this.views.get(provider.id)?.state ?? '')) forgetShell();
-    this.show(provider, 'checking', 'Looking for it...');
     this.modelLists.delete(provider.id);
+    this.show(provider, 'checking', 'Looking for it...');
     const health = await check(provider, this.prefs(provider).file, undefined, pressed ? { vault: this.vault } : undefined);
     if (!newest() || this.closed) return;
     if ('models' in health && health.models && provider.kind === 'server' && provider.key) this.savePrefs(provider, { listed: health.models.map(m => m.id).slice(0, 1000) });
@@ -522,15 +512,19 @@ export class LiveStore implements Store {
     if (!provider) return Promise.resolve([]);
     let list = this.modelLists.get(id);
     if (!list) {
-      const mine = list = listModels(provider, this.prefs(provider).file).then(found => {
+      const loading = listModels(provider, this.prefs(provider).file).then(found => {
         return [...found, ...(this.prefs(provider).listed ?? []).map(id => ({ id, name: id }))];
       }, () => []);
-      this.modelLists.set(id, mine);
-      // Asking may only have failed this once.
-      void mine.then(found => { if (!found.length && this.modelLists.get(id) === mine) this.modelLists.delete(id); });
+      this.modelLists.set(id, list = { loading });
+      void loading.then(found => {
+        const current = this.modelLists.get(id);
+        if (current?.loading !== loading) return;
+        if (found.length) current.ready = found;
+        else this.modelLists.delete(id); // Asking may only have failed this once.
+      });
     }
     // Names typed before are offered again.
-    return list.then(found => [...found, ...(this.prefs(provider).typed ?? []).filter(id => !found.some(m => m.id === id)).map(id => ({ id, name: id }))]);
+    return list.loading.then(found => [...found, ...(this.prefs(provider).typed ?? []).filter(id => !found.some(m => m.id === id)).map(id => ({ id, name: id }))]);
   }
 
   private async remember(provider: AnyAi, model: string) {
