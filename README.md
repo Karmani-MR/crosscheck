@@ -38,9 +38,9 @@ Other ways in and out:
 
 **Crosscheck: Open the assistant** shows a chat in a narrow panel beside your notes, with the AI and model, a microphone and a send button. The full chat has the same microphone.
 
-Press the microphone (**Talk**), talk, and press it again. Your words appear only then, not while you speak. They are in the question field, where you can change them. Then you send it as usual. Nothing is ever sent or accepted by voice.
+Press the microphone (**Talk**), talk, and press it again to stop. Your words appear only after the recording stops, not while you speak. They are in the question field, where you can change them. Then you send it as usual. Nothing is ever sent or accepted by voice.
 
-The answer to a question you spoke is read aloud, if you can see the chat. **Stop** ends the reading, and **Voice options** in the panel can turn it off. Other answers have a **Read aloud** button.
+The answer to a question you spoke is read aloud if you can see the chat, reading aloud is on, your computer has a voice for it and the microphone is not in use again. **Stop** ends the reading, and **Voice options** in the panel can turn it off. Other answers have a **Read aloud** button.
 
 Talking needs a Mac with macOS 26 or later, permission for Obsidian to use the microphone, and [yap](https://github.com/finnvoor/yap), a free tool that uses the speech recognition built into macOS: `brew install yap`. It needs no key. Before yap gets a recording, its `yap --help` has to say that it transcribes. Everything else works without it.
 
@@ -318,7 +318,7 @@ The plugin keeps the folder names, the last-used provider and whether answers ar
 - An ID can be used again if you delete every trace of it from the note.
 - If a sync tool or another program changes a chat at the same instant as Crosscheck, one of the two edits can be lost. Obsidian gives plugins no way to rule that out.
 - If you type in a chat's note, open as plain Markdown, at the instant its answer is written there, Obsidian can move your cursor to the start of the line. Nothing you typed is lost, but the next letters land there.
-- At the instant a chat takes the place of a note in its tab, what you type can be lost. It is not sent. That instant was about 14 milliseconds in tests on Linux ([issue 8](https://github.com/Karmani-MR/crosscheck/issues/8)).
+- At the instant a chat takes the place of a note in its tab, what you type can be lost. It is not sent. It is a small fraction of a second. We found this by reading the code and have not seen it in normal use ([issue 8](https://github.com/Karmani-MR/crosscheck/issues/8)).
 - If you close the paste dialog while it is still saving, and that save then fails, there is no message and the pasted text is gone. Leave the dialog open until it closes by itself ([issue 12](https://github.com/Karmani-MR/crosscheck/issues/12)).
 - When you edit a chat by hand, indent the lines that continue an item, and use `#` headings, because `===` underlines don't end a section.
 - If Obsidian is killed at the exact moment an answer is being saved, the answer can be in the answers folder while its chat says "Interrupted".
