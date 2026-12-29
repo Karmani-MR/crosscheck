@@ -3,6 +3,7 @@ import type { Result } from '../../app/store';
 import { Row, Rows, button, fill, plural } from '../dom';
 import { ConfirmModal } from '../modals';
 import { Pane, type Desk } from './desk';
+import { ActionGuard } from './guard';
 import { compare, gather, reveal, type Line } from './lines';
 
 export const RUN_STATES: Record<AgentRun['state'], string> = {
@@ -40,6 +41,9 @@ export class RunPane extends Pane {
   private did = this.group('What happened');
   private waits = this.group('Needs you');
   private drawn = '';
+  private locked = false;
+  private guard = new ActionGuard(this.el);
+  private reviewed = new Set<number>();
   /** What went wrong with the last press, by change. The whole run is -1. */
   private wrong = new Map<number, string>();
   private busy = false;
@@ -55,15 +59,16 @@ export class RunPane extends Pane {
 
   private group(title: string) {
     const el = this.groups.createEl('section', { cls: 'crosscheck-changes' });
-    el.createEl('h3', { cls: 'crosscheck-heading', text: title });
+    const heading = el.createEl('h3', { cls: 'crosscheck-heading', text: title });
     const note = el.createDiv({ cls: 'crosscheck-faint' });
-    return { el, note, rows: this.addChild(new Rows<Shown>(el.createDiv(), s => String(s.index), () => new ChangeCard(this))) };
+    return { el, heading, note, rows: this.addChild(new Rows<Shown>(el.createDiv(), s => String(s.index), () => new ChangeCard(this))) };
   }
 
   draw({ runs, seconds }: AgentsView) {
     const run = runs.find(r => r.id === this.id), had = this.run, doc = this.el.doc;
     if (!run) return false;
     this.run = run;
+    this.locked = runs.some(live);
     const inStop = !!this.progress.contains(doc.activeElement);
     this.title.setText(run.agent);
     this.about.setText([RUN_STATES[run.state], when(run.startedAt), run.model || 'Default model'].join(' · '));
@@ -95,27 +100,34 @@ export class RunPane extends Pane {
 
   private drawResult(run: AgentRun) {
     // Comparing every note again for each update of another run would be wasted.
-    const now = JSON.stringify([run.version, run.state, run.message, run.noApproval, [...this.wrong]]);
+    const now = JSON.stringify([run.version, run.state, run.message, run.noApproval, this.locked, [...this.wrong]]);
     if (now === this.drawn) return;
     this.drawn = now;
     const shown = run.changes.map((change, index): Shown => ({ change, index, version: run.version, noApproval: run.noApproval, wrong: this.wrong.get(index) ?? '' }));
     const waiting = shown.filter(s => s.change.state === 'held'), rest = shown.filter(s => s.change.state !== 'held');
+    // Keep a decided card in its original group. Moving it above the group moves every other button.
+    for (const { index } of waiting) this.reviewed.add(index);
+    const earlier = rest.filter(s => !this.reviewed.has(s.index));
     const undoable = run.changes.filter(c => c.canUndo), wrong = this.wrong.get(-1);
     fill(this.result, [run.message, undoable.length, waiting.length, rest.length > 0, run.version, wrong], () => {
       this.result.createDiv({ text: run.message });
       const actions = this.result.createDiv({ cls: 'crosscheck-actions' });
-      if (waiting.length && rest.length) button(actions, { text: `Look at what waits (${waiting.length})`, action: 'waiting', cls: 'crosscheck-main', run: () => this.next(-1) });
+      if (this.reviewed.size) actions.style.minHeight = 'var(--input-height)';
+      if (waiting.length && rest.length) button(actions, { text: `Look at what waits (${waiting.length})`, action: 'waiting', cls: 'crosscheck-main', run: () => this.next(-1, true) });
       if (undoable.length) button(actions, { text: 'Undo the whole run', icon: 'undo-2', action: 'undo-run', run: event => this.undoRun(run, event.currentTarget as HTMLElement) });
       if (wrong) this.result.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' }, text: wrong });
     });
-    this.did.rows.set(rest);
-    this.did.el.toggle(rest.length > 0);
-    this.waits.rows.set(waiting);
-    this.waits.el.toggle(waiting.length > 0);
+    this.did.rows.set(earlier);
+    this.did.el.toggle(earlier.length > 0);
+    this.waits.rows.set(shown.filter(s => this.reviewed.has(s.index)));
+    this.waits.el.toggle(this.reviewed.size > 0);
+    this.waits.heading.setText(waiting.length ? 'Needs you' : 'Reviewed');
     this.waits.note.setText(run.noApproval);
-    this.waits.note.toggle(!!run.noApproval);
+    this.waits.note.toggle(!!run.noApproval && waiting.length > 0);
+    this.guard.hold();
   }
 
+  shown() { this.guard.hold(); }
   focus() { this.title.focus(); }
 
   // What a card asks for. The run and the change are the ones that were on screen when it was pressed.
@@ -136,7 +148,10 @@ export class RunPane extends Pane {
   }
 
   private confirm(at: HTMLElement, title: string, text: string, items: string[], more: string, work: () => Promise<string>) {
-    new ConfirmModal(this.desk.app, at, { title, text, items, more, action: 'Undo', run: async () => { await work(); return ''; }, closed: () => this.land(-1) }).open();
+    const modal = new ConfirmModal(this.desk.app, at, { title, text, items, more, action: 'Undo', run: async () => { await work(); return ''; },
+      closed: () => { this.guard.hold(); this.land(-1); } });
+    modal.open();
+    new ActionGuard(modal.modalEl).hold();
   }
 
   /** Does one thing at a time, says how it went and never leaves the focus nowhere. */
@@ -160,12 +175,12 @@ export class RunPane extends Pane {
   }
 
   /** To the next change that waits, or the first one, or the top. */
-  private next(after: number) {
-    const cards = this.waits.el.findAll('[data-change]');
+  private next(after: number, scroll = false) {
+    const cards = this.waits.el.findAll('[data-state="held"]');
     const to = cards.find(c => Number(c.dataset.change) > after) ?? cards[0];
-    if (!to) { this.title.focus(); return; }
-    to.focus({ preventScroll: true });
-    to.scrollIntoView({ block: 'start' });
+    const target = to ?? this.el.find(`[data-change="${after}"]`) ?? this.title;
+    target.focus({ preventScroll: true });
+    if (scroll) { target.scrollIntoView({ block: 'start' }); this.guard.hold(); }
   }
 
   private startClock() {
@@ -189,6 +204,9 @@ class ChangeCard extends Row<Shown> {
   constructor(private pane: RunPane) { super(); }
 
   draw(shown: Shown) {
+    if (this.shown && this.shown.change.state !== shown.change.state && this.el.isShown()) {
+      this.el.style.minHeight = this.el.getBoundingClientRect().height + 'px';
+    }
     this.shown = shown;
     const { change, noApproval, wrong } = shown;
     this.el.dataset.change = String(shown.index);
@@ -218,7 +236,7 @@ class ChangeCard extends Row<Shown> {
     const plain = steps.length === 1 && !['uncertain', 'writing', 'undoing'].includes(first!.state);
     for (const step of steps) {
       if (!plain) el.createDiv({ cls: 'crosscheck-step', text: `${step.path}: ${held ? 'waits' : STEPS[step.state]}` });
-      drawLines(el, step.before, step.after);
+      drawLines(el, step.before, step.after, () => pane.shown());
     }
     if (!held) return;
     const allow = noApproval ? [] : change.allowProperties.map(name => {
@@ -235,7 +253,7 @@ class ChangeCard extends Row<Shown> {
 const SIGNS = { same: ['', ''], added: ['+', 'Added: '], removed: ['\u2212', 'Removed: '] } as const;
 
 /** Every added and removed line as plain text. Unchanged lines far from a change can be opened. */
-function drawLines(parent: HTMLElement, before: string | null, after: string | null) {
+function drawLines(parent: HTMLElement, before: string | null, after: string | null, moved: () => void) {
   const el = parent.createDiv({ cls: 'crosscheck-diff' }), lines = compare(before, after);
   // Said only where it tells lines apart.
   const mixed = new Set(lines.map(l => l.end).filter(Boolean)).size > 1;
@@ -262,6 +280,7 @@ function drawLines(parent: HTMLElement, before: string | null, after: string | n
       const rows = item.map(draw);
       rows[0]!.setAttr('tabindex', '-1');
       more.replaceWith(...rows);
+      moved();
       rows[0]!.focus();
     } });
   }
