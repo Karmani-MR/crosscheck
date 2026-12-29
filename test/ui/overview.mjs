@@ -32,13 +32,14 @@ const job = async (index, task, notes, operations, pause = false) => {
   }
   return result.value;
 };
-const shots = async name => {
+const shots = async (name, widths = [900, 450, 300]) => {
   mkdirSync(path.join(root, 'artifacts'), { recursive: true });
-  for (const width of [900, 450, 300]) {
+  for (const width of widths) {
     await page.evaluate(w => { window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.containerEl.style.width = w + 'px'; }, width);
     await wait(120);
     await page.mouse.move(1, 1);
     const sheet = desk.locator('.crosscheck-sheet');
+    await desk.evaluate(el => { el.scrollTop = 0; });
     const clip = await desk.boundingBox();
     assert.equal(clip.width, width);
     clip.height = Math.ceil((await sheet.boundingBox()).height);
@@ -132,6 +133,18 @@ try {
   assert.match(await modal.innerText(), /Dock checklist.md/);
   assert.match(await modal.innerText(), /will be canceled/);
   await modal.getByRole('button', { name: 'Cancel' }).click();
+  // A confirmation must never silently follow a newer version of the same run.
+  await press('undo-run');
+  const changed = await page.evaluate(async ([id, run]) => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    const {version} = agents.get().runs.find(r => r.id === run);
+    return agents.undo(run, version, {change: 1, trash: false});
+  }, [manifest.id, mixed]);
+  assert.ok(changed.ok);
+  await modal.getByRole('button', {name:'Undo', exact:true}).click();
+  await until(async () => /This run changed just now/.test(await desk.innerText()));
+  assert.match(o.read('Guide/Dock checklist.md'), /Count life jackets/);
+  assert.equal(await action('approve').count(), 1);
   await press('back');
   await press('review');
   await press('approve');
@@ -164,6 +177,15 @@ try {
   assert.equal(await desk.locator('[data-chosen]:visible').count(), 2);
   await press('show-text');
   assert.match(await desk.locator('.crosscheck-exact-text:visible').inputValue(), /Keep the headings/);
+  await press('show-text');
+  const long = 'Guide/' + 'Kayaking'.repeat(19) + '.md';
+  await page.evaluate(async path => { await window.app.vault.create(path, 'Check the tide.'); }, long);
+  await press('add-notes');
+  await shots('picker', [300]);
+  await desk.locator('[data-note="' + long + '"]:visible').click();
+  await page.keyboard.press('Escape');
+  await shots('long-path', [300]);
+  assert.ok((await desk.innerText()).includes(long));
   await press('back');
   // The next write can start before a Playwright round trip. Press the real Stop control on the first progress notification.
   await page.evaluate(id => {
