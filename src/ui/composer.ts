@@ -211,7 +211,12 @@ export class Composer extends Component {
     if ((found.length || reading) && !typing) {
       field = this.modelBox.createEl('select', { cls: 'dropdown', attr });
       field.disabled = reading;
-      for (const { id, name } of [{ id: '', name: none }, ...found]) field.createEl('option', { value: id, text: name });
+      field.createEl('option', { value: '', text: none });
+      const groups = new Map<string, HTMLElement>();
+      for (const { id, name, group } of found) {
+        if (group && !groups.has(group)) groups.set(group, field.createEl('optgroup', { attr: { label: group } }));
+        (group ? groups.get(group)! : field).createEl('option', { value: id, text: name });
+      }
       if (!reading) field.createEl('option', { value: OTHER, text: 'Another model…' });
     } else field = this.modelBox.createEl('input', { type: 'text', placeholder: found.length || p.modelUse === 'needed' ? 'Model name' : none, attr: { ...attr, spellcheck: 'false' } });
     this.modelField = field;

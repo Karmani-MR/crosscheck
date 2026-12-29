@@ -34,6 +34,10 @@ if (args[1] === 'status' && script.signInMs) {
 if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in'); process.exit(0); }
 if (args[0] === 'computer' && args[1] === 'status') { console.log('Signed in'); process.exit(0); }
 if (args[0] === 'auth' && args[1] === 'status') { print({ loggedIn: true }); process.exit(0); }
+if (args[0] === 'computer' && args[1] === 'models') {
+  print({ modes: [{ mode: 'high', label: 'High', description: 'Stand-in Large · Deep thinking. · More usage' }], models: [{ model: 'stand_in_large', label: 'Stand-in Large', speeds: [] }] });
+  process.exit(0);
+}
 if (args[0] === 'debug' && args[1] === 'models') {
   if (script.noModels) process.exit(1);
   print({ models: ['large', 'small'].map(size => ({ slug: `stand-in-${size}`, display_name: `Stand-in ${size}`, visibility: 'list' })) });

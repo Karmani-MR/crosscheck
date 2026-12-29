@@ -56,7 +56,8 @@ export interface Provider extends Ai {
   parser(): (line: string) => ProviderEvent[];
 }
 
-export interface Model { id: string; name: string }
+/** `group` is a heading in the list. `called` is what a chat calls it, if its ID says little to a reader. */
+export interface Model { id: string; name: string; group?: string; called?: string }
 /** It can become an argument, so it must never look like a flag. */
 export const isModelName = (name: string) => /^\w[\w./:@-]*$/.test(name);
 export type AuthState = 'signed-in' | 'signed-out' | 'unknown';

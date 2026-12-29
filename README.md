@@ -70,7 +70,7 @@ That was with macOS 26.6.2 and Obsidian 1.16.2, on one page for all three. The a
 
 On a Mac, Crosscheck also finds the Codex that comes with the ChatGPT app. It uses that copy only if no other is installed. If Crosscheck cannot find a tool, enter its full path in the settings. Settings shows a tool as signed in when its own status command says so, and as having answered only after it has really answered. On Windows, only `.exe` programs are started, so a tool installed as a `.cmd` script is not found.
 
-Under each question you can pick a model from the tool's list, or choose **Another model…** and type a name that is not in it.
+Under each question you can pick a model, or choose **Another model…** and type a name that is not in the list. For Codex and Perplexity, the list is the one the tool gives for your account. Perplexity's has models from several companies, and modes such as High that pick a model for you; some use more of your plan. For Claude it is the newest Fable, Opus, Sonnet and Haiku that Claude Code offers, and your plan decides which of them answer. To read a list, Crosscheck starts the tool, which may contact its provider. That sends no text of yours.
 
 ### Add your own AI
 

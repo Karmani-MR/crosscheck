@@ -52,6 +52,8 @@ export class LiveStore implements Store {
   private watchers = new Set<Watcher>();
   private listeners = new Set<() => void>();
   private modelLists = new Map<string, Promise<ModelChoice[]>>();
+  /** What a chat calls a model, by AI and ID, from the lists read so far. */
+  private called = new Map<string, string>();
   private probes = new Map<string, number>();
   private automatic = new Map<TFile, number>();
   /** What ended here since the start, by the file of its question, to put it back if an older text of the note is saved over it. */
@@ -267,7 +269,7 @@ export class LiveStore implements Store {
     const mark: RunMark = { device: this.device, until: new Date(Date.now() + (RUN_SECONDS + 60) * 1000).toISOString() };
     const active: Active = { file, mark, live, control, page: EMPTY, waiting: '', lost: false, fresh: false };
     this.runs.add(active);
-    const turn: NewTurn = { by: provider.name, model: ask.model || undefined, at: minute(), question: ask.question.trim() };
+    const turn: NewTurn = { by: provider.name, model: (this.called.get(`${provider.id} ${ask.model}`) ?? ask.model) || undefined, at: minute(), question: ask.question.trim() };
     const begun = await this.edit(ask.path, (text, records) => {
       const parsed = engine.parse(text, records);
       if (!parsed.ok) return parsed;
@@ -509,7 +511,10 @@ export class LiveStore implements Store {
     if (!provider) return Promise.resolve([]);
     let list = this.modelLists.get(id);
     if (!list) {
-      const mine = list = listModels(provider, this.prefs(provider).file).then(found => [...found, ...(this.prefs(provider).listed ?? []).map(id => ({ id, name: id }))], () => []);
+      const mine = list = listModels(provider, this.prefs(provider).file).then(found => {
+        for (const m of found) if (m.called) this.called.set(`${id} ${m.id}`, m.called);
+        return [...found, ...(this.prefs(provider).listed ?? []).map(id => ({ id, name: id }))];
+      }, () => []);
       this.modelLists.set(id, mine);
       // Asking may only have failed this once.
       void mine.then(found => { if (!found.length && this.modelLists.get(id) === mine) this.modelLists.delete(id); });

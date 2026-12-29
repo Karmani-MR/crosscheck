@@ -21,7 +21,7 @@ export const claude: Provider = {
     },
   },
   // Aliases that follow the newest version of each family.
-  models: [{ id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet' }, { id: 'haiku', name: 'Haiku' }],
+  models: [{ id: 'fable', name: 'Fable' }, { id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet' }, { id: 'haiku', name: 'Haiku' }],
   memory: { off: "Claude answers without its own memory. Crosscheck cannot turn it on, because that would also bring back Claude's hooks, plugins and instruction files." },
   // `--tools ''` does not cover MCP tools, and one MCP server is built in, so those are denied too.
   args: ({ model }) => [
