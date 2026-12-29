@@ -7,20 +7,37 @@ import { ChangeCard, labelOf, pathOf, type Shown } from './review';
 
 interface Past { run: AgentRun; blocked: boolean }
 
+/** Count the full history but don't mount every row when the desk opens. */
+function page<T>(group: ReturnType<typeof section>, rows: Rows<T>, first: number, action: string) {
+  let limit = first, all: T[] = [];
+  const more = button(group.el, { text: 'Show more', cls: 'crosscheck-quiet crosscheck-more', action, run: () => {
+    const before = limit;
+    limit = limit >= all.length ? first : limit + 20;
+    draw(all);
+    if (limit > before) group.body.findAll('[data-place]')[before]?.focus();
+  } });
+  function draw(items: T[]) {
+    all = items;
+    group.show(all.length);
+    rows.set(all.slice(0, limit));
+    const left = all.length - limit;
+    more.toggle(all.length > first);
+    more.setAttr('aria-expanded', String(left <= 0));
+    more.lastElementChild!.setText(left > 0 ? 'Show ' + Math.min(left, 20) + ' more' : 'Show less');
+  }
+  return draw;
+}
+
 export class Overview extends Pane {
   private title: HTMLElement;
   private running: HTMLElement;
   private progress: Progress;
-  private needs;
   private notice: HTMLElement;
-  private finished;
   private people;
   private empty: HTMLElement;
-  private waiting: Rows<Shown>;
-  private history: Rows<Past>;
+  private waiting: (items: Shown[]) => void;
+  private history: (items: Past[]) => void;
   private agents: Rows<{ agent: AgentView; blocked: boolean }>;
-  private more: HTMLButtonElement;
-  private count = 2;
   private actions: RunActions;
 
   constructor(desk: Desk, chats: () => void) {
@@ -37,17 +54,13 @@ export class Overview extends Pane {
     this.empty.createDiv({ text: 'Choose New agent to get started. An agent gets a task and the notes you choose. It changes them without asking about each step. You see every line it changed and can undo it. Moves, deletions and removed lines wait for you.' });
     this.running = section(this.el, 'Running now').el;
     this.progress = this.addChild(new Progress(this.running, desk, true));
-    this.needs = section(this.el, 'Needs you');
-    this.waiting = this.addChild(new Rows<Shown>(this.needs.body, item => item.run.id + ':' + item.index, () => new Waiting(desk, this.actions)));
+    const needs = section(this.el, 'Needs you');
+    const waiting = this.addChild(new Rows<Shown>(needs.body, item => item.run.id + ':' + item.index, () => new Waiting(desk, this.actions)));
+    this.waiting = page(needs, waiting, 4, 'more-waiting');
     this.notice = this.el.createDiv({ cls: 'crosscheck-faint crosscheck-blocked', text: BLOCKED });
-    this.finished = section(this.el, 'Finished');
-    this.history = this.addChild(new Rows<Past>(this.finished.body, item => item.run.id, () => new Finished(desk, this.actions)));
-    this.more = button(this.finished.el, { text: 'Show more', cls: 'crosscheck-quiet crosscheck-more', action: 'more-runs', run: () => {
-      const before = this.count, view = desk.agents.get();
-      this.count = this.more.getAttribute('aria-expanded') === 'true' ? 2 : before + 20;
-      this.draw(view);
-      if (this.count > before) this.finished.body.findAll('[data-place]')[before]?.focus();
-    } });
+    const finished = section(this.el, 'Finished');
+    const history = this.addChild(new Rows<Past>(finished.body, item => item.run.id, () => new Finished(desk, this.actions)));
+    this.history = page(finished, history, 2, 'more-runs');
     this.people = section(this.el, 'Your agents');
     this.agents = this.addChild(new Rows<{ agent: AgentView; blocked: boolean }>(this.people.body, item => item.agent.id, () => new Person(desk)));
     this.el.addEventListener('keydown', event => {
@@ -75,15 +88,9 @@ export class Overview extends Pane {
     this.empty.toggle(!view.agents.length);
     this.running.toggle(blocked);
     this.progress.draw(active, view.seconds);
-    this.needs.show(held.length);
-    this.waiting.set(held);
+    this.waiting(held);
     this.notice.toggle(blocked && !!(held.length || finished.some(r => r.run.changes.some(c => c.canUndo))));
-    this.finished.show(finished.length);
-    this.history.set(finished.slice(0, this.count));
-    const left = finished.length - this.count;
-    this.more.toggle(finished.length > 2);
-    this.more.setAttr('aria-expanded', String(left <= 0));
-    this.more.lastElementChild!.setText(left > 0 ? 'Show ' + Math.min(left, 20) + ' more' : 'Show less');
+    this.history(finished);
     this.people.show(view.agents.length);
     this.agents.set(view.agents.map(agent => ({ agent, blocked })));
     return true;

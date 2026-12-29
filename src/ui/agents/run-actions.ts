@@ -20,22 +20,28 @@ export class RunActions {
     this.error.hide();
   }
 
-  async press(done: string, work: () => Promise<Result>) {
+  async press(done: string, work: () => Promise<Result>, at: HTMLElement) {
     if (this.busy) return;
     this.busy = true;
     this.error.hide();
     const result = await work();
     this.busy = false;
-    if (!result.ok) { this.error.setText(result.message); this.error.show(); }
+    if (!result.ok) {
+      const row = at.closest('.crosscheck-change');
+      if (row?.isConnected) row.append(this.error);
+      else this.pane.prepend(this.error);
+      this.error.setText(result.message);
+      this.error.show();
+    }
     this.desk.say(result.ok ? done : result.message);
-    this.restore();
+    this.restore(at);
   }
 
-  private restore() {
+  private restore(at: HTMLElement) {
     const { doc } = this.pane;
-    if (!this.pane.isShown() || doc.activeElement !== doc.body) return;
+    if (!this.pane.isShown() || (doc.activeElement !== doc.body && doc.activeElement !== at)) return;
     if (this.error.isShown()) this.error.focus();
-    else this.land();
+    else if (doc.activeElement === doc.body) this.land();
   }
 
   undo(run: AgentRun, at: HTMLElement, index?: number) {
@@ -43,13 +49,13 @@ export class RunActions {
     const trashes = all ? run.changes.flatMap(c => c.trashes) : run.changes[index]!.trashes;
     const waiting = all ? run.changes.filter(c => c.state === 'held').length : 0;
     // Bind confirmation to the exact run version whose paths were shown.
-    const work = () => this.press('Undone.', () => this.desk.agents.undo(run.id, run.version, { change: index, trash: trashes.length > 0 }));
+    const work = () => this.press('Undone.', () => this.desk.agents.undo(run.id, run.version, { change: index, trash: trashes.length > 0 }), at);
     if (!trashes.length && !waiting) { void work(); return; }
     new ConfirmModal(this.desk.app, at, {
       title: all ? 'Undo the whole run?' : 'Undo this note?',
       text: trashes.length ? 'Undo moves these notes to the trash:' : '', items: trashes,
       more: waiting ? `${plural(waiting, 'change')} that still ${waiting === 1 ? 'waits' : 'wait'} for you will be canceled.` : '',
-      action: 'Undo', run: async () => { await work(); return ''; }, closed: () => this.restore(),
+      action: 'Undo', run: async () => { await work(); return ''; }, closed: () => this.restore(at),
     }).open();
   }
 }

@@ -69,14 +69,14 @@ export class ChangeCard extends Row<Shown> {
       return { name, tick };
     });
     const bar = this.el.createDiv({ cls: 'crosscheck-actions' });
-    if (!noApproval) this.controls.push(button(bar, { text: 'Approve', cls: 'crosscheck-main', action: 'approve', run: () => {
+    if (!noApproval) this.controls.push(button(bar, { text: 'Approve', action: 'approve', run: e => {
       const { run, index } = this.shown;
       const properties = allow.filter(a => a.tick.checked).map(a => a.name);
-      void this.actions.press('Approved.', () => this.desk.agents.approve(run.id, run.version, index, properties));
+      void this.actions.press('Approved.', () => this.desk.agents.approve(run.id, run.version, index, properties), e.currentTarget as HTMLElement);
     } }));
-    this.controls.push(button(bar, { text: 'Leave out', action: 'leave-out', run: () => {
+    this.controls.push(button(bar, { text: 'Leave out', action: 'leave-out', run: e => {
       const { run, index } = this.shown;
-      void this.actions.press('Left out.', () => this.desk.agents.leaveOut(run.id, run.version, index));
+      void this.actions.press('Left out.', () => this.desk.agents.leaveOut(run.id, run.version, index), e.currentTarget as HTMLElement);
     } }));
   }
 
