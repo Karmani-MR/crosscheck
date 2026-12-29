@@ -1,49 +1,93 @@
-import { PluginSettingTab, Setting, type App } from 'obsidian';
-import type CrosscheckPlugin from '../main';
-import type { Provider } from '../providers/types';
-import { forgetShellPath } from '../runtime/locate';
-import { check } from '../runtime/run';
+import { PluginSettingTab, Setting, type App, type Plugin } from 'obsidian';
+import type { ProviderView, Settings, Store } from '../app/store';
+import { fill, named } from './dom';
+import { LIMITS } from './providers';
 
-export class ProviderSettings extends PluginSettingTab {
-  private stop = new AbortController();
-  constructor(app: App, private owner: CrosscheckPlugin) { super(app, owner); }
+/** One row per tool, then the two folders. Everything it shows comes from the store. */
+export class CrosscheckSettings extends PluginSettingTab {
+  private rows = new Map<string, { setting: Setting; file: HTMLInputElement }>();
+  private stopListening?: () => void;
+  constructor(app: App, plugin: Plugin, private store: Store) { super(app, plugin); }
 
   display() {
-    this.stop.abort();
-    this.stop = new AbortController();
-    this.containerEl.empty();
-    for (const provider of this.owner.providers) this.row(provider, this.stop.signal);
+    this.hide();
+    const { containerEl: el, store } = this;
+    el.empty();
+    el.addClass('crosscheck-settings');
+    this.rows.clear();
+    new Setting(el).setName('AI tools').setDesc('Crosscheck uses the tools and accounts you already have. It never sees a password or key.').setHeading();
+    for (const p of store.get().providers) this.addRow(p);
+
+    new Setting(el).setName('Folders').setHeading();
+    const { folder, taskFolder } = store.get().settings;
+    this.addFolder('Page folder', 'New pages are saved here.', folder, value => ({ folder: value }));
+    this.addFolder('Task folder', 'Optional. Notes here with "to: codex" (or another AI) and "status: pending" in their properties appear under Needs you. Answers stay on the page and are not written back to the task note.', taskFolder, value => ({ taskFolder: value }));
+    this.stopListening = store.subscribe(() => this.draw());
+    this.draw();
   }
 
-  hide() { this.stop.abort(); }
+  /** Closing the window does not count as leaving a field, so what was typed is saved here too. */
+  hide() {
+    this.stopListening?.();
+    this.stopListening = undefined;
+    this.containerEl.findAll('input').forEach(el => el.dispatchEvent(new Event('change')));
+    super.hide();
+  }
 
-  private row(provider: Provider, signal: AbortSignal) {
-    const setting = new Setting(this.containerEl).setName(provider.name);
+  private addRow(p: ProviderView) {
+    const { store } = this;
+    const setting = new Setting(this.containerEl).setName(p.name);
     setting.settingEl.addClass('crosscheck-provider');
-    setting.settingEl.dataset.provider = provider.id;
-    const show = (state: string, message: string) => {
-      setting.settingEl.dataset.state = state;
-      setting.setDesc(message);
-    };
-    const refresh = async () => {
-      show('checking', 'Checking...');
-      const health = await check(provider, this.owner.prefs(provider).file);
-      if (signal.aborted) return;
-      const limits = provider.readOnly === 'enforced' ? '' : ' This tool cannot be limited to reading: it may use services connected to your account.';
-      show(health.state, health.message + ('version' in health ? limits : ''));
-    };
-    setting.addButton(button => button.setButtonText('Check').onClick(() => { forgetShellPath(); void refresh(); }));
-    setting.addButton(button => button.setButtonText('Send test question').onClick(async () => {
-      button.setDisabled(true);
-      show('running', 'Waiting for an answer...');
-      const outcome = await this.owner.ask(provider, 'Reply with the single word: ready', signal);
-      button.setDisabled(false);
-      if (signal.aborted) return;
-      show(outcome.status, outcome.status === 'answered' ? `Answered: ${outcome.text.slice(0, 200)}` : outcome.message);
-    }));
-    setting.addText(text => text.setPlaceholder('Find automatically').setValue(this.owner.prefs(provider).file ?? '')
-      .onChange(value => this.owner.setPrefs(provider, { file: value.trim() })));
-    setting.controlEl.querySelector('input')?.setAttribute('aria-label', `Path to ${provider.name}`);
-    void refresh();
+    setting.settingEl.dataset.provider = p.id;
+    let file!: HTMLInputElement, save!: () => void;
+    setting.addText(text => {
+      file = text.inputEl;
+      text.setPlaceholder('Path to the tool, found automatically').setValue(p.file);
+      named(file, `Path to ${p.name}`);
+      save = () => {
+        const now = store.get().providers.find(view => view.id === p.id)?.file;
+        if (file.value.trim() !== now) store.setProvider(p.id, { file: file.value.trim() });
+      };
+      file.addEventListener('change', save);
+    });
+    const add = (text: string, run: () => void, tooltip = '') => setting.addButton(b => {
+      b.setButtonText(text).onClick(() => { save(); run(); });
+      if (tooltip) b.setTooltip(tooltip);
+      // Leaving the field saves the path and redraws the row, which could move this button away before the click lands.
+      b.buttonEl.addEventListener('mousedown', event => event.preventDefault());
+    });
+    add('Check', () => { void store.checkProvider(p.id); });
+    add('Send test question', () => { void store.testProvider(p.id); }, 'Send test question. Asks one short real question and uses your plan.');
+    this.rows.set(p.id, { setting, file });
+  }
+
+  private addFolder(name: string, desc: string, value: string, change: (value: string) => Partial<Settings>) {
+    let saved = value;
+    new Setting(this.containerEl).setName(name).setDesc(desc).addText(text => {
+      text.setPlaceholder(name === 'Task folder' ? 'Off' : 'Vault folder').setValue(value);
+      named(text.inputEl, name);
+      // Saved when done, so a half-typed folder is never used.
+      text.inputEl.addEventListener('change', () => {
+        if (text.getValue().trim() === saved) return;
+        saved = text.getValue().trim();
+        void this.store.setSettings(change(saved));
+      });
+    });
+  }
+
+  private draw() {
+    for (const p of this.store.get().providers) {
+      const row = this.rows.get(p.id);
+      if (!row) continue;
+      const { setting } = row, { settingEl, descEl } = setting;
+      settingEl.dataset.state = p.state;
+      setting.controlEl.findAll('button').forEach(el => { (el as HTMLButtonElement).disabled = p.state === 'testing'; });
+      fill(descEl, [p.state, p.message, p.readOnly], () => {
+        descEl.createDiv({ cls: 'crosscheck-provider-state', text: p.message });
+        if (p.state === 'signed-out') descEl.createEl('code', { cls: 'crosscheck-command', text: p.signInCommand });
+        if (p.state === 'missing') descEl.createEl('a', { text: `Get ${p.name}`, href: p.installUrl, attr: { target: '_blank', rel: 'noopener noreferrer' } });
+        if (!p.readOnly) descEl.createDiv({ text: LIMITS });
+      });
+    }
   }
 }

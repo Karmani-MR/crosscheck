@@ -323,15 +323,15 @@ try {
   const untouched = o.read(main);
   await command('paste-chat');
   await dialog('ChatGPT', 'You: any ideas?\nChatGPT: Offer a weekday discount. ^d1');
-  // The hostile answer mentioned ^t99, and an ID is never one that appears anywhere in the file.
-  await turn('t100', 'pasted');
+  // The hostile answer mentioned ^t99, but the page stores that escaped, so it uses up no ID.
+  await turn('t14', 'pasted');
   await file(main, has('> [!quote] Pasted from ChatGPT', '> ChatGPT: Offer a weekday discount.'));
   assert.doesNotMatch(o.read(main), /discount\. \^d1/);
   assert.ok(o.read(main).startsWith(untouched.trimEnd()), 'pasting changed earlier lines');
 
   begin('the app is killed during a run');
   sent = await ask('This one will be interrupted.', { answer: { mode: 'slow' } });
-  await turn('t101', 'waiting');
+  await turn('t15', 'waiting');
   await file(main, has('> [!todo] Waiting for Codex'));
   await wait(2000);
   const count = runs().length;
@@ -341,7 +341,7 @@ try {
   o = await open({ vault: o.vault, env });
   await command('open-list');
   await $(`[data-page="${main}"]`).click();
-  await turn('t101', 'interrupted');
+  await turn('t15', 'interrupted');
   await file(main, has('> [!warning] Interrupted'));
   await wait(3000);
   assert.equal(runs().length, count, 'something was sent again after the restart');

@@ -1,0 +1,40 @@
+import type { Store } from '../app/store';
+import type { Actions } from './actions';
+import { button, fill } from './dom';
+import { remedy, usable } from './providers';
+
+/** First use, and any tab without a page. Says what this is, then whether the user's tools are ready. */
+export function drawStart(el: HTMLElement, store: Store, actions: Actions) {
+  const { providers, pages } = store.get();
+  fill(el, [providers, pages.length > 0], () => {
+    const box = el.createDiv({ cls: 'crosscheck-start-box' });
+    box.createEl('h2', { text: 'One page for each piece of work' });
+    const steps = box.createEl('ol', { cls: 'crosscheck-steps' });
+    for (const [lead, rest] of [
+      ['Ask.', 'Any AI answers from the page, so you never explain twice.'],
+      ['Settle.', 'Accept or reject what it wants to change on the page.'],
+      ['Switch.', 'Ask a different AI. It can challenge what the first one got you to decide.'],
+    ]) {
+      const step = steps.createEl('li');
+      step.createEl('strong', { text: lead });
+      step.appendText(` ${rest}`);
+    }
+    const buttons = box.createDiv({ cls: 'crosscheck-actions' });
+    button(buttons, { text: 'New page', cls: 'crosscheck-main', run: () => actions.newPage() });
+    button(buttons, { text: 'Open a sample page', run: () => { void actions.sample(); } });
+    if (pages.length) button(buttons, { text: 'Show my pages', run: () => { void actions.openList(); } });
+
+    box.createEl('h3', { cls: 'crosscheck-heading', text: 'AI on this computer' });
+    const looking = providers.some(p => p.state === 'checking');
+    if (!looking && !providers.some(usable)) {
+      const none = providers.every(p => p.state === 'missing') ? 'No AI tool was found.' : 'No AI tool is ready yet.';
+      box.createDiv({ cls: 'crosscheck-start-note', text: `${none} The sample page works without one. So does your own page: copy it into any AI, then paste the answer back.` });
+    }
+    for (const p of providers) {
+      const row = box.createDiv({ cls: 'crosscheck-tool', attr: { 'data-state': p.state } });
+      row.createEl('strong', { text: p.name });
+      const what = row.createDiv();
+      if (usable(p) && p.state !== 'broken') what.setText(p.message); else remedy(what, p, store);
+    }
+  });
+}
