@@ -178,7 +178,7 @@ export function asQuestion(text: string) {
 }
 
 // Resolve links only after scanning every section: the thread can come first.
-function resolve(doc: Document, repairIds: boolean, records?: Records) {
+function resolve(doc: Document, repairIds: boolean, anchors: Set<string>, records?: Records) {
   const items = new Map([...doc.items.keys()].map(item => [item.id, item]));
   const ids = new Set(items.keys());
   for (const [item, { details }] of doc.items) {
@@ -225,7 +225,9 @@ function resolve(doc: Document, repairIds: boolean, records?: Records) {
       if (p.kind === 'challenge') {
         if (p.state === 'accepted') continue;
         if (!item || !('challenges' in item) || item.state === 'reopened') {
-          if (repairIds && p.state === 'pending') p.repairIds = true;
+          // A skipped line can still hold the target. A struck item has a known ID.
+          const unmatched = !item && p.target && anchors.has(p.target);
+          if (p.state === 'pending' && (repairIds || unmatched)) p.repairIds = true;
           else p.noDecision = true;
         } else if (p.state === 'pending') {
           item.state = 'challenged';
@@ -384,7 +386,7 @@ export function scan(text: string, records?: Records): Document {
     missing.map(name => '## ' + name).join(', ') + '.');
   if (misplaced.length) warnings.push((misplaced.length === 1 ? 'Check the ID on line ' : 'Check the IDs on lines ') +
     ranges(misplaced) + '. Put the ID last. Use lowercase d for Decided, q for Open or n for Next. Keep the original number.');
-  const repairIds = !!(misplaced.length || page.problems?.length);
+  const repairIds = !!(misplaced.length || page.problems?.length || !doc.sections.has('Decided'));
   if (warnings.length) page.problems = warnings.concat(page.problems ?? []);
   page.goal = goal.join('\n').trim();
   if (!doc.problem) {
@@ -406,7 +408,7 @@ export function scan(text: string, records?: Records): Document {
         }
       }
     }
-    resolve(doc, repairIds, records);
+    resolve(doc, repairIds, seen, records);
   }
   return doc;
 }

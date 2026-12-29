@@ -172,7 +172,7 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
       if (proposal.restsOn.length) words.createDiv({ cls: 'crosscheck-meta', text: `Rests on ${list(proposal.restsOn.map(name))}` });
       if (proposal.source) source(words, proposal.source);
       if (proposal.repairIds) {
-        words.createDiv({ cls: 'crosscheck-meta', text: 'Repair the IDs in the note before settling this challenge.' });
+        words.createDiv({ cls: 'crosscheck-meta', text: 'Check the Decided heading and IDs in the note before settling this challenge.' });
         return;
       }
       const actions = this.body.createDiv({ cls: 'crosscheck-actions' });

@@ -135,6 +135,18 @@ test('a damaged or misplaced ID anywhere blocks dismissal until repaired', () =>
   }
 });
 
+test('a missing Decided heading or a target ID on a skipped line is not a deletion', () => {
+  const original = '## Decided\n- Van ^d1';
+  const reviewed = ask(note.replace('## Decided', original), 'challenge', 'Check terms');
+  for (const edit of ['## Decisions\n- Van ^d1', '## Decisions', '## Decided\n  - Van ^d1',
+    '## Decided\n- Van\n\n  ^d1', '## Decided\nParagraph ^D1']) {
+    const changed = reviewed.replace(original, edit);
+    assert.equal(read(changed).turns[0]!.proposals[0]!.repairIds, true);
+    assert.equal(engine.settle(changed, 'p1', { accept: false }).ok, false);
+    assert.equal(read(changed.replace(edit, original)).decisions[0]!.state, 'challenged');
+  }
+});
+
 test('a dismissal keeps the 0.1 status vocabulary and remains settled even if the decision returns', () => {
   const reviewed = ask(note.replace('## Decided', '## Decided\n- Van ^d1'), 'challenge', 'Check terms');
   assert.ok(!engine.settle(reviewed, 'p1', { accept: false }).ok);

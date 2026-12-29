@@ -143,13 +143,15 @@ try {
     const row = visible('[data-proposal="p1"]'), count = visible('.crosscheck-way-in');
     await row.locator('[data-action="keep"]').waitFor();
     assert.match(await count.innerText(), /Settle 1 challenge/);
-    for (const id of ['^D1', '^d1 if available', '^d 1']) {
-      const changed = item.replace('^d1', id);
-      await change(target, text => text.replace(item, changed));
-      await row.getByText('Repair the IDs', { exact: false }).waitFor();
+    const original = '## Decided\n' + item;
+    const changes = ['^D1', '^d1 if available', '^d 1'].map(id => original.replace('^d1', id));
+    if (action === 'deleted') changes.push('## Decisions\n' + item, '## Decided\n  ' + item, original.replace(' ^d1', '\n\n  ^d1'));
+    for (const changed of changes) {
+      await change(target, text => text.replace(original, changed));
+      await row.getByText('Check the Decided heading', { exact: false }).waitFor();
       assert.equal(await row.locator('[data-action]').count(), 0);
       await shot('repair-ids');
-      await change(target, text => text.replace(changed, item));
+      await change(target, text => text.replace(changed, original));
       await row.locator('[data-action="keep"]').waitFor();
     }
     await change(target, text => text.replace(item, action === 'deleted' ? '' : '- ~~Rent a van~~ ^d1'));
