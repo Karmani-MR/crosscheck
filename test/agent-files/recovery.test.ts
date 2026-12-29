@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import {
+  chmodSync, lstatSync, readFileSync, readdirSync, renameSync, truncateSync, writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { FileGate } from '../../src/agent-files';
+import { fixture, monday, op, text } from './fixture';
+
+test('compare inside process and never write over a concurrent user edit', async t => {
+  const f = fixture(t);
+  f.host.process = async (path, compare) => {
+    const stale = f.read(path);
+    f.write(path, 'New text');
+    f.write(path, compare(stale));
+  };
+  const receipt = await f.apply(f.append, f.create);
+  assert.equal(receipt.entries[0]!.state, 'conflict');
+  assert.equal(f.read(monday), 'New text');
+  assert.equal(f.read('Shop/Handoff.md'), f.create.text);
+});
+
+test('a late change blocks deletion even after approval', async t => {
+  const f = fixture(t);
+  const held = await f.apply(op('delete', { file: f.file }));
+  const trash = f.host.trash;
+  f.host.trash = async (path, verify) => {
+    f.write(path, 'User edit');
+    await trash(path, verify);
+  };
+  const result = await f.gate.approve(held, f.control);
+  assert.equal(result.entries[0]!.state, 'conflict');
+  assert.equal(f.read(monday), 'User edit');
+  assert.deepEqual(f.trashed, []);
+});
+
+test('stop and revocation are checked inside process, not just at the start', async t => {
+  for (const action of ['stop', 'revoke']) {
+    const f = fixture(t);
+    f.host.process = async (path, compare) => {
+      if (action === 'stop') f.abort.abort();
+      else f.control.authorized = () => false;
+      f.write(path, compare(f.read(path)));
+    };
+    const receipt = await f.apply(f.append, f.create);
+    assert.deepEqual(receipt.entries.map(e => e.state), ['stopped', 'stopped']);
+    assert.equal(f.read(monday), text);
+    assert.ok(!f.exists('Shop/Handoff.md'));
+  }
+});
+
+test('stop after one atomic write records it and never starts the next', async t => {
+  const f = fixture(t);
+  const process = f.host.process;
+  f.host.process = async (path, compare) => { await process(path, compare); f.abort.abort(); };
+  const receipt = await f.apply(f.append, f.create);
+  assert.deepEqual(receipt.entries.map(e => e.state), ['applied', 'stopped']);
+  assert.equal(f.read(monday), text + f.append.text);
+  assert.ok(!f.exists('Shop/Handoff.md'));
+  const restarted = new FileGate(f.options);
+  const [saved] = restarted.history();
+  assert.deepEqual(saved, receipt);
+  await restarted.undo(saved!, { ...f.control, signal: new AbortController().signal });
+  assert.equal(f.read(monday), text);
+});
+
+test('Undo restores only the agent post-image and refuses even a replacement with identical bytes', async t => {
+  for (const change of ['edited', 'replaced', 'opened', 'revoked']) {
+    const f = fixture(t);
+    const run = await f.apply(f.append, f.create);
+    if (change === 'edited') f.write(monday, 'Later edit');
+    if (change === 'replaced') { renameSync(f.path(monday), f.path('Shop/Old.md')); f.write(monday, text + f.append.text); }
+    if (change === 'opened') f.busy.add(monday);
+    if (change === 'revoked') f.control.authorized = () => false;
+    const before = f.read(monday);
+    f.write('Shop/Handoff.md', 'My handoff');
+    const undo = await f.gate.undo(run, f.control, true);
+    assert.ok(undo.entries.every(e => e.state !== 'undone'));
+    assert.equal(f.read(monday), before);
+    assert.equal(f.read('Shop/Handoff.md'), 'My handoff');
+    assert.deepEqual(f.trashed, []);
+  }
+});
+
+test('Undo never trashes a move destination after a later edit', async t => {
+  const f = fixture(t);
+  const run = await f.apply(op('move', { file: f.file, folder: f.folder, name: 'Later.md' }));
+  const moved = await f.gate.approve(run, f.control);
+  f.write('Shop/Later.md', 'Later edit');
+  const undo = await f.gate.undo(moved, f.control, true);
+  assert.equal(undo.entries[0]!.state, 'conflict');
+  assert.ok(!f.exists(monday));
+  assert.equal(f.read('Shop/Later.md'), 'Later edit');
+});
+
+test('Stop between the two halves of a move leaves the source intact', async t => {
+  const f = fixture(t);
+  const run = await f.apply(op('move', { file: f.file, folder: f.folder, name: 'Later.md' }));
+  f.control.changed = () => f.abort.abort();
+  const stopped = await f.gate.approve(run, f.control);
+  assert.equal(stopped.entries[0]!.state, 'stopped');
+  assert.equal(f.read(monday), text);
+  assert.equal(f.read('Shop/Later.md'), text);
+  assert.deepEqual(f.trashed, []);
+});
+
+test('a move rechecks the other copy in the trash callback, including on Undo', async t => {
+  for (const undo of [false, true]) {
+    const f = fixture(t);
+    const held = await f.apply(op('move', { file: f.file, folder: f.folder, name: 'Later.md' }));
+    const run = undo ? await f.gate.approve(held, f.control) : held;
+    const original = f.host.trash;
+    f.host.trash = async (path, verify) => {
+      f.write(undo ? monday : 'Shop/Later.md', 'Changed copy');
+      await original(path, verify);
+    };
+    const result = undo ? await f.gate.undo(run, f.control, true) : await f.gate.approve(run, f.control);
+    assert.equal(result.entries[0]!.state, 'conflict');
+    assert.equal(f.read(undo ? 'Shop/Later.md' : monday), text);
+  }
+});
+
+test('Stop also cancels an earlier held operation', async t => {
+  const f = fixture(t);
+  f.control.changed = () => f.abort.abort();
+  const run = await f.apply(op('delete', { file: f.file }), f.create);
+  assert.equal(run.entries[0]!.state, 'stopped');
+  await f.gate.approve(run, { ...f.control, signal: new AbortController().signal });
+  assert.equal(f.read(monday), text);
+});
+
+test('before-image and intended hash are durable before writing; restart reconciles and never resumes', async t => {
+  const f = fixture(t);
+  let snapshot: Buffer | undefined;
+  const process = f.host.process;
+  f.host.process = async (path, compare) => {
+    const name = readdirSync(f.history).find(n => n.endsWith('.json'))!;
+    snapshot = readFileSync(join(f.history, name));
+    await process(path, compare);
+  };
+  const run = await f.apply(f.append);
+  assert.ok(snapshot);
+  const step = JSON.parse(snapshot.toString().slice(65)).entries[0].steps[0];
+  assert.equal(step.before.text, text);
+  assert.equal(step.after.text, text + f.append.text);
+  assert.equal(step.after.hash, run.entries[0]!.steps[0]!.after!.hash);
+  assert.equal(step.state, 'writing');
+  writeFileSync(join(f.history, run.id + '.json'), snapshot);
+  const gate = new FileGate(f.options);
+  const [recovered] = gate.history();
+  assert.equal(recovered!.entries[0]!.state, 'interrupted');
+  assert.equal(recovered!.entries[0]!.steps[0]!.state, 'uncertain');
+  assert.equal(f.read(monday), text + f.append.text);
+  await gate.undo(recovered!, f.control);
+  assert.equal(f.read(monday), text + f.append.text);
+});
+
+test('history is owner-only and tampered local records and forged receipts do not authorize Undo', async t => {
+  const f = fixture(t);
+  const run = await f.apply(f.append);
+  assert.equal(lstatSync(f.history).mode & 0o777, 0o700);
+  for (const name of readdirSync(f.history)) assert.equal(lstatSync(join(f.history, name)).mode & 0o777, 0o600);
+  await assert.rejects(f.gate.undo(structuredClone(run), f.control));
+  const path = join(f.history, run.id + '.json');
+  const original = readFileSync(path, 'utf8');
+  writeFileSync(path, original.replace('Monday', 'Friday'));
+  await assert.rejects(f.gate.undo(run, f.control), /Undo is not available/);
+  writeFileSync(path, original);
+  const tampered = f.gate.history()[0]!;
+  tampered.entries[0]!.steps[0]!.before!.text = 'Forged';
+  await assert.rejects(f.gate.undo(tampered, f.control));
+  chmodSync(path, 0o644);
+  assert.throws(() => f.gate.history(), /Undo is not available/);
+  assert.equal(f.read(monday), text + f.append.text);
+});
+
+test('full history refuses work before the first note write', async t => {
+  const f = fixture(t);
+  const file = join(f.history, 'older');
+  writeFileSync(file, '');
+  truncateSync(file, 32 * 1024 * 1024);
+  await assert.rejects(f.apply(f.append, f.create), /history is full/);
+  assert.equal(f.read(monday), text);
+  assert.ok(!f.exists('Shop/Handoff.md'));
+});
