@@ -78,8 +78,8 @@ test('only narrow comparison, URL and resolved local note spellings pass', async
 
 test('the local result lists every ordinary replacement; Undo can target just that file', async t => {
   const f = fixture(t);
-  const before = ['Pay Ana 50', 'Meet Dan', 'Owe 50', 'Leave now', '- No', 'can do'];
-  const after = ['Pay Andrea 50', 'Meet Dylan', 'Owe 500', 'Leave nothing for tomorrow', '- Nobody objected', 'cannot do'];
+  const before = ['Pay Ana 50', 'Meet Dan today', 'Owe Ben 50', 'Leave the house now'];
+  const after = ['Pay Andrea 50', 'Meet Dylan today', 'Owe Ben 500', 'Leave the house tomorrow'];
   f.write(monday, before.join('\n'));
   const p = f.preview();
   const result = await f.gate.apply(p, reply(op('replace', { file: p.files[0]!.id, text: after.join('\n') }),
@@ -152,4 +152,115 @@ test('Finder metadata is not a prior setup; a missing key has a clear recovery m
   assert.deepEqual(new FileGate({ ...f.options, history }).history(), []);
   unlinkSync(join(history, 'key'));
   assert.throws(() => new FileGate({ ...f.options, history }), /history key is missing/);
+});
+
+test('replacement pairs need enough visible words in order, and ambiguous neighbors wait', () => {
+  waits('- Pay rent 900\n- Call Bob\n- Buy milk\n', '- Call Bob at 4\n- Buy bread\n- Rest\n');
+  waits('Pay rent 900\nCall Bob\n', 'The weather is nice\nCall Bob\n');
+  waits('Pay Ana 50 by Friday at the shop', 'Pay');
+  waits('alpha beta gamma delta', 'delta gamma beta alpha');
+  waits('- No', '- Nobody objected');
+  waits('Call Bob\nBuy milk', 'Call Ben\nBuy bread');
+  waits('Call Bob', 'New\nCall Ben');
+  waits('Call Bob', 'Call Ben\nNew');
+  waits('Call\nCall\nEnd', 'Call\nNew\nEnd');
+  waits('Owner: Ana', 'Owner:');
+  for (const [before, after] of [['Meet Dan', 'Meet Dylan'], ['Owe 50', 'Owe 500'],
+    ['Leave now', 'Leave nothing for tomorrow'], ['can do', 'cannot do'],
+    ['- [ ] Call', '- [x] Call'], ['alpha beta gamma delta', 'alpha x gamma y']] as const) {
+    assert.deepEqual(prepare(before, 'replace', after, []).reasons, [], after);
+  }
+  const edit = prepare('# Plan\nPay Ana 50\n', 'replace', '# Plan\nNew intro.\nPay Ana 60', []);
+  assert.deepEqual(edit.reasons, []);
+  assert.equal(edit.text, '# Plan\nNew intro.\nPay Ana 60\n');
+  assert.deepEqual(edit.replacements, [{ before: 'Pay Ana 50', after: 'Pay Ana 60', beforeLine: 2, afterLine: 3 }]);
+  assert.equal(prepare('Pay Ana 50\r\n', 'replace', 'Pay Ana 60', []).text, 'Pay Ana 60\r\n');
+});
+
+test('overflow cells, hidden continuations and collapsed callouts wait', () => {
+  const table = '| a | b |\n|---|---|\n| 1 | 2 |';
+  waits(table, table + '\n| 3 | 4 | words |');
+  waits(table, table.replace('1 | 2', '1 |  '));
+  waits('[^x]: old', '[^x]: old\nwords');
+  waits('> [!note]- Old\n> a\n', '> [!note]- Old\n> a\n> words');
+  for (const lead of ['\x60%%\x60 a', '\\%%', '%%%']) {
+    const before = lead + '\n%%\nb\n';
+    waits(before, before + 'words\n');
+  }
+  assert.deepEqual(prepare('[^x]: old', 'append', '\nOutside', []).reasons, []);
+});
+
+test('new labels must not conceal old visible words or new unverified targets', () => {
+  for (const text of ['[[words now|ok]]', '[[LF#words|ok]]', '[[Pay Ana|x]]', '[fine](https://a.example/Pay-Ana-50)']) {
+    assert.ok(prepare('Pay Ana 50', 'append', text, []).reasons.length, text);
+  }
+  for (const text of ['Note [[Pay Ana|x]] 50', '[fine](https://a.example/Pay-Ana-50)',
+    'Pay [[Ana|x]] 50', 'Pay [fine](https://a.example/Ana) 50']) {
+    assert.ok(prepare('Pay Ana 50', 'replace', text, [], undefined, [], () => true).reasons.length, text);
+  }
+  assert.deepEqual(prepare('End', 'append', '[[Plan|overview]]', [], undefined, [], name => name === 'Plan').reasons, []);
+  assert.deepEqual(prepare('End', 'append', '[Plan](https://example.org/plan)', []).reasons, []);
+});
+
+test('ordinary additions outside closed fences, tab lists and standalone rules apply', () => {
+  for (const note of ['- Step\n  ~~~\n  example\n  ~~~\n\nText\n', '> ~~~\n> example\n> ~~~\n\nText\n',
+    '> [!note]\n> ~~~\n> example\n> ~~~\n\nText\n', '- a\n\t- b\n']) {
+    assert.deepEqual(prepare(note, 'append', 'Call Ana.', []).reasons, [], note);
+  }
+  const rule = prepare('Meeting', 'append', '---', []);
+  assert.deepEqual(rule.reasons, []);
+  assert.equal(rule.text, 'Meeting\n\n---');
+  const former = '- a\n\t- Call Ana';
+  assert.deepEqual(prepare(former, 'replace', former.replace('Ana', 'Bob'), []).reasons, []);
+});
+
+test('retry per-file Undo after closing the editor; skipped preview notes stay local', async t => {
+  const f = fixture(t);
+  f.busy.add('Shop/April/Plan.md');
+  const p = f.preview(['Shop/Missing.md', monday, 'Shop/April/Plan.md']);
+  assert.deepEqual(p.files.map(file => file.path), [monday]);
+  assert.deepEqual(p.skipped?.map(file => file.path), ['Shop/Missing.md', 'Shop/April/Plan.md']);
+  const run = await f.apply(f.append, f.create);
+  f.busy.add(monday);
+  const retry = await f.gate.undoEntry(run, f.control, 0);
+  assert.equal(retry.entries[0]!.state, 'conflict');
+  assert.match(retry.entries[0]!.message!, /Close the note/);
+  f.busy.delete(monday);
+  const done = await f.gate.undoEntry(retry, f.control, 0);
+  assert.deepEqual(done.entries.map(e => e.state), ['undone', 'applied']);
+});
+
+test('empty properties can be filled; only tags and aliases may preserve a scalar in a list', t => {
+  const f = fixture(t);
+  for (const [before, after] of [['tags:', 'tags: [new]'], ['owner:', 'owner: Ana'],
+    ['tags: shop', 'tags: [shop, new]'], ['aliases: old', 'aliases: [new, old]']] as const) {
+    const wrap = (s: string) => '---\n' + s + '\n---\nBody';
+    assert.deepEqual(prepare(wrap(before), 'replace', wrap(after), [], f.host.parseYaml).reasons, []);
+  }
+  for (const name of ['owner', 'course']) {
+    assert.ok(prepare('---\n' + name + ': Ana\n---\nBody', 'replace', '---\n' + name + ': [Ana]\n---\nBody', [],
+      f.host.parseYaml).reasons.length);
+  }
+});
+
+test('common note names are distinct from instruction copies and versions', t => {
+  const f = fixture(t);
+  const ordinary = ['Meeting – June', 'Q3 = plan', '$ budget', '_inbox', '会议，六月'].map(name => 'Shop/' + name + '.md');
+  const reserved = ['AGENTS (copy)', 'AGENTS-guide', 'AGENT_GUIDE', 'SKILL-v2', 'copilot instructions'].map(name => 'Shop/' + name + '.md');
+  for (const name of [...ordinary, ...reserved]) f.write(name, 'Body');
+  const p = f.preview([...ordinary, ...reserved]);
+  assert.deepEqual(p.files.map(e => e.path), ordinary);
+  assert.deepEqual(p.skipped?.map(e => e.path), reserved);
+});
+
+test('large paragraphs wait before a synchronous parser step; timed-out work never applies', t => {
+  const start = performance.now();
+  const long = '[a]('.repeat(32768);
+  assert.match(prepare('', 'replace', long, []).reasons.join(), /long or complex/);
+  const elapsed = performance.now() - start;
+  t.diagnostic('128 KiB bounded check: ' + elapsed.toFixed(1) + ' ms');
+  assert.ok(elapsed < 1000);
+  let time = 0;
+  t.mock.method(performance, 'now', () => time += 500);
+  assert.match(prepare('Plan', 'append', 'Ordinary', []).reasons.join(), /long or complex/);
 });

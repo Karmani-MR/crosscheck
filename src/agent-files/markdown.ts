@@ -28,24 +28,52 @@ import type { Replacement } from './contract';
 const markdown = parser.configure(GFM);
 const hidden = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|[^\S ]/u;
 export function invisible(line: string) {
-  return hidden.test(line.replace(/(?<=\p{Extended_Pictographic})\ufe0f|(?<=\p{Extended_Pictographic}\ufe0f?)\u200d(?=\p{Extended_Pictographic})/gu, ''));
+  return hidden.test(line.replace(/(?<=[0-9#*])\ufe0f(?=\u20e3)|(?<=\p{Extended_Pictographic})\ufe0f|(?<=\p{Extended_Pictographic}(?:\ufe0f|\p{Emoji_Modifier})?)\u200d(?=\p{Extended_Pictographic})/gu, ''));
 }
 
 type Resolve = (name: string) => boolean;
 const url = /<https?:\/\/[a-z0-9][a-z0-9._~:/?#%+=-]*>/gi;
-const local = /!\[\[([\p{L}\p{N}_ /'-]+(?:\.md)?)(?:#[\p{L}\p{N}_ '-]+)?\]\]/gu;
-const wiki = /\[\[[\p{L}\p{N}\p{M} /#._'()-]+(?:\|[\p{L}\p{N}\p{M} _'()-]+)?\]\]/gu;
-const link = /\[[^\[\]<>!\n]+\]\(https?:\/\/[a-z0-9][a-z0-9._~:/?#%&+=-]*\)/gi;
-const prose = /^[\p{L}\p{N}\p{M}\p{Sc}\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d .,;:!?'"’‘“”()–—…/|_=+*#@%&>~·×÷±°→-]*$/u;
+const local = /!\[\[([\p{L}\p{N}_ /'&.,-]+)(?:#[\p{L}\p{N}_ '-]+)?\]\]/gu;
+const wiki = /\[\[([\p{L}\p{N}\p{M} /#._'()&,–—-]+)(?:\|([\p{L}\p{N}\p{M} _'()-]+))?\]\]/gu;
+const link = /\[([^\[\]<>!\n]+)\]\((https?:\/\/[a-z0-9][a-z0-9._~:/?#%&+=,@-]*(?:\([a-z0-9_-]+\))?)\)/gi;
+const noteLink = /\[([^\[\]<>!\n]+)\]\(([\p{L}\p{N}_'-]+\.md)\)/gu;
+const prose = /^[\p{L}\p{N}\p{M}\p{Sc}\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d .,;:!?'"’‘“”()–—…/|_=+*#@%&>~·×÷±°→¿¡«»„、。，「」，،؟।✓✗•§≤≥≠-]*$/u;
+const tokens = (s: string): string[] => s.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
+function visible(s: string) {
+  return tokens(s.replace(/^\s*(?:>\s*)*(?:(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\])?)?/, '')
+    .replace(wiki, (_, target, label) => label || target).replace(link, '$1').replace(noteLink, '$1').replace(/https?:\/\/\S+/gi, ''));
+}
+
+// A link can hide words from the old note even when its label is ordinary.
+function concealed(line: string, old: Set<string>, resolve?: Resolve) {
+  for (const [, target, label] of line.matchAll(wiki)) {
+    if (!label) continue;
+    const shown = new Set(tokens(label));
+    const unseen = tokens(target!).filter(word => !shown.has(word));
+    if (unseen.some(word => old.has(word)) || (unseen.length && (target!.includes('#') || !resolve?.(target!)))) return true;
+  }
+  for (const [, label, address] of line.matchAll(link)) {
+    const shown = new Set(tokens(label!));
+    const dest = decodeURIComponent(address!.replace(/^https?:\/\//i, ''));
+    if (tokens(dest).some(word => old.has(word) && !shown.has(word))) return true;
+  }
+  for (const [, label, note] of line.matchAll(noteLink)) {
+    const shown = new Set(tokens(label!));
+    if (tokens(note!.slice(0, -3)).some(word => old.has(word) && !shown.has(word))) return true;
+  }
+  return false;
+}
 
 // Only complete, single-line spellings from this small language qualify.
-// In particular, don't try to decode or decide what an image might load.
 export function plain(line: string, resolve?: Resolve) {
+  line = line.replace(/^[ \t]+(?=(?:[-+*]|\d+[.)]) )/, '')
+    .replace(/^([^$]*\d) \$$/, '$1 dollars').replace(/(\d)\^(?=\d)/g, '$1 power ');
   if (invisible(line) || /::|%%|~{2}|\\|\x60|\$(?!\d)|&(?:#|[a-z0-9]+;)|(?:^|\s)crosscheck\s*:/i.test(line)) return false;
-  let rest = line.replace(local, (raw, path: string) => resolve?.(path) ? 'note' : raw);
+  let rest = line.replace(local, (raw, path: string) => !path.startsWith('/') && !path.includes('..') && resolve?.(path) ? 'note' : raw);
   if (rest.includes('![')) return false;
   rest = rest.replace(url, 'link').replace(/<(?= |\d|$)/g, 'comparison')
     .replace(wiki, 'note').replace(link, 'link')
+    .replace(noteLink, (raw, _label, name) => resolve?.(name) ? 'note' : raw)
     .replace(/^(\s*(?:>\s*)*(?:[-+*]|\d+[.)]) +)\[[ xX]\](?= |$)/, '$1task');
   return prose.test(rest);
 }
@@ -56,9 +84,23 @@ const rows = (s: string) => (s.match(/[^\n]*\n|[^\n]+$/g) ?? []).map(raw => {
 });
 type Row = ReturnType<typeof rows>[number];
 
-// Match identical lines in order first. An existing line cannot turn into
-// a blank or a list marker, or be silently counted again after a move.
-function align(old: Row[], next: Row[], replacements: Replacement[]) {
+// Longest common subsequence of visible words, never layout or URL text.
+// A large comparison is review work, not a reason to block the editor.
+function overlap(a: string[], b: string[]) {
+  if (a.length * b.length > 65536) throw new Error('Long comparison');
+  const counts = new Uint16Array(b.length + 1);
+  for (const word of a) {
+    let diagonal = 0;
+    for (let j = 1; j <= b.length; j++) {
+      const prior = counts[j]!;
+      counts[j] = word === b[j - 1] ? diagonal + 1 : Math.max(prior, counts[j - 1]!);
+      diagonal = prior;
+    }
+  }
+  return counts[b.length]!;
+}
+
+function align(old: Row[], next: Row[], replacements: Replacement[], checkTime: () => void) {
   const positions = new Map<string, number[]>();
   for (let i = next.length - 1; i >= 0; i--) {
     const key = next[i]!.text;
@@ -66,70 +108,94 @@ function align(old: Row[], next: Row[], replacements: Replacement[]) {
     positions.get(key)!.push(i);
   }
   const original = new Set(old.map(r => r.text));
-  const matches: Row[] = [];
+  const matches: Row[] = [], weak: number[] = [];
   let j = 0;
   for (const [i, row] of old.entries()) {
+    const last = next.length - old.length + i;
+    if (j > last) return;
     const options = positions.get(row.text);
     while (options?.length && options.at(-1)! < j) options.pop();
-    const anchor = options?.at(-1) ?? j;
-    const index = anchor + old.length - i <= next.length ? anchor : j;
-    if (index + old.length - i > next.length) return;
+    let index = options?.at(-1) ?? Infinity;
+    if (index > last) {
+      const words = visible(row.text);
+      if (!words.length) return;
+      let score = 0;
+      index = -1;
+      for (let k = j; k <= last; k++) {
+        checkTime();
+        const candidate = next[k]!.text;
+        if (original.has(candidate)) break;
+        const shared = overlap(words, visible(candidate));
+        if (shared > score) { score = shared; index = k; }
+        else if (shared === score) index = -1;
+      }
+      if (index < 0 || !score || (words.length > 3 && score * 2 < words.length)) return;
+      if (score === 1) weak.push(index);
+    }
     while (j < index) next[j++]!.changed = true;
     const target = next[j++]!;
     if (row.end && row.end !== target.end) return;
     if (row.text !== target.text) {
-      // A replacement must not put previously visible words behind a label.
-      const visible = target.text.replace(/\[\[[^\[\]]+\|([^\[\]]+)\]\]/g, '$1')
-        .replace(/\[([^\[\]]+)\]\(https?:\/\/[^()]+\)/gi, '$1');
-      if (!visible.includes(row.text) && target.text.includes(row.text)) return;
-      if (original.has(target.text) || !row.text.trim() ||
-          !/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(target.text
-            .replace(/^\s*(?:>\s*)*(?:(?:[-+*]|\d+[.)])\s*(?:\[[ xX]\])?)?/, ''))) return;
+      if (/:\s*$/.test(target.text) && !/:\s*$/.test(row.text)) return;
       row.changed = target.changed = true;
       replacements.push({ before: row.text, after: target.text, beforeLine: i + 1, afterLine: j });
     }
     matches.push(target);
   }
   while (j < next.length) next[j++]!.changed = true;
+  if (weak.some(k => next[k - 1]?.changed || next[k + 1]?.changed)) return;
   return matches;
 }
 
 // Obsidian comments and templates aren't CommonMark. A changed row must
 // be outside these regions even if a parser reports an ordinary paragraph.
-function ordinary(lines: Row[], resolve?: Resolve) {
-  let fence = '', ticks = '', comment = false, template = false, html = false, math = false, tag = false;
+function ordinary(lines: Row[], old: Set<string>, resolve?: Resolve) {
+  let fence = '', prefix = '', ticks = '', comment = false, template = false, html = false, math = false, tag = false;
+  let footnote = false, collapsed = false;
   for (const row of lines) {
     const line = row.text;
+    if (!line.trim()) footnote = false;
+    if (!/^\s*>/.test(line)) collapsed = false;
     if (row.changed) {
-      if (fence || ticks || comment || template || html || math || tag || !plain(line, resolve)) return false;
+      if (fence || ticks || comment || template || html || math || tag || footnote || collapsed ||
+          !plain(line, resolve) || concealed(line, old, resolve)) return false;
       continue;
     }
     if (fence) {
-      if (line.startsWith(fence) && !line.slice(fence.length).trim()) fence = '';
+      if (line.startsWith(prefix + fence) && !line.slice(prefix.length + fence.length).trim()) fence = '';
       continue;
     }
+    if (/\[\^[^\]]+\]:/.test(line)) footnote = true;
+    if (/>\s*\[![^\]]+\]-/.test(line)) collapsed = true;
     const open = /(\x60{3,}|~{3,})/.exec(line);
-    if (open) { fence = open[1]!; continue; }
+    if (open) {
+      prefix = line.slice(0, open.index).replace(/[-+*]|\d+[.)]/g, s => ' '.repeat(s.length));
+      fence = open[1]!;
+      continue;
+    }
     if (line.includes('>')) tag = false;
     if (/<(?! |\d|$)[^<>]+$/.test(line)) tag = true;
-    for (const m of line.matchAll(/\x60+|%%|<%|%>|<!--|-->|\$\$/g)) {
+    for (const m of line.matchAll(/\x60+|%{2,}|<%|%>|<!--|-->|\$\$/g)) {
       const marker = m[0];
-      if (marker === '%%') comment = !comment;
+      if (marker.startsWith('\x60')) {
+        if (!ticks || ticks === marker) ticks = ticks ? '' : marker;
+      }
+      else if (ticks || (m.index && line[m.index - 1] === '\\')) continue;
+      else if (marker === '%%') comment = !comment;
       else if (marker === '<%' || marker === '%>') template = marker === '<%';
       else if (marker === '<!--' || marker === '-->') html = marker === '<!--';
       else if (marker === '$$') math = !math;
-      else if (!ticks || ticks === marker) ticks = ticks ? '' : marker;
     }
   }
   return true;
 }
 
 const block = /^(?:Blockquote|BulletList|OrderedList|ListItem|Paragraph|Task|ATXHeading[1-6]|Table|TableRow|TableHeader|TableCell)$/;
-const inline = /^(?:Document|ListMark|TaskMarker|QuoteMark|HeaderMark|TableDelimiter|Link|LinkMark|URL|Autolink|StrongEmphasis|Emphasis|EmphasisMark|HardBreak)$/;
+const inline = /^(?:Document|ListMark|TaskMarker|QuoteMark|HeaderMark|TableDelimiter|Link|LinkMark|URL|Autolink|StrongEmphasis|Emphasis|EmphasisMark|HardBreak|HorizontalRule)$/;
 
 // Parsing can veto a change, never authorize one. Compare the full block
 // ancestry of each old row, plus any pre-existing non-ordinary constructs.
-function structure(lines: Row[]) {
+function structure(lines: Row[], checkTime: () => void) {
   const source = lines.map(row => row.text).join('\n');
   const indices = new Uint32Array(source.length + 1);
   let offset = 0;
@@ -138,13 +204,25 @@ function structure(lines: Row[]) {
     offset += row.text.length + 1;
   }
   let valid = true, budget = 500000;
-  const tree = markdown.parse(source);
+  const partial = markdown.startParse(source);
+  let tree;
+  do { checkTime(); tree = partial.advance(); } while (!tree);
+  checkTime();
   if (tree.length !== source.length) return false;
   tree.iterate({ enter(node) {
     const { name, from, to } = node;
     if (node.type.isError) valid = false;
     if (!valid || inline.test(name)) return valid;
     const known = block.test(name);
+    if (name === 'Table') {
+      const cells = (row: Row) => row.text.trim().replace(/^\||\|$/g, '').split('|');
+      const start = indices[from]!, count = cells(lines[start]!).length;
+      for (let i = start; i <= indices[to - 1]!; i++) {
+        if (!lines[i]!.changed) continue;
+        const parts = cells(lines[i]!);
+        if (parts.length !== count || parts.some(value => !value.trim())) { valid = false; return false; }
+      }
+    }
     const localNote = name === 'Image' && /^!\[\[[^\[\]]+\]\]$/.test(source.slice(from, to));
     const last = indices[Math.max(from, to - 1)]!;
     for (let i = indices[from]!; i <= last; i++) {
@@ -159,15 +237,35 @@ function structure(lines: Row[]) {
 
 export function bodyChanges(before: string, after: string, reasons: Set<string>, replacements: Replacement[], resolve?: Resolve) {
   if (before === after) return;
-  const old = rows(before), next = rows(after);
-  const matches = align(old, next, replacements);
-  if (!matches) {
-    reasons.add('Check removed, empty or reordered lines.');
-    return;
-  }
+  const deadline = performance.now() + 300;
+  const limit = 'Check long or complex Markdown.';
+  const checkTime = () => { if (performance.now() > deadline) throw new Error(limit); };
   try {
-    if (ordinary(old, resolve) && ordinary(next, resolve) && structure(old) && structure(next) &&
-        old.every((row, i) => row.blocks === matches[i]!.blocks && row.other === matches[i]!.other)) return;
-  } catch { /* A parser or local lookup failure always requires review. */ }
+    // Lezer can process a whole paragraph in a single synchronous advance.
+    // Bound that input before giving it any work, including unchanged lines.
+    const old = rows(before), next = rows(after);
+    for (const lines of [old, next]) {
+      let span = 0;
+      for (const row of lines) {
+        span = row.text.trim() ? span + row.text.length : 0;
+        if (span > 8192 || row.text.length > 4096) throw new Error(limit);
+      }
+    }
+    const matches = align(old, next, replacements, checkTime);
+    if (!matches) {
+      reasons.add('Check unmatched, empty or reordered lines.');
+      return;
+    }
+    const vocabulary = new Set(old.flatMap(row => visible(row.text)));
+    checkTime();
+    if (ordinary(old, vocabulary, resolve) && ordinary(next, vocabulary, resolve) &&
+        structure(old, checkTime) && structure(next, checkTime) &&
+        old.every((row, i) => row.blocks === matches[i]!.blocks && row.other === matches[i]!.other)) {
+      checkTime();
+      return;
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === limit) { reasons.add(limit); return; }
+  }
   reasons.add('Check markup, hidden text or a change in structure.');
 }

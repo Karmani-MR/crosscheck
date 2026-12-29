@@ -132,7 +132,7 @@ test('new active syntax, plugin-controlled properties and changes inside active 
 
 test('whole-line additions go through; removals, repeated-line loss and reordering do not', async t => {
   for (const [body, state] of [['A\nMore\nB\nB\n', 'applied'], ['A\nB\n', 'held'], ['B\nA\nB\n', 'held'],
-    ['A\nBC\nB\n', 'applied'], ['A\nC\nB\n', 'applied'], ['', 'held']]) {
+    ['A\nBC\nB\n', 'held'], ['A\nC\nB\n', 'held'], ['', 'held']]) {
     const f = fixture(t);
     f.write(monday, 'A\nB\nB\n');
     const p = f.preview();

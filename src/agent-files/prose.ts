@@ -18,7 +18,7 @@ function property(key: string) {
 
 // Parse only ordinary, unambiguous property blocks. Preserve the original
 // spelling, order and line endings, including multiline list values.
-export function note(text: string) {
+export function note(text: string, parseYaml?: Host['parseYaml']) {
   bounded(text);
   const bom = text.startsWith('\ufeff') ? '\ufeff' : '';
   const content = text.slice(bom.length);
@@ -42,7 +42,17 @@ export function note(text: string) {
     }
     const key = /^([^:\r\n]+):(?:[ \t]|\r?\n|$)/.exec(row)?.[1];
     check(key, 'Unrecognized property: ' + row.split(':')[0]!.slice(0, 100));
-    current = property(key);
+    let spelling = key;
+    // YAML can map a quoted or numeric spelling to a different string.
+    if (parseYaml && /^(?:["'+.\d-]|null\b|~)/i.test(key)) {
+      let decoded;
+      try { decoded = parseYaml(key + ': 1'); } catch { /* refuse below */ }
+      check(decoded && typeof decoded === 'object' && Object.keys(decoded).length === 1, 'Ambiguous property: ' + key);
+      spelling = Object.keys(decoded)[0]!;
+      // Obsidian reads the bare YAML key null as an empty string.
+      if (spelling === '' && /^null$/i.test(key)) spelling = 'null';
+    }
+    current = property(spelling);
     check(!fields.has(current), 'Duplicate property: ' + current);
     fields.set(current, row);
   }
@@ -67,7 +77,7 @@ export function values(parsed: ReturnType<typeof note>, parseYaml?: Host['parseY
   }
   check(data && typeof data === 'object' && !Array.isArray(data), invalid);
   for (const [key, value] of Object.entries(data)) {
-    const name = property(key);
+    const name = key === '' && parsed.fields.has('null') ? 'null' : property(key);
     check(parsed.fields.has(name) && !result.has(name), invalid);
     result.set(name, value);
   }
@@ -84,7 +94,8 @@ export function canRemember(name: string) {
 
 function losesValue(name: string, before: unknown, after: unknown) {
   if (after == null || (typeof after === 'string' && !after.trim()) || (Array.isArray(after) && !after.length)) return true;
-  if (before === undefined) return false;
+  if (before == null || before === '') return false;
+  if ((name === 'tags' || name === 'aliases') && typeof before === 'string' && Array.isArray(after)) return !after.includes(before);
   if (typeof before !== typeof after || Array.isArray(before) !== Array.isArray(after)) return true;
   if (!Array.isArray(before)) {
     if (isDeepStrictEqual(before, after)) return false;
@@ -112,8 +123,9 @@ function risky(value: string) {
 export function prepare(before: string | null, action: 'append' | 'replace' | 'create', proposed: string,
   remove: string[], parseYaml?: Host['parseYaml'], allowed: readonly string[] = [], resolve?: (name: string) => boolean) {
   bounded(proposed);
-  const old = note(before ?? '');
-  const next = note(proposed);
+  const old = note(before ?? '', parseYaml);
+  const rule = action === 'append' && /^---[ \t]*(?:\r?\n)?$/.test(proposed);
+  const next = note(rule ? '' : proposed, parseYaml);
   const reasons = new Set<string>(), allowProperties: string[] = [];
   const replacements: Replacement[] = [];
   const fields = new Map(old.fields);
@@ -125,7 +137,11 @@ export function prepare(before: string | null, action: 'append' | 'replace' | 'c
     reasons.add('Remove property: ' + name);
   }
   const nl = before?.includes('\r\n') ? '\r\n' : '\n';
-  const body = action === 'append' ? old.body + (old.body && !old.body.endsWith('\n') ? nl : '') + proposed : next.body;
+  let body = action === 'append' ? old.body + (old.body && !old.body.endsWith('\n') ? nl : '') + proposed : next.body;
+  if (rule && !/\r?\n\r?\n$/.test(old.body)) body = body.slice(0, -proposed.length) + nl + proposed;
+  if (action === 'replace' && body && old.body.endsWith('\n') && !body.endsWith('\n')) {
+    body += old.body.endsWith('\r\n') ? '\r\n' : '\n';
+  }
   let header = '';
   if (old.start || next.start) {
     if (next.prefix && next.prefix !== old.prefix) reasons.add('Check hidden property comments.');
@@ -133,7 +149,7 @@ export function prepare(before: string | null, action: 'append' | 'replace' | 'c
     if (body && !header.endsWith('\n')) header += nl;
   }
   const text = (old.bom || (before === null ? next.bom : '')) + header + body;
-  const result = note(text);
+  const result = note(text, parseYaml);
   check(result.body === body && result.fields.size === fields.size, 'The change shifts the property boundary.');
   if (next.fields.size || remove.length) {
     const prior = values(old, parseYaml), patch = values(next, parseYaml), merged = values(result, parseYaml);

@@ -9,6 +9,7 @@ const o = await open({ entry: 'test/agent-files/adapter.ts' });
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'crosscheck-gate-')));
 try {
   console.log('Obsidian', o.version);
+  await o.page.exposeFunction('recordGatePreview', () => o.shot('agent-files-retry'));
   const original = '---\n# Keep this\nowner: Ana\nprivate: true\ncssclasses: wide\npeople: [Ana, Bob]\nproject:\n  course: history\ncost: 20\nnote[1]: sample\n---\nBody';
   const result = await o.page.evaluate(async ([id, history, original]) => {
     await app.vault.createFolder('Pilot');
@@ -45,7 +46,30 @@ try {
       return run.entries[0].state;
     };
     const unknown = await embed('Missing'), local = await embed('One');
-    return { broken, lost, nested, type, published, untouched, updated, undo: undone.entries[0].state, unknown, local };
+    const keys = '---\n"odd name": value\n1.0: one\n0x10: sixteen\nnull: text\ntags: shop\nowner:\n---\nPay Ana 50\n';
+    const second = await app.vault.create('Pilot/Second.md', keys);
+    const q = gate.preview(grants, [second.path]);
+    const patch = { kind: 'replace', file: q.files[0].id, folder: null, name: null, removeProperties: [],
+      text: '---\ntags: [shop, new]\nowner: Ana\n---\nNew intro.\nPay Ana 60' };
+    const run = await gate.apply(q, JSON.stringify({ operations: [patch] }), control);
+    const changed = await app.vault.read(second);
+    const leaf = app.workspace.getLeaf('tab');
+    await leaf.openFile(second);
+    const busy = await gate.undoEntry(run, control, 0);
+    await window.recordGatePreview();
+    leaf.detach();
+    for (let i = 0; i < 100; i++) {
+      let open = false;
+      app.workspace.iterateAllLeaves(item => {
+        if (item.view.file === second || item.getViewState().state?.file === second.path) open = true;
+      });
+      if (!open) break;
+      await new Promise(done => requestAnimationFrame(done));
+    }
+    const retry = await gate.undoEntry(busy, control, 0);
+    return { broken, lost, nested, type, published, untouched, updated, undo: undone.entries[0].state, unknown, local,
+      changed, applied: run.entries[0].state, busy: busy.entries[0].state, retry: retry.entries[0].state,
+      message: retry.entries[0].message, originalMatches: (await app.vault.read(second)) === keys };
   }, [manifest.id, join(dir, 'history'), original]);
   assert.match(result.broken, /Invalid properties/);
   assert.equal(result.lost, 'held');
@@ -54,6 +78,11 @@ try {
   assert.equal(result.published, 'held');
   assert.equal(result.unknown, 'held');
   assert.equal(result.local, 'applied');
+  assert.equal(result.applied, 'applied');
+  assert.match(result.changed, /"odd name": value\n1.0: one\n0x10: sixteen\nnull: text\ntags: \[shop, new\]\nowner: Ana\n---\nNew intro.\nPay Ana 60\n$/);
+  assert.equal(result.busy, 'conflict');
+  assert.equal(result.retry, 'undone', result.message);
+  assert.equal(result.originalMatches, true);
   assert.equal(result.untouched, original);
   assert.equal(result.updated, 'applied');
   assert.equal(result.undo, 'undone');
@@ -63,7 +92,7 @@ try {
       data.people.join(',') === 'Ana,Bob' && data.due === '2026-12-30';
   });
   assert.deepEqual(o.errors, []);
-  console.log('Templates, YAML preservation, type checks, note resolution and immediate Undo passed.');
+  console.log('Templates, typed YAML, note resolution, immediate Undo and retry after closing the note passed.');
 } finally {
   await o.close();
   rmSync(dir, { recursive: true, force: true });

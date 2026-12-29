@@ -76,21 +76,20 @@ export class FileGate {
       const slash = path.lastIndexOf('/');
       check(slash > 0, 'Choose a note in a granted folder.');
       const grant = this.guard.within(grants, path.slice(0, slash)), name = path.slice(slash + 1);
-      try { noteName(name); }
+      let image: Image | null;
+      try {
+        noteName(name);
+        check(!this.host.busy(path), openNote);
+        image = this.guard.read(grant, name);
+        check(image, 'This note is missing.');
+        values(note(image.text, this.host.parseYaml), this.host.parseYaml);
+      }
       catch (error) {
-        if (paths.length === 1 || !(error instanceof Error)) throw error;
+        if (paths.length === 1 || !(error instanceof Error) || 'code' in error) throw error;
         (result.skipped ??= []).push({ path, message: error.message });
         continue;
       }
-      check(!this.host.busy(path), conflict);
-      const image = this.guard.read(grant, name);
-      check(image && (total += Buffer.byteLength(image.text)) <= MAX_TOTAL, 'Missing note or too much selected text.');
-      try { values(note(image.text), this.host.parseYaml); }
-      catch (error) {
-        if (paths.length === 1 || !(error instanceof Error)) throw error;
-        (result.skipped ??= []).push({ path, message: error.message });
-        continue;
-      }
+      check((total += Buffer.byteLength(image.text)) <= MAX_TOTAL, 'Too much selected text.');
       const id = randomUUID();
       files.set(id, { grant, name, image });
       result.files.push({ id, path, text: image.text, edit: grant.edit });
@@ -366,7 +365,8 @@ export class FileGate {
   async undoEntry(receipt: Receipt, control: Control, index: number, trashCreated = false) {
     const run = this.verified(receipt);
     const only = run.entries[index];
-    check(Number.isInteger(index) && only?.state === 'applied', 'Choose an applied edit from this run.');
+    check(Number.isInteger(index) && only && only.steps.some(s => s.state === 'done') &&
+      !only.steps.some(s => s.state === 'uncertain'), 'Choose an applied edit from this run.');
     return this.execute(run, control, 'undo', trashCreated, only);
   }
 

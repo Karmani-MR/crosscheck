@@ -10,6 +10,7 @@ import { fixture, monday, op, reply, text } from './fixture';
 test('ordinary edits to 24 different notes go straight through the file gate', async t => {
   const f = fixture(t);
   f.write('Shop/notes.md', '# Part two');
+  f.write('Shop/Delivery.md', 'Shipping dates');
   const cases = [
     ['# Monday\n- [ ] Call [[Ana]]', '- [x] Book room'],
     ['# Launch\n**Owner**: Ben', 'See [[Delivery|shipping date]].'],
