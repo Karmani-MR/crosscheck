@@ -234,8 +234,16 @@ try {
   assert.equal(await held(), PLAN);
   await kept();
   await shot('renamed-note');
-  await change('rename', 'Harbor/Boats.md', FLEET);
-  await choice(FLEET).waitFor();
+  // Run pressed at once, before the list was drawn again: nothing starts, and the list is still right.
+  const runs = (await engine('get')).runs.length;
+  await page.evaluate(async ([from, to]) => {
+    const { vault } = window.app;
+    await vault.rename(vault.getFileByPath(from), to);
+    [...document.querySelectorAll('.crosscheck-pane [data-action="run"]')].find(b => b.offsetParent).click();
+  }, ['Harbor/Boats.md', FLEET]);
+  await choice(FLEET).waitFor({ timeout: 3000 });
+  assert.equal(await choice('Harbor/Boats.md').count(), 0);
+  assert.equal((await engine('get')).runs.length, runs);
   await choice('Harbor/Extra.md').focus();
   await change('delete', 'Harbor/Extra.md');
   await until('it is gone', async () => await choice('Harbor/Extra.md').count() === 0);

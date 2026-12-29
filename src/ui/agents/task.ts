@@ -171,7 +171,7 @@ export class TaskPane extends Pane {
 
   private run() {
     if (this.timer) {
-      this.prepare();
+      this.refresh();
       this.error.setText(this.problem || 'The text changed just now. Check it, then run it.');
       return;
     }
