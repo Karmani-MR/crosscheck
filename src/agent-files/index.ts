@@ -306,10 +306,12 @@ export class FileGate {
         delete entry.message;
         try {
           for (const s of steps) {
-            if (undo && s.after) {
-              // Saved again with the text the agent left: undoing loses nothing. From here on it must stay this very file.
+            // Approval and Undo can come days later, when the file was saved again or tagged. With the very text the
+            // user was shown, or the agent left, that loses nothing. From here on it must stay this very file.
+            const known = undo ? s.after : mode === 'approve' ? s.before : null;
+            if (known) {
               const actual = this.guard.read(s.grant, s.name);
-              if (actual?.text === s.after.text) s.stamp = actual.stamp;
+              if (actual?.text === known.text) { if (undo) s.stamp = actual.stamp; else s.before = actual; }
             }
             this.current(s, undo);
           }

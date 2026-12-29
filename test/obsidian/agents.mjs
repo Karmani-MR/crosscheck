@@ -130,6 +130,8 @@ try {
   assert.equal(told.length, 2);
   assert.match(told[0][2], /path set for Codex has changed/);
   assert.equal(told[1][2], '');
+  // Tagged and opened outside Obsidian while it waited: the text is still the one shown.
+  if (canMark(path.join(o.vault, FLEET))) for (const name of Object.values(ATTRIBUTES)) mark(path.join(o.vault, FLEET), name);
   await good('approve', first.id, run.version, 2, []);
   assert.equal(existsSync(path.join(o.vault, FLEET)), false);
   assert.equal((await agents('undo', first.id, run.version, { change: 0 })).ok, false, 'a version from before is refused');

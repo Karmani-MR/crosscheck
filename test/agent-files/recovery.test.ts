@@ -180,6 +180,63 @@ test('Undo works after a Finder tag or a new "last opened" date, and leaves both
   }
 });
 
+test('Approve accepts a note that was saved again or tagged with the text the user was shown, and a run does not', async t => {
+  const wanted = (f: ReturnType<typeof fixture>) => [op('delete', { file: f.file }), op('replace', { file: f.file, text: '# Monday\n' }),
+    op('move', { file: f.file, folder: f.folder, name: 'Later.md' })];
+  for (const i of [0, 1, 2]) for (const how of ['saved', 'swapped by an editor', 'permissions', 'tagged']) {
+    const f = fixture(t);
+    chmodSync(f.path(monday), 0o644);
+    const p = f.preview();
+    const touch = () => {
+      if (how === 'saved') f.write(monday, text);
+      if (how === 'swapped by an editor') { writeFileSync(join(f.dir, 'new'), text); renameSync(join(f.dir, 'new'), f.path(monday)); }
+      if (how === 'permissions') chmodSync(f.path(monday), 0o600);
+      if (how === 'tagged' && canMark(f.path(monday))) for (const name of Object.values(ATTRIBUTES)) mark(f.path(monday), name);
+    };
+    const change = { ...wanted(f)[i]!, file: p.files[0]!.id, folder: i === 2 ? p.folders[0]!.id : null };
+    const held = await f.gate.apply(p, reply(change), f.control);
+    assert.equal(held.entries[0]!.state, 'held');
+    touch();
+    const approved = await f.gate.approve(held, f.control, [0]);
+    assert.equal(approved.entries[0]!.state, 'applied', change.kind + ', ' + how);
+    // Undo gives back the text, and the permissions the note had when it was approved.
+    const undo = await f.gate.undo(approved, f.recovery, true);
+    assert.equal(undo.entries[0]!.state, 'undone', change.kind + ', ' + how);
+    assert.equal(f.read(monday), text);
+    if (how === 'permissions') assert.equal(lstatSync(f.path(monday)).mode & 0o777, 0o600);
+  }
+  const f = fixture(t);
+  f.write(monday, text);
+  const run = await f.apply(f.append);
+  assert.equal(run.entries[0]!.state, 'conflict');
+  assert.equal(f.read(monday), text);
+});
+
+test('Approve refuses other text, a link, a moved note, and text typed right before the write', async t => {
+  for (const kind of ['delete', 'replace', 'move'] as const) for (const how of ['edited', 'symbolic link', 'hard link', 'moved', 'typed just now']) {
+    const f = fixture(t);
+    const held = await f.apply(op(kind, { file: f.file, text: kind === 'replace' ? '# Monday\n' : null,
+      folder: kind === 'move' ? f.folder : null, name: kind === 'move' ? 'Later.md' : null }));
+    assert.equal(held.entries[0]!.state, 'held');
+    let expected = text;
+    if (how === 'edited') f.write(monday, expected = text + 'Mine\n');
+    if (how === 'typed just now') {
+      f.write(monday, text);
+      expected = 'Typed just now';
+      const { process, trash } = f.host;
+      f.host.process = async (path, compare) => { f.write(path, expected); await process(path, compare); };
+      f.host.trash = async (path, verify) => { f.write(path, expected); await trash(path, verify); };
+    }
+    if (/link|moved/.test(how)) renameSync(f.path(monday), f.path('Other/Mine.md'));
+    if (how === 'symbolic link') symlinkSync(f.path('Other/Mine.md'), f.path(monday));
+    if (how === 'hard link') linkSync(f.path('Other/Mine.md'), f.path(monday));
+    const run = await f.gate.approve(held, f.control, [0]);
+    assert.notEqual(run.entries[0]!.state, 'applied', kind + ', ' + how);
+    assert.equal(f.read(/link|moved/.test(how) ? 'Other/Mine.md' : monday), expected, kind + ', ' + how);
+    assert.deepEqual(f.trashed, []);
+  }
+});
+
 test('Undo refuses a link or a moved note, even with the text the agent left', async t => {
   for (const change of ['symbolic link', 'hard link', 'moved']) {
     const f = fixture(t);

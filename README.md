@@ -111,7 +111,7 @@ What happens without asking you:
 
 Changes like these can still be wrong. A changed line can have another amount, name or meaning. The run shows the text before and after each change, and each change can be undone.
 
-What waits for you: moving or deleting a note, removing lines, and anything that could run, load or hide something, as far as the check can tell. You approve or leave out each one. The check is cautious, so ordinary edits sometimes wait too. The details are in [docs/AGENT_FILES.md](docs/AGENT_FILES.md).
+What waits for you: moving or deleting a note, removing lines, and anything that could run, load or hide something, as far as the check can tell. You approve or leave out each one. Approving works only while the note has the text you were shown, and is closed in every tab. The check is cautious, so ordinary edits sometimes wait too. The details are in [docs/AGENT_FILES.md](docs/AGENT_FILES.md).
 
 What is never changed: chats and answer files, hidden folders, your template folders, files that instruct agents such as `AGENTS.md`, files that are not Markdown, notes that are open, and anything outside the folders you chose.
 
