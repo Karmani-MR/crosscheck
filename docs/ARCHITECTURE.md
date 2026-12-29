@@ -41,6 +41,10 @@ Added AIs are kept in Obsidian's local storage under `crosscheck-own-ais`, and c
 
 `runs.json` and the gate's records are in a private folder outside the vault. The gate's record is what counts: `runs.json` only labels it. At a start, "working" and "changing" become "interrupted". The agents, their folders and the switch are in `agents.json` beside it. They are not in local storage, which reaches the disk seconds late: after a crash, a folder right that was just taken away came back.
 
+## One draft of an agent
+
+`agent-draft.ts` holds the text, the reply format and the check of the answer, without Obsidian. `agent-drafter.ts` runs it like a chat's question, with the tools and memory off. A draft and a run of an agent never overlap: `Agents.holdForDraft` sees to that. `src/ui/agents/describe.ts` is the conversation. It knows the form only through `DraftForm`, and `fill` there is its one way in. The form draws itself again around the conversation, which stays in the page, so the cursor in it is not lost. Suggested folders are a type of their own, `FolderIdea`, because every folder in an `AgentDraft` becomes a right when it is saved.
+
 ## Run states
 
 A turn on disk is waiting, answered, failed, stopped, interrupted or pasted. A waiting turn that this app is not running is marked interrupted if this device started it, or once its time limit has passed. Until then it may be running on another computer. Nothing is ever retried automatically.
@@ -67,4 +71,5 @@ View types are `crosscheck-page`, `crosscheck-list`, `crosscheck-assistant` and 
 ## Testing
 
 - `npm test`: unit and property tests.
+- `node test/ui/drafting.mjs`: the conversation that drafts an agent, in a headless Chrome with a stand-in for Obsidian and the AI. `CHROME` is the path of the browser.
 - `npm run test:obsidian`: a real Obsidian on Linux with `xvfb`: 1.16.2, or the version in `OBSIDIAN_VERSION`. It uses a throwaway copy of the fictional vault in `test/obsidian/vault`. `test/obsidian/harness.mjs` builds the plugin privately for each run, so runs do not disturb each other.

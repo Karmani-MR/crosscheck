@@ -137,7 +137,7 @@ This is a pilot:
 
 1. Turn on **Settings → Crosscheck → Agents (pilot) → Let agents change notes in this vault**.
 2. Run **Crosscheck: Open agents (pilot)**, or press **Agents** above the list of chats.
-3. Press **New agent**. Give it a name, a job and instructions. Add each folder it may use with **Add a folder**, choose **Read only**, **Read and edit** or **Read, edit and make new notes**, and press **Save**. A folder includes the folders inside it. Under **Model**, keep the default of Codex, pick one from the list, or choose **Another model…** and type a name. You can save while the list is still loading. To read the list, Crosscheck starts Codex, which may contact OpenAI. That sends no text of yours.
+3. Press **New agent**. [Say what it should do](#describe-an-agent) and check the draft an AI writes, or fill in the form below yourself. Give it a name, a job and instructions. Add each folder it may use with **Add a folder**, choose **Read only**, **Read and edit** or **Read, edit and make new notes**, and press **Save**. A folder includes the folders inside it. Under **Model**, keep the default of Codex, pick one from the list, or choose **Another model…** and type a name. You can save while the list is still loading. To read the list, Crosscheck starts Codex, which may contact OpenAI. That sends no text of yours.
 4. Write the **Task** and tick the notes under **Notes it gets**.
 5. **Show the exact text** shows what will be sent. Then press **Run**, which carries the agent's name.
 6. Read what changed. Under **Needs you**, press **Approve** or **Leave out** for each change that waits. **Undo this file** and **Undo the whole run** take changes back.
@@ -145,6 +145,21 @@ This is a pilot:
 If an agent was changed in another tab, an older form says so, and its first **Save** writes nothing. It lists which folder rights would change and whether the agent would be turned on or off, and offers **Load the saved version** or **Save anyway**, which replaces the whole saved agent with what is in the form, instructions included. An out-of-date draft from a closed tab is not loaded by itself: the form offers **Open older draft**.
 
 An agent runs only when you press run, one at a time, for up to ten minutes. There are no schedules. A run takes up to 32 notes of 128 KB each, 512 KB together. It can make at most 24 changes, one per note. An agent has up to 32 folders, and cannot make folders.
+
+### Describe an agent
+
+A new agent starts with a conversation above the form. Say what the agent should do, typed or spoken, and press **Ask … for a draft**. An AI writes the name, job and instructions into the form below. Say what should change, and it writes them again. Check them, change what you like and press **Save**. The AI only writes a draft: it cannot save, turn on or run an agent, or choose its model. An agent you already have is changed in its form, without a conversation.
+
+- Any AI you have set up can write the draft, and the one you use in chats is picked first. The agent itself always runs on Codex.
+- Before you ask, the page names the AI and what it gets: your new message, the name, job and instructions now in the form, your last message with the note the AI wrote to it, and fixed directions. **Show the exact text** shows all of it, and marks characters that do not show. Your notes, older messages and other agents are not sent. The tool adds what it adds in a chat, but its memory is always off here.
+- **Let the AI see folder names** is off each time you open a new form. With it on, the names of all folders in this vault that an agent may use are sent too, and the AI can suggest folders. A list of more than 500 folders or 20,000 characters is not sent. With it off, neither that list nor a note the AI wrote while it was on is sent. A folder name you wrote yourself is in the text.
+- A suggested folder counts only once you press its own button and then **Save**. If you named a folder yourself, Crosscheck offers it for reading only, also with the list off.
+- If you changed anything in the form while the AI was writing, or are working in it, the answer waits in the conversation until you choose: **Keep my changes**, **Use the whole draft** or **Put it in the form**. **Undo** puts back the fields the last answer filled in, but not folders you added.
+- An answer that is not exactly in the form asked for is refused whole, and what you wrote stays. So is one with characters that do not show, except four that some languages and emoji need. The conversation names those, and any you pasted into the form, where they stand out.
+- **Stop**, **Cancel**, **Save**, closing the tab or turning agents off drops the answer. An AI online may still finish it. A draft takes up to five minutes, and not while an agent works.
+- The conversation is not kept. After you close the tab, only words that have not led to a draft yet are there when you open a new agent again.
+
+A draft can be wrong or leave something out. Drafts have been tested only with a stand-in for the AI.
 
 ### What an agent sends
 
@@ -196,7 +211,7 @@ Other plugins can react to a changed note, for example by running something in i
 
 ## What is sent where
 
-Nothing is sent until you press the send button (**Send to Codex**, for example), **Send test question** or, for an agent, run. This section is about chats. What an agent sends is [above](#agents-pilot), and [Talk to a chat](#talk-to-a-chat) says where your voice goes. The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity. An AI you added gets the same text at the address or program you set. The line under the text says where the AI runs.
+Nothing is sent until you press the send button (**Send to Codex**, for example), **Send test question**, **Ask … for a draft** or **Ask … to change the draft** of an agent or, for an agent, run. This section is about chats. What an agent sends is [above](#agents-pilot), and [Talk to a chat](#talk-to-a-chat) says where your voice goes. The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity. An AI you added gets the same text at the address or program you set. The line under the text says where the AI runs.
 
 The text of a message in a chat contains:
 

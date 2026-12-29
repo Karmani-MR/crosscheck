@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Say in your own words what a new agent should do, typed or spoken, and an AI you have set up writes the name, job and instructions into the form. You check them, ask for changes and press **Save**.
+- If you let that AI see your folder names, it can suggest folders. Each one waits for your press.
+- Drafts have been tested only with a stand-in for the AI.
+
 ## 0.3.0 (2026-12-29)
 
 - **Open the assistant** shows a chat in a panel beside your notes, with the AI, the model and a microphone.
