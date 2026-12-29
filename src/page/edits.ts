@@ -14,7 +14,7 @@ export class Edits {
     this.newline = /\r\n?|\n/.exec(text)?.[0] ?? '\n';
     // Reserve even unusually long IDs, but never turn arbitrary prose into huge counters.
     let block = 0;
-    for (const match of text.matchAll(/(?<!\\)\^([tpdqn])(\d+)\b/gi)) {
+    for (const match of text.matchAll(/(?:(?<!\\)\^|#%5e)([tpdqn])(\d+)\b/gi)) {
       while (doc.blocks[block] && doc.blocks[block]!.end <= match.index!) block++;
       if (doc.blocks[block] && doc.blocks[block]!.start <= match.index!) continue;
       const prefix = match[1]!.toLowerCase(), digits = match[2]!;
@@ -47,7 +47,7 @@ export class Edits {
   add(section: string, value: string) {
     const last = this.doc.sections.get(section);
     if (last) {
-      // A blank line ends an HTML block, even if its last line was plain text.
+      // Keep new items separate from any preceding paragraph.
       const separate = section === 'Thread' || !/^(?:## |[ \t]*(?:[-*+]|\d+[.)])[ \t]+)/.test(last.text);
       this.after(last, (separate ? '\n' : '') + value);
     } else {

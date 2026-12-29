@@ -78,8 +78,8 @@ test('inline code, list and indented examples retain all punctuation and indenta
   }
 });
 
-test('an item after a multiline HTML block starts a new paragraph', () => {
-  const plan = fresh.replace('## Decided', '## Decided\n<div>\nCalendar options');
+test('an item after a hand-written paragraph starts a new paragraph', () => {
+  const plan = fresh.replace('## Decided', '## Decided\nCalendar options');
   const accepted = ok(engine.settle(answer(plan, calendar), 'p1', { accept: true }));
   assert.match(accepted.text, /Calendar options\n\n- Use a hosted calendar/);
 });
@@ -200,7 +200,7 @@ test('a reused ID cannot replace a different run, and a hand-written status line
 
 test('recovery always ends the parsed turn, even after hand edits to a provider heading', () => {
   const waiting = ok(engine.begin(fresh, { ...turn, model: undefined }, run));
-  for (const by of ['Codex ', 'Codex <retry>', 'Codex (small (fast))', 'Codex  (renamed)', 'Codex \u202e']) {
+  for (const by of ['Codex ', 'Codex &lt;retry>', 'Codex (small (fast))', 'Codex  (renamed)', 'Codex \u202e']) {
     const text = waiting.text.replace('Codex ^t1', by + ' ^t1');
     const pending = page(text).turns[0]!;
     assert.equal(pending.state, 'waiting');
@@ -243,9 +243,9 @@ test('same minute and provider but a different run mark never replaces the wrong
   }
 });
 
-test('display maths are not items and empty decisions cannot become fences', () => {
+test('multiline display math now refuses the note and empty decisions cannot become fences', () => {
   const math = fresh.replace('## Decided', () => '## Decided\n$$\n- This is not a decision\n$$');
-  assert.equal(page(math).decisions.length, 0);
+  assert.equal(engine.parse(math).ok, false);
   const empty = answer(fresh.replace('## Decided', '## Decided\n- ^d1'), challenge);
   assert.ok(!engine.answerChallenge(empty, 'p1', 'reopen').ok);
 });

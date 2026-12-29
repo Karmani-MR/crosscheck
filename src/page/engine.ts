@@ -218,14 +218,15 @@ export const engine: PageEngine = {
     }
     const flagged: ItemId[] = [];
     if (question) {
-      const label = decision.text;
+      // A trailing < is safe only until the closing ~~ or ? is appended.
+      const label = decision.text.replace(/<$/, '&lt;');
       if (!label) return no('Give the decision some text before reopening it.');
       const startsTilde = text[start] === '~';
-      const endsTilde = text[end - 1] === '~' && end - start > 1;
+      const tail = text[end - 1] === '<' ? '&lt;' : text[end - 1] === '~' && end - start > 1 ? '&#126;' : '';
       edits.change(start, start + Number(startsTilde), startsTilde ? '~~&#126;' : '~~');
-      edits.change(end - Number(endsTilde), end, endsTilde ? '&#126;~~' : '~~');
+      edits.change(end - (tail ? 1 : 0), end, tail + '~~');
       edits.after(last, '  - reopened as ' + link(question));
-      edits.add('Open', '- ' + field(plain(label)) + (label.endsWith('?') ? '' : '?') + ' ^' + question +
+      edits.add('Open', '- ' + label + (label.endsWith('?') ? '' : '?') + ' ^' + question +
         '\n  - from ' + link(decision.id));
       const affected = new Set(restingOn(doc.page, decision.id));
       for (const [item, { last }] of doc.items) {

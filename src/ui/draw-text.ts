@@ -1,3 +1,4 @@
+import { address } from './dom';
 import { readText, type Tag } from './read-text';
 
 const TAGS = { p: 'p', ul: 'ul', ol: 'ol', li: 'li', 'code-block': 'pre', code: 'code', strong: 'strong', em: 'em', both: 'strong', a: 'a', table: 'table', tr: 'tr', th: 'th', td: 'td', plain: 'div' } satisfies Record<Exclude<Tag, 'heading'>, string>;
@@ -38,16 +39,13 @@ export function drawText(el: HTMLElement, text: string) {
       const box = part.open === 'table' ? at.createDiv({ cls: 'crosscheck-table' }) : at;
       const made: HTMLElement = box.createEl(tag as keyof HTMLElementTagNameMap);
       if (part.open === 'both') made.addClass('crosscheck-both');
-      if (part.start !== undefined && part.start !== 1) made.setAttr('start', part.start);
-      if (part.href) {
-        made.setAttrs({ href: part.href, target: '_blank', rel: 'noopener noreferrer' });
-        if (part.hidden) made.dataset.address = part.href;
-      }
+      if (part.start !== undefined) made.setAttr(part.open === 'li' ? 'value' : 'start', part.start);
+      if (part.href) made.setAttrs({ href: part.href, target: '_blank', rel: 'noopener noreferrer' });
       at = made;
     } else {
       const done = at as HTMLElement;
       at = (part.close === 'table' ? done.parentElement! : done).parentNode!;
-      if (done.dataset.address) at.createSpan({ cls: 'crosscheck-address', text: ` (${done.dataset.address})` });
+      if (part.close === 'a') address(at, done.textContent!, done.getAttr('href')!);
     }
   }
   el.replaceChildren(all);

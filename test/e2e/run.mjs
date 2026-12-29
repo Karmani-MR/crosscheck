@@ -117,6 +117,21 @@ async function newPage(before) {
   throw new Error('no page was created');
 }
 
+/** The text as it reads on screen from left to right, which is not the stored order once a character turns it around. Without spaces, as lines may wrap anywhere. */
+const onScreen = selector => o.page.locator(`${selector}:visible`).evaluateAll(all => all.map(el => {
+  const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange(), lines = [];
+  while (walk.nextNode()) for (let i = 0; i < walk.currentNode.length; i++) {
+    range.setStart(walk.currentNode, i);
+    range.setEnd(walk.currentNode, i + 1);
+    const { left, width, top, bottom } = range.getBoundingClientRect(), middle = (top + bottom) / 2;
+    if (!width || !walk.currentNode.data[i].trim()) continue;
+    let line = lines.find(it => Math.abs(it.middle - middle) < 6);
+    if (!line) lines.push(line = { middle, letters: [] });
+    line.letters.push([left, walk.currentNode.data[i]]);
+  }
+  return lines.sort((a, b) => a.middle - b.middle).map(it => it.letters.sort((a, b) => a[0] - b[0]).map(([, letter]) => letter).join('')).join('');
+}));
+
 async function fromList(group, name) {
   await command('open-list');
   await $(`[data-group="${group}"] [data-page="${name}"]`).click();
@@ -363,6 +378,47 @@ try {
   await o.page.evaluate(() => window.app.workspace.getLeavesOfType('markdown').forEach(leaf => leaf.detach()));
   await fromList('needs-you', main);
 
+  begin('a link shows its real address, also when a character turns the text around');
+  before = snapshot(o.vault);
+  await command('new-page');
+  await dialog('Pay the deposit', 'Find the right page.');
+  const linked = await newPage(before);
+  const evil = 'https://evil.example/moc.knab.www//:sptth';
+  // An answer keeps two proposals at most.
+  const sources = (...list) => list.map(source => ({ kind: 'next', target: null, text: 'Look at this page', source, restsOn: [] }));
+  await ask('Where do I pay?', { provider: 'codex', answer: {
+    reply: [`2 \u202e${evil}`, `3 [\u202e${evil}](${evil})`, '`\u202e` 10 [text](https://evil.example/a)', '12 [https://bank.example](https://evil.example/) or https://bank.example/pay',
+      '1. Paddles\n3. Life jackets'].join('\n\n'),
+    proposals: sources('https://google.com@evil.example/a', 'https://b\u0430nk.example/'),
+  } });
+  await turn('t1', 'answered');
+  const links = await onScreen('.crosscheck-reply .crosscheck-prose p');
+  assert.ok(links[0].includes(evil), links[0]);
+  assert.ok(links[1].includes(`(${evil})`), links[1]);
+  assert.ok(links[2].includes('(https://evil.example/a)'), links[2]);
+  assert.equal(links[3], '12https://bank.example(https://evil.example/)orhttps://bank.example/pay');
+  assert.deepEqual(await o.page.locator('.crosscheck-reply li:visible').evaluateAll(all => all.map(li => li.value)), [0, 3], 'the second item is not number 3');
+  await ask('Any other place?', { answer: { reply: 'Two more.', proposals: sources('https://google.com\\@evil.example', 'https://example.com/plans') } });
+  await turn('t2', 'answered');
+  assert.deepEqual((await onScreen('.crosscheck-source')).map(text => text.replace(/^.*?notchecked:/, '')), [
+    'https://google.com@evil.example/a', 'b\u0430nk.example/(https://xn--bnk-6cd.example/)', 'google.com\\@evil.example(https://google.com/@evil.example)', 'example.com/plans']);
+  assert.deepEqual(await o.page.locator('.crosscheck-source a:visible').evaluateAll(all => all.map(a => a.href)), ['https://xn--bnk-6cd.example/', 'https://google.com/@evil.example', 'https://example.com/plans']);
+  await $('.crosscheck-reply').scrollIntoViewIfNeeded();
+  await o.shot('e2e-links');
+  const swap = () => o.page.evaluate(() => { document.body.classList.toggle('theme-dark'); document.body.classList.toggle('theme-light'); });
+  await swap();
+  await wait(300);
+  await o.shot('e2e-links-light');
+  await swap();
+
+  begin('a heading in the goal does not join characters that were apart');
+  await o.page.evaluate(name => window.app.vault.process(window.app.vault.getAbstractFileByPath(name), text =>
+    text.replace('Find the right page.', () => 'Find the right page.\n\n\\## &lt;**\\%*+ 1 %>\n\nPrices for twelve kayaks.\n\n\\### Before **April**\n\nPay the deposit.')), linked);
+  await o.page.locator('.crosscheck-goal:visible', { hasText: 'Pay the deposit.' }).waitFor();
+  assert.doesNotMatch(await $('.crosscheck-goal').textContent(), /<%/, 'taking marks out made a Templater command');
+  await wait(300);
+  await o.shot('e2e-goal-headings');
+
   begin('a run whose page is deleted can still be stopped');
   before = snapshot(o.vault);
   await command('new-page');
@@ -488,14 +544,36 @@ try {
   await o.page.evaluate(() => window.app.workspace.getLeavesOfType('markdown').forEach(leaf => leaf.detach()));
 
   begin('nothing is sent from an unreadable page, and the question stays');
-  const broken = `${o.read(second).trimEnd()}\n\n## Decided\nA second Decided section, typed by hand.\n`;
+  const whole = o.read(second), broken = `${whole.trimEnd()}\n\n## Decided\nA second Decided section, typed by hand.\n`;
+  await fromList('needs-you', second);
+  await cc('question').fill('Can you still answer?');
+  await cc('preview').click();
+  const mine = `${await cc('packet').inputValue()}\nWe have twelve kayaks.`;
+  await cc('packet').fill(mine);
   writeFileSync(path.join(o.vault, second), broken);
+  // Text that is open stays, says it can't go, and is no longer offered once it is closed.
+  await $('.crosscheck-packet-note').filter({ hasText: "It can't be sent until the note is fixed." }).waitFor();
+  assert.equal(await cc('packet').inputValue(), mine);
+  await o.shot('e2e-unreadable-open');
+  await cc('preview').click();
+  await gone('[data-cc="packet"]');
+  assert.equal(await o.page.locator('[data-cc="preview"]:visible').count(), 0, 'a text is offered that does not exist');
+  assert.ok(await cc('question').evaluate(el => el === document.activeElement), 'the keyboard focus was lost');
+  writeFileSync(path.join(o.vault, second), whole);
+  await cc('preview').click();
+  assert.equal(await cc('packet').inputValue(), mine, 'the edit was lost');
+  await cc('start-again').click();
+  await cc('preview').click();
+  writeFileSync(path.join(o.vault, second), broken);
+  await gone('[data-cc="preview"]');
+  await o.page.evaluate(() => window.app.workspace.activeLeaf.detach());
   await command('open-list');
   await $(`[data-page="${second}"]`).click();
   await cc('question').fill('Can you still answer?');
   const quiet = runs().length;
   await cc('question').press('Enter');
   await $('.crosscheck-error').filter({ hasText: 'The Decided heading appears twice.' }).waitFor();
+  assert.equal(await o.page.locator('[data-cc="preview"]:visible').count(), 0, 'a text is offered that does not exist');
   await o.shot('e2e-unreadable');
   assert.equal(await cc('question').inputValue(), 'Can you still answer?');
   assert.deepEqual([runs().length, o.read(second)], [quiet, broken], 'something was sent or written');

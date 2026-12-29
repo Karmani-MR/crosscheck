@@ -2,23 +2,30 @@
 
 Crosscheck is an Obsidian plugin that keeps one Markdown page for each piece of work, where every AI answer proposes changes, you accept or reject them, and another AI can challenge what you decided.
 
-<!-- screenshot: challenge -->
+![A page in dark mode. An amber line joins a new challenge from Perplexity to the decision it questions.](images/challenge-dark.png)
+
+The kayak shop and the answers in these pictures are made up. No real AI was asked.
 
 A challenge names one of your decisions and gives a reason. The decision turns amber until you keep it or reopen it. Reopening strikes it through, adds it to the open questions and flags whatever rested on it. Nothing is deleted.
+
+![The same page after reopening. The decision is struck through, it is listed under Open, and the step that rested on it asks whether it still holds.](images/reopened-dark.png)
 
 ## The first two minutes
 
 You need Obsidian 1.10.6 or newer on a desktop computer and at least one of [Codex, Claude Code or the Perplexity CLI](#what-each-ai-tool-needs), signed in. To look around without any of them, run **Crosscheck: Open a sample page** from the command palette. The sample is labelled as a sample and asks no AI anything.
 
+![The sample page in light mode, with one challenge and one proposed question waiting.](images/sample-light.png)
+
 1. [Install the plugin](#install-by-hand) and enable it.
 2. Open **Settings → Crosscheck** and check that your tool is found. **Send test question** asks it one tiny question, which counts against your plan.
 3. Run **Crosscheck: New page**. Give it a title and a goal, such as "Pick a booking system" and "Choose one before April".
-4. Ask a question. **Show the text** shows exactly what Crosscheck will send, and you can edit it.
+4. Ask a question. **Show the text** shows the text of the message, and you can edit it. The tool may add its own instructions. Then press the send button, which names the AI, such as **Send to Codex**.
 5. When the answer arrives, accept, edit or reject each proposed change. An answer proposes at most two, and often none.
 6. Pick another AI, or another model of the same one, and ask it to check what you decided.
 
 Other ways in and out:
 
+- When a page is open as a plain note, **Crosscheck: Open this note in Crosscheck**, also in the note's file menu, shows it as a page again.
 - **Crosscheck: Start a page from this note** copies the open note's text into the goal of a new page, which links to the original. The result stays on the page: nothing is written back to the note you started from. A new page never takes the name of a note you already have, so a page started from "Price list" is called "Price list 2".
 - If you keep task notes in one folder, enter it as **Task folder** in the settings. Notes there with `to: codex`, `to: claude` or `to: perplexity` and `status: pending` in their properties appear under Needs you, and clicking one starts a page. The answer is not written back to the task note, and its status is not changed.
 - **Crosscheck: Copy page for any AI** copies the page for an AI that has no command line, and **Crosscheck: Paste a chat** brings the conversation back as part of the page.
@@ -26,7 +33,7 @@ Other ways in and out:
 
 ## Install by hand
 
-Crosscheck is not in the Obsidian community plugin list.
+Crosscheck is not in the Obsidian community plugin list. No release has been published yet and the release workflow has never run, so for now [build from source](#build-from-source).
 
 1. Download `crosscheck.zip` from the [latest release](https://github.com/Karmani-MR/crosscheck/releases/latest).
 2. Extract it into your vault's `.obsidian/plugins/` folder. The `crosscheck` folder should directly contain `main.js`, `manifest.json` and `styles.css`.
@@ -64,7 +71,7 @@ If Crosscheck cannot find a tool, enter its full path in the settings. Settings 
 
 ## What is sent where
 
-Nothing is sent until you press send or **Send test question**. The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity.
+Nothing is sent until you press the send button (**Send to Codex**, for example) or **Send test question**. The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity.
 
 It contains:
 
@@ -74,7 +81,9 @@ It contains:
 - up to six recent answers or pasted chats, shortened if long
 - your question
 
-Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you have one. A goal started from a note holds a copy of that note, so it is sent with the page. If a page cannot be read, the note itself is sent as it is, shortened if long. **Show the text** shows what Crosscheck will send before it goes.
+Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you have one. A goal started from a note holds a copy of that note, so it is sent with the page. A damaged turn is left out, and a page that cannot be read is not sent. **Show the text** shows the text of the message before it goes. The tool may add its own instructions, and Codex also gets a fixed reply format, which holds field names and nothing from your notes.
+
+If you edit a message before sending it, the page says so. The next message on that page is built from the whole page again, so Crosscheck shows it to you before it can go out.
 
 The plugin makes no network requests of its own and collects no analytics. It starts the tool without a shell, in an empty temporary folder, with the question on standard input. The tool inherits your environment variables, as it would in a terminal. If a tool is not in a usual place, Crosscheck runs your login shell once to read its `PATH`.
 
@@ -85,12 +94,16 @@ These are the settings Crosscheck passes. They depend on the tool honouring them
 | Tool | What Crosscheck sets | What to keep in mind |
 | --- | --- | --- |
 | Codex | The shell, image viewing, web search, apps, plugins and sub-agents off. Your Codex config, rules, MCP servers and skills not used. Any tool that is left may read only the empty folder the run starts in, and write nowhere | Codex still sends your global `AGENTS.md`, from your Codex folder, with every question. It has no switch for that |
-| Claude | No tools, no MCP servers, safe mode, no saved session | It is a program on your computer with your user's access |
+| Claude | Its tools, connected MCP servers, skills and custom commands turned off at the start, safe mode, and a request not to save a session you can resume | It is a program on your computer with your user's access. It may still write some session files to disk |
 | Perplexity | Runs in the cloud, with no project, no saved assets, and failing rather than waiting when it wants your approval | We found no read-only switch. It may use services connected to your account |
 
 We checked the Codex settings with Codex 0.170.0 on Linux, with a local stand-in for the model and all 11 models it listed: attempts to read or write a file outside that folder failed. This has not been checked on macOS or Windows. `npm run test:codex` runs the check on your own installation.
 
-Stopping a local tool ends its process. Stopping Perplexity is only certain when Perplexity confirms it: otherwise Crosscheck tells you the work may still be running, so check the session before asking again.
+For Claude, we have only seen these settings take effect in the start message of a signed-out Claude.
+
+Stopping a local tool ends its process. Stopping a Perplexity question, losing the connection or closing Obsidian may leave it running online. Crosscheck says "stopped" only when Perplexity confirms it, so check the session before asking again.
+
+An answer goes only where its own question is still waiting. If the page is deleted, its contents are replaced or you remove the waiting question by hand, the run stays listed with a Stop button. What arrives goes into a new page called "Answer from ...", which names the page it came from and holds the question, the answer and its proposals. A challenge, or an answer to one of the old page's open questions, is kept there as a comment without buttons.
 
 Sources are given by the model. Nobody checks them, and the page says so next to each one.
 
@@ -123,7 +136,17 @@ Choose one before April.
 ## Thread
 ```
 
-Each question and answer is added under Thread. Your own edits win: the plugin changes only the lines it needs to, and only in notes that have `crosscheck: 1` in their properties. Text from a model is made inert before it is saved, so that embeds, remote images, HTML and code blocks run by plugins do not load or run when you open the page.
+Each question and answer is added under Thread. Your own edits win: the plugin changes only the lines it needs to, and only in notes that have `crosscheck: 1` in their properties.
+
+Each question, answer and pasted chat is saved in full, in a code block of its own. In the note it reads as plain text, with or without the plugin, and its links are not live there. Only Crosscheck's own view formats answers, and links there open only when you click them. Quotes, images, HTML, wiki links, strikethrough and task boxes in answers show as written.
+
+Dataview and Templater can act on text even inside a code block. In the raw note, `<%`, `::` and a backtick directly before `=` or `$=` therefore carry one extra backslash, so `std::vector` appears as `std:\:vector`. Crosscheck's view shows these exactly, and **Copy text** under each answer copies the original.
+
+Short texts from an AI, such as proposals, have their punctuation escaped in the raw note and look normal when read. In these, `::` and `<%` get a space inside, and that is not undone.
+
+We tested this with Dataview 0.5.68 and Templater 2.16.4. Other plugins that read raw text inside code blocks are not covered.
+
+If a hand edit breaks a saved block, that turn is shown as damaged and is not sent to an AI. The rest of the page still works. If something is left open in the note, such as a comment or a code fence, Crosscheck names the line and neither sends nor writes there until you close it. An answer already on its way goes into a new note.
 
 If Obsidian closes during a run, the question is already saved. The next start marks the turn "Interrupted". Nothing is ever sent again by itself.
 
@@ -141,6 +164,15 @@ The plugin keeps the two folder names and the last-used provider in `data.json`,
 - No boards, schedules, automatic runs, API keys or local models, and no tool edits your files.
 - A challenge is one model's opinion. It can be wrong, and so can the decision it leaves standing.
 - How often the proposals are worth accepting has not been measured.
+- Web links in an answer can be clicked. Nobody checks where they lead. When a link's words aren't its address, the address is shown beside it. This doesn't apply to links in the goal and in items you wrote, which Obsidian draws itself.
+- An ID can be used again if you delete every trace of it from the note.
+- If a sync tool or another program changes a page at the same instant as Crosscheck, one of the two edits can be lost. Obsidian gives plugins no way to rule that out.
+- When you edit a page by hand, indent the lines that continue an item, and use `#` headings, because `===` underlines don't end a section.
+- Keep HTML, comments (`<!--` or `%%`), Templater commands and `$$` formulas out of a page, or put them in a closed code block. If Crosscheck finds one, or a code block that is never closed, it stops sending and writing on that page and names the line. It is strict because Obsidian's views disagree about where these end.
+- Crosscheck puts a space inside every `::` in the titles and goals it writes, so a Dataview field there doesn't work: `due:: 2026-01-01` shows as `due: : 2026-01-01`. The same goes for text copied by **Start a page from this note**; the note itself is not changed. If you want a field, add it to the page by hand. Crosscheck never rewrites that.
+- A question you have not sent is cleared when its page is deleted. It is also lost if another program renames the note, or when Obsidian closes.
+- Crosscheck has only been tested on Linux. How it behaves on macOS and Windows is not known.
+- On Windows, a tool left running by a crash of Obsidian is not cleaned up at the next start.
 
 ## Add a provider
 

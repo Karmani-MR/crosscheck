@@ -31,8 +31,8 @@ test('2 a tab after the bullet does not hide the headings that follow', () => {
 test('2 refuse a list fence left open, even if a later item contains a fence', () => {
   assert.equal(engine.parse(S('- ```js\n  x', '- q ^q1', '- ```js\n  y\n  ```')).ok, false);
 });
-test('3 a maths block in a list item leaves the page readable', () => {
-  assert.equal(read(S('- Formula ^d1\n- $$\n  x\n  $$', '- q ^q1')).questions.length, 1);
+test('3 a multiline formula in a list item now refuses the note', () => {
+  assert.equal(engine.parse(S('- Formula ^d1\n- $$\n  x\n  $$', '- q ^q1')).ok, false);
 });
 test('4 text after a code block that starts on a list marker is not turned into code', () => {
   const input = '1. ```bash\n   npm i\n   ```\n2. Then **edit** the file';
@@ -43,8 +43,8 @@ test('5 a note the user adds to an answer title keeps the answer', () => {
   const f = engine.finish(b.text, 't1', T, { state: 'answered', answer: engine.readReply('The answer.', read(b.text)) }); assert.ok(f.ok);
   assert.equal(read(f.text.replace('Codex answered', 'Codex answered (useful!)')).turns[0]!.reply, 'The answer.');
 });
-test('6 an indented comment marker is example code, not an open comment', () => {
-  read(S('See:\n\n    <!-- sample\n\n- a ^d1'));
+test('6 an indented HTML comment outside a fence now refuses the note', () => {
+  assert.equal(engine.parse(S('See:\n\n    <!-- sample\n\n- a ^d1')).ok, false);
 });
 test('7 a generated ID does not differ from the user\'s ID only by case', () => {
   const r = engine.begin(S('- first ^D1\n- second'), T, R); assert.ok(r.ok);

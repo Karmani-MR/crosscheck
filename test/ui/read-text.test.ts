@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readText, type Part } from '../../src/ui/read-text';
+import { otherAddress, readText, type Part } from '../../src/ui/read-text';
 
 /** The parts as short tags, to compare at a glance. */
-const show = (text: string) => readText(text).map((p: Part) => 'open' in p ? `<${p.open}${p.level ? `:${p.level}` : ''}${p.start !== undefined && p.start !== 1 ? `:${p.start}` : ''}${p.name ? `:${p.name}` : ''}${p.href ? ` ${p.href}${p.hidden ? ' shown' : ''}` : ''}>` : 'close' in p ? `</${p.close}>` : text.slice(p.from, p.to)).join('');
+const show = (text: string) => {
+  const parts = readText(text);
+  return parts.map((p: Part, i) => {
+    if ('from' in p) return text.slice(p.from, p.to);
+    if ('close' in p) return `</${p.close}>`;
+    if (!p.href) return `<${p.open}${p.level ? `:${p.level}` : ''}${p.start !== undefined ? `:${p.start}` : ''}${p.name ? `:${p.name}` : ''}>`;
+    const words = parts.slice(i, parts.findIndex((it, k) => k > i && 'close' in it && it.close === 'a')).map(it => 'from' in it ? text.slice(it.from, it.to) : '').join('');
+    return `<a ${p.href}${otherAddress(words, p.href) ? ' shown' : ''}>`;
+  }).join('');
+};
 const is = (text: string, want: string) => assert.equal(show(text), want);
 
 test('the constructs AI tools use', () => {
@@ -14,6 +23,9 @@ test('the constructs AI tools use', () => {
   is('__b__ _i_ snake_case_name', '<p><strong>b</strong> <em>i</em> snake_case_name</p>');
   is('- a\n- b\n  - c\n    more\n- d', '<ul><li><p>a</p></li><li><p>b</p><ul><li><p>c\nmore</p></li></ul></li><li><p>d</p></li></ul>');
   is('3. a\n4. b', '<ol:3><li><p>a</p></li><li><p>b</p></li></ol>');
+  is('1. a\n3. b\n4. c', '<ol><li><p>a</p></li><li:3><p>b</p></li><li><p>c</p></li></ol>');
+  is('1. a\n1. b\n1. c\n7. d', '<ol><li><p>a</p></li><li><p>b</p></li><li><p>c</p></li><li:7><p>d</p></li></ol>');
+  is('3. a\n2. b\n1. c', '<ol:3><li><p>a</p></li><li:2><p>b</p></li><li:1><p>c</p></li></ol>');
   is('- a\n\n  second\n\nafter', '<ul><li><p>a</p><p>second</p></li></ul><p>after</p>');
   is('```js\na  <b>\n\n  c\n```\nx', '<code-block:js>a  <b>\n\n  c\n</code-block><p>x</p>');
   is('- a\n  ```\n  x\n    y\n  ```', '<ul><li><p>a</p><code-block>x\n  y\n</code-block></li></ul>');
@@ -37,6 +49,21 @@ test('nothing it does not know is dropped', () => {
   is('```\nnever closed', '<code-block>never closed</code-block>');
 });
 
+test('the address is shown unless the words are that address', () => {
+  const same = (words: string, href: string) => assert.equal(otherAddress(words, new URL(href).href), undefined, words);
+  const other = (words: string, href: string) => { const { href: real } = new URL(href), shown = otherAddress(words, real); assert.equal(shown, real, words); assert.match(shown!, /^[!-~]+$/); };
+  for (const words of ['https://example.com/a', 'example.com/a', 'HTTPS://Example.com/a', 'https://example.com/a/']) same(words, 'https://example.com/a');
+  same('http://example.com', 'http://example.com');
+  for (const words of ['a guide', '', 'example.com', 'https://example.com/A', 'https://example.com/a?b', 'http://example.com/a', 'See https://example.com/a', ' https://example.com/a']) other(words, 'https://example.com/a');
+  // An address without https:// should not hide that the link has none.
+  other('example.com', 'http://example.com');
+  for (const c of '\u00ad\u061c\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff\u{e0041}') {
+    other(`https://example.com/${c}a`, 'https://example.com/a');
+    other(`https://example.com/${c}a`, `https://example.com/${c}a?${c}#${c}`);
+    other(`${c}https://example.com/a`, 'https://example.com/a');
+  }
+});
+
 test('links', () => {
   is('See https://example.com/a_b_c.', '<p>See <a https://example.com/a_b_c>https://example.com/a_b_c</a>.</p>');
   is('(https://example.com/x(1))', '<p>(<a https://example.com/x(1)>https://example.com/x(1)</a>)</p>');
@@ -45,6 +72,8 @@ test('links', () => {
   is('[https://bank.example](https://evil.example)', '<p><a https://evil.example/ shown>https://bank.example</a></p>');
   is('[see https://example.com now]', '<p>[see <a https://example.com/>https://example.com</a> now]</p>');
   is('<https://example.com>', '<p><a https://example.com/>https://example.com</a></p>');
+  is('[https://example.com/b](https://example.com/a)', '<p><a https://example.com/a shown>https://example.com/b</a></p>');
+  is('[**example.com**](https://example.com/)', '<p><a https://example.com/><strong>example.com</strong></a></p>');
   // Cyrillic letters in place of Latin ones.
   is('https://еxample.com', '<p><a https://xn--xample-2of.com/ shown>https://еxample.com</a></p>');
   for (const bad of ['[x](javascript:alert(1))', '[x](obsidian://open)', '[x](file:///etc/passwd)', '[x](Other note)', '[x](data:text/html,x)', '[x](//example.com)']) is(bad, `<p>${bad}</p>`);
@@ -77,12 +106,20 @@ test('any text: well formed, in order, and only marks are left out', () => {
   }
 });
 
+/** Processor time, so that other programs running at the same time don't count. */
+const timed = (text: string) => {
+  const start = process.cpuUsage(), parts = readText(text), { user, system } = process.cpuUsage(start);
+  return { parts, took: (user + system) / 1000 };
+};
+
 test('huge and hostile text is read in time that grows with its length', () => {
   const n = 200000;
   const cases = ['*', '_', '**a ', '*a ', '*a **b ', '***a ', 'a*** ', '[', ']', '[](', '[](http://', '[a](https://example.com/', '![', '`', '`a``b', '\\', '|', '| a ', '- ', '> ', '#', '# a\n', '- a\n', '1. a\n', '```\n', '~~~~x\n', 'a|b\n|-|-|\n', '|-', ' ', '\t', 'https://', 'https://a.b/( ', 'http://a.b/)', '<https://', 'a\n', '\n', '\r\n', '*[', '[*', '*_', 'word '];
   for (const unit of cases) {
-    const text = unit.repeat(Math.ceil(n / unit.length)), start = performance.now(), parts = readText(text), took = performance.now() - start;
-    assert.ok(took < 1000, `${JSON.stringify(unit)} took ${Math.round(took)} ms`);
+    const text = unit.repeat(Math.ceil(n / unit.length)), { parts, took } = timed(text);
+    // Four times the text may take about four times as long, not sixteen. Below 1 s nobody waits, and times are too short to compare.
+    const more = took > 100 ? timed(text.repeat(4)).took : 0;
+    assert.ok(more < Math.max(1000, 10 * took), `${JSON.stringify(unit)} took ${Math.round(took)} ms, and ${Math.round(more)} ms for four times as much`);
     assert.ok(parts.filter(p => 'open' in p).length < 4200, `${JSON.stringify(unit)} made too many elements`);
   }
   const nested = Array.from({ length: 3000 }, (_, i) => `${' '.repeat(i * 2)}- x`).join('\n'), both = '*a **b '.repeat(5000) + '** *'.repeat(5000);

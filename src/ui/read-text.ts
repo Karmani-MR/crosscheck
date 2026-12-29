@@ -4,7 +4,7 @@
  */
 export type Tag = 'p' | 'heading' | 'ul' | 'ol' | 'li' | 'code-block' | 'code' | 'strong' | 'em' | 'both' | 'a' | 'table' | 'tr' | 'th' | 'td' | 'plain';
 export type Part =
-  | { open: Tag; level?: number; start?: number; name?: string; href?: string; hidden?: boolean; was?: Span }
+  | { open: Tag; level?: number; start?: number; name?: string; href?: string; was?: Span }
   | { close: Tag; was?: Span }
   /** A slice of the original. */
   | Span;
@@ -18,7 +18,8 @@ const WAITING = 200;
 const LONGEST_URL = 2000;
 
 interface Line { from: number; to: number; indent: number; text: number }
-interface Level { tag: 'ul' | 'ol'; indent: number; content: number }
+/** `written` is the number on the last item, `shown` the one it has on screen. */
+interface Level { tag: 'ul' | 'ol'; indent: number; content: number; written?: number; shown?: number }
 
 export function readText(text: string): Part[] {
   const parts: Part[] = [], levels: Level[] = [];
@@ -45,10 +46,12 @@ export function readText(text: string): Part[] {
     made += inline.made;
     for (const part of inline.parts) if ('from' in part) lines(part.from, part.to, dent); else parts.push(part);
   };
+  // Pieces come in order, so the next line break is only looked for once it is passed. A long line has many pieces.
+  let lineBreak = -1;
   const lines = (from: number, to: number, dent: number) => {
     for (let start = from; start < to;) {
-      let end = text.indexOf('\n', start);
-      end = end < 0 || end >= to ? to : end + 1;
+      if (lineBreak < start) { lineBreak = text.indexOf('\n', start); if (lineBreak < 0) lineBreak = text.length; }
+      const end = Math.min(lineBreak + 1, to);
       parts.push({ from: start, to: end });
       start = end;
       for (let spare = dent; start < to && spare > 0 && (text[start] === ' ' || text[start] === '\t'); start++) spare -= text[start] === '\t' ? 4 : 1;
@@ -76,9 +79,13 @@ export function readText(text: string): Part[] {
         closeLevels(keep);
         if (top.tag === item.tag) close('li'); else closeLevels(keep - 1);
       }
-      if (!top || inside || top.tag !== item.tag) { open({ open: item.tag, start: item.start }); levels.push({ tag: item.tag, indent: line.indent, content: 0 }); }
-      Object.assign(levels.at(-1)!, { indent: line.indent, content: line.indent + item.width });
-      open({ open: 'li' });
+      const fresh = !top || inside || top.tag !== item.tag;
+      if (fresh) { open({ open: item.tag, start: item.start === 1 ? undefined : item.start }); levels.push({ tag: item.tag, indent: line.indent, content: 0 }); }
+      const level = levels.at(-1)!, next = (level.shown ?? 0) + 1;
+      // Many people write 1, 1, 1 and mean 1, 2, 3. Any other number is meant as it is.
+      const shown = fresh || item.start !== level.written ? item.start : next;
+      Object.assign(level, { indent: line.indent, content: line.indent + item.width, written: item.start, shown });
+      open({ open: 'li', start: fresh || shown === next ? undefined : shown });
       if (item.at >= line.to) { at = after(line); continue; }
       // The rest of the line is read as a line of its own, so an item can hold a heading or a code block.
       at = item.at;
@@ -264,6 +271,15 @@ export function webAddress(value: string): URL | undefined {
   } catch { return undefined; }
 }
 
+/**
+ * The address to show beside a link, or nothing when its words already are that address, give or take `https://` and a last slash.
+ * `href` comes from `URL`, so it is all plain ASCII: words with letters that look alike, or with characters that are invisible or turn text around, never match it.
+ */
+export function otherAddress(words: string, href: string): string | undefined {
+  const short = (it: string) => it.replace(/^https:\/\//i, '').replace(/\/$/, '').replace(/^(http:\/\/)?[^/?#]*/i, start => start.toLowerCase());
+  return short(words) === short(href) ? undefined : href;
+}
+
 /** An opening mark that may still find its end. Until then it is the text it was written as. */
 interface Waiting { mark: string; part: number; at: number; end: number }
 
@@ -336,7 +352,7 @@ function readInline(text: string, from: number, to: number, spare: number): { pa
         if (url && !(counts.get('[') && text.startsWith('](', end))) {
           while (counts.get('[')) match('[');
           flush(i);
-          parts.push({ open: 'a', href: url.href, hidden: !raw.toLowerCase().includes(url.host) }, { from: start, to: end }, { close: 'a' });
+          parts.push({ open: 'a', href: url.href }, { from: start, to: end }, { close: 'a' });
           made++;
           i = plain = angle ? end + 1 : end;
           continue;
@@ -355,9 +371,8 @@ function readInline(text: string, from: number, to: number, spare: number): { pa
       const start = open && match(open);
       if (start && target && room()) {
         flush(i);
-        const label = text.slice(start.end, i), { url, end } = target;
-        const same = [url.href, url.href.replace(/\/$/, ''), target.raw].some(it => label === it || label === it.replace(/^https?:\/\//i, ''));
-        parts[start.part] = { open: 'a', href: url.href, hidden: !same || !target.raw.toLowerCase().includes(url.host), was: { from: start.at, to: start.end } };
+        const { url, end } = target;
+        parts[start.part] = { open: 'a', href: url.href, was: { from: start.at, to: start.end } };
         parts.push({ close: 'a', was: { from: i, to: end } });
         made++;
         i = plain = end;
@@ -432,9 +447,9 @@ function targetAt(text: string, from: number, to: number) {
     if (angle ? c === '>' : isSpace(c) || (c === ')' && !open)) break;
     if (c === '(') open++; else if (c === ')') open--;
   }
-  const raw = text.slice(start, i), url = webAddress(raw);
+  const url = webAddress(text.slice(start, i));
   if (angle) i++;
   while (i < limit && isSpace(text[i])) i++;
   // A title could say anything. With one, it all stays text.
-  return url && text[i] === ')' ? { url, raw, end: i + 1 } : undefined;
+  return url && text[i] === ')' ? { url, end: i + 1 } : undefined;
 }

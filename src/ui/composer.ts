@@ -120,7 +120,7 @@ export class Composer extends Component {
       stop.disabled = run.stopping;
     });
     this.tick();
-    this.drawSend();
+    this.drawPacket();
     this.changed();
   }
 
@@ -151,6 +151,8 @@ export class Composer extends Component {
   async togglePreview(open = !this.previewOpen) {
     // Never show a packet that is a moment behind the question.
     if (open) await this.rebuild();
+    // The note may have become unreadable meanwhile.
+    if (open && this.unreadable) return;
     this.previewOpen = open;
     if (open) this.put(); else this.why = '';
     this.drawPacket();
@@ -262,6 +264,8 @@ export class Composer extends Component {
     this.wake = window.setTimeout(() => { this.reading = false; this.drawSend(); }, READING);
   }
 
+  private get unreadable() { return this.view?.status === 'unreadable'; }
+
   private get stale() { return !!this.draft.edit && !!this.packet && this.draft.edit.from !== this.packet.text; }
 
   /** Why this text has to be looked at before it goes. */
@@ -271,13 +275,17 @@ export class Composer extends Component {
   }
 
   private drawPacket() {
-    const { packet, stale, previewOpen: open, chosen } = this, edited = !!this.draft.edit;
+    const { packet, stale, previewOpen: open, chosen, unreadable } = this, edited = !!this.draft.edit;
     this.packetBox.toggle(open);
     this.previewButton.setText(open ? 'Hide the text' : 'Show the text');
     this.previewButton.setAttr('aria-expanded', String(open));
+    // There is no text to show for an unreadable note. Text that was open already can still be closed.
+    const offer = open || !unreadable;
+    if (!offer && this.previewButton === this.el.doc.activeElement) this.focus();
+    this.previewButton.toggle(offer);
     const parts = packet?.parts.filter(p => p.characters).map(p => p.label.toLowerCase()) ?? [];
     const left = packet?.damagedTurns ? `. ${plural(packet.damagedTurns, 'damaged turn')} left out` : '';
-    this.summary.setText(this.view?.status === 'unreadable' ? 'Nothing can be sent until the note is fixed.' : this.problem || (!edited ? parts.length ? `Sends ${parts.join(', ')}${left}` : '' : open && !stale ? 'Sends the text as you edited it' : 'Your edited text is kept'));
+    this.summary.setText(unreadable ? 'Nothing can be sent until the note is fixed.' : this.problem || (!edited ? parts.length ? `Sends ${parts.join(', ')}${left}` : '' : open && !stale ? 'Sends the text as you edited it' : 'Your edited text is kept'));
 
     const words = stale ? STALE : this.why || (packet?.mustShow && !edited ? this.mustShow : '');
     this.notice.toggle(!!words);
@@ -290,7 +298,8 @@ export class Composer extends Component {
       button(actions, { text: 'Start again from the page', run: () => this.startAgain() }).dataset.cc = 'start-again';
     });
 
-    fill(this.packetNote, [packet?.omittedTurns, edited, stale, chosen?.readOnly, chosen?.name], () => {
+    fill(this.packetNote, [packet?.omittedTurns, edited, stale, chosen?.readOnly, chosen?.name, unreadable], () => {
+      if (unreadable) { this.packetNote.setText("This text is kept here. It can't be sent until the note is fixed."); return; }
       const where = chosen?.runsIn === 'cloud' ? ' It runs online.' : '';
       this.packetNote.createSpan({ text: `This is the text Crosscheck sends to ${chosen?.name ?? 'the AI'}. You can change it. A fixed reply format and the tool's own instructions may be added.${where}${chosen && !chosen.readOnly ? ` ${LIMITS}` : ''}` });
       if (packet?.omittedTurns) this.packetNote.createSpan({ text: ` ${plural(packet.omittedTurns, 'older turn')} left out to keep it short.` });

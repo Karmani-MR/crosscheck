@@ -56,17 +56,20 @@ function editSequence(seed: number) {
   const nl = ['\r\n', '\n', '\r'][pick(3)]!;
   const space = ['  ', '\t', '\t ', ' '][pick(4)]!;
   const bullet = ['-', '+', '*', '1.'][pick(4)]! + space;
-  const manual = bullet + 'Allow walk-ins' + space;
-  const label = ['Calendar', 'Calendar and cards', 'Kayak rental plan', 'Bookings: [[Booking questions]]'][pick(4)]!;
+  const marks = ['<', '%', '$', ':', '`'];
+  const edges = (s: string) => marks[pick(marks.length)] + ' ' + s + ' ' + marks[pick(marks.length)];
+  const manual = bullet + edges('Allow walk-ins') + space;
+  const label = edges(['Calendar', 'Calendar and cards', 'Kayak rental plan', 'Bookings: [[Booking questions]]'][pick(4)]!);
   const decision = bullet + label + space + '^d1' + space;
   const sections = [
     ['## Decided', decision, space + '- note: in April' + space, manual],
     ['## Goal', 'Compare plans', '````md', '## Thread', '- Not an item ^q8', '```', '````'],
     ['## Other', 'See [[#^d6]], [[#^p9]], [[#^t5]]', '~~~', '## Next', '~~~'],
-    ['## Next', bullet + '[ ] Ask the shop ^n1', space + '- rests on [[#^d1]]'],
+    ['## Next', bullet + '[ ] ' + edges('Ask the shop') + ' ^n1', space + '- rests on [[#^d1]]'],
     ['## Thread', '> Old calendar' + space],
   ];
-  if (pick(2)) sections.push(['## Open', '']);
+  const initial = pick(2);
+  if (initial) sections.push(['## Open', bullet + edges('Take cards?') + ' ^q1']);
   for (let i = sections.length - 1; i > 0; --i) {
     const j = pick(i + 1);
     [sections[i], sections[j]] = [sections[j]!, sections[i]!];
@@ -86,9 +89,9 @@ function editSequence(seed: number) {
   };
   hand();
   const before = page(text);
-  assert.deepEqual(shape(before), [2, 0, 1, 0, 0]);
+  assert.deepEqual(shape(before), [2, initial, 1, 0, 0]);
   const waiting = change(engine.begin(text, turn, run), text.replace(manual, manual + ' ^d7'));
-  assert.deepEqual(shape(waiting), [2, 0, 1, 1, 0]);
+  assert.deepEqual(shape(waiting), [2, initial, 1, 1, 0]);
   assert.equal(waiting.decisions[1]!.id, 'd7');
   assert.equal(waiting.turns[0]!.id, 't6');
   assert.deepEqual(waiting.turns[0]!.run, run);
@@ -99,7 +102,7 @@ function editSequence(seed: number) {
   const marker = '> [!todo] Waiting for Codex' + nl + '> Run dock, gives up at ' + run.until;
   const finished = change(engine.finish(text, 't6', turn, { state: 'answered', answer }),
     text.replace(marker, '> [!quote] Codex answered' + nl + nl + store('Check the plan.').replaceAll('\n', nl)));
-  assert.deepEqual(shape(finished), [2, 0, 1, 1, 2]);
+  assert.deepEqual(shape(finished), [2, initial, 1, 1, 2]);
   assert.equal(finished.decisions[0]!.state, 'challenged');
   assert.equal(finished.turns[0]!.proposals[1]!.id, 'p11');
   assert.deepEqual(finished.turns[0]!.proposals[1]!.restsOn, ['d1']);
@@ -107,19 +110,21 @@ function editSequence(seed: number) {
   const accept = pick(4) !== 0;
   const settled = change(engine.settle(text, 'p11', accept ? { accept, text: 'Check prices' } : { accept }),
     text.replace('**Proposed**', accept ? '**Accepted**' : '**Rejected**'));
-  const questions = Number(accept && kind === 'open'), tasks = 1 + Number(accept && kind === 'next');
+  const questions = initial + Number(accept && kind === 'open'), tasks = 1 + Number(accept && kind === 'next');
   assert.deepEqual(shape(settled), [2, questions, tasks, 1, 2]);
   if (accept) assert.equal((kind === 'open' ? settled.questions : settled.next).at(-1)!.text, 'Check prices');
   assert.equal(engine.settle(text, 'p11', { accept: true }).ok, false);
   hand();
   const reopen = pick(3) !== 0;
+  const stored = reopen ? label.replace(/<$/, '&lt;') : label;
   const reviewed = change(engine.answerChallenge(text, 'p10', reopen ? 'reopen' : 'keep'),
     text.replace('challenged in', reopen ? 'reopened after' : 'kept after')
       .replace('**Challenge**', reopen ? '**Reopened**' : '**Kept**')
-      .replace(decision, reopen ? decision.replace(label, '~~' + label + '~~') : decision));
+      .replace(decision, reopen ? decision.replace(label, '~~' + stored + '~~') : decision));
   assert.deepEqual(shape(reviewed), [2, questions + Number(reopen), tasks, 1, 2]);
   assert.equal(reviewed.decisions[0]!.state, reopen ? 'reopened' : 'standing');
-  assert.equal(reviewed.decisions[0]!.text, label);
+  assert.equal(reviewed.decisions[0]!.text, stored);
+  if (reopen) assert.equal(reviewed.questions.at(-1)!.text, stored + '?');
   assert.equal(reviewed.next[0]!.checkAgain.length, Number(reopen));
   assert.equal(engine.answerChallenge(text, 'p10', 'keep').ok, false);
   if (reopen) {
@@ -156,6 +161,8 @@ const hostile = [
   '```\ufeff', '```\f', '~~~~\u2003', '```\t', '\t```', '`\n$= calendar`', '`\n  = bookings`',
   '- [x] Closed ^q99', '> ## Open', '    ```dataviewjs', '~~Book~~', '[[#^d45]]', '  - from [[#^t9]]',
   '$$', '[season:: spring]', '#calendar', '> [!question] You asked', '- ## Thread', '```js\n$= calendar\n```',
+  '%%%%', '$$$$', '<div>', '<!--', '<?', '</div>', '%% price in $$ %%', '[k:: `$= calendar`]', '    $$',
+  '<%', '    indented\n$$ x $$', '<3', '<=', '<',
 ];
 
 function hostileCase(seed: number) {
@@ -243,7 +250,7 @@ function shuffledEdits(seed: number) {
   }
 }
 
-test(cases + ' seeded pages with hand edits, unreadable pages and hostile input', () => {
+test(cases + ' seeded edit sequences: punctuation at hand-written item edges stays readable after every edit', () => {
   for (let seed = first; seed < first + cases; ++seed) {
     try {
       editSequence(seed);

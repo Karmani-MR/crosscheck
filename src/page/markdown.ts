@@ -54,20 +54,26 @@ export function restore(rows: string[]): string | undefined {
   if (store(text) === rows.join('\n')) return text;
 }
 
+// Dataview can read a field across lines and render its value again.
 function line(text: string) {
   return text.replace(/[\u0000\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
-    .replace(/\s+/g, ' ').trim().replace(/<%/g, '< %');
+    .replace(/\s+/g, ' ').trim().replace(/:(?=:)/g, ': ');
 }
 
-// Keep intentional wiki links and Dataview fields from the user's own note.
+// Last step: a percent sign is now escaped. Keep it apart from a literal
+// less-than sign even if earlier formatting brought them together.
+function finishField(text: string) {
+  return text.replace(/<(?=\\%)/g, '< ').replace(/</g, '&lt;');
+}
+
 export function field(text: string): string {
-  return line(text).replace(/[\\`&>!%#~^$]/g, '\\$&').replace(/</g, '&lt;')
+  return finishField(line(text).replace(/^#{1,6}(?= )|[\\`&>!%#~^$]/g, '\\$&')
     .replace(/^(?=\[.\](?:\s|$)|[-*+]\s|---|-+$|=)/, '\\')
-    .replace(/^(\d+)([.)])(?=\s)/, '$1\\$2');
+    .replace(/^(\d+)([.)])(?=\s)/, '$1\\$2'));
 }
 
 export function externalField(text: string): string {
-  return line(text).replace(/:(?=:)/g, ': ').replace(/[!-\/:-@[-`{-~]/g, '\\$&');
+  return finishField(line(text).replace(/[!-\/:-@[-`{-~]/g, c => c === '<' ? c : '\\' + c));
 }
 
 // Undo escapes once, not recursively. Unescaped code was written by hand.

@@ -1,6 +1,8 @@
 import { Component, MarkdownRenderer, setIcon } from 'obsidian';
 import { plain } from '../page/markdown';
+import { headings } from './headings';
 import type { Host } from './host';
+import { otherAddress, webAddress } from './read-text';
 
 /** One entry in a list. `draw` may run at any time, so it must leave focus, selection and scrolling alone. */
 export abstract class Row<T> extends Component {
@@ -65,17 +67,13 @@ export class Markdown extends Component {
     this.text = text;
     if (this.drawn) this.removeChild(this.drawn);
     const holder = createDiv({ cls: 'crosscheck-markdown markdown-rendered' }), drawn = this.drawn = this.addChild(new Component());
-    await MarkdownRenderer.render(this.host.app, headingsToBold(text), holder, this.host.path, drawn);
+    await MarkdownRenderer.render(this.host.app, headings(text), holder, this.host.path, drawn);
     if (this.text !== text) return;
     // Ticking a box here would not change the note.
     holder.findAll('input[type="checkbox"]').forEach(box => { (box as HTMLInputElement).disabled = true; });
     this.el.replaceChildren(holder);
   }
 }
-
-/** Headings from an answer or another note are kept in the page as `\\## Text`, because its own headings have a meaning. Code is left alone. */
-const headingsToBold = (text: string) => text.replace(/^ {0,3}(`{3,}|~{3,})[^]*?(?:^ {0,3}\1|$(?![^]))|^ {0,3}\\#{1,6}[ \t]+(.+)$/gm,
-  (all, _fence, words?: string) => words ? `**${words.replace(/\*\*|[ \t]+#*[ \t]*$/g, '')}**` : all);
 
 interface ButtonOptions { text: string; icon?: string; key?: string; keyName?: string; action?: string; cls?: string; label?: string; run(event: MouseEvent): void }
 
@@ -107,16 +105,22 @@ export function named(el: HTMLElement, text: string) {
   return label;
 }
 
+/** Follows every link to the web, unless its words are already the address. */
+export function address(parent: Node, words: string, href: string) {
+  const other = otherAddress(words, href);
+  if (other) parent.createSpan({ cls: 'crosscheck-address', text: ` (${other})` });
+}
+
 /** Only real web addresses become links, and nothing is loaded until one is clicked. */
 export function source(parent: HTMLElement, stored: string) {
   const value = plain(stored);
   const el = parent.createDiv({ cls: 'crosscheck-source' });
   el.createSpan({ text: 'Source given by the model, not checked: ' });
-  let url: URL | undefined;
-  try { url = new URL(value); } catch { /* the model wrote something else */ }
-  if (url && /^https?:$/.test(url.protocol)) {
-    el.createEl('a', { text: value.replace(/^https?:\/\//, ''), href: url.href, attr: { target: '_blank', rel: 'noopener noreferrer' } });
-  } else el.createSpan({ text: value });
+  const url = webAddress(value);
+  if (!url) { el.createSpan({ text: value }); return; }
+  const text = value.replace(/^https:\/\//i, '');
+  el.createEl('a', { text, href: url.href, attr: { target: '_blank', rel: 'noopener noreferrer' } });
+  address(el, text, url.href);
 }
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

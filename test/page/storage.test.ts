@@ -115,14 +115,14 @@ function normalized(text: string) {
 }
 function oneLine(text: string) {
   const saved = externalField(text);
-  const shown = saved.replace(/\\([!-\/:-@[-`{-~])/g, '$1');
+  const shown = saved.replace(/\\([!-\/:-@[-`{-~])|&lt;/g, (_, escaped) => escaped ?? '<');
   assert.doesNotMatch(shown, /<%|::/);
   assert.equal(shown, normalized(text).replace(/:(?=:)/g, ': '));
   assert.equal(plain(saved), shown);
-  assert.equal(plain(field(text)), normalized(text));
+  assert.equal(plain(field(text)), shown);
 }
 
-test('fields unescape once and only the model or pasted-chat fields break up pairs of colons', () => {
+test('the new rule splits all colon pairs in titles, goals and model fields; escapes undo once', () => {
   for (const text of [...Object.values(examples.fields), '::', ':::', '::::', '[key::value]', '::price::',
     'due:: 2026-01-01', '&lt;', '\\&lt;', '\\\\', '\\`', '`$= 42`', 'Pay $50 for C++: plans.md, a_b_c, 50%']) {
     oneLine(text);
@@ -137,13 +137,13 @@ test('fields unescape once and only the model or pasted-chat fields break up pai
   }
   const goal = 'due:: 2026-01-01\n[[Booking questions]] <% plan %>';
   const p = read(engine.create({ title: goal, goal, date: '2026-12-29' }));
-  assert.equal(plain(p.goal), goal.replace('<%', '< %'));
-  assert.equal(plain(p.title), normalized(goal));
-  assert.equal(p.goal.split('\n')[0], 'due:: 2026-01-01');
+  assert.equal(plain(p.goal), goal.replace('::', ': :').replace('<%', '< %'));
+  assert.equal(plain(p.title), normalized(goal).replace('::', ': :'));
+  assert.equal(p.goal.split('\n')[0], 'due: : 2026-01-01');
 });
 
 const attempts = Number(process.env.STORAGE_CASES ?? 5000);
-test(attempts + ' seeded random block and one-line pairs', () => {
+test(attempts + ' random block and field pairs: the new rule splits every field colon pair', () => {
   const tokens = ['`', '`', '\\', '=', '$', ' ', '<', '%', ':', ':', '\n', 'a', '\t', '~', '>', '-', '#',
     '\u2028', '\u0085', '\ufeff', '[', '```', '````crosscheck-answer', firstLine + '\n', '%>', '$=', '<%', '::'];
   const fields = [':', ':', '<', '%', '\\', '&#58;', '&colon;', '\n', '\r', ' ', 'a', '`', '&lt;', '\u200b'];

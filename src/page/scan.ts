@@ -132,31 +132,9 @@ function callout(entry: Entry, rows: Line[], line: Line) {
   }
 }
 
-// Raw HTML, comments and display math can swallow a later block. Return the
-// first delimiter still open at the end of this line, including mid-line $$.
-const closers: Record<string, string> = {
-  '<pre': '</pre>', '<style': '</style>', '<script': '</script>', '<textarea': '</textarea>',
-  '<!--': '-->', '<?': '?>', '<![cdata[': ']]>', '<!': '>', '%%': '%%', '$$': '$$',
-};
-
-function unclosed(value: string, end?: string) {
-  const input = value.toLowerCase();
-  const opening = /<(?:pre|style|script|textarea)(?=[\s>]|$)|<!--|<\?|<!\[cdata\[|<!|%%|\$\$/g;
-  let at = 0;
-  while (at < input.length) {
-    if (!end) {
-      opening.lastIndex = at;
-      const found = opening.exec(input);
-      if (!found) break;
-      end = closers[found[0]]!;
-      at = opening.lastIndex;
-    }
-    const close = input.indexOf(end, at);
-    if (close < 0) break;
-    at = close + end.length;
-    end = undefined;
-  }
-  return end;
+// Reading view, Live Preview and the index disagree about where these end.
+function unsafeLine(value: string): boolean {
+  return /<\S|%%|\$\$/.test(value);
 }
 
 function proposalLine(text: string): Proposal | undefined {
@@ -263,7 +241,6 @@ export function scan(text: string): Document {
     seen.add(anchor.toLowerCase());
   }
   let section = '', fence: string | undefined;
-  let commentEnd: string | undefined;
   let opened = 0;
   const refuse = () => {
     doc.problem = 'A block started on line ' + opened + ' is not closed. Close it before adding more text.';
@@ -278,8 +255,7 @@ export function scan(text: string): Document {
       continue;
     }
     const saved = /^`{3,}crosscheck-answer[ \t]*$/.test(value);
-    // A callout's '>' must not double as the end of an HTML declaration.
-    if ((saved || value.startsWith('> [!')) && (fence || commentEnd)) return refuse();
+    if (fence && (saved || value.startsWith('> [!'))) return refuse();
     let inner = continuation(value, listIndent);
     if (inner === undefined) {
       // An unclosed list fence still affects Live Preview outside the list.
@@ -293,7 +269,11 @@ export function scan(text: string): Document {
       if (fenceEnd(inner, fence)) fence = undefined;
       continue;
     }
-    if (saved && section === 'Thread' && entry) {
+    if (saved) {
+      if (!entry || section !== 'Thread') {
+        doc.problem = 'The saved text on line ' + (i + 1) + ' has no turn. Restore its heading in Thread.';
+        return doc;
+      }
       const mark = value.slice(0, value.indexOf(language));
       const start = i;
       opened = start + 1;
@@ -316,27 +296,21 @@ export function scan(text: string): Document {
       current = undefined;
       continue;
     }
-    const list = !commentEnd && bullet.exec(value);
+    if (unsafeLine(value)) {
+      doc.problem = 'The marks on line ' + (i + 1) + ' could hide the thread. Put that text in a fenced code block.';
+      return doc;
+    }
+    const list = bullet.exec(value);
     if (list) {
       listIndent = columns(list[0]);
       inner = value.slice(list[0].length);
       current = undefined;
     }
     // Live Preview also follows a fence on an indented or nested list marker.
-    const nested = !commentEnd && /^([ \t]+(?:[-*+]|\d+[.)])[ \t]+)/.exec(value);
+    const nested = /^([ \t]+(?:[-*+]|\d+[.)])[ \t]+)/.exec(value);
     const nestedFence = nested && fenceStart(value.slice(nested[0].length));
     if (nestedFence && nested) listIndent = columns(nested[0]);
-    const started = !commentEnd && (nestedFence || fenceStart(inner));
-    const wasOpen = !!commentEnd;
-    if (!started && (wasOpen || (/[<%$]/.test(value) && !/^(?: {4}|\t)/.test(inner)))) {
-      commentEnd = unclosed(value, commentEnd);
-      if (!wasOpen && commentEnd) opened = i + 1;
-    }
-    if (wasOpen || commentEnd || /^ {0,3}(<!--|%%|\$\$)/.test(inner)) {
-      if (section) doc.sections.set(section, line);
-      if (section === 'Goal') goal.push(value);
-      continue;
-    }
+    const started = nestedFence || fenceStart(inner);
     if (/^#(?:[ \t]|$)/.test(value)) {
       if (!page.title) page.title = value.slice(1).trim();
       section = '';
@@ -377,7 +351,11 @@ export function scan(text: string): Document {
           page.turns.push(entry.turn);
         }
       } else if (entry && value.startsWith('> ')) {
-        callout(entry, rows, line);
+        // If a later heading was deleted, never give its question or chat
+        // to the previous turn. The following block must report its line.
+        if ((entry.outcome || entry.questionRead) &&
+            (value === '> [!question] You asked' || value.startsWith('> [!quote] Pasted from '))) entry = undefined;
+        else callout(entry, rows, line);
       } else if (entry && value.startsWith('- **Comment** ')) {
         // Comments are part of the displayed reply, not actionable proposals.
         entry.turn.reply += (entry.turn.reply ? '\n\n' : '') + '**Comment** ' + plain(value.slice('- **Comment** '.length));
@@ -394,7 +372,7 @@ export function scan(text: string): Document {
       if (item) current = item;
     }
   }
-  if (fence || commentEnd) return refuse();
+  if (fence) return refuse();
   if (!doc.sections.has('Thread')) doc.problem = 'The Thread heading is missing.';
   for (const { turn, expect, questionRead } of doc.turns.values()) {
     if (turn.damaged || expect || (!questionRead && turn.state !== 'pasted')) {

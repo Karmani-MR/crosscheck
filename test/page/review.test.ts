@@ -53,8 +53,8 @@ test('7 a rule made of spaced dashes or stars is not an item', () => {
   const t = S('- a\n\n- - -\n\n* * *\n\n- b');
   assert.match(ok(engine.begin(t, T, R)).text, /\n- - -\n\n\* \* \*\n/);
 });
-test('8 a list inside a comment is not decided', () => {
-  assert.equal(page(S('<!--\n- old idea\n-->\n%%\n- private\n%%')).decisions.length, 0);
+test('8 lists in multiline comments now refuse the note', () => {
+  assert.equal(engine.parse(S('<!--\n- old idea\n-->\n%%\n- private\n%%')).ok, false);
 });
 test('9 a model name with brackets finishes its own turn', () => {
   const turn = { ...T, model: 'gpt-6 (fast)' }, b = ok(engine.begin(S(), turn, R));
@@ -109,7 +109,7 @@ test('20 a quotation the user adds above the waiting line does not block the ans
   const saved = ok(engine.finish(b, 't1', T, { state: 'answered', answer: engine.readReply('Answer.', page(b)) }));
   assert.ok(saved.text.includes('> 12 kayaks'));
 });
-test('21 a decision accepted after an HTML block starts its own block', () => {
-  const t = ask(S('<div>note</div>'), 'r', p({ text: 'X' }));
-  assert.match(ok(engine.settle(t, 'p1', { accept: true })).text, /<\/div>\n\n- X/);
+test('21 even a closed HTML block now prevents acceptance', () => {
+  const t = ask(S(), 'r', p({ text: 'X' })).replace('## Decided', '## Decided\n<div>note</div>');
+  assert.equal(engine.settle(t, 'p1', { accept: true }).ok, false);
 });
