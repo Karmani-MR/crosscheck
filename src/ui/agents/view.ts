@@ -23,7 +23,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   private panes = new Map<string, Pane>();
   private place?: Place;
 
-  constructor(leaf: WorkspaceLeaf, readonly agents: Agents, readonly drafts: AgentDrafts) { super(leaf); }
+  constructor(leaf: WorkspaceLeaf, readonly agents: Agents, readonly drafts: AgentDrafts, readonly models: Desk['models']) { super(leaf); }
   getViewType() { return AGENTS_VIEW; }
   getIcon() { return AGENTS_ICON; }
   getDisplayText() { return 'Agents'; }

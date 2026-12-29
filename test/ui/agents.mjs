@@ -21,6 +21,13 @@ const engine = (name, ...args) => page.evaluate(([id, name, args]) => window.app
 const until = async (what, test) => { for (let i = 0; i < 100; i++) { if (await test()) return; await wait(100); } throw new Error(`Timed out: ${what}`); };
 const command = id => page.evaluate(id => window.app.commands.executeCommandById(`crosscheck:${id}`), id);
 const pane = selector => page.locator(`.crosscheck-pane:visible ${selector}`);
+const model = () => pane('[data-field="model"]');
+const holdModels = () => page.evaluate(id => {
+  const store = window.app.plugins.plugins[id].store, list = store.models;
+  store.models = provider => new Promise(resolve => {
+    window.releaseModels = () => { store.models = list; resolve(list.call(store, provider)); };
+  });
+}, manifest.id);
 const press = action => pane(`[data-action="${action}"]`).first().click();
 const card = i => pane(`[data-change="${i}"]`);
 const lines = async i => (await card(i).locator('.crosscheck-diff-line:not([data-line="same"])').evaluateAll(els => els.map(e => ({ added: '+', removed: '-' })[e.dataset.line] + e.querySelector('.crosscheck-diff-text').textContent)));
@@ -66,10 +73,17 @@ try {
   }
   assert.match(await text(), /Not available yet\s+Search the web\s+Run commands on this computer\s+Work in the cloud/);
   assert.equal(await pane(':is(input[type="checkbox"], .checkbox-container)').count(), 0, 'no switches for what is not there');
+  step('choose a Codex model for this agent only');
+  await model().locator('option[value="stand-in-small"]').waitFor({ state: 'attached' });
+  assert.deepEqual(await model().locator('option').allTextContents(), ['The default of Codex', 'Stand-in large', 'Stand-in small', 'Another model…']);
+  assert.equal(await model().inputValue(), '');
+  await model().selectOption('stand-in-small');
   await noOverflow();
   await shot('form');
   await press('save');
   const [agent] = (await engine('get')).agents;
+  assert.equal(agent.model, 'stand-in-small');
+  assert.equal(await page.evaluate(id => window.app.plugins.plugins[id].store.get().providers.find(p => p.id === 'codex').model, manifest.id), '');
   assert.deepEqual(agent.folders, [{ path: 'Harbor', edit: true, create: true }, { path: 'Notes', edit: true, create: false }]);
 
   step('type a task, choose notes and see exactly what goes out');
@@ -109,6 +123,8 @@ try {
   await pane('[data-action="stop"]').waitFor();
   await until('it started', () => asked().length === 1);
   assert.equal(asked()[0].prompt, exact, 'what was on screen is what was sent');
+  const { args } = asked()[0];
+  assert.equal(args[args.indexOf('--model') + 1], 'stand-in-small');
   await wait(1200);
   await shot('working');
   await pane('[data-action="stop"]').focus();
@@ -262,14 +278,41 @@ try {
   };
   await steady('task', 'Tidy the harbor notes now.', () => engine('saveAgent', draft));
   const reader = (await engine('get')).agents.find(a => a.name === 'Reader');
+  await holdModels();
   await press('copy');
   assert.equal(await pane('[data-field="name"]').inputValue(), 'Editor copy');
   await steady('name', 'Harbor editor', () => engine('saveAgent', { ...draft, job: 'Third job' }, reader.id));
 
-  step('duplicate an agent, then remove it');
+  step('a copied agent can be saved with a typed model before the list arrives');
+  assert.equal(await model().inputValue(), 'stand-in-small');
+  await model().selectOption({ label: 'Another model…' });
+  await model().fill('stand-in-custom');
   await press('save');
   const twin = (await engine('get')).agents.find(a => a.name === 'Harbor editor');
+  assert.equal(twin.model, 'stand-in-custom');
   assert.deepEqual([twin.job, twin.folders], [agent.job, agent.folders]);
+  await page.evaluate(() => window.releaseModels());
+
+  step('a missing model stays chosen, and a late list leaves the text being typed alone');
+  await holdModels();
+  await press('edit');
+  assert.equal(await model().inputValue(), 'stand-in-custom');
+  await model().selectOption({ label: 'Another model…' });
+  await keys.type('stand-in-other');
+  await page.evaluate(() => window.releaseModels());
+  assert.equal(await model().inputValue(), 'stand-in-other');
+  await keys.press('Enter');
+  await model().locator('option[value="stand-in-small"]').waitFor({ state: 'attached' });
+  assert.equal(await model().inputValue(), 'stand-in-other');
+  await press('cancel');
+  await press('edit');
+  await model().locator('option[value="stand-in-small"]').waitFor({ state: 'attached' });
+  assert.equal(await model().inputValue(), 'stand-in-custom');
+  await model().scrollIntoViewIfNeeded();
+  await shot('model');
+  await model().selectOption('');
+  await press('save');
+  assert.equal((await engine('get')).agents.find(a => a.id === twin.id).model, '');
   await press('remove');
   await page.locator('.modal:visible').getByRole('button', { name: 'Remove' }).click();
   await until('it is gone', async () => !(await engine('get')).agents.some(a => a.id === twin.id));

@@ -2,6 +2,7 @@ import { Component, Notice, type TFile } from 'obsidian';
 import type { Ask, ModelChoice, Packet, PageView, ProviderView, Result } from '../app/store';
 import { button, fill, inFront, list, named, plural } from './dom';
 import type { Host } from './host';
+import { modelOptions, OTHER, showModel, typedModel } from './model-menu';
 import { label, remedy, usable } from './providers';
 
 /** Kept until the question is sent, also while its tab is closed. */
@@ -20,9 +21,6 @@ export interface Draft {
 }
 /** By the note itself, not its path. A renamed note keeps its draft, and a new note under a deleted one's name never gets it. */
 export type Drafts = WeakMap<TFile, Draft>;
-
-/** Stands in the list for a name that is not in it. No model name can hold a space. */
-const OTHER = 'another model';
 
 /** After new text appears, a double click or a second Enter must not send it unread. */
 const READING = 700;
@@ -211,13 +209,7 @@ export class Composer extends Component {
     if ((found.length || reading) && !typing) {
       field = this.modelBox.createEl('select', { cls: 'dropdown', attr });
       field.disabled = reading;
-      field.createEl('option', { value: '', text: none });
-      const groups = new Map<string, HTMLElement>();
-      for (const { id, name, group } of found) {
-        if (group && !groups.has(group)) groups.set(group, field.createEl('optgroup', { attr: { label: group } }));
-        (group ? groups.get(group)! : field).createEl('option', { value: id, text: name });
-      }
-      if (!reading) field.createEl('option', { value: OTHER, text: 'Another model…' });
+      modelOptions(field, found, none);
     } else field = this.modelBox.createEl('input', { type: 'text', placeholder: found.length || p.modelUse === 'needed' ? 'Model name' : none, attr: { ...attr, spellcheck: 'false' } });
     this.modelField = field;
     named(field, `${p.name} model`);
@@ -227,34 +219,15 @@ export class Composer extends Component {
       this.host.store.setProvider(p.id, { model });
     };
     const again = (typing: boolean, focus: boolean) => { this.modelBox.empty(); this.buildModel(p, found, false, typing); if (focus) this.modelField?.focus(); };
-    if (!typing) {
+    if (!typing || !field.instanceOf(HTMLInputElement)) {
       field.addEventListener('change', () => { if (field.value === OTHER) again(true, true); else choose(field.value.trim()); });
       return;
     }
-    // Left empty, it goes back to the list and to the model that was chosen.
-    let done = false;
-    const typed = (focus: boolean) => {
-      if (done) return;
-      done = true;
-      const model = field.value.trim();
-      if (model) choose(model);
-      // Not at once: a field that loses the focus because it is being removed cannot be replaced meanwhile.
-      window.setTimeout(() => { if (field.isConnected) again(false, focus); });
-    };
-    field.addEventListener('blur', () => typed(false));
-    field.addEventListener('keydown', event => {
-      if (!(event as KeyboardEvent).isComposing && (event as KeyboardEvent).key === 'Enter') { event.preventDefault(); event.stopPropagation(); typed(true); }
-    });
+    typedModel(field, choose, focus => again(false, focus));
   }
 
   private showModel(model: string) {
-    const field = this.modelField;
-    if (!field) return;
-    if (field.instanceOf(HTMLSelectElement) && ![...field.options].some(o => o.value === model)) {
-      const option = field.createEl('option', { value: model, text: model });
-      field.insertBefore(option, field.querySelector(`option[value="${OTHER}"]`));
-    }
-    field.value = this.modelShown = model;
+    if (this.modelField) showModel(this.modelField, this.modelShown = model);
   }
 
   /** What is on screen must be what is sent, also when it was chosen in another tab. Half a typed name is left alone. */

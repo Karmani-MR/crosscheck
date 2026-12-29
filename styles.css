@@ -443,6 +443,7 @@
 .crosscheck-folder { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 0; border-bottom: 1px solid var(--background-modifier-border); }
 .crosscheck-folder .crosscheck-path { flex: 1 1 140px; }
 .crosscheck-pane .crosscheck-field { margin-top: 14px; }
+.crosscheck-agent-form .crosscheck-field > select { width: 100%; }
 .crosscheck-later { margin: 0; padding-inline-start: 1.2em; color: var(--text-muted); font-size: var(--font-ui-small); }
 .crosscheck-tick { display: flex; align-items: baseline; gap: 8px; padding: 4px 0; }
 .crosscheck-tick input { flex: none; align-self: start; margin-top: 3px; }

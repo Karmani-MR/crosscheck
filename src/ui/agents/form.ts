@@ -1,6 +1,8 @@
 import { FuzzySuggestModal, type App } from 'obsidian';
 import type { AgentDraft } from '../../app/agents-contract';
+import type { ModelChoice } from '../../app/store';
 import { button, named } from '../dom';
+import { modelOptions, OTHER, showModel, typedModel } from '../model-menu';
 import { Pane, type Desk, type Place } from './desk';
 
 const EMPTY: AgentDraft = { name: '', job: '', instructions: '', model: '', folders: [], enabled: true };
@@ -44,7 +46,7 @@ export class AgentForm extends Pane {
     form.createEl('h3', { cls: 'crosscheck-heading', text: 'AI' });
     form.createDiv({ text: 'Codex' });
     form.createDiv({ cls: 'crosscheck-faint', text: 'The only one agents can use in this pilot.' });
-    this.text(form, 'Model', 'The default of Codex', 'model');
+    this.model(form);
 
     form.createEl('h3', { cls: 'crosscheck-heading', text: 'Not available yet' });
     const later = form.createEl('ul', { cls: 'crosscheck-later' });
@@ -73,11 +75,38 @@ export class AgentForm extends Pane {
     return box;
   }
 
-  private text(form: HTMLElement, label: string, placeholder: string, part: 'name' | 'job' | 'model') {
-    const el = this.field(form, label).createEl('input', { type: 'text', attr: { placeholder, 'data-field': part, spellcheck: part === 'model' ? 'false' : 'true' } });
+  private text(form: HTMLElement, label: string, placeholder: string, part: 'name' | 'job') {
+    const el = this.field(form, label).createEl('input', { type: 'text', attr: { placeholder, 'data-field': part, spellcheck: 'true' } });
     el.value = this.draft[part];
     el.addEventListener('input', () => { this.draft[part] = el.value; this.error.hide(); });
     return el;
+  }
+
+  private model(form: HTMLElement) {
+    const box = this.field(form, 'Model'), attr = { 'data-field': 'model' };
+    const menu = box.createEl('select', { cls: 'dropdown', attr });
+    const choose = (value: string) => { this.draft.model = value; this.error.hide(); };
+    // Keep the draft usable even if Codex never answers. Refresh only the menu, not a field being typed in.
+    let found: ModelChoice[] = [];
+    const draw = () => {
+      modelOptions(menu, found, 'The default of Codex');
+      showModel(menu, this.draft.model);
+    };
+    draw();
+    void this.desk.models().then(models => { found = models; if (menu.isConnected) draw(); }, () => {});
+    menu.addEventListener('change', () => {
+      if (menu.value !== OTHER) { choose(menu.value); return; }
+      const previous = this.draft.model;
+      const input = createEl('input', { type: 'text', placeholder: 'Model name', attr: { ...attr, spellcheck: 'false' } });
+      menu.replaceWith(input);
+      input.addEventListener('input', () => choose(input.value.trim() || previous));
+      typedModel(input, choose, focus => {
+        draw();
+        input.replaceWith(menu);
+        if (focus) menu.focus();
+      });
+      input.focus();
+    });
   }
 
   private addFolder() {

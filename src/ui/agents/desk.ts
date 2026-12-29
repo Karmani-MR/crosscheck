@@ -1,5 +1,6 @@
 import { Component, type App } from 'obsidian';
 import type { AgentDraft, Agents, AgentsView } from '../../app/agents-contract';
+import type { ModelChoice } from '../../app/store';
 
 /** What is open beside the list. `id` is an agent, or a run. */
 export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run'; id: string }
@@ -11,6 +12,7 @@ export interface AgentDrafts { tasks: Map<string, { task: string; notes: string[
 export interface Desk {
   app: App;
   agents: Agents;
+  models(): Promise<ModelChoice[]>;
   drafts: AgentDrafts;
   /** Shows a place and puts the focus there. Without one, whatever fits best. */
   go(place?: Place): void;
