@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { noteLine } from '../../src/page/markdown';
+import { Edits } from '../../src/page/edits';
+import { scan } from '../../src/page/scan';
 import { memory } from './memory';
 
 const engine = memory();
@@ -101,6 +103,36 @@ test('skipped prose above the goal, under extra headings and between items is re
   const accepted = ok(engine.settle(ask(text, 'decide', 'Rent a van'), 'p1', { accept: true })).text;
   assert.equal(read(accepted).decisions[0]!.text, 'Rent a van');
   assert.ok(accepted.includes('  - Indented\nParagraph\n> [!info]'));
+});
+
+test('an edit that would break the page is refused before saving', () => {
+  const edits = new Edits(note, scan(note));
+  edits.add('Decided', '- Van\n  ~~~\n  words\n  ~~~ ^d1');
+  const result = edits.done(null);
+  assert.ok(!result.ok && result.why.includes('Nothing was saved'));
+});
+
+test('an indented fence ends the decision paragraph before Send adds its ID', () => {
+  for (const mark of ['~~~', '```']) {
+    const open = note.replace('## Decided', '## Decided\n- Standard size\n  ' + mark + 'js\n  words');
+    assert.equal(engine.begin(open, turn, run).ok, false);
+    const closed = open.replace('  words', '  words\n  ' + mark);
+    const answered = ask(closed, 'challenge', 'Check size');
+    assert.ok(answered.includes('- Standard size ^d1\n  ' + mark + 'js\n  words\n  ' + mark + '\n'));
+    assert.equal(read(answered).decisions[0]!.text, 'Standard size');
+    assert.equal(read(answered).turns[0]!.state, 'answered');
+  }
+});
+
+test('a damaged or misplaced ID anywhere blocks dismissal until repaired', () => {
+  const reviewed = ask(note.replace('## Decided', '## Decided\n- Van ^d1'), 'challenge', 'Check terms');
+  for (const edit of ['- Van ^d1 if available', '- Van ^D1', '- Van ^d 1', '- Other ^d2 if late', '- Other ^d 2']) {
+    const changed = reviewed.replace('- Van ^d1', edit);
+    const proposal = read(changed).turns[0]!.proposals[0]!;
+    assert.equal(proposal.noDecision, undefined);
+    assert.equal(proposal.repairIds, true);
+    assert.equal(engine.settle(changed, 'p1', { accept: false }).ok, false);
+  }
 });
 
 test('a dismissal keeps the 0.1 status vocabulary and remains settled even if the decision returns', () => {

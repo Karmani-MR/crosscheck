@@ -281,6 +281,7 @@ export class CrosscheckPageView extends ItemView {
   private drawBanner({ status, why, page }: PageView) {
     // The page may be gone, or hold other work by now.
     const orphans = this.store.get().orphans.filter(run => run.path === this.path), problems = page?.problems ?? [];
+    const refocus = this.banner.querySelector('[data-action="open-note"]:focus');
     this.banner.toggle(status === 'missing' || status === 'unreadable' || orphans.length > 0 || problems.length > 0);
     fill(this.banner, [status, why, orphans, problems], () => {
       if (status === 'missing') {
@@ -293,15 +294,16 @@ export class CrosscheckPageView extends ItemView {
         this.banner.createEl('strong', { text: 'This page cannot be read' });
         this.banner.createDiv({ text: why });
         this.banner.createDiv({ text: 'Fix it in the note and it will show here again. Until then nothing can be sent or added. What you typed stays here.' });
-        button(this.banner.createDiv({ cls: 'crosscheck-actions' }), { text: 'Open note', cls: 'crosscheck-main', run: () => this.store.openNote(this.path) });
+        button(this.banner.createDiv({ cls: 'crosscheck-actions' }), { text: 'Open note', action: 'open-note', cls: 'crosscheck-main', run: () => this.store.openNote(this.path) });
       } else if (problems.length) {
         this.banner.createEl('strong', { text: 'Something in this note needs repair' });
         // The page itself must stay in sight. Mending these brings up the next ones.
         for (const problem of problems.slice(0, 4)) this.banner.createDiv({ cls: 'crosscheck-problem', text: problem });
         if (problems.length > 4) this.banner.createDiv({ cls: 'crosscheck-faint', text: `And ${problems.length - 4} more.` });
-        button(this.banner.createDiv({ cls: 'crosscheck-actions' }), { text: 'Open note', run: () => this.store.openNote(this.path) });
+        button(this.banner.createDiv({ cls: 'crosscheck-actions' }), { text: 'Open note', action: 'open-note', run: () => this.store.openNote(this.path) });
       }
       drawOrphans(this.banner, orphans, this.store);
+      if (refocus) this.banner.querySelector<HTMLElement>('[data-action="open-note"]')?.focus();
     });
   }
 

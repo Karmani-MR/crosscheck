@@ -26,9 +26,9 @@ export function drawText(el: HTMLElement, text: string, openNote?: (target: stri
   // Keep Markdown inside a note name or alias literal. The original offsets
   // still apply, so copying a selection preserves exactly what was written.
   const input = openNote ? text.replace(wiki, value => value.replace(/[^\[\]!]/g, 'x')) : text;
-  let parts = readText(input);
+  let parts = readText(input, !!openNote);
   // A pair of brackets inside a URL or a code fence label is not a note link.
-  if (input !== text && parts.some(p => 'open' in p && (p.name ?? p.href)?.includes('[['))) parts = readText(text);
+  if (input !== text && parts.some(p => 'open' in p && (p.name ?? p.href)?.includes('[['))) parts = readText(text, !!openNote);
   let links = 0;
   const write = (parent: Node, end: number) => {
     if (from === end) return;
@@ -69,7 +69,7 @@ export function drawText(el: HTMLElement, text: string, openNote?: (target: stri
       const box = part.open === 'table' ? at.createDiv({ cls: 'crosscheck-table' }) : at;
       const made: HTMLElement = box.createEl(tag as keyof HTMLElementTagNameMap);
       if (part.open === 'both') made.addClass('crosscheck-both');
-      if (part.start !== undefined) made.setAttr(part.open === 'li' ? 'value' : 'start', part.start);
+      if (part.marker) made.createSpan({ cls: 'crosscheck-marker', text: part.marker });
       if (part.href) made.setAttrs({ href: part.href, target: '_blank', rel: 'noopener noreferrer' });
       at = made;
     } else {

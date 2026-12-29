@@ -59,6 +59,8 @@ export interface Proposal {
   state: 'pending' | 'accepted' | 'rejected';
   /** The challenged decision is gone or reopened. Derived on each read. */
   noDecision?: boolean;
+  /** A damaged ID could still belong to the challenged decision. */
+  repairIds?: boolean;
   /** What accepting it created or closed. */
   became?: ItemId;
 }

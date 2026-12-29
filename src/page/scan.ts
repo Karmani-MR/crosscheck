@@ -72,7 +72,7 @@ function itemLine(doc: Document, section: string, line: Line, rows: Line[]): Ite
   // Obsidian indexes an item at the end of its paragraph, before nested lists.
   for (let i = line.number + 1; !anchor && i < rows.length; ++i) {
     const next = rows[i]!, value = next.text.trimStart();
-    if (!value || value === next.text || bullet.test(value) ||
+    if (!value || value === next.text || bullet.test(value) || fenceStart(value) ||
         /^(?:>|#|<!--|%%|\$\$|---|\*\*\*)/.test(value)) break;
     last = next;
     next.continuation = true;
@@ -178,7 +178,7 @@ export function asQuestion(text: string) {
 }
 
 // Resolve links only after scanning every section: the thread can come first.
-function resolve(doc: Document, records?: Records) {
+function resolve(doc: Document, repairIds: boolean, records?: Records) {
   const items = new Map([...doc.items.keys()].map(item => [item.id, item]));
   const ids = new Set(items.keys());
   for (const [item, { details }] of doc.items) {
@@ -225,7 +225,8 @@ function resolve(doc: Document, records?: Records) {
       if (p.kind === 'challenge') {
         if (p.state === 'accepted') continue;
         if (!item || !('challenges' in item) || item.state === 'reopened') {
-          p.noDecision = true;
+          if (repairIds && p.state === 'pending') p.repairIds = true;
+          else p.noDecision = true;
         } else if (p.state === 'pending') {
           item.state = 'challenged';
           item.challenges.push({ proposal: p.id, turn: turn.id, by: turn.by, text: p.text,
@@ -383,6 +384,7 @@ export function scan(text: string, records?: Records): Document {
     missing.map(name => '## ' + name).join(', ') + '.');
   if (misplaced.length) warnings.push((misplaced.length === 1 ? 'Check the ID on line ' : 'Check the IDs on lines ') +
     ranges(misplaced) + '. Put the ID last. Use lowercase d for Decided, q for Open or n for Next. Keep the original number.');
+  const repairIds = !!(misplaced.length || page.problems?.length);
   if (warnings.length) page.problems = warnings.concat(page.problems ?? []);
   page.goal = goal.join('\n').trim();
   if (!doc.problem) {
@@ -404,7 +406,7 @@ export function scan(text: string, records?: Records): Document {
         }
       }
     }
-    resolve(doc, records);
+    resolve(doc, repairIds, records);
   }
   return doc;
 }

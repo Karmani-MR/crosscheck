@@ -164,13 +164,17 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
       const head = words.createDiv({ cls: 'crosscheck-verb' });
       head.createSpan({ text: verb });
       const link = target ?? became;
-      if (link && proposal.noDecision && !about) head.createSpan({ text: name(link) });
+      if (link && (proposal.noDecision || proposal.repairIds) && !about) head.createSpan({ text: name(link) });
       else if (link) button(head, { text: name(link), cls: 'crosscheck-text', label: `Show ${name(link)}`, run: () => this.host.goTo(link) });
       if (about && state === 'pending') words.createDiv({ cls: 'crosscheck-about', text: about });
       words.createDiv({ cls: 'crosscheck-proposal-text', text });
       if (state !== 'pending') return;
       if (proposal.restsOn.length) words.createDiv({ cls: 'crosscheck-meta', text: `Rests on ${list(proposal.restsOn.map(name))}` });
       if (proposal.source) source(words, proposal.source);
+      if (proposal.repairIds) {
+        words.createDiv({ cls: 'crosscheck-meta', text: 'Repair the IDs in the note before settling this challenge.' });
+        return;
+      }
       const actions = this.body.createDiv({ cls: 'crosscheck-actions' });
       if (proposal.noDecision) {
         words.createDiv({ cls: 'crosscheck-meta', text: 'This decision is no longer standing.' });

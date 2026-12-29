@@ -1,5 +1,5 @@
 import type { AnswerFile, Edit } from './contract';
-import type { Document, Line } from './scan';
+import { scan, type Document, type Line } from './scan';
 
 type Prefix = 't' | 'p' | 'd' | 'q' | 'n';
 
@@ -62,6 +62,10 @@ export class Edits {
       result += this.text.slice(pos, change.start) + change.value;
       pos = change.end;
     }
-    return { ok: true, before: this.text, text: result + this.text.slice(pos), value, ...(record ? { record } : {}) };
+    const text = result + this.text.slice(pos);
+    // Refuse a broken edit before saving even its answer file.
+    const check = scan(text);
+    if (!check.ours || check.problem) return { ok: false, why: 'This change would make the page unreadable. Nothing was saved.' };
+    return { ok: true, before: this.text, text, value, ...(record ? { record } : {}) };
   }
 }

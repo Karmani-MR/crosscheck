@@ -50,7 +50,8 @@ try {
   await call('setProvider', 'codex', { file: join(root, 'test/fixtures/fake-tool.mjs') });
   await call('setSettings', { provider: 'codex' });
   await page.evaluate(() => app.vault.create('Boats.md', 'The fleet').then(() => {}));
-  const words = '%%budget is 9000%% <!-- private price --> [site](https://example.com/?price=400) [[Boats|other words]] ![[picture.png]]';
+  const paths = String.raw`\\server\share and ^file\.md$`;
+  const words = '%%budget is 9000%% <!-- private price --> [site](https://example.com/?price=400) [[Boats|other words]] ![[picture.png]] ' + paths;
   const goal = 'Plan for April.\n'.repeat(8) + words;
   const file = await create('Shop planning', text => text.replace('Plan it.', goal)
     .replace('## Decided', '## Decided\n- Rent a van ' + words + ' ^d1'));
@@ -66,6 +67,7 @@ try {
     }
     assert.equal(await board.locator('a.internal-link').innerText(), '[[Boats|other words]]');
     assert.ok(drawn.includes('![[picture.png]]'));
+    assert.ok(drawn.includes(paths));
     assert.equal(await board.locator('img').count(), 0);
   }
   assert.ok((await visible('.crosscheck-reply').innerText()).includes('[[Boats]]'));
@@ -82,6 +84,20 @@ try {
   assert.equal(await goalEl.locator('.crosscheck-code-name').innerText(), '[[label]]');
   assert.equal(await goalEl.locator('pre a').count(), 0);
   await shot('brackets');
+
+  const markers = '2026. Start construction\n007. Oak\n007. Elm\n250. Spruce\n250. Cedar\n1) Ash\n1. Pine\n   + [ ] Water\n   * [x] Feed\n- Check';
+  const trees = await create('Tree list', text => text.replace('Plan it.', markers)
+    .replace('## Decided', '## Decided\n- Standard size\n  ~~~js\n  words\n  ~~~'));
+  await visible('.crosscheck-more').click();
+  assert.ok((await ask(trees)).includes(markers));
+  assert.ok(o.read(trees).includes('- Standard size ^d1\n  ~~~js\n  words\n  ~~~'));
+  const drawn = goalEl.locator('.crosscheck-marker');
+  assert.deepEqual(await drawn.allInnerTexts(), ['2026.', '007.', '007.', '250.', '250.', '1)', '1.', '+', '*', '-']);
+  assert.ok(await drawn.evaluateAll(nodes => nodes.every(el =>
+    el.getBoundingClientRect().left >= el.closest('.crosscheck-goal').getBoundingClientRect().left &&
+    el.scrollWidth <= el.clientWidth)));
+  assert.match(await goalEl.innerText(), /\[ \] Water[\s\S]*\[x\] Feed/);
+  await shot('list-markers');
 
   const item = '- Rent a van ^d1';
   const extra = '  only if under 400\n  - include tax';
@@ -113,12 +129,29 @@ try {
   await shot('renamed-heading');
   console.log('Renamed heading and skipped item are visible in the warning.');
 
+  const partial = await create('Partial repair', text => text.replace('## Open', '## Questions\nUnknown line'));
+  const openButton = banner.getByRole('button', { name: 'Open note' });
+  await openButton.focus();
+  await change(partial, text => text.replace('## Questions', '## Open'));
+  await banner.getByText('Missing heading:', { exact: false }).waitFor({ state: 'hidden' });
+  assert.ok(await openButton.evaluate(el => el.ownerDocument.activeElement === el));
+  await shot('partial-repair');
+
   for (const action of ['deleted', 'struck']) {
     const target = await create('Decision ' + action, text => text.replace('## Decided', '## Decided\n' + item));
     await ask(target, { mode: 'challenge', target: 'd1' });
     const row = visible('[data-proposal="p1"]'), count = visible('.crosscheck-way-in');
     await row.locator('[data-action="keep"]').waitFor();
     assert.match(await count.innerText(), /Settle 1 challenge/);
+    for (const id of ['^D1', '^d1 if available', '^d 1']) {
+      const changed = item.replace('^d1', id);
+      await change(target, text => text.replace(item, changed));
+      await row.getByText('Repair the IDs', { exact: false }).waitFor();
+      assert.equal(await row.locator('[data-action]').count(), 0);
+      await shot('repair-ids');
+      await change(target, text => text.replace(changed, item));
+      await row.locator('[data-action="keep"]').waitFor();
+    }
     await change(target, text => text.replace(item, action === 'deleted' ? '' : '- ~~Rent a van~~ ^d1'));
     const dismiss = row.locator('[data-action="dismiss"]');
     await dismiss.waitFor();
@@ -142,6 +175,12 @@ try {
     await shot('dismissed-' + action);
     console.log('Challenge cleared after decision ' + action + '; K/O inert and Closed persists.');
   }
+  await page.evaluate(() => window.resizeTo(880, 660));
+  const options = Array.from({ length: 230 }, (_, i) => '- Option ' + i + ' ^d' + (i + 1) + '\n  after signing');
+  await create('Many conditions', text => text.replace('## Decided', '## Decided\n' + options.join('\n')));
+  assert.ok(await banner.evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight > 0));
+  assert.ok(await visible('.crosscheck-scroll').evaluate(el => el.clientHeight > 100));
+  await shot('many-conditions');
   assert.deepEqual(o.errors, []);
 } finally {
   await o.close();
