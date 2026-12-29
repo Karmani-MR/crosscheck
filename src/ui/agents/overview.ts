@@ -3,22 +3,25 @@ import { Row, Rows, button, fill, named } from '../dom';
 import { Pane, type Desk } from './desk';
 import { BLOCKED, Progress, RUN_STATES, icon, live, section, when } from './progress';
 import { RunActions, lock } from './run-actions';
-import { ChangeCard, labelOf, pathOf, type Shown } from './review';
+import { ChangeCard, labelOf, pathOf, receipt, type Shown } from './review';
 
-interface Past { run: AgentRun; blocked: boolean }
+interface Past { run: AgentRun; blocked: boolean; space?: never }
+const summary = (run: AgentRun) => run.message.replace(/(?:It|Each) says why below\./g, 'Open the run to see why.');
 
 /** Count the full history but don't mount every row when the desk opens. */
-function page<T>(group: ReturnType<typeof section>, rows: Rows<T>, first: number, action: string) {
+function page<T extends Past | Shown>(desk: Desk, group: ReturnType<typeof section>, rows: Rows<T>, first: number, action: string) {
   let limit = first, all: T[] = [];
   const more = button(group.el, { text: 'Show more', cls: 'crosscheck-quiet crosscheck-more', action, run: () => {
     const before = limit;
     limit = limit >= all.length ? first : limit + 20;
     draw(all);
+    desk.hold();
     if (limit > before) group.body.findAll('[data-place]')[before]?.focus();
   } });
   function draw(items: T[]) {
     all = items;
-    group.show(all.length);
+    const settled = all.filter(s => s.space).length;
+    group.show(all.length - settled, settled);
     rows.set(all.slice(0, limit));
     const left = all.length - limit;
     more.toggle(all.length > first);
@@ -48,7 +51,10 @@ export class Overview extends Pane {
     this.title = bar.createEl('h1', { text: 'Agents', attr: { tabindex: '-1' } });
     button(bar, { text: 'New agent', icon: 'plus', action: 'new-agent', run: () => desk.go({ kind: 'new', id: '' }) });
     this.el.createDiv({ cls: 'crosscheck-faint', text: 'Pilot · Use a separate vault that does not sync. Keep a backup.' });
-    this.actions = new RunActions(desk, this.el, () => this.focus());
+    this.actions = new RunActions(desk, this.el, () => {
+      const next = this.el.find('.crosscheck-change[data-state="held"]') ?? this.title;
+      next.focus({ preventScroll: true });
+    });
     this.empty = this.el.createDiv({ cls: 'crosscheck-section' });
     this.empty.createEl('h2', { text: 'Give a job once, then run it when you need it' });
     this.empty.createDiv({ text: 'Choose New agent to get started. An agent gets a task and the notes you choose. It changes them without asking about each step. You see every line it changed and can undo it. Moves, deletions and removed lines wait for you.' });
@@ -56,11 +62,11 @@ export class Overview extends Pane {
     this.progress = this.addChild(new Progress(this.running, desk, true));
     const needs = section(this.el, 'Needs you');
     const waiting = this.addChild(new Rows<Shown>(needs.body, item => item.run.id + ':' + item.index, () => new Waiting(desk, this.actions)));
-    this.waiting = page(needs, waiting, 4, 'more-waiting');
+    this.waiting = page(desk, needs, waiting, 4, 'more-waiting');
     this.notice = this.el.createDiv({ cls: 'crosscheck-faint crosscheck-blocked', text: BLOCKED });
     const finished = section(this.el, 'Finished');
     const history = this.addChild(new Rows<Past>(finished.body, item => item.run.id, () => new Finished(desk, this.actions)));
-    this.history = page(finished, history, 2, 'more-runs');
+    this.history = page(desk, finished, history, 2, 'more-runs');
     this.people = section(this.el, 'Your agents');
     this.agents = this.addChild(new Rows<{ agent: AgentView; blocked: boolean }>(this.people.body, item => item.agent.id, () => new Person(desk)));
     this.el.addEventListener('keydown', event => {
@@ -74,16 +80,21 @@ export class Overview extends Pane {
 
   focus() { this.title.focus(); }
 
-  pause() { this.progress.pause(); }
+  pause() {
+    this.progress.pause();
+    this.actions.cards.clear();
+  }
 
   draw(view: AgentsView) {
     const active = view.runs.find(live), blocked = !!active;
     const held: Shown[] = [], finished: Past[] = [];
     for (const run of view.runs) {
       if (live(run)) continue;
-      const before = held.length;
-      run.changes.forEach((c, index) => { if (c.state === 'held') held.push({ run, index, blocked }); });
-      if (before === held.length) finished.push({ run, blocked });
+      run.changes.forEach((c, index) => {
+        const space = this.actions.height(run, index);
+        if (c.state === 'held' || space) held.push({ run, index, blocked, space });
+      });
+      if (!run.changes.some(c => c.state === 'held')) finished.push({ run, blocked });
     }
     this.empty.toggle(!view.agents.length);
     this.running.toggle(blocked);
@@ -123,6 +134,7 @@ class Waiting extends Row<Shown> {
   draw(item: Shown) {
     this.item = item;
     const { run, index } = item;
+    if (item.space) { receipt(this.el, item, this.actions); return; }
     const change = run.changes[index]!;
     fill(this.line, [run.id, index, pathOf(change), change.kind], () => {
       link(this.line, this.desk, run, 'circle-alert', labelOf(change) + ' ' + pathOf(change));
@@ -136,11 +148,12 @@ class Waiting extends Row<Shown> {
         }
         this.card.draw(this.item);
         this.card.el.toggle(open);
+        this.desk.hold();
       } });
       review.setAttr('aria-expanded', 'false');
     });
     const warning = run.state === 'interrupted' || run.changes.some(c => ['conflict', 'stopped', 'interrupted'].includes(c.state));
-    this.info.setText([warning && run.message, run.noApproval].filter(Boolean).join(' '));
+    this.info.setText([warning && summary(run), run.noApproval].filter(Boolean).join(' '));
     this.info.toggle(warning || !!run.noApproval);
     this.card?.draw(item);
   }
@@ -152,17 +165,17 @@ class Finished extends Row<Past> {
   constructor(private desk: Desk, private actions: RunActions) { super(); }
 
   draw({ run, blocked }: Past) {
-    fill(this.el, [run.version, run.state, run.message], () => {
+    fill(this.el, [run.version, run.state, run.message, when(run.startedAt, true)], () => {
       const [first] = run.changes;
       const undone = run.changes.some(c => c.state === 'undone');
       const issue = run.changes.some(c => ['conflict', 'interrupted', 'stopped'].includes(c.state));
       const mark = run.state === 'stopped' ? 'circle-stop' : issue || run.state !== 'done' ? 'circle-alert' : undone ? 'undo-2' : 'check';
-      const description = run.state !== 'done' ? RUN_STATES[run.state] + ' · ' + run.message
-        : first?.state === 'applied' && run.changes.length === 1 ? labelOf(first) + ' ' + pathOf(first) : run.message || 'No record of changes.';
+      const description = run.state !== 'done' ? RUN_STATES[run.state] + ' · ' + summary(run)
+        : first?.state === 'applied' && run.changes.length === 1 ? labelOf(first) + ' ' + pathOf(first) : summary(run) || 'No record of changes.';
       link(this.el, this.desk, run, mark, description, true);
       this.undo = undefined;
       if (run.changes.some(c => c.canUndo)) {
-        this.undo = button(this.el, { text: 'Undo', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo-run', run: e => this.actions.undo(run, e.currentTarget as HTMLElement) });
+        this.undo = button(this.el, { text: 'Undo run', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo-run', run: e => this.actions.undo(run, e.currentTarget as HTMLElement) });
         named(this.undo, 'Undo the whole run: ' + run.agent + ' · ' + when(run.startedAt));
       } else button(this.el, { text: 'Details', cls: 'crosscheck-quiet', run: () => this.desk.go({ kind: 'run', id: run.id }) });
     });

@@ -118,6 +118,7 @@ export class TaskPane extends Pane {
       const open = toggle.getAttribute('aria-expanded') !== 'true';
       toggle.setAttr('aria-expanded', String(open));
       tools.toggle(open);
+      this.desk.hold();
     } });
     named(toggle, 'Agent settings and folder access');
     toggle.setAttr('aria-expanded', 'false');
@@ -138,6 +139,7 @@ export class TaskPane extends Pane {
     this.add.lastElementChild!.setText(open ? 'Close the list' : 'Add notes');
     setIcon(this.add.find('.crosscheck-icon'), open ? 'x' : 'plus');
     this.picker.toggle(open);
+    this.desk.hold();
     if (open) { this.drawNotes(); this.search.focus(); }
     else this.add.focus();
   }
@@ -231,6 +233,7 @@ export class TaskPane extends Pane {
     this.showText.toggle(!!plan);
     if (this.text.value !== (plan?.text ?? '')) this.text.value = plan?.text ?? '';
     this.text.toggle(!!plan && this.showText.getAttribute('aria-expanded') === 'true');
+    if (this.el.isShown()) this.desk.hold();
   }
 
   private toggleText() {
@@ -238,6 +241,7 @@ export class TaskPane extends Pane {
     this.showText.setAttr('aria-expanded', String(open));
     this.showText.lastElementChild!.setText(open ? 'Hide the exact text' : 'Show the exact text');
     this.text.toggle(open);
+    this.desk.hold();
   }
 
   private run() {

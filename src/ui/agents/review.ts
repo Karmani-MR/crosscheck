@@ -24,7 +24,21 @@ export function labelOf({ kind, state, steps }: AgentChange) {
   return steps.some(s => s.state === 'done') ? 'Partly done' : NOT_DONE[state] ?? state;
 }
 
-export interface Shown { run: AgentRun; index: number; blocked: boolean }
+export interface Shown { run: AgentRun; index: number; blocked: boolean; space?: number }
+
+export function receipt(el: HTMLElement, { run, index, space }: Shown, actions: RunActions) {
+  const change = run.changes[index]!;
+  actions.cards.set(run.id + ':' + index, el);
+  el.removeAttribute('data-change');
+  el.removeAttribute('data-state');
+  el.addClass('crosscheck-receipt');
+  el.style.height = space + 'px';
+  fill(el, [change.state, change.message], () => {
+    el.createEl('strong', { text: change.state === 'applied' ? 'Approved' : labelOf(change) });
+    el.createDiv({ text: pathOf(change) });
+    if (change.message) el.createDiv({ text: change.message });
+  });
+}
 
 export class ChangeCard extends Row<Shown> {
   readonly el = createEl('article', { cls: 'crosscheck-change', attr: { tabindex: '-1' } });
@@ -36,8 +50,12 @@ export class ChangeCard extends Row<Shown> {
 
   draw(item: Shown) {
     const { run, index, blocked } = item;
+    if (item.space) { receipt(this.el, item, this.actions); return; }
     const change = run.changes[index]!;
+    if (change.state === 'held') this.actions.cards.set(run.id + ':' + index, this.el);
     const refresh = this.version !== run.version || this.shown?.run.noApproval !== run.noApproval;
+    const expanded = refresh && !!this.el.find('[data-action="expand"][aria-expanded="true"]');
+    if (expanded && this.el.isShown()) this.el.style.minHeight = this.el.getBoundingClientRect().height + 'px';
     this.shown = item;
     if (refresh) {
       this.version = run.version;
@@ -47,7 +65,7 @@ export class ChangeCard extends Row<Shown> {
       fill(this.el, [change, run.noApproval], () => {
         this.controls = [];
         if (change.state === 'held') this.review(change, run.noApproval);
-        else this.note(change);
+        else this.note(change, expanded);
       });
     }
     for (const b of this.controls) lock(b, blocked);
@@ -80,7 +98,7 @@ export class ChangeCard extends Row<Shown> {
     } }));
   }
 
-  private note(change: AgentChange) {
+  private note(change: AgentChange, expanded: boolean) {
     const { el } = this, path = pathOf(change);
     const head = el.createDiv({ cls: 'crosscheck-note-head' });
     const details = el.createDiv();
@@ -89,8 +107,9 @@ export class ChangeCard extends Row<Shown> {
       const open = fold.getAttribute('aria-expanded') !== 'true';
       fold.setAttr('aria-expanded', String(open));
       details.toggle(open);
-      if (!open || details.childElementCount) return;
-      this.lines(details, change);
+      if (!open) el.style.minHeight = '';
+      if (!open || details.childElementCount) { this.desk.hold(); return; }
+      this.lines(details, change, showSteps);
       if (change.canUndo) {
         const undo = button(details, { text: 'Undo this note', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo', run: e => {
           const { run, index } = this.shown;
@@ -100,20 +119,29 @@ export class ChangeCard extends Row<Shown> {
         lock(undo, this.shown.blocked);
         this.controls.push(undo);
       }
+      this.desk.hold();
     } });
     fold.setAttr('aria-expanded', 'false');
     head.createSpan({ cls: 'crosscheck-faint', text: labelOf(change) });
     if (change.message) head.after(createDiv({ cls: 'crosscheck-change-why', text: change.message }));
+    const showSteps = change.steps.some(s => ['writing', 'undoing', 'uncertain'].includes(s.state)) ||
+      (change.steps.length > 1 && !['applied', 'undone', 'left-out'].includes(change.state));
+    if (showSteps) {
+      const status = createDiv({ cls: 'crosscheck-step' });
+      for (const s of change.steps) status.createDiv({ text: s.path + ': ' + STEPS[s.state] });
+      head.after(status);
+    }
     if (change.steps.some(s => s.state === 'uncertain')) head.after(createDiv({ cls: 'crosscheck-error', text: 'Not certain. Check this note.' }));
+    if (expanded) fold.click();
     el.dataset.quiet = String(!change.steps.some(s => ['done', 'writing', 'undoing', 'uncertain'].includes(s.state)));
   }
 
-  private lines(box: HTMLElement, change: AgentChange) {
+  private lines(box: HTMLElement, change: AgentChange, shown = false) {
     for (const step of change.steps) {
-      if (change.steps.length > 1 || ['uncertain', 'writing', 'undoing'].includes(step.state)) {
+      if (change.steps.length > 1 || !shown && ['uncertain', 'writing', 'undoing'].includes(step.state)) {
         box.createDiv({ cls: 'crosscheck-step', text: step.path + ': ' + (change.state === 'held' ? 'waits' : STEPS[step.state]) });
       }
-      drawLines(box, step.before, step.after);
+      drawLines(box, step.before, step.after, () => this.desk.hold());
     }
   }
 }
@@ -121,7 +149,7 @@ export class ChangeCard extends Row<Shown> {
 const SIGNS = { same: ['', ''], added: ['+', 'Added: '], removed: ['\u2212', 'Removed: '] } as const;
 
 /** Every added and removed line as plain text. Unchanged lines far from a change can be opened. */
-function drawLines(parent: HTMLElement, before: string | null, after: string | null) {
+function drawLines(parent: HTMLElement, before: string | null, after: string | null, moved: () => void) {
   const el = parent.createDiv({ cls: 'crosscheck-diff' }), lines = compare(before, after);
   // Said only where it tells lines apart.
   const mixed = new Set(lines.map(l => l.end).filter(Boolean)).size > 1;
@@ -148,6 +176,7 @@ function drawLines(parent: HTMLElement, before: string | null, after: string | n
       const rows = item.map(draw);
       rows[0]!.setAttr('tabindex', '-1');
       more.replaceWith(...rows);
+      moved();
       rows[0]!.focus();
     } });
   }

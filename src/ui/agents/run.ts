@@ -11,13 +11,13 @@ export class RunPane extends Pane {
   private actions = new RunActions(this.desk, this.el, () => this.next());
   private running = section(this.el, 'Running now').el;
   private progress = this.addChild(new Progress(this.running, this.desk));
-  private result = this.el.createDiv({ cls: 'crosscheck-result' });
   private waits = this.group('Needs you');
   private notice = this.el.createDiv({ cls: 'crosscheck-faint crosscheck-blocked', text: BLOCKED });
   private notes = this.group('Notes');
   private undo = button(this.notes.el, { text: 'Undo the whole run', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo-run', run: e => {
     if (this.run) this.actions.undo(this.run, e.currentTarget as HTMLElement);
   } });
+  private result = this.el.createDiv({ cls: 'crosscheck-result' });
   private details = disclosure(this.el, 'Run details').details;
   private info: HTMLElement;
   private run?: AgentRun;
@@ -51,17 +51,23 @@ export class RunPane extends Pane {
 
     const blocked = view.runs.some(live);
     const waiting: Shown[] = [], rest: Shown[] = [];
-    run.changes.forEach((c, index) => (c.state === 'held' ? waiting : rest).push({ run, index, blocked }));
-    this.waits.show(waiting.length);
+    run.changes.forEach((c, index) => {
+      const space = this.actions.height(run, index);
+      if (c.state === 'held' || space) waiting.push({ run, index, blocked, space });
+      if (c.state !== 'held') rest.push({ run, index, blocked });
+    });
+    const pending = waiting.filter(s => !s.space).length;
+    this.waits.show(pending, waiting.length - pending);
     this.waits.rows.set(waiting);
     this.notes.show(rest.length);
     this.notes.rows.set(rest);
     const undoable = run.changes.some(c => c.canUndo);
     this.undo.toggle(undoable);
     lock(this.undo, blocked);
-    this.notice.toggle(blocked && (!!waiting.length || undoable));
+    this.notice.toggle(blocked && (!!pending || undoable));
 
     const failed = run.state !== 'done' && run.state !== 'needs-you';
+    if (failed) this.running.after(this.result);
     const warning = failed || run.changes.some(c => ['interrupted', 'conflict', 'stopped', 'undone', 'left-out'].includes(c.state));
     fill(this.result, [warning, run.message, run.state], () => {
       if (failed) this.result.createEl('h2', { text: RUN_STATES[run.state] });
@@ -79,8 +85,7 @@ export class RunPane extends Pane {
 
   private next() {
     const first = this.waits.el.find('[data-change]');
-    if (!first) { this.focus(); return; }
+    if (!first) { this.title.focus({ preventScroll: true }); return; }
     first.focus({ preventScroll: true });
-    first.scrollIntoView({ block: 'start' });
   }
 }

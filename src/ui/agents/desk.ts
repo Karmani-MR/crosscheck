@@ -19,6 +19,8 @@ export interface Desk {
   go(place?: Place): void;
   /** Tells a screen reader, without moving focus. */
   say(message: string): void;
+  /** An action has appeared or moved. */
+  hold(): void;
 }
 
 /** One place. It stays while another is shown, so nothing typed or ticked is lost. */

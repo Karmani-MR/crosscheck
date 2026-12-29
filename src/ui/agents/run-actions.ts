@@ -4,15 +4,28 @@ import type { Result } from '../../app/store';
 import { plural } from '../dom';
 import { ConfirmModal } from '../modals';
 import type { Desk } from './desk';
+import { ActionGuard } from './guard';
 
 export function lock(control: HTMLButtonElement, blocked: boolean) {
   if (control.disabled === blocked) return;
+  if (blocked && control.doc.activeElement === control) {
+    const row = control.closest<HTMLElement>('.crosscheck-change, .crosscheck-past, .crosscheck-pane');
+    if (row) { row.tabIndex = -1; row.focus({ preventScroll: true }); }
+  }
   control.disabled = blocked;
   const icon = control.find('.crosscheck-icon');
   if (icon) setIcon(icon, blocked ? 'lock' : 'undo-2');
 }
 
 export class RunActions {
+  // A reviewed change leaves a receipt in its slot until navigation, not another Approve at the same point.
+  readonly cards = new Map<string, HTMLElement>();
+  height(run: AgentRun, index: number) {
+    const el = this.cards.get(run.id + ':' + index);
+    if (!el || run.changes[index]!.state === 'held') return 0;
+    if (!el.isShown()) return 0;
+    return (el.closest('.crosscheck-pending') ?? el).getBoundingClientRect().height;
+  }
   private busy = false;
   private error: HTMLElement;
   constructor(private desk: Desk, private pane: HTMLElement, private land: () => void) {
@@ -32,6 +45,7 @@ export class RunActions {
       else this.pane.prepend(this.error);
       this.error.setText(result.message);
       this.error.show();
+      this.desk.hold();
     }
     this.desk.say(result.ok ? done : result.message);
     this.restore(at);
@@ -51,11 +65,13 @@ export class RunActions {
     // Bind confirmation to the exact run version whose paths were shown.
     const work = () => this.press('Undone.', () => this.desk.agents.undo(run.id, run.version, { change: index, trash: trashes.length > 0 }), at);
     if (!trashes.length && !waiting) { void work(); return; }
-    new ConfirmModal(this.desk.app, at, {
+    const modal = new ConfirmModal(this.desk.app, at, {
       title: all ? 'Undo the whole run?' : 'Undo this note?',
       text: trashes.length ? 'Undo moves these notes to the trash:' : '', items: trashes,
       more: waiting ? `${plural(waiting, 'change')} that still ${waiting === 1 ? 'waits' : 'wait'} for you will be canceled.` : '',
-      action: 'Undo', run: async () => { await work(); return ''; }, closed: () => this.restore(at),
-    }).open();
+      action: 'Undo', run: async () => { await work(); return ''; }, closed: () => { this.desk.hold(); this.restore(at); },
+    });
+    modal.open();
+    new ActionGuard(modal.modalEl).hold();
   }
 }

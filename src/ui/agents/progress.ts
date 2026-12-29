@@ -30,7 +30,11 @@ export function section(parent: HTMLElement, text: string) {
   const heading = el.createEl('h2', { text });
   const count = heading.createSpan({ cls: 'crosscheck-count' });
   const body = el.createDiv();
-  return { el, body, show(n: number) { el.toggle(n > 0); count.setText(String(n)); } };
+  return { el, body, show(n: number, settled = 0) {
+    el.toggle(n + settled > 0);
+    heading.firstChild!.nodeValue = !n && settled ? 'Reviewed' : text;
+    count.setText(String(n || settled));
+  } };
 }
 
 export const BLOCKED = 'Review now. Approve, leave out or undo when the current run ends.';

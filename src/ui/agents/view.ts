@@ -3,6 +3,7 @@ import type { Agents, AgentsView } from '../../app/agents-contract';
 import { button, fill } from '../dom';
 import type { AgentDrafts, Desk, Pane, Place } from './desk';
 import { AgentForm } from './form';
+import { ActionGuard } from './guard';
 import { Overview } from './overview';
 import { RunPane } from './run';
 import { live, RUN_STATES } from './progress';
@@ -14,6 +15,7 @@ export const AGENTS_ICON = 'bot';
 export class CrosscheckAgentsView extends ItemView implements Desk {
   private offScreen!: HTMLElement;
   private frame!: HTMLElement;
+  private guard!: ActionGuard;
   private problems!: HTMLElement;
   private main!: HTMLElement;
   private overview!: Overview;
@@ -34,6 +36,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     root.addClasses(['crosscheck-view', 'crosscheck-clean']);
     this.offScreen = root.createDiv({ cls: 'crosscheck-start' });
     this.frame = root.createDiv({ cls: 'crosscheck-desk' });
+    this.guard = new ActionGuard(this.frame);
     const sheet = this.frame.createDiv({ cls: 'crosscheck-sheet' });
     this.problems = sheet.createDiv();
     this.overview = this.addChild(new Overview(this, this.chats));
@@ -46,6 +49,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   }
 
   say(message: string) { this.status.setText(message); }
+  hold() { this.guard.hold(); }
 
   go(place?: Place) {
     if (!this.place && place) {
@@ -84,6 +88,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     const problems = [view.problem, ...view.historyProblems].filter(Boolean);
     fill(this.problems, problems, () => { for (const text of problems) this.problems.createDiv({ cls: 'crosscheck-error crosscheck-desk-problem', text }); });
     this.arrange(view);
+    this.hold();
     if (previous && !live(previous)) {
       this.say(`${previous.agent}: ${RUN_STATES[previous.state]}. ${previous.message}`);
       if (hadStop && !this.place) this.overview.focus();

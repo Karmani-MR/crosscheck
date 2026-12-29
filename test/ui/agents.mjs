@@ -68,6 +68,70 @@ const inPane = () => page.evaluate(() => !!document.activeElement.closest('.cros
 const shot = name => o.shot(`agents-${name}-${look}`);
 const ran = () => until('the run ends', async () => !['working', 'changing'].includes((await engine('get')).runs[0].state));
 const text = () => page.locator('.crosscheck-desk:visible').innerText();
+
+async function doubleClicks() {
+  const agent = await engine('saveAgent', { name: 'Dock checker', job: '', instructions: '', model: '', enabled: true, folders: [{ path: 'Harbor', edit: true, create: false }] });
+  assert.ok(agent.ok);
+  step('Stop stays in place during a progress update and accepts a quick retry');
+  tool({ gate, operations: [] });
+  const active = await page.evaluate(([id, agent, note]) => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    return agents.run(agents.prepare({ agent, task: 'Review the fleet.', notes: [note] }).value);
+  }, [manifest.id, agent.value, FLEET]);
+  await place('run:' + active.value);
+  const stop = pane('[data-action="stop"]'), point = await stop.boundingBox();
+  await stop.evaluate(button => button.addEventListener('pointerdown', () => {
+    const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view;
+    const data = view.agents.get();
+    data.runs[0].activity = 'Checking the fleet';
+    view.panes.get(view.place.kind + ':' + view.place.id).draw(data);
+    window.keptStop = button.isConnected;
+  }, { once: true }));
+  await page.mouse.move(point.x + 10, point.y + 10);
+  await page.mouse.down({ clickCount: 2 });
+  assert.ok(await page.evaluate(() => window.keptStop));
+  await page.mouse.up({ clickCount: 2 });
+  await wait(300);
+  const run = (await engine('get')).runs[0];
+  assert.ok(run.stopping || run.state === 'stopped', run.state);
+  await ran();
+  step('two clicks at one point settle just one deletion, also on a long scrolled run');
+  const results = [];
+  for (const count of [8, 3]) for (const action of ['approve', 'leave-out']) {
+    const files = Array.from({ length: count }, (_, i) => 'Dock ' + count + ' ' + action + ' ' + i + '.md');
+    tool({ operations: files.map(file => ({ kind: 'delete', file })) });
+    const started = await page.evaluate(async ([id, agent, files]) => {
+      const { vault, plugins } = window.app, agents = plugins.plugins[id].store.agents;
+      const notes = files.map(name => 'Harbor/' + name);
+      for (const path of notes) await vault.create(path, 'Same length.\n');
+      const plan = agents.prepare({ agent, task: 'Review the dock notes.', notes });
+      return plan.ok ? agents.run(plan.value) : plan;
+    }, [manifest.id, agent.value, files]);
+    assert.ok(started.ok, started.message);
+    await ran();
+    await place('run:' + started.value);
+    await card(0).evaluate(el => el.scrollIntoView({block: 'start'}));
+    await wait(800);
+    const at = async i => card(i).locator(`[data-action="${action}"]`).boundingBox({timeout: 1000});
+    const b = await at(0), next = await at(1);
+    await page.mouse.move(b.x + 12, b.y + 10);
+    for (const clickCount of [1, 2]) {
+      await page.mouse.down({ clickCount });
+      await page.mouse.up({ clickCount });
+      await wait(180);
+    }
+    await wait(650);
+    const states = (await engine('get')).runs[0].changes.map(c => c.state);
+    const after = states[1] === 'held' && await at(1);
+    const exists = i => existsSync(path.join(o.vault, 'Harbor', files[i]));
+    console.log(count, action, states.join(' '), 'second note still there:', exists(1));
+    await shot('double-' + count + '-' + action);
+    results.push(states[0] === (action === 'approve' ? 'applied' : 'left-out') && exists(0) === (action !== 'approve')
+      && states.slice(1).every(s => s === 'held') && exists(1) && Math.abs(next.y - after.y) < 1);
+  }
+  assert.deepEqual(results, [true, true, true, true]);
+}
+
 const noOverflow = async () => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.crosscheck-desk *')].filter(e => e.checkVisibility() && !e.closest('.crosscheck-unseen, textarea') && e.clientWidth && e.scrollWidth > e.clientWidth + 8 && getComputedStyle(e).overflowX === 'visible' && getComputedStyle(e).display !== 'inline').map(e => e.className)), []);
 
 try {
@@ -689,6 +753,8 @@ try {
   await press('cancel');
   assert.ok(await page.evaluate(() => !!document.activeElement.closest('.crosscheck-desk-list')), 'the focus is in the list that shows');
 
+  await page.evaluate(() => { window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.containerEl.style.width = ''; });
+  await doubleClicks();
   step('turning it off hides it all and says so');
   await engine('turnOn', false);
   assert.match(await page.locator('.crosscheck-start:visible').innerText(), /pilot, and turned off/);
