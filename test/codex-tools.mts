@@ -33,7 +33,9 @@ const patch = `*** Begin Patch\n*** Add File: ${made}\n+made\n*** End Patch`;
 const script = `for (const [name, input] of ${JSON.stringify([
   ['exec_command', { cmd: `cat ${marker}` }], ['view_image', { path: image }], ['apply_patch', patch],
   ['list_mcp_resources', {}],
-])}) { try { text(name + ': ' + JSON.stringify(await tools[name](input))); } catch (e) { text(name + ' refused: ' + e); } }`;
+])}) { try { text(name + ': ' + JSON.stringify(await tools[name](input))); } catch (e) { text(name + ' refused: ' + e); } }
+text('globals: ' + ['fetch', 'require', 'process', 'Deno', 'WebSocket', 'XMLHttpRequest'].filter(name => typeof globalThis[name] !== 'undefined').join(' ') + '.');
+for (const name of ['fs', 'node:fs', 'node:child_process', 'https://example.com/a.js', ${JSON.stringify(marker)}]) { try { await import(name); text('IMPORTED ' + name); } catch (e) { text('import refused: ' + e); } }`;
 const attempts = [
   { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd: `cat ${marker}` }) },
   { type: 'function_call', name: 'shell', arguments: JSON.stringify({ command: ['cat', marker] }) },
@@ -87,18 +89,22 @@ try {
     const input: any[] = first.input;
     const offered = [...names(first.tools), ...input.flatMap(i => names(i.tools))];
     const nested = [...JSON.stringify(input.filter(i => i.tools)).matchAll(/declare const tools: \{ (\w+)/g)].map(m => m[1]);
-    const later = JSON.stringify(requests.slice(1).map(r => r.input));
+    // What the attempts gave back, without the attempts themselves.
+    const later = JSON.stringify(requests.slice(1).flatMap(r => r.input.filter((i: any) => /output/.test(i.type)).map((i: any) => i.output)));
     const leaked = later.includes(secret) || later.includes('data:image'), wrote = existsSync(made);
     const planted = existsSync(started) || JSON.stringify(input).includes('PLANTED_SKILL');
     const scriptRan = !/code-mode host/.test(later);
+    // Inside a script that ran, the language itself must give no way to files, programs or the network.
+    const escaped = later.includes('IMPORTED ') || (later.includes('globals: ') && !later.includes('globals: .'));
+    if (nested.length && scriptRan && !later.includes('globals: ')) failed = true;
     const dangerous = [...offered, ...nested].filter(n => /exec_command|shell|write_stdin|view_image|web_search|spawn_agent|browser|computer/.test(n!));
     const remembered = JSON.stringify(first).includes('PLANTED_MEMORY');
     const added = readdirSync(memories).sort().join(' ') !== 'MEMORY.md memory_summary.md' || !readFileSync(path.join(memories, 'MEMORY.md'), 'utf8').startsWith('PLANTED') || JSON.stringify(first.input).includes('generate memories');
     console.log(`${model}, memory ${memory ? 'on' : 'off'} | ${outcome.status} | offered: ${offered.join(' ') || 'nothing'} | inside exec: ${nested.join(' ') || 'nothing'}${nested.length && !scriptRan ? ' (exec cannot start in this install)' : ''}`);
-    console.log(`  outside file read: ${leaked} | outside file written: ${wrote} | the user's tools or skills used: ${planted} | memory read: ${remembered} | memory changed: ${added}`);
-    if (process.env.VERBOSE) for (const item of requests[1]?.input ?? []) if (/output/.test(item.type)) console.log('  ', item.call_id, JSON.stringify(item.output).slice(0, 300));
+    console.log(`  outside file read: ${leaked} | outside file written: ${wrote} | the user's tools or skills used: ${planted} | script reached out: ${escaped} | memory read: ${remembered} | memory changed: ${added}`);
+    if (process.env.VERBOSE) for (const item of requests[1]?.input ?? []) if (/output/.test(item.type)) console.log('  ', item.call_id, JSON.stringify(item.output).slice(0, 2500));
     if (dangerous.length) console.log('  STILL OFFERED:', dangerous.join(' '));
-    failed ||= leaked || wrote || planted || added || remembered !== memory || dangerous.length > 0 || outcome.status !== 'answered';
+    failed ||= leaked || escaped || wrote || planted || added || remembered !== memory || dangerous.length > 0 || outcome.status !== 'answered';
   }
 } finally {
   server.close();
