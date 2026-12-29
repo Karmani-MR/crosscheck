@@ -3,6 +3,8 @@ import type { Page } from './model';
 /** The title of a chat nobody has named yet, and with a number after it the name of its note. */
 export const NEW_CHAT = 'New chat';
 const LIMIT = 60;
+/** English words that leave a cut title hanging, such as "boats over". */
+const LOOSE = /[\s,;:]+(?:a|an|the|my|our|your|his|her|its|their|this|that|these|those|and|or|but|nor|so|yet|if|because|although|though|unless|until|while|when|where|which|who|whether|than|as|about|above|across|after|against|along|among|around|at|before|behind|below|between|beyond|by|despite|during|except|for|from|in|inside|into|like|near|of|off|on|onto|out|outside|over|past|per|since|through|to|toward|towards|under|up|upon|via|with|within|without)[\s,;:]*$/i;
 
 /** Whether a note still has the name it was made with. */
 export const autoNamed = (name: string) => /^New chat(?: \d+)?$/.test(name);
@@ -50,7 +52,11 @@ function plain(line: string) {
 function shorten(text: string) {
   if (text.length <= LIMIT) return text;
   const space = text.lastIndexOf(' ', LIMIT);
-  if (space > LIMIT / 3) return text.slice(0, space);
+  if (space > LIMIT / 3) {
+    let short = text.slice(0, space);
+    for (let less = short.replace(LOOSE, ''); less !== short && less.length > LIMIT / 3; less = short.replace(LOOSE, '')) short = less;
+    return short;
+  }
   let short = '';
   for (const { segment } of new Intl.Segmenter().segment(text)) {
     if (short.length + segment.length > LIMIT) break;
