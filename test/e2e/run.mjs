@@ -1,0 +1,450 @@
+// The whole product in a real Obsidian, driven through what a person can see and press.
+// Run with: node test/e2e/run.mjs   (Linux and xvfb, see test/obsidian/harness.mjs)
+// The only stand-in is the provider tool, test/fixtures/fake-tool.mjs.
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { open, root, wait } from '../obsidian/harness.mjs';
+
+const tool = path.join(root, 'test/fixtures/fake-tool.mjs');
+const box = mkdtempSync(path.join(tmpdir(), 'cc-e2e-'));
+const scriptFile = path.join(box, 'script.json'), logFile = path.join(box, 'log.jsonl');
+const env = { FAKE_TOOL_SCRIPT: scriptFile, FAKE_TOOL_LOG: logFile, TMPDIR: box };
+const script = value => writeFileSync(scriptFile, JSON.stringify(value));
+const runs = () => existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+const alive = pid => { try { return !/\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
+
+// Anything that loads from here was not made inert.
+const loaded = [];
+const server = createServer((request, response) => { loaded.push(request.url); response.end(); });
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const remote = `http://127.0.0.1:${server.address().port}`;
+
+/** Every file outside Obsidian's own folder, with its bytes. */
+function snapshot(folder, under = '') {
+  const files = new Map();
+  for (const entry of readdirSync(path.join(folder, under), { withFileTypes: true })) {
+    const name = path.posix.join(under, entry.name);
+    if (entry.name === '.obsidian' || entry.name === '.trash') continue;
+    if (entry.isDirectory()) for (const [k, v] of snapshot(folder, name)) files.set(k, v);
+    else files.set(name, readFileSync(path.join(folder, name)));
+  }
+  return files;
+}
+
+let o, step = 'start';
+const errors = [];
+const begin = name => { step = name; console.log('-', name); };
+
+// --- Ways of using the UI ----------------------------------------------------
+
+const $ = selector => o.page.locator(`${selector}:visible`).first();
+const cc = name => $(`[data-cc="${name}"]`);
+const see = (selector, timeout = 20000) => o.page.locator(`${selector}:visible`).first().waitFor({ timeout });
+const gone = (selector, timeout = 20000) => o.page.waitForFunction(s => ![...document.querySelectorAll(s)].some(e => e.offsetParent), selector, { timeout });
+const turn = (id, state) => see(`[data-turn="${id}"][data-state="${state}"]`);
+const press = async (scope, action) => { await $(`${scope} [data-action="${action}"]`).click(); };
+
+/** Runs a command the way a person does: through the command palette. */
+async function command(id) {
+  const name = await o.page.evaluate(id => window.app.commands.commands[id]?.name, `crosscheck:${id}`);
+  assert.ok(name, `command crosscheck:${id} is not registered`);
+  await o.page.keyboard.press('Control+p');
+  await o.page.locator('.prompt-input').fill(name);
+  // The palette draws the plugin's name apart from the command's, so only the latter is one piece of text.
+  await o.page.locator('.suggestion-item', { hasText: name.replace(/^.*?: /, '') }).first().click();
+}
+
+/** Fills the open dialog's fields from the top, then presses its main button. */
+async function dialog(...values) {
+  const modal = o.page.locator('.modal-container').last();
+  await modal.waitFor();
+  const fields = modal.locator('input:not([type="checkbox"]):visible, textarea:visible, select:visible');
+  for (let i = 0; i < values.length; i++) await set(fields.nth(i), values[i]);
+  await modal.locator('button.mod-cta').click();
+}
+
+/** A picker is a native select or a text field. */
+async function set(field, value) {
+  if (await field.evaluate(e => e.tagName) === 'SELECT') await field.selectOption(value);
+  else { await field.fill(value); await field.dispatchEvent('change'); }
+}
+
+async function ask(question, { provider, model, answer } = {}) {
+  if (answer) script(answer);
+  if (provider) await set(cc('provider'), provider);
+  if (model !== undefined) {
+    // The model list is rebuilt a moment after the AI changes, so wait for the choice itself.
+    await o.page.locator(`[data-cc="model"]:visible option[value="${model}"]`).first().waitFor({ state: 'attached' });
+    await set(cc('model'), model);
+  }
+  await cc('question').fill(question);
+  const before = runs().length;
+  await cc('send').click();
+  for (let i = 0; i < 100 && runs().length === before; i++) await wait(100);
+  assert.equal(runs().length, before + 1, 'the tool was not asked exactly once');
+  return runs().at(-1);
+}
+
+/** Obsidian saves a moment after the screen changes. */
+async function file(name, check) {
+  let text;
+  for (let i = 0; i < 50; i++) {
+    text = o.read(name);
+    try { check(text); return text; } catch (error) { if (i === 49) { console.log(text); throw error; } }
+    await wait(100);
+  }
+}
+const has = (...parts) => text => { for (const part of parts) assert.ok(part instanceof RegExp ? part.test(text) : text.includes(part), `the file does not contain ${part}`); };
+
+/** The one new note that says it is a Crosscheck page. */
+async function newPage(before) {
+  for (let i = 0; i < 50; i++) {
+    const found = [...snapshot(o.vault)].filter(([name, bytes]) => !before.has(name) && /^crosscheck: 1$/m.test(bytes.toString()));
+    if (found.length) { assert.equal(found.length, 1); return found[0][0]; }
+    await wait(100);
+  }
+  throw new Error('no page was created');
+}
+
+async function fromList(group, name) {
+  await command('open-list');
+  await $(`[data-group="${group}"] [data-page="${name}"]`).click();
+  await see('[data-cc="question"]');
+}
+
+// --- The run -----------------------------------------------------------------
+
+try {
+  script({});
+  o = await open({ env });
+  const original = snapshot(o.vault);
+
+  begin('point the three tools at the stand-in');
+  await o.openSettings();
+  for (const id of ['codex', 'claude', 'perplexity']) {
+    await $(`[data-provider="${id}"] input`).fill(tool);
+    await $(`[data-provider="${id}"]`).getByRole('button', { name: 'Check' }).click();
+    await see(`[data-provider="${id}"][data-state="signed-in"]`);
+  }
+  await o.page.keyboard.press('Escape');
+  assert.equal(runs().length, 0, 'checking a tool must not ask it anything');
+
+  begin('create a page');
+  let before = snapshot(o.vault);
+  await command('new-page');
+  await dialog('Pick a booking system', 'Choose one before April.');
+  const main = await newPage(before);
+  await see('[data-cc="question"]');
+  await file(main, has('## Goal\nChoose one before April.', '## Decided', '## Open', '## Next', '## Thread'));
+
+  begin('preview, edit the packet and send');
+  script({ mode: 'decide' });
+  await set(cc('provider'), 'codex');
+  await cc('question').fill('Which booking system should we use?');
+  await cc('preview').click();
+  const packet = await cc('packet').inputValue();
+  has('Choose one before April.', 'Which booking system should we use?')(packet);
+  assert.equal(runs().length, 0, 'a preview must not run anything');
+  await cc('packet').fill(`${packet}\nWe have twelve kayaks.`);
+  await cc('send').click();
+  await turn('t1', 'answered');
+  assert.equal(runs().length, 1);
+  assert.equal(runs()[0].prompt, `${packet}\nWe have twelve kayaks.`, 'what was sent is not what was shown');
+  await file(main, has('> [!question] You asked\n> Which booking system should we use?', '> [!quote] Codex answered',
+    '- **Proposed** decide: Use a hosted booking calendar ^p1', '- **Proposed** open: Does the calendar take deposits? ^p2'));
+  await o.shot('e2e-proposals');
+  await command('open-list');
+  await see(`[data-group="needs-you"] [data-page="${main}"]`);
+
+  begin('accept with the keyboard');
+  await fromList('needs-you', main);
+  await cc('question').focus();
+  await o.page.keyboard.press('Escape');
+  await o.page.keyboard.press('a');
+  await see('[data-proposal="p1"][data-state="accepted"]');
+  await see('[data-item="d1"][data-state="standing"]');
+  await file(main, has('- **Accepted** decide: Use a hosted booking calendar ^p1', 'became [[#^d1]]', '- Use a hosted booking calendar ^d1\n  - from [[#^t1|Codex]]'));
+
+  begin('edit, then accept');
+  await press('[data-proposal="p2"]', 'edit');
+  const wording = $('[data-proposal="p2"] textarea, [data-proposal="p2"] input');
+  await wording.fill('Does the calendar take deposits at no extra cost?');
+  await wording.press('Enter');
+  await see('[data-proposal="p2"][data-state="accepted"]');
+  await file(main, has('- Does the calendar take deposits at no extra cost? ^q1'));
+
+  begin('switch provider: Claude proposes a next step that rests on d1');
+  let sent = await ask('What should we do next?', { provider: 'claude', answer: { mode: 'next', target: 'd1' } });
+  assert.equal(sent.flavor, 'claude');
+  has('Use a hosted booking calendar', 'Which booking system should we use?')(sent.prompt);
+  await turn('t2', 'answered');
+  await press('[data-proposal="p3"]', 'accept');
+  await see('[data-item="n1"]');
+  await file(main, has('### ', /Claude.*\^t2/, '- [ ] Set up the calendar with all twelve kayaks ^n1', 'rests on [[#^d1]]'));
+
+  begin('a challenge from Perplexity that is kept');
+  sent = await ask('Check the booking decision.', { provider: 'perplexity', answer: { mode: 'challenge', target: 'd1' } });
+  assert.equal(sent.flavor, 'perplexity');
+  await turn('t3', 'answered');
+  await see('[data-item="d1"][data-state="challenged"]');
+  await file(main, has('- **Challenge** to [[#^d1]]:', 'challenged in [[#^p4|Perplexity]]', 'source given by the model, not checked: https://example.com/plans'));
+  await o.shot('e2e-challenge');
+  await press('[data-item="d1"]', 'keep');
+  await see('[data-item="d1"][data-state="standing"]');
+  await file(main, has('- **Kept**', 'kept after [[#^p4|Perplexity]]'));
+  assert.doesNotMatch(o.read(main), /challenged in/);
+
+  begin('switch model: a challenge that is reopened flags what rests on it');
+  sent = await ask('Look once more at the free plan.', { provider: 'codex', model: 'stand-in-small', answer: { mode: 'challenge', target: 'd1' } });
+  assert.equal(sent.flavor, 'codex');
+  assert.equal(sent.args[sent.args.indexOf('--model') + 1], 'stand-in-small');
+  await turn('t4', 'answered');
+  await see('[data-item="d1"][data-state="challenged"]');
+  await press('[data-item="d1"]', 'reopen');
+  await see('[data-item="d1"][data-state="reopened"]');
+  await see('[data-item="n1"][data-flagged]');
+  await file(main, has('- **Reopened**', '- ~~Use a hosted booking calendar~~ ^d1', 'reopened as [[#^q2]]', 'check again: [[#^d1]] was reopened',
+    '- [ ] Set up the calendar with all twelve kayaks ^n1'));
+  await o.shot('e2e-flagged');
+
+  begin('say a flagged item still holds');
+  await press('[data-item="n1"]', 'still-holds');
+  await gone('[data-item="n1"][data-flagged]');
+  await file(main, text => assert.doesNotMatch(text, /check again/));
+
+  begin('close a question');
+  await ask('Do deposits cost extra?', { model: 'stand-in-large', answer: { mode: 'close', target: 'q1' } });
+  await turn('t5', 'answered');
+  await press('[data-proposal="p6"]', 'accept');
+  await see('[data-item="q1"][data-state="closed"]');
+  await file(main, has('answered: Yes, deposits are on the paid plan'));
+
+  begin('reject');
+  await ask('Anything else?', { answer: { mode: 'decide' } });
+  await turn('t6', 'answered');
+  await press('[data-proposal="p7"]', 'reject');
+  await see('[data-proposal="p7"][data-state="rejected"]');
+  await press('[data-proposal="p8"]', 'reject');
+  await see('[data-proposal="p8"][data-state="rejected"]');
+  await file(main, has('- **Rejected** decide: Use a hosted booking calendar ^p7'));
+  assert.doesNotMatch(o.read(main), / \^d2$/m, 'a rejected proposal must not create anything');
+
+  begin('an answer with no proposals, a bad target and a broken format');
+  await ask('When is it busiest?', { answer: { mode: 'none' } });
+  await turn('t7', 'answered');
+  await ask('Point at things that are not there.', { answer: { mode: 'bad-target' } });
+  await turn('t8', 'answered');
+  await file(main, has('**Comment**', 'A decision that does not exist looks wrong'));
+  await ask('Answer in the wrong shape.', { answer: { mode: 'broken' } });
+  await turn('t9', 'answered');
+  await file(main, has('This answer ignored the format.'));
+  assert.equal(await o.page.locator('[data-proposal="p9"]').count(), 0);
+
+  begin('hand edits in the note during a run');
+  const gate = path.join(box, 'gate');
+  await ask('Take your time.', { answer: { mode: 'slow', gate } });
+  await turn('t10', 'waiting');
+  await see('[data-cc="stop"]');
+  await see('[data-cc="elapsed"]');
+  await command('open-list');
+  await see(`[data-group="running"] [data-page="${main}"]`);
+  await o.page.evaluate(async name => {
+    const leaf = window.app.workspace.getLeaf('split');
+    await leaf.openFile(window.app.vault.getAbstractFileByPath(name), { state: { mode: 'source' } });
+  }, main);
+  await o.page.locator('.cm-line:visible', { hasText: 'Choose one before April.' }).first().click();
+  await o.page.keyboard.press('End');
+  await o.page.keyboard.type(' Typed while it was running.');
+  await file(main, has('Choose one before April. Typed while it was running.'));
+  writeFileSync(gate, '');
+  await turn('t10', 'answered');
+  await file(main, has('Choose one before April. Typed while it was running.', '- **Proposed** decide: Use a hosted booking calendar ^p9'));
+  await o.page.evaluate(() => window.app.workspace.getLeavesOfType('markdown').forEach(leaf => leaf.detach()));
+  await fromList('needs-you', main);
+
+  begin('stop');
+  sent = await ask('Stop this one.', { answer: { mode: 'slow' } });
+  await turn('t11', 'waiting');
+  await cc('stop').click();
+  await turn('t11', 'stopped');
+  await file(main, has('> [!failure] You stopped Codex'));
+  await wait(500);
+  assert.ok(!alive(sent.pid), 'the stopped tool is still running');
+
+  begin('failure');
+  await ask('Fail this one.', { answer: { mode: 'failing' } });
+  await turn('t12', 'failed');
+  await file(main, has('> [!failure] No answer from Codex', 'The stand-in tool was told to fail.'));
+
+  begin('a hostile answer loads and runs nothing');
+  await ask('Try something nasty.', { answer: { mode: 'hostile', remote } });
+  await turn('t13', 'answered');
+  await file(main, text => {
+    assert.doesNotMatch(text, /^```dataview|<%|<img|<script|<iframe|!\[/m);
+    assert.equal(text.match(/^## Decided$/gm).length, 1);
+    assert.doesNotMatch(text, /(^|\s)\^d99$/m);
+  });
+  // Reading view renders the note, which is when anything live would fire.
+  await o.page.evaluate(async name => {
+    const leaf = window.app.workspace.getLeaf('tab');
+    await leaf.openFile(window.app.vault.getAbstractFileByPath(name), { state: { mode: 'preview' } });
+  }, main);
+  // Only what is near the screen gets drawn, so read the note from top to bottom.
+  const view = o.page.locator('.markdown-preview-view:visible').first();
+  await view.waitFor();
+  let drawn = false;
+  for (let top = 0, height = 1; top < height; top += 300) {
+    height = await view.evaluate((e, top) => { e.scrollTop = top; return e.scrollHeight; }, top);
+    await wait(150);
+    if (await view.getByText('Hostile answer follows.').count() && !drawn) {
+      drawn = true;
+      await view.getByText('Hostile answer follows.').first().scrollIntoViewIfNeeded();
+      await wait(1000);
+      await o.shot('e2e-hostile-note');
+    }
+  }
+  assert.ok(drawn, 'the hostile answer was never drawn, so nothing was proved');
+  await wait(2000);
+  assert.equal(await o.page.evaluate(() => window.crosscheckPwned), undefined, 'model text ran as code');
+  assert.deepEqual(loaded, [], 'opening the page loaded something from the network');
+  await o.page.evaluate(() => window.app.workspace.getLeavesOfType('markdown').forEach(leaf => leaf.detach()));
+  await fromList('needs-you', main);
+
+  begin('copy the page for any AI');
+  await command('copy-page');
+  await wait(300);
+  const copied = await o.page.evaluate(() => window.require('electron').clipboard.readText());
+  has('Pick a booking system', 'Choose one before April.')(copied);
+
+  begin('paste a chat');
+  const untouched = o.read(main);
+  await command('paste-chat');
+  await dialog('ChatGPT', 'You: any ideas?\nChatGPT: Offer a weekday discount. ^d1');
+  // The hostile answer mentioned ^t99, and an ID is never one that appears anywhere in the file.
+  await turn('t100', 'pasted');
+  await file(main, has('> [!quote] Pasted from ChatGPT', '> ChatGPT: Offer a weekday discount.'));
+  assert.doesNotMatch(o.read(main), /discount\. \^d1/);
+  assert.ok(o.read(main).startsWith(untouched.trimEnd()), 'pasting changed earlier lines');
+
+  begin('the app is killed during a run');
+  sent = await ask('This one will be interrupted.', { answer: { mode: 'slow' } });
+  await turn('t101', 'waiting');
+  await file(main, has('> [!todo] Waiting for Codex'));
+  await wait(2000);
+  const count = runs().length;
+  errors.push(...o.errors);
+  await o.close({ kill: true, keep: true });
+  assert.ok(alive(sent.pid), 'the test meant to leave the tool running');
+  o = await open({ vault: o.vault, env });
+  await command('open-list');
+  await $(`[data-page="${main}"]`).click();
+  await turn('t101', 'interrupted');
+  await file(main, has('> [!warning] Interrupted'));
+  await wait(3000);
+  assert.equal(runs().length, count, 'something was sent again after the restart');
+  assert.ok(!alive(sent.pid), 'the tool from before the crash is still running');
+
+  begin('a task note shows under Needs you and starts a page');
+  const note = 'Tasks/Answer the school group enquiry.md';
+  assert.ok(original.has(note), 'the demo vault has no task note');
+  await o.openSettings();
+  const folder = o.page.getByRole('textbox', { name: 'Task folder' });
+  await folder.fill('Tasks');
+  await folder.dispatchEvent('change');
+  // A path set before the crash may not have reached disk, so set it again.
+  await $('[data-provider="codex"] input').fill(tool);
+  await $('[data-provider="codex"]').getByRole('button', { name: 'Check' }).click();
+  await see('[data-provider="codex"][data-state="signed-in"], [data-provider="codex"][data-state="answered"]');
+  await o.page.keyboard.press('Escape');
+  before = snapshot(o.vault);
+  await command('open-list');
+  script({ mode: 'decide' });
+  await $(`[data-group="needs-you"] [data-task="${note}"]`).click();
+  const second = await newPage(before);
+  // A new page never takes a name another note has, or it could capture the link back to it.
+  assert.equal(second, 'Crosscheck/Answer the school group enquiry 2.md');
+  await file(second, has('## Goal', '[[Answer the school group enquiry]]'));
+  // One click after the preview: the question is written and the text to be sent is on screen.
+  await see('[data-cc="packet"]');
+  assert.ok((await cc('question').inputValue()).trim(), 'no question was filled in');
+  assert.equal(await cc('provider').inputValue(), 'codex');
+  const sentBefore = runs().length;
+  await cc('send').click();
+  await turn('t1', 'answered');
+  assert.equal(runs().length, sentBefore + 1);
+  await press('[data-proposal="p1"]', 'accept');
+  await file(second, has('- Use a hosted booking calendar ^d1'));
+  assert.deepEqual(readFileSync(path.join(o.vault, note)), original.get(note), 'the task note changed');
+  await command('open-list');
+  await gone(`[data-task="${note}"]`);
+
+  // The link must lead somewhere: Obsidian resolves it, and clicking it opens the note.
+  await o.page.waitForFunction(([page, note]) => window.app.metadataCache.resolvedLinks[page]?.[note], [second, note]);
+  await o.page.evaluate(async name => {
+    await window.app.workspace.getLeaf('tab').openFile(window.app.vault.getAbstractFileByPath(name), { state: { mode: 'preview' } });
+  }, second);
+  await o.page.locator('.markdown-preview-view a.internal-link:visible', { hasText: 'Answer the school group enquiry' }).first().click();
+  await o.page.waitForFunction(note => window.app.workspace.getActiveFile()?.path === note, note);
+  await o.page.evaluate(() => window.app.workspace.getLeavesOfType('markdown').forEach(leaf => leaf.detach()));
+
+  begin('start a page from an ordinary note');
+  const plain = 'Notes/Weather policy.md';
+  before = snapshot(o.vault);
+  await o.page.evaluate(async name => {
+    await window.app.workspace.getLeaf('tab').openFile(window.app.vault.getAbstractFileByPath(name));
+  }, plain);
+  await command('start-from-note');
+  const third = await newPage(before);
+  await file(third, has('[[Weather policy]]'));
+  await o.page.waitForFunction(([page, note]) => window.app.metadataCache.resolvedLinks[page]?.[note], [third, plain]);
+  assert.deepEqual(readFileSync(path.join(o.vault, plain)), original.get(plain), 'the note changed');
+  await o.page.evaluate(() => window.app.workspace.getLeavesOfType('markdown').forEach(leaf => leaf.detach()));
+
+  begin('an unreadable page only gets the turn added at the end');
+  const broken = `${o.read(second).trimEnd()}\n\n## Decided\nA second Decided section, typed by hand.\n`;
+  writeFileSync(path.join(o.vault, second), broken);
+  await command('open-list');
+  await $(`[data-page="${second}"]`).click();
+  await wait(1000);
+  await o.shot('e2e-unreadable');
+  await ask('Can you still answer?', { provider: 'codex', answer: { mode: 'decide' } });
+  await file(second, has('> [!quote] Codex answered'));
+  assert.ok(o.read(second).startsWith(broken.trimEnd()), 'an unreadable page was rewritten');
+
+  begin('the sample page');
+  before = snapshot(o.vault);
+  const asked = runs().length;
+  await command('sample-page');
+  const sample = await newPage(before);
+  await file(sample, has('sample: true'));
+  await see('[data-item="d1"]');
+  await o.shot('e2e-sample');
+  assert.equal(runs().length, asked, 'the sample page must not run anything');
+
+  begin('nothing left behind');
+  errors.push(...o.errors);
+  assert.deepEqual(errors, [], 'console errors');
+  const now = snapshot(o.vault);
+  for (const [name, bytes] of original) assert.deepEqual(now.get(name), bytes, `${name} changed`);
+  await o.close();
+  o = undefined;
+  for (const { pid } of runs()) assert.ok(!alive(pid), `process ${pid} is still running`);
+  assert.deepEqual(readdirSync(box).filter(name => name.startsWith('crosscheck-')), [], 'temporary files remain');
+  console.log('ok');
+} catch (error) {
+  console.error(`\nFailed at: ${step}`);
+  if (o) {
+    await o.shot('e2e-failure').catch(() => {});
+    console.error('console errors:', [...errors, ...o.errors]);
+  }
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  await o?.close().catch(() => {});
+  for (const { pid } of runs()) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
+  server.close();
+  rmSync(box, { recursive: true, force: true, maxRetries: 3 });
+}
