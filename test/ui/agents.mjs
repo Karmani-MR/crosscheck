@@ -439,7 +439,51 @@ try {
   assert.equal(await pane('input[type="checkbox"]').isChecked(), false);
   await press('cancel');
   await closeOther();
-  await page.locator('[data-place^="run:"]').nth(2).click();
+  const narrowRun = await page.locator('[data-place^="run:"]').nth(2).getAttribute('data-place');
+
+  step('Run sends only this tab’s task and notes, with the exact text hidden or open');
+  tool({ operations: [] });
+  await openAgent(agent.id);
+  await otherTab();
+  await openAgent(agent.id);
+  const outgoing = [];
+  for (const show of [false, true]) {
+    await switchTab(false);
+    await openAgent(agent.id);
+    await pane('[data-field="task"]').fill('Check the fleet.');
+    await choice(PLAN).uncheck();
+    await choice(FLEET).check();
+    await switchTab(true);
+    await pane('[data-field="task"]').fill('Check the plan.');
+    await choice(FLEET).uncheck();
+    await choice(PLAN).check();
+    await switchTab(false);
+    await openAgent(agent.id);
+    await wait(400);
+    if (show) await press('show-text');
+    assert.equal(await pane('[data-field="task"]').inputValue(), 'Check the fleet.');
+    assert.equal(await pane('.crosscheck-exact-text').isVisible(), show);
+    await shot(show ? 'two-tasks-open' : 'two-tasks-closed');
+    const preview = await pane('.crosscheck-exact-text').inputValue();
+    const fleetTick = await choice(FLEET).isChecked(), planTick = await choice(PLAN).isChecked();
+    const start = asked().length;
+    await press('run');
+    await until('the stand-in got a task', () => asked().length === start + 1);
+    await ran();
+    const { prompt } = asked()[start];
+    assert.equal(prompt, preview);
+    outgoing.push({ show, fleetTick, planTick, task: prompt.split('Task from the user:\n').at(-1),
+      fleet: prompt.includes('name="Fleet.md"'), plan: prompt.includes('name="Kayak rental plan.md"') });
+  }
+  assert.deepEqual(outgoing, [false, true].map(show => ({ show, fleetTick: true, planTick: false, task: 'Check the fleet.', fleet: true, plan: false })));
+  await closeOther();
+  await otherTab();
+  await openAgent(agent.id);
+  assert.equal(await pane('[data-field="task"]').inputValue(), 'Check the plan.');
+  assert.equal(await choice(PLAN).isChecked(), true);
+  assert.equal(await choice(FLEET).isChecked(), false);
+  await closeOther();
+  await place(narrowRun);
 
   step('a narrow tab shows one thing at a time');
   await page.evaluate(() => { const l = window.app.workspace.getLeavesOfType('crosscheck-agents')[0]; l.view.containerEl.style.width = '380px'; });

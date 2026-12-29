@@ -29,8 +29,7 @@ export class TaskPane extends Pane {
 
   constructor(desk: Desk, private id: string) {
     super(desk);
-    this.draft = desk.drafts.tasks.get(id) ?? { task: '', notes: [] };
-    desk.drafts.tasks.set(id, this.draft);
+    this.draft = this.draftFor(desk.drafts.tasks, id, { task: '', notes: [] }, () => desk.agents.get().agents.some(a => a.id === id));
   }
 
   onload() {
