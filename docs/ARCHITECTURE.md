@@ -6,8 +6,8 @@ src/ui  ->  src/app (Store)  ->  src/page (text in, text out)
 ```
 
 - **Page** (`src/page/`): pure functions from page text to page text. No Obsidian, no clock. The format is in [PAGE_FORMAT.md](PAGE_FORMAT.md).
-- **Providers** (`src/providers/`): data and parsers for each tool. See [ADDING_A_PROVIDER.md](ADDING_A_PROVIDER.md).
-- **Runtime** (`src/runtime/`): finds tools, starts them without a shell, stops them and cleans up after a crash.
+- **Providers** (`src/providers/`): data and parsers for each tool, and in `own.ts` what makes an AI the user added valid. See [ADDING_A_PROVIDER.md](ADDING_A_PROVIDER.md).
+- **Runtime** (`src/runtime/`): finds tools, starts them without a shell, stops them and cleans up after a crash. `server.ts` asks a server on this computer.
 - **App** (`src/app/`): the store. The only code that touches the vault, builds the packet and starts runs.
 - **UI** (`src/ui/`): draws a `Snapshot` and a `PageView` and calls the store. It holds no facts of its own.
 
@@ -23,6 +23,8 @@ src/ui  ->  src/app (Store)  ->  src/page (text in, text out)
 Every change goes the same way: read the note and its answer files, prepare the edit, write the new answer file and read it back, then change the note in `vault.process`, but only if it is still the text the edit was made for. Otherwise it starts again, up to three times. Answer files are named after their content and never changed, so an old name can't come to mean something new.
 
 Every turn sends a full packet, so no tool needs its own memory of the conversation, and switching costs nothing.
+
+Added AIs are kept in Obsidian's local storage under `crosscheck-own-ais`, and checked again each time they are read. They never go into `data.json`, which may sync.
 
 ## Run states
 
@@ -42,6 +44,8 @@ View types are `crosscheck-page` and `crosscheck-list`. Command IDs are `new-pag
 | `[data-item="d1"][data-state]` | An item, with `[data-action="keep"]`, `reopen`, `still-holds`. `data-flagged` is present when it needs another look |
 | `[data-group="needs-you"] [data-page="path"]` | List entry. Groups are `needs-you`, `running`, `quiet` |
 | `[data-provider="codex"][data-state]` | Settings row |
+| `[data-memory="codex"]` | Its memory switch |
+| `.crosscheck-own-form [data-own="name"]` | Form for an added AI. Fields are `name`, `url`, `file`, `args`, `model` |
 
 ## Testing
 

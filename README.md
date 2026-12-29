@@ -12,7 +12,7 @@ A challenge names one of your decisions and gives a reason. The decision turns a
 
 ## The first two minutes
 
-You need Obsidian 1.10.6 or newer on a desktop computer and at least one of [Codex, Claude Code or the Perplexity CLI](#what-each-ai-tool-needs), signed in. To look around without any of them, run **Crosscheck: Open a sample page** from the command palette. The sample is labelled as a sample and asks no AI anything.
+You need Obsidian 1.10.6 or newer on a desktop computer and at least one AI: [Codex, Claude Code or the Perplexity CLI](#what-each-ai-tool-needs), signed in, or [one you add yourself](#add-your-own-ai). To look around without any of them, run **Crosscheck: Open a sample page** from the command palette. The sample is labelled as a sample and asks no AI anything.
 
 ![The sample page in light mode, with one challenge and one proposed question waiting.](images/sample-light.png)
 
@@ -57,7 +57,7 @@ Copy `main.js`, `manifest.json` and `styles.css` into `<your vault>/.obsidian/pl
 
 ## What each AI tool needs
 
-Crosscheck has no account, server or API key of its own. It starts a command-line tool that you have installed and signed in to, and the tool uses your plan with that provider.
+Crosscheck has no account, server or API key of its own. For these three it starts a command-line tool that you have installed and signed in to, and the tool uses your plan with that provider.
 
 | Tool | Sign in with | Where it runs | What has been tested with the real tool |
 | --- | --- | --- | --- |
@@ -69,9 +69,29 @@ The automated tests use a stand-in program in place of all three.
 
 On a Mac, Crosscheck also finds the Codex that comes with the ChatGPT app. It uses that copy only if no other is installed. If Crosscheck cannot find a tool, enter its full path in the settings. Settings shows a tool as signed in when its own status command says so, and as having answered only after it has really answered. On Windows, only `.exe` programs are started, so a tool installed as a `.cmd` script is not found.
 
+Under each question you can pick a model from the tool's list, or choose **Another model…** and type a name that is not in it.
+
+### Add your own AI
+
+Under **Settings → Crosscheck → Add an AI** you can add two kinds. Both then appear in the same list as the built-in ones, can be switched to in the middle of a chat and can challenge decisions.
+
+- **A server on this computer** that speaks the OpenAI chat format. The form starts with the addresses of [Ollama](https://docs.ollama.com/api/openai-compatibility) and [LM Studio](https://lmstudio.ai/docs/developer/openai-compat), as their documentation gives them.
+- **A command-line program** that takes the question on standard input and prints its answer. You give its path, its arguments one per line, and `{model}` where the model's name belongs. The form can fill this in for [llm](https://llm.datasette.io/en/stable/usage.html).
+
+Some things to know:
+
+- Crosscheck cannot limit what an added program or server does. A program can read, change and send whatever you can. A server on your computer may pass the text on to a model online. Add only what you trust.
+- Never add a shell, or a language such as Python without a script. It would run the text of the chat as commands.
+- The path, arguments and address are kept on this computer only. They are not in your vault, so a synced or shared vault cannot make Crosscheck run a program, and you add the AI again on each computer. They are stored as plain text, so do not put a key or password in the arguments.
+- Every added AI is shown with "(added)" after its name. If you remove one, old answers keep that name.
+- A program's answer counts only if the program ends without an error. A server's answer counts only if the server says that it is complete.
+- Ollama uses a short context unless you [change it](https://docs.ollama.com/context-length), and may cut a long question without saying so. If an answer ignores part of the chat, raise that limit.
+
+Tested with a stand-in program and a stand-in server. `llm` 0.38 was also run once with its echo model. Ollama and LM Studio themselves have not been tested.
+
 ## What is sent where
 
-Nothing is sent until you press the send button (**Send to Codex**, for example) or **Send test question**. The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity.
+Nothing is sent until you press the send button (**Send to Codex**, for example) or **Send test question**. The text goes to the tool you picked, which passes it to that provider: OpenAI for Codex, Anthropic for Claude, Perplexity for Perplexity. An AI you added gets the same text at the address or program you set. The line under the text says where the AI runs.
 
 It contains:
 
@@ -85,7 +105,9 @@ Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you 
 
 If you edit a message before sending it, the page says so. The next message on that page is built from the whole page again, so Crosscheck shows it to you before it can go out.
 
-The plugin makes no network requests of its own and collects no analytics. It starts the tool without a shell, in an empty temporary folder, with the question on standard input. The tool inherits your environment variables, as it would in a terminal. If a tool is not in a usual place, Crosscheck runs your login shell once to read its `PATH`.
+The plugin collects no analytics and connects to nothing on the internet itself. It makes network requests only to a server you added, and that has to be on this computer: `localhost`, `127.0.0.1` or `[::1]`. It asks that server for its list of models when Obsidian starts and when you check it, which sends no text of yours, and it sends a question only when you press send. It does not follow redirects.
+
+For a tool or program, the plugin starts it without a shell, in an empty temporary folder, with the question on standard input. It inherits your environment variables, as it would in a terminal. If a tool is not in a usual place, Crosscheck runs your login shell once to read its `PATH`.
 
 ### What each tool can still reach
 
@@ -96,12 +118,25 @@ These are the settings Crosscheck passes. They depend on the tool honouring them
 | Codex | The shell, image viewing, web search, apps, plugins and sub-agents off. Your Codex config, rules, MCP servers and skills not used. Any tool that is left may read only the empty folder the run starts in, and write nowhere | Codex still sends your global `AGENTS.md`, from your Codex folder, with every question. It has no switch for that |
 | Claude | Its tools, connected MCP servers, skills and custom commands turned off at the start, safe mode, and a request not to save a session you can resume | It is a program on your computer with your user's access. It may still write some session files to disk |
 | Perplexity | Runs in the cloud, with no project, no saved assets, and failing rather than waiting when it wants your approval | We found no read-only switch. It may use services connected to your account |
+| One you added | Nothing. A program gets an empty folder to start in, and that is all | It has whatever access it has |
 
 We checked the Codex settings with Codex 0.170.0 on Linux, with a local stand-in for the model and all 11 models it listed: attempts to read or write a file outside that folder failed. The same check passed on one Mac with Codex 0.180.0-alpha.5.1 and the 12 models it listed. It has not been run on Windows. `npm run test:codex` runs the check on your own installation.
 
 For Claude, we have only seen these settings take effect in the start message of a signed-out Claude.
 
-Stopping a local tool ends its process. Stopping a Perplexity question, losing the connection or closing Obsidian may leave it running online. Crosscheck says "stopped" only when Perplexity confirms it, so check the session before asking again.
+### Memory a tool keeps by itself
+
+What a tool remembers from elsewhere is off for all three. Settings has a switch for each tool where that is possible.
+
+| Tool | Off, as installed | On |
+| --- | --- | --- |
+| Perplexity | It runs [incognito](https://github.com/perplexityai/perplexity/blob/main/docs/security/privacy-and-enterprise.md): it does not read or save memory, and it deletes the session after a day. The link to the session stops working then. The answer stays in your vault | It may use what it remembers about you, and may remember what is sent |
+| Codex | It does not use its memory | It may use the [memory it keeps on your computer](https://learn.chatgpt.com/docs/customization/memories), if you turned that on in Codex. Nothing asked in Crosscheck is saved to it. This is not your ChatGPT memory |
+| Claude | It does not use its memory | Not available. Turning it on would also bring back its hooks, plugins and instruction files |
+
+Version 0.1.0 ran Perplexity without incognito, so by its documentation those questions may have used your memory and been remembered. Crosscheck cannot show what a tool took from its memory. For Codex, `npm run test:codex` checks with a stand-in model that memory is read only when the switch is on and that nothing is added to it. For Perplexity this rests on its documentation. An AI you added may have a memory that Crosscheck does not know about.
+
+Stopping a local tool ends its process. Stopping a Perplexity question, losing the connection or closing Obsidian may leave it running online. Crosscheck says "stopped" only when Perplexity confirms it, so check the session before asking again. While its memory is off, the session is not in your history. `perplexity computer session list --incognito` shows it for a day. Stopping a question to a server you added closes the connection, and whether the server stops working on it is up to the server.
 
 An answer goes only where its own question is still waiting. If the page is deleted, its contents are replaced or you remove the waiting question by hand, the run stays listed with a Stop button. What arrives goes into a new page called "Answer from ...", which names the page it came from and holds the question, the answer and its proposals. A challenge, or an answer to one of the old page's open questions, is kept there as a comment without buttons.
 
@@ -156,14 +191,15 @@ If Obsidian closes during a run, the question is already saved. The next start m
 
 Disable Crosscheck under **Settings → Community plugins**, then delete `.obsidian/plugins/crosscheck`. Your pages stay as ordinary Markdown notes, and your answer files stay beside them.
 
-The plugin keeps the folder names and the last-used provider in `data.json`, which is deleted with its folder. Program paths, model choices and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
+The plugin keeps the folder names and the last-used provider in `data.json`, which is deleted with its folder. Program paths, the AIs you added, model choices, memory switches and a random ID for this computer are in Obsidian's local storage, under keys starting with `crosscheck-`, so that they do not sync. Signing out of a tool is done with the tool itself.
 
 ## Limits
 
 - Desktop only. There is no mobile version.
 - One run at a time on each page, with a ten-minute limit.
 - Answers appear when they are finished. While you wait you see the elapsed time and whatever the tool reports.
-- No boards, schedules, automatic runs, API keys or local models, and no tool edits your files.
+- No boards, schedules, automatic runs or API keys, and no built-in tool edits your files.
+- An added AI can be a server on this computer or a program, not an online address.
 - A challenge is one model's opinion. It can be wrong, and so can the decision it leaves standing.
 - How often the proposals are worth accepting has not been measured.
 - Web links in an answer can be clicked. Nobody checks where they lead. When a link's words aren't its address, the address is shown beside it. This doesn't apply to links in the goal and in items you wrote, which Obsidian draws itself.
@@ -184,9 +220,9 @@ The plugin keeps the folder names and the last-used provider in `data.json`, whi
 - Most testing was on Linux. On macOS, the unit tests and a short run with Codex passed on one Mac with Obsidian 1.16.2. On Windows, the unit tests pass, but those that start and stop a tool are skipped there, and the plugin has never been used on it.
 - On Windows, a tool left running by a crash of Obsidian is not cleaned up at the next start.
 
-## Add a provider
+## Add a provider to the code
 
-A provider is any command-line AI tool that takes a question on standard input. It is one file of settings plus a function that reads the tool's output, and it can be tested with plain strings. See [docs/ADDING_A_PROVIDER.md](docs/ADDING_A_PROVIDER.md).
+To use an AI yourself, [add it in the settings](#add-your-own-ai). This is for adding one for everyone, with its own sign-in check and limits. A provider is any command-line AI tool that takes a question on standard input. It is one file of settings plus a function that reads the tool's output, and it can be tested with plain strings. See [docs/ADDING_A_PROVIDER.md](docs/ADDING_A_PROVIDER.md).
 
 ## More
 

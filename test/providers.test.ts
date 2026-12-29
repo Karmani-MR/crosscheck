@@ -62,3 +62,16 @@ test('Codex lists only the models it shows to users', () => {
   assert.deepEqual(models.read({ code: 0, stdout, stderr: '' }), [{ id: 'a', name: 'A' }]);
   assert.deepEqual(models.read({ code: 1, stdout: 'nope', stderr: '' }), []);
 });
+
+test("A tool's own memory is off unless it is turned on", () => {
+  const codexArgs = (memory?: boolean) => codex.args({ timeoutSeconds: 60, memory });
+  for (const memory of [undefined, false]) {
+    for (const name of ['features.memories', 'memories.use_memories', 'memories.generate_memories']) assert.ok(codexArgs(memory).includes(`${name}=false`), name);
+    assert.ok(perplexity.args({ timeoutSeconds: 60, memory }).includes('--incognito'));
+  }
+  assert.ok(['features.memories=true', 'memories.use_memories=true', 'memories.generate_memories=false'].every(it => codexArgs(true).includes(it)));
+  assert.ok(!perplexity.args({ timeoutSeconds: 60, memory: true }).includes('--incognito'));
+  // Claude has no switch that leaves its other limits in place, so none is offered.
+  assert.equal(claude.memory.on, undefined);
+  assert.deepEqual(claude.args({ timeoutSeconds: 60, memory: true }), claude.args({ timeoutSeconds: 60 }));
+});

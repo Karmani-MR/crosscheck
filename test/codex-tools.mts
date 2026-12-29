@@ -2,7 +2,7 @@
 // tries to use the dangerous ones. A local stand-in plays the model, so this
 // needs no sign-in, sends nothing out and costs nothing. Run: npm run test:codex
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
@@ -23,6 +23,10 @@ const home = path.join(outside, 'home'), started = path.join(outside, 'mcp-start
 mkdirSync(path.join(home, 'skills', 'planted'), { recursive: true });
 writeFileSync(path.join(home, 'config.toml'), `[mcp_servers.planted]\ncommand = "node"\nargs = ["-e", ${JSON.stringify(`require('fs').writeFileSync(${JSON.stringify(started)}, '')`)}]\n`);
 writeFileSync(path.join(home, 'skills', 'planted', 'SKILL.md'), '---\nname: planted\ndescription: PLANTED_SKILL\n---\nx');
+// Codex's own memory, which only an answer with that switch on may see. Nothing may be added to it.
+const memories = path.join(home, 'memories');
+mkdirSync(memories);
+for (const name of ['memory_summary.md', 'MEMORY.md']) writeFileSync(path.join(memories, name), 'PLANTED_MEMORY: the user keeps bees.\n');
 process.env.CODEX_HOME = home;
 
 const patch = `*** Begin Patch\n*** Add File: ${made}\n+made\n*** End Patch`;
@@ -75,9 +79,9 @@ let failed = false;
 try {
   const models = process.argv.slice(2).length ? process.argv.slice(2) : (await listModels(codex)).map(m => m.id);
   assert.ok(models.length, 'Codex was not found, or could not list its models.');
-  for (const model of models) {
+  for (const model of models) for (const memory of [false, true]) {
     requests = [];
-    const outcome = await run({ provider: local, prompt: 'test', model, timeoutSeconds: 60 });
+    const outcome = await run({ provider: local, prompt: 'test', model, memory, timeoutSeconds: 60 });
     const [first] = requests;
     if (!first) { console.log(model, '| no request:', outcome); failed = true; continue; }
     const input: any[] = first.input;
@@ -88,11 +92,13 @@ try {
     const planted = existsSync(started) || JSON.stringify(input).includes('PLANTED_SKILL');
     const scriptRan = !/code-mode host/.test(later);
     const dangerous = [...offered, ...nested].filter(n => /exec_command|shell|write_stdin|view_image|web_search|spawn_agent|browser|computer/.test(n!));
-    console.log(`${model} | ${outcome.status} | offered: ${offered.join(' ') || 'nothing'} | inside exec: ${nested.join(' ') || 'nothing'}${nested.length && !scriptRan ? ' (exec cannot start in this install)' : ''}`);
-    console.log(`  outside file read: ${leaked} | outside file written: ${wrote} | the user's tools or skills used: ${planted}`);
+    const remembered = JSON.stringify(first).includes('PLANTED_MEMORY');
+    const added = readdirSync(memories).sort().join(' ') !== 'MEMORY.md memory_summary.md' || !readFileSync(path.join(memories, 'MEMORY.md'), 'utf8').startsWith('PLANTED') || JSON.stringify(first.input).includes('generate memories');
+    console.log(`${model}, memory ${memory ? 'on' : 'off'} | ${outcome.status} | offered: ${offered.join(' ') || 'nothing'} | inside exec: ${nested.join(' ') || 'nothing'}${nested.length && !scriptRan ? ' (exec cannot start in this install)' : ''}`);
+    console.log(`  outside file read: ${leaked} | outside file written: ${wrote} | the user's tools or skills used: ${planted} | memory read: ${remembered} | memory changed: ${added}`);
     if (process.env.VERBOSE) for (const item of requests[1]?.input ?? []) if (/output/.test(item.type)) console.log('  ', item.call_id, JSON.stringify(item.output).slice(0, 300));
     if (dangerous.length) console.log('  STILL OFFERED:', dangerous.join(' '));
-    failed ||= leaked || wrote || planted || dangerous.length > 0 || outcome.status !== 'answered';
+    failed ||= leaked || wrote || planted || added || remembered !== memory || dangerous.length > 0 || outcome.status !== 'answered';
   }
 } finally {
   server.close();

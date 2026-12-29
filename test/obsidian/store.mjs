@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fakeServer } from '../fixtures/fake-server.mjs';
 import { manifest, open, root, wait } from './harness.mjs';
 
 const box = mkdtempSync(path.join(tmpdir(), 'store-test-'));
@@ -54,6 +55,17 @@ await until('the task is no longer listed', async () => !(await call('get')).tas
 assert.equal(o.read(task), before);
 const target = link => o.page.evaluate(([l, from]) => window.app.metadataCache.getFirstLinkpathDest(l, from)?.path, [link, started.path]);
 assert.equal(await target(path.basename(task, '.md')), task, "the user's links to the task note still reach it");
+
+step('a page that only mentions a task note does not hide the task');
+writeFileSync(path.join(o.vault, 'Tasks/Mentioned.md'), before);
+const listed = async () => (await call('get')).tasks.some(t => t.path === 'Tasks/Mentioned.md');
+await until('the second task is listed', listed);
+await good('createPage', { title: 'Mentions it', goal: 'See [[Mentioned]] for other work.' });
+await until('its link is read', () => o.page.evaluate(() => 'Tasks/Mentioned.md' in (window.app.metadataCache.resolvedLinks['Crosscheck/Mentions it.md'] ?? {})));
+await wait(500);
+assert.ok(await listed());
+rmSync(path.join(o.vault, 'Tasks/Mentioned.md'));
+await until('it is gone', async () => !await listed());
 
 step("a note's name cannot put code into the page made from it");
 for (const markdown of [false, true]) {
@@ -112,6 +124,57 @@ assert.equal((await codex()).state, 'testing', 'the check that a new path starts
 writeFileSync(gate, '');
 await until('the test answers', async () => (await codex()).state === 'answered');
 await useTool();
+
+step('an added program and an added server answer in one chat, next to a built-in tool');
+const program = path.join(root, 'test/fixtures/fake-program.mjs'), server = await fakeServer();
+const ai = async id => (await call('get')).providers.find(p => p.id === id);
+const mineId = await good('saveOwn', { kind: 'program', name: 'Mine', file: program, args: ['ask', '--model', '{model}'] }, 'first');
+const localId = await good('saveOwn', { kind: 'server', name: 'Local', url: server.url }, 'stand-in:small');
+for (const [setup, why] of [
+  [{ kind: 'server', name: 'mine', url: server.url }, /already an AI/], [{ kind: 'server', name: 'Codex', url: server.url }, /already an AI/],
+  [{ kind: 'server', name: 'Far', url: 'https://example.com/v1' }, /on this computer/], [{ kind: 'program', name: 'Gone', file: '/no/such/file', args: [] }, /No program/],
+]) { const refused = await call('saveOwn', setup, ''); assert.equal(refused.ok, false); assert.match(refused.message, why); }
+await until('both are found', async () => (await ai(mineId)).state === 'unknown' && (await ai(localId)).state === 'unknown');
+assert.deepEqual((await call('models', localId)).map(m => m.id), ['stand-in:small', 'stand-in/large']);
+const mixed = await good('createPage', { title: 'Mixed', goal: 'Hear them all' });
+const next = async (provider, model, question) => {
+  const input = { path: mixed, provider, model, question };
+  const turn = await good('send', { ...input, packet: (await good('preview', input)).text, seen: true });
+  await until('answer', () => state(mixed, turn) === 'answered');
+  return turn;
+};
+await next(mineId, 'typed-by-hand', 'What is quickest?');
+assert.deepEqual(JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1)).args, ['--model', 'typed-by-hand']);
+assert.ok((await call('models', mineId)).some(m => m.id === 'typed-by-hand'), 'a typed name is offered again');
+await good('settle', mixed, 'p1', { accept: true }, 'Use a hosted booking calendar');
+server.next = `I doubt it.\n\n\`\`\`crosscheck\n${JSON.stringify({ proposals: [{ kind: 'challenge', target: 'd1', text: 'It takes no deposits', source: null, restsOn: [] }] })}\n\`\`\``;
+await next(localId, 'stand-in:small', 'Check D1.');
+assert.match(server.asked.at(-1).messages[0].content, /Check D1\./);
+tool({ mode: 'none' });
+await next('codex', '', 'And you?');
+const mixedPage = (await view(mixed)).page;
+assert.deepEqual(mixedPage.turns.map(t => [t.by, t.state]), [['Mine (added)', 'answered'], ['Local (added)', 'answered'], ['Codex', 'answered']]);
+assert.equal(mixedPage.decisions[0].state, 'challenged', 'an added AI can challenge a decision');
+assert.equal((await ai(mineId)).state, 'answered');
+
+step('what an added AI runs is kept out of the vault, and it cannot be taken away while it answers');
+const vaultText = () => readdirSync(o.vault, { recursive: true, withFileTypes: true }).filter(f => f.isFile() && /\.(json|md)$/.test(f.name)).map(f => readFileSync(path.join(f.parentPath, f.name), 'utf8')).join('\n');
+assert.ok(!vaultText().includes('fake-program') && !vaultText().includes(String(server.port)) && !vaultText().includes(mineId));
+server.next = () => {};
+const input = { path: mixed, provider: localId, model: 'stand-in:small', question: 'Still there?' };
+await good('send', { ...input, packet: (await good('preview', input)).text, seen: true });
+await until('the server is asked', () => server.asked.length === 2);
+for (const result of [await call('removeOwn', localId), await call('saveOwn', { kind: 'server', name: 'Local', url: server.url }, '', localId)]) { assert.equal(result.ok, false); assert.match(result.message, /still answering/); }
+await call('stop', mixed);
+await until('stopped', () => state(mixed, 't4') === 'stopped');
+
+step('a chat keeps the name of an AI that was removed, and goes on with another');
+await good('removeOwn', localId);
+assert.equal(await ai(localId), undefined);
+assert.equal((await view(mixed)).page.turns[1].by, 'Local (added)');
+assert.equal((await call('preview', input)).ok, false);
+await next(mineId, 'first', 'Go on?');
+await server.close();
 
 step('typing in the note while the answer arrives');
 const typed = await good('createPage', { title: 'Typed in', goal: 'Start here' });
@@ -551,6 +614,15 @@ assert.ok(existsSync(path.join(o.vault, 'Deep/New answers', names('Late elsewher
 await good('settle', 'Late elsewhere.md', 'p1', { accept: true }, 'Use a hosted booking calendar');
 assert.deepEqual((await view('Late elsewhere.md')).page.turns.map(t => !!(t.missing || t.damaged)), [false, false]);
 
+step('a hidden chat folder is refused before anything is written');
+const { folder: chats } = (await call('get')).settings;
+await call('setSettings', { folder: '.hidden/chats' });
+const hiddenChat = await call('createPage', { title: 'Nowhere', goal: 'x' });
+assert.equal(hiddenChat.ok, false);
+assert.match(hiddenChat.message, /hidden folder/);
+assert.ok(!existsSync(path.join(o.vault, '.hidden')));
+await call('setSettings', { folder: chats });
+
 step('a hidden answers folder is refused, and the question is not lost or sent');
 await call('setSettings', { answers: '.hidden/answers' });
 const hiddenBefore = o.read('Late elsewhere.md'), hiddenAsked = asked();
@@ -696,6 +768,7 @@ o = await open({ vault: o.vault, env });
 await until('interrupted', () => state(crashed, 't1') === 'interrupted');
 await until('the old tool is stopped', () => ended(pid));
 assert.equal(asked(), count, 'nothing was sent again');
+assert.deepEqual((await ai(mineId)).own.args, ['ask', '--model', '{model}'], 'an added AI is still there after a restart');
 await wait(500);
 console.log(o.read(page)); console.log(o.read(crashed));
 assert.deepEqual(o.errors, []);

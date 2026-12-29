@@ -5,10 +5,13 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { ownAi } from '../src/providers/own';
 import { codex } from '../src/providers/codex';
 import { readShellPath, type Host } from '../src/runtime/locate';
 import { stopAllNow } from '../src/runtime/process';
 import { check, listModels, run } from '../src/runtime/run';
+// @ts-expect-error The stand-in is plain JavaScript, shared with the Obsidian tests.
+import { fakeServer } from './fixtures/fake-server.mjs';
 
 const box = mkdtempSync(path.join(tmpdir(), 'closing-test-')), log = path.join(box, 'log');
 after(() => rmSync(box, { recursive: true, force: true }));
@@ -32,6 +35,9 @@ test('Closing ends every process, short checks included, and nothing starts afte
     check(codex, slow, host), listModels(codex, slow, host), readShellPath({ SHELL: slow, PATH: process.env.PATH }, box), ask(slow), ask(signedIn),
   ]);
 
+  const server = await fakeServer();
+  server.next = () => {};
+  const waiting = run({ provider: ownAi('own-00000001', { kind: 'server', name: 'Local', url: server.url }), model: 'm', prompt: 'hello', timeoutSeconds: 60 });
   const first = everything();
   for (let i = 0; i < 100 && started().length < 6; i++) await wait(50);
   const lines = started();
@@ -41,8 +47,16 @@ test('Closing ends every process, short checks included, and nothing starts afte
   await wait(500);
   assert.deepEqual(lines.filter(line => alive(line.split(' ')[0]!)), []);
   await first;
+  assert.equal((await waiting).status, 'stopped');
+  await server.close();
   const [, , , ...asked] = await everything();
   await wait(300);
   assert.deepEqual(started(), lines);
   assert.deepEqual(asked.map(outcome => outcome.status), ['failed', 'failed']);
+
+  // Nor does anything go to a server after it.
+  const { asked: got, close, url } = await fakeServer(), local = ownAi('own-00000001', { kind: 'server', name: 'Local', url });
+  assert.equal((await run({ provider: local, model: 'm', prompt: 'hello', timeoutSeconds: 5 })).status, 'failed');
+  assert.equal(got.length, 0);
+  await close();
 });

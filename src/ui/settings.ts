@@ -148,7 +148,7 @@ export class CrosscheckSettings extends PluginSettingTab {
       field('model', 'Model', 'Optional. You can also choose it under each question.');
     } else {
       field('file', 'Program', 'Its full path, or its name if a terminal finds it. The question reaches it on standard input. Never use a shell here, or a language such as Python without a script: it would run the text of the chat as commands.', '/usr/local/bin/tool');
-      field('args', 'Arguments', 'One per line, without quotes. An option and its value are two lines. {model} stands for the model.');
+      field('args', 'Arguments', 'One per line, without quotes. An option and its value are two lines. {model} stands for the model. Do not put a key or password here: it would be stored as plain text.');
       field('model', 'Model', 'Optional. It needs {model} in the arguments.');
       el.createDiv({ cls: 'setting-item-description', text: 'Crosscheck cannot limit an added program. It can read, change and send whatever you can.' });
     }
@@ -183,7 +183,7 @@ export class CrosscheckSettings extends PluginSettingTab {
       named(text.inputEl, name);
       // Saved when done, so a half-typed folder is never used.
       text.inputEl.addEventListener('change', () => {
-        const hidden = name === 'Answers folder' && text.getValue().split(/[\\/]/).some(part => part.trim().startsWith('.'));
+        const hidden = text.getValue().split(/[\\/]/).some(part => part.trim().startsWith('.'));
         error.setText(hidden ? "Obsidian can't see files in a folder that starts with a dot, so this was not saved." : '');
         if (hidden || text.getValue().trim() === saved) return;
         saved = text.getValue().trim();

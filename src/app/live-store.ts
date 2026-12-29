@@ -1,4 +1,4 @@
-import { FileSystemAdapter, type TAbstractFile, TFile, TFolder, normalizePath, type Plugin } from 'obsidian';
+import { FileSystemAdapter, type TAbstractFile, TFile, TFolder, getLinkpath, normalizePath, type Plugin } from 'obsidian';
 import { REPLY_SCHEMA, type CheckedReply, type Edit, type NewTurn, type Prepared, type Records, type TurnResult } from '../page/contract';
 import { engine } from '../page/engine';
 import { noteLine } from '../page/markdown';
@@ -708,6 +708,8 @@ export class LiveStore implements Store {
   /** A name no other note has. A second note of the same name could take over the user's [[links]] to the first. */
   private async freePath(title: string) {
     const folder = normalizePath(this.settings.folder.trim() || '/');
+    // Obsidian would write the note and then never list it.
+    if (folder.split('/').some(part => part.startsWith('.'))) throw new Error('The chat folder cannot be a hidden folder. Change it in the settings.');
     const made = () => folder === '/' || this.app.vault.getAbstractFileByPath(folder) instanceof TFolder;
     if (!made()) await this.app.vault.createFolder(folder).catch(error => { if (!made()) throw error; });
     const name = title.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '').slice(0, 100).trim() || 'Untitled page';
@@ -734,16 +736,25 @@ export class LiveStore implements Store {
     return this.all.find(p => p.id === to || p.name.toLowerCase() === to || (p.kind !== 'built-in' && p.setup.name.toLowerCase() === to));
   }
 
-  /** Pending notes no page has been started from yet. The page's link to the note is the record. */
+  /** Pending notes no page has been started from yet. The "From" line at the top of a page's goal is the record. */
   private tasks(): TaskNote[] {
     if (!this.settings.taskFolder.trim()) return [];
     const folder = normalizePath(this.settings.taskFolder.trim());
     const { metadataCache, vault } = this.app;
-    const started = new Set([...this.pages.keys()].flatMap(page => Object.keys(metadataCache.resolvedLinks[page.path] ?? {})));
+    const started = new Set([...this.pages.keys()].map(page => this.startedFrom(page)));
     return vault.getMarkdownFiles()
       .filter(file => file.path.startsWith(`${folder}/`) && !started.has(file.path) && this.addressee(file)
         && String(metadataCache.getFileCache(file)?.frontmatter?.status ?? '').trim().toLowerCase() === 'pending')
       .map(file => ({ path: file.path, title: file.basename, provider: this.addressee(file)!.id }));
+  }
+
+  /** Any other link in a page says nothing about where it came from. */
+  private startedFrom(page: TFile) {
+    const { links = [], sections = [], headings = [] } = this.app.metadataCache.getFileCache(page) ?? {};
+    const goal = headings.find(h => h.level === 2 && h.heading === 'Goal')?.position.start.line;
+    const top = goal === undefined ? undefined : sections.find(s => s.position.start.line > goal)?.position.start.line;
+    const from = links.find(({ position: { start } }) => start.line === top && start.col === 'From '.length);
+    return from && this.app.metadataCache.getFirstLinkpathDest(getLinkpath(from.link), page.path)?.path;
   }
 
   private refreshSnapshot() {

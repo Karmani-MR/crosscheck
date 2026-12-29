@@ -252,6 +252,52 @@ try {
     assert.equal((await sent())[0].model, 'sonar-9');
   });
 
+  await test('two tabs on one page show, and send with, the same model', async () => {
+    await cc('question').fill('Where do they go?');
+    await show();
+    await cc('question').waitFor();
+    await cc('model').selectOption('gpt-6.2-mini');
+    // Back to the first tab, which was not touched.
+    await page.evaluate(() => { const { workspace } = window.app, [first] = workspace.getLeavesOfType('crosscheck-page').slice(-2); workspace.setActiveLeaf(first, { focus: true }); });
+    assert.equal(await cc('model').inputValue(), 'gpt-6.2-mini');
+    await cc('question').focus();
+    await keys.press('Enter');
+    await cc('stop').waitFor();
+    assert.equal((await sent())[0].model, 'gpt-6.2-mini');
+    await close();
+  });
+
+  await test('a model that is not in the list can be typed, and leaving the field empty changes nothing', async () => {
+    await cc('question').fill('Where do they go?');
+    await cc('model').selectOption({ label: 'Another model…' });
+    await cc('model').and(page.locator('input')).waitFor();
+    await keys.press('Tab');
+    await cc('model').and(page.locator('select')).waitFor();
+    assert.equal(await cc('model').inputValue(), '');
+    await cc('model').selectOption({ label: 'Another model…' });
+    await cc('model').and(page.locator('input')).fill('gpt-next');
+    await keys.press('Enter');
+    await cc('model').and(page.locator('select')).waitFor();
+    assert.equal(await cc('model').inputValue(), 'gpt-next');
+    await cc('question').focus();
+    await keys.press('Enter');
+    await cc('stop').waitFor();
+    assert.equal((await sent())[0].model, 'gpt-next');
+  });
+
+  await test('the line under the text says where it goes, and an added AI without models has no field for one', async () => {
+    const id = await fake(f => f.saveOwn({ kind: 'program', name: 'Mine', file: '/x', args: [] }, '').then(r => r.value));
+    await fake((f, id) => f.provider(id, { modelUse: 'none', where: 'On this computer. Where it sends the text is up to the program' }), id);
+    await cc('question').fill('Where do they go?');
+    await cc('provider').selectOption(id);
+    await cc('preview').click();
+    await cc('packet').waitFor();
+    const note = await page.locator('.crosscheck-packet-note:visible').first().textContent();
+    assert.match(note, /sends to Mine \(added\)\. You can change it\. .*up to the program\. Crosscheck cannot limit it\./);
+    await cc('model').waitFor({ state: 'detached' });
+    await fake((f, id) => { f.removeOwn(id); }, id);
+  });
+
   await test('6. a run whose page is gone can be stopped from the page, the list and the start view', async () => {
     await fake((f, path) => { f.orphans = [{ id: 'run1', path, title: 'Winter storage', provider: 'Codex', stopping: false }]; f.update(path, { status: 'missing', page: null, run: null, why: 'This page was deleted.' }); }, path);
     const words = 'Codex is still working on a question that is no longer on its page: Winter storage';

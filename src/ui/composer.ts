@@ -218,16 +218,28 @@ export class Composer extends Component {
     this.modelField = field;
     named(field, `${p.name} model`);
     if (!typing) this.showModel(this.draft.model ?? p.model);
-    const again = (typing: boolean) => { this.modelBox.empty(); this.buildModel(p, found, false, typing); this.modelField?.focus(); };
-    field.addEventListener('change', () => {
-      if (field.value === OTHER) { again(true); return; }
-      const value = field.value.trim();
-      // Leaving the field empty is how to go back to the list.
-      if (!typing || value) {
-        this.modelShown = this.draft.model = value;
-        this.host.store.setProvider(p.id, { model: value });
-      }
-      if (typing) again(false);
+    const choose = (model: string) => {
+      this.modelShown = this.draft.model = model;
+      this.host.store.setProvider(p.id, { model });
+    };
+    const again = (typing: boolean, focus: boolean) => { this.modelBox.empty(); this.buildModel(p, found, false, typing); if (focus) this.modelField?.focus(); };
+    if (!typing) {
+      field.addEventListener('change', () => { if (field.value === OTHER) again(true, true); else choose(field.value.trim()); });
+      return;
+    }
+    // Left empty, it goes back to the list and to the model that was chosen.
+    let done = false;
+    const typed = (focus: boolean) => {
+      if (done) return;
+      done = true;
+      const model = field.value.trim();
+      if (model) choose(model);
+      // Not at once: a field that loses the focus because it is being removed cannot be replaced meanwhile.
+      window.setTimeout(() => { if (field.isConnected) again(false, focus); });
+    };
+    field.addEventListener('blur', () => typed(false));
+    field.addEventListener('keydown', event => {
+      if (!(event as KeyboardEvent).isComposing && (event as KeyboardEvent).key === 'Enter') { event.preventDefault(); event.stopPropagation(); typed(true); }
     });
   }
 
