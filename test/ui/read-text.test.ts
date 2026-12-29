@@ -45,6 +45,7 @@ test('nothing it does not know is dropped', () => {
   for (const text of ['> quoted', '<b>x</b> <img src=x onerror=alert(1)>', '![alt](file.png)', '![[Other note]]', '[[Harbor plan]]', '`= this.file`', '%% hidden %%', '[a]: https://example.com', '[^1]', '~~no~~', '==mark==', '<!-- x -->']) {
     if (text === '`= this.file`') is(text, '<p><code>= this.file</code></p>'); else assert.equal(show(text).replace(/<\/?(p|a)( [^>]*)?>/g, ''), text);
   }
+  is('| a | b |\n|---|---|\n| one | two \\', '<table><tr><th>a</th><th>b</th></tr><tr><td>one</td><td>two \\</td></tr></table>');
   is('| a |\n|---|\n| 1 | 2 | 3 |', '<table><tr><th>a</th></tr><tr><td>1 | 2 | 3</td></tr></table>');
   is('```\nnever closed', '<code-block>never closed</code-block>');
 });

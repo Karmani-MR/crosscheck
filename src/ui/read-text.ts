@@ -251,7 +251,7 @@ function cells(text: string, line: Line) {
   if (to > from && text[to - 1] === '|' && text[to - 2] !== '\\') to--;
   const found: { from: number; to: number }[] = [];
   for (let i = from, start = from; i <= to; i++) {
-    if (i < to && text[i] === '\\') { i++; continue; }
+    if (i + 1 < to && text[i] === '\\') { i++; continue; }
     if (i < to && text[i] !== '|') continue;
     let a = start, b = i;
     while (a < b && isSpace(text[a])) a++;
