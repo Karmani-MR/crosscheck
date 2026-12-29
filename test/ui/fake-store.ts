@@ -187,7 +187,10 @@ export class FakeStore implements Store {
   late = false;
   /** Time that `models` and `preview` take, to test what happens meanwhile. */
   slow = { models: 0, preview: 0 };
+  /** The text is not ready before this is done. */
+  held?: Promise<void>;
   async preview(ask: Ask): Promise<Result<Packet>> {
+    await this.held;
     if (this.slow.preview) await new Promise(done => window.setTimeout(done, this.slow.preview));
     return this.build(ask);
   }

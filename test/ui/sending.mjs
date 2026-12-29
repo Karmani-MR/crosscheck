@@ -11,13 +11,18 @@ page.setDefaultTimeout(10000);
 const fake = (fn, arg) => page.evaluate(([src, arg]) => (0, eval)(`(${src})`)(window.app.plugins.plugins.crosscheck.fake, arg), [String(fn), arg]);
 const sent = () => fake(f => f.calls.filter(c => c[0] === 'send').map(c => c[1]));
 const cc = name => page.locator(`[data-cc="${name}"]:visible`).first();
+/** The text is built right after typing, and that can move the button away from under a click. */
+const clickPreview = async () => { await page.evaluate(() => new Promise(done => setTimeout(() => setTimeout(done)))); await cc('preview').click(); };
 const hidden = name => cc(name).waitFor({ state: 'detached' });
 const says = async words => { await cc('notice').filter({ hasText: words }).waitFor(); };
 const nothingSent = async () => { await wait(300); assert.deepEqual((await sent()).map(ask => ask.packet.slice(-60)), [], 'something was sent'); };
 /** Presses at once, also while Send is not available for a moment. A click from Playwright waits for that. */
 const press = name => page.evaluate(name => document.querySelector(`.workspace-leaf.mod-active [data-cc="${name}"]`).click(), name);
 /** Longer than the moment in which Send is ignored because the text has just changed. */
-const read = () => wait(800);
+const read = async () => { await wait(800); await page.locator('.workspace-leaf.mod-active [data-cc="send"][aria-disabled="true"]').waitFor({ state: 'detached' }); };
+
+/** The question left. The moment after it is for anything that would wrongly follow. */
+const sentOnce = async () => { for (let i = 0; i < 100 && !(await sent()).length; i++) await wait(100); await wait(500); };
 
 let path, other;
 const show = (at = path) => page.evaluate(async path => {
@@ -25,13 +30,17 @@ const show = (at = path) => page.evaluate(async path => {
   await leaf.setViewState({ type: 'crosscheck-page', state: { path }, active: true });
   workspace.setActiveLeaf(leaf, { focus: true });
 }, at);
-/** Presses Send and moves on at once, while the text is still being built. */
+/** Presses Send and moves on at once, while the text is still being built. It is held until the move is done, however long that takes. */
 const sendThen = async (then, arg, ms = 650) => {
   await fake((f, ms) => { f.slow.preview = ms; }, ms);
   await page.evaluate(async ([then, arg]) => {
     const { app } = window, leaf = app.workspace.activeLeaf;
+    const { fake } = app.plugins.plugins.crosscheck;
+    let release;
+    fake.held = new Promise(done => { release = done; });
     leaf.view.contentEl.querySelector('[data-cc="send"]').click();
-    await (0, eval)(`(${then})`)({ app, leaf, fake: app.plugins.plugins.crosscheck.fake, to: path => leaf.setViewState({ type: 'crosscheck-page', state: { path }, active: true }) }, arg);
+    try { await (0, eval)(`(${then})`)({ app, leaf, fake, to: path => leaf.setViewState({ type: 'crosscheck-page', state: { path }, active: true }) }, arg); }
+    finally { fake.held = undefined; release(); }
   }, [String(then), arg]);
 };
 /** Everything on the page in front that a late answer could wrongly change. */
@@ -81,9 +90,9 @@ try {
 
   await test('1. text read and then hidden is not replaced behind the user’s back', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').waitFor();
-    await cc('preview').click();
+    await clickPreview();
     await goal('UNSEEN');
     await wait(400);
     await cc('send').click();
@@ -99,9 +108,9 @@ try {
 
   await test('1. text read, hidden and still the same goes out without another question', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     const text = await cc('packet').inputValue();
-    await cc('preview').click();
+    await clickPreview();
     await cc('send').click();
     await cc('stop').waitFor();
     assert.equal((await sent())[0].packet, text);
@@ -109,7 +118,7 @@ try {
 
   await test('2. the page changes in the moment of the click', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').waitFor();
     await read();
     // Changed in the store, but no view has been told yet.
@@ -125,7 +134,7 @@ try {
 
   await test('2. text that changes on screen just before the click is not sent unread', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').waitFor();
     await read();
     await goal('UNSEEN');
@@ -138,7 +147,7 @@ try {
 
   await test('3. after an edited message, the next text is shown first', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').fill('ONLY THIS');
     await cc('send').click();
     await cc('stop').waitFor();
@@ -158,9 +167,9 @@ try {
 
   await test('4. an edit survives hiding, and a closed and reopened tab', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').fill('ONLY THIS');
-    await cc('preview').click();
+    await clickPreview();
     await close();
     await show();
     await cc('send').click();
@@ -175,14 +184,14 @@ try {
 
   await test('4. an edit survives a new name for its open page', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').fill('ONLY THIS');
-    await cc('preview').click();
+    await clickPreview();
     const to = path.replace('.md', ' moved.md');
     await fake((f, [from, to]) => f.rename(from, to), [path, to]);
     path = to;
     await wait(200);
-    await cc('preview').click();
+    await clickPreview();
     assert.equal(await cc('packet').inputValue(), 'ONLY THIS');
     await cc('send').click();
     await cc('stop').waitFor();
@@ -191,7 +200,7 @@ try {
 
   await test('4. an edit that is out of date needs a choice: as edited', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').fill('ONLY THIS');
     await goal('Newer goal');
     await cc('question').focus();
@@ -203,6 +212,7 @@ try {
     await wait(200);
     assert.deepEqual(await sent(), [], 'Enter does not choose');
     await keys.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.cc), 'as-edited');
     await keys.press('Enter');
     await cc('stop').waitFor();
     assert.equal((await sent())[0].packet, 'ONLY THIS');
@@ -210,7 +220,7 @@ try {
 
   await test('4. an edit that is out of date needs a choice: start again', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').fill('ONLY THIS');
     await goal('Newer goal');
     await cc('start-again').click();
@@ -290,7 +300,7 @@ try {
     await fake((f, id) => f.provider(id, { modelUse: 'none', where: 'On this computer. Where it sends the text is up to the program' }), id);
     await cc('question').fill('Where do they go?');
     await cc('provider').selectOption(id);
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').waitFor();
     const note = await page.locator('.crosscheck-packet-note:visible').first().textContent();
     assert.match(note, /sends to Mine \(added\)\. You can change it\. .*up to the program\. Crosscheck cannot limit it\./);
@@ -336,7 +346,7 @@ try {
 
   await test('8. a question put back leaves out the line about the last edit', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').fill('ONLY THIS');
     await cc('send').click();
     await cc('stop').waitFor();
@@ -359,7 +369,7 @@ try {
 
   await test('9. the tab moves to another page during Send', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').waitFor();
     await read();
     const text = await cc('packet').inputValue();
@@ -371,7 +381,7 @@ try {
       field.dispatchEvent(new Event('input'));
       document.activeElement.blur();
     }, other);
-    await wait(1200);
+    await sentOnce();
     const asked = await sent();
     assert.deepEqual(asked.map(ask => [ask.path, ask.question, ask.packet === text]), [[path, 'Where do they go?', true]]);
     assert.deepEqual(await fake((f, paths) => paths.map(p => f.pages.get(p).view.page.turns.length), [path, other]), [1, 0]);
@@ -380,7 +390,7 @@ try {
 
   await test('9. the tab moves on, and the text had changed: nothing is sent, and only a notice says so', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').waitFor();
     await read();
     await sendThen(async ({ to, leaf, fake }, [path, other]) => {
@@ -391,10 +401,9 @@ try {
       field.dispatchEvent(new Event('input'));
       document.activeElement.blur();
     }, [path, other]);
-    await wait(1200);
+    await page.locator('.notice').filter({ hasText: `Your question on "${path.slice(11, -3)}" was not sent` }).waitFor();
     assert.deepEqual(await sent(), []);
     assert.deepEqual(await inFront(), untouched);
-    assert.match((await notices()).join(), /Your question on "Case \d+" was not sent/);
     await close();
     await fake(f => { f.slow.preview = 0; });
     await show();
@@ -408,7 +417,7 @@ try {
     await cc('question').fill('Where do they go?');
     await wait(300);
     await sendThen(({ leaf }) => leaf.detach());
-    await wait(1200);
+    await sentOnce();
     assert.deepEqual((await sent()).map(ask => [ask.path, ask.question]), [[path, 'Where do they go?']]);
     await show();
     await cc('stop').waitFor();
@@ -417,7 +426,7 @@ try {
 
   await test('9. the page gets a new name during Send', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').waitFor();
     await read();
     const text = await cc('packet').inputValue(), to = path.replace('.md', ' moved.md');
@@ -730,7 +739,7 @@ try {
   // A draft belongs to its note. Each case leaves one behind, then puts a new note where the old one was.
   const draft = async () => {
     await cc('question').fill('Old question');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').fill('OLD TEXT');
     await wait(100);
   };
@@ -740,7 +749,7 @@ try {
     await wait(300);
     assert.equal(await cc('question').inputValue(), '');
     assert.doesNotMatch(await page.locator('.crosscheck-summary:visible').textContent(), /edited/);
-    await cc('preview').click();
+    await clickPreview();
     assert.match(await cc('packet').inputValue(), /Another goal/);
   };
 
@@ -860,9 +869,9 @@ try {
     await fake(f => f.provider('claude', { state: 'signed-in' }));
     await cc('provider').selectOption('claude');
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     const text = await cc('packet').inputValue();
-    await cc('preview').click();
+    await clickPreview();
     await cc('provider').selectOption('perplexity');
     await cc('send').click();
     await cc('stop').waitFor();
@@ -872,9 +881,9 @@ try {
 
   await test('14. another AI after an unedited look, with other text: it is shown first', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').waitFor();
-    await cc('preview').click();
+    await clickPreview();
     await cc('provider').selectOption('perplexity');
     await cc('send').click();
     await nothingSent();
@@ -912,7 +921,7 @@ try {
 
   await test('15. the same for Send while the text is open', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').waitFor();
     // No view has been told, so the change is found by the press.
     await fake((f, path) => { f.pages.get(path).view.page.goal = 'UNSEEN'; }, path);
@@ -928,7 +937,7 @@ try {
 
   await test('15. a held Enter on Send does not send text that has just appeared', async () => {
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await clickPreview();
     await cc('packet').waitFor();
     await fake((f, path) => { f.pages.get(path).view.page.goal = 'UNSEEN'; }, path);
     await cc('send').focus();
