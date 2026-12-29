@@ -16,6 +16,7 @@ import { check, listModels, modelProblem, run, type RunInput } from '../runtime/
 import { stay } from '../notice';
 import { obsidianFiles, templateFolders } from '../agent-files/obsidian';
 import { privateFolder } from './agent-log';
+import { AgentDrafter } from './agent-drafter';
 import { AgentRuns } from './agents';
 import { Answers, isAnswer } from './answers';
 import { crashFile } from './crash-file';
@@ -73,6 +74,7 @@ export class LiveStore implements Store {
   private leftovers: Leftovers;
   /** Apart from the chats: only its file gate writes to notes, and only while the user has it on. */
   readonly agents: AgentRuns;
+  readonly drafter: AgentDrafter;
   private answers: Answers;
   /** Names of notes being made. Obsidian would write a second one over the first. */
   private taken = new Set<string>();
@@ -106,6 +108,10 @@ export class LiveStore implements Store {
         return { folders, notes };
       },
       closed: () => this.closed,
+    });
+    this.drafter = new AgentDrafter({
+      ai: id => { const provider = this.provider(id); return provider && { provider, file: this.prefs(provider).file, model: this.prefs(provider).model ?? '' }; },
+      ask: input => this.ask(input), explain, closed: () => this.closed, runs: this.agents,
     });
   }
 

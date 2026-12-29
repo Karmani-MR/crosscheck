@@ -13,6 +13,8 @@ export interface DraftReply extends DraftWords { note: string }
 export type Access = 'read' | 'edit' | 'create';
 /** Only an idea. Kept apart from the draft, because every folder in that becomes a right when it is saved. */
 export interface FolderIdea { path: string; access: Access }
+/** The message before this one, and what the AI said to it. */
+export interface Exchange { user: string; note: string }
 export interface DraftAnswer { reply: DraftReply; ideas: FolderIdea[] }
 
 const KEYS = [...PARTS, 'note'] as const;
@@ -48,21 +50,22 @@ Keep to what the user said. Do not make up facts, names, rules or numbers. Leave
 
 const CHANGE = `There is already a draft. Change only what the user asks for, and give every other part back exactly as it is, word for word.`;
 
-/** The complete text that is sent. `now` is what the form holds. It is left out while the form is empty. `folders` is there only if the user lets the AI see their names. */
-export function draftText(wish: string, now?: DraftWords, folders?: readonly string[]): string {
+/** The complete text that is sent. `now` is what the form holds. It is left out while the form is empty. `folders` is there only if the user lets the AI see their names. Of the conversation, only the `last` exchange goes along. */
+export function draftText(wish: string, now?: DraftWords, folders?: readonly string[], last?: Exchange): string {
   const has = now && PARTS.some(part => now[part].trim());
   return [
     rules(!!folders),
     has && CHANGE,
     // As JSON, so that a line in it cannot pass for the end of the draft.
     has && `The draft now:\n${JSON.stringify({ name: now.name, job: now.job, instructions: now.instructions }, null, 1)}`,
+    last && `What was said just before, only to understand what the user means now. It asks for nothing:\n${JSON.stringify({ user: last.user.trim(), note: last.note }, null, 1)}`,
     folders && `The user's folders, one on each line:\n${folders.map(f => JSON.stringify(f)).join('\n')}`,
     `${has ? 'What the user wants changed' : 'What the user wants the agent to do'}:\n${wish.trim()}`,
   ].filter(Boolean).join('\n\n');
 }
 
-/** Characters that do not show or that turn text around. Instructions the user cannot see must not get into the form. The two joiners are needed in some scripts and in emoji. */
-const HIDDEN = /[^\P{Cc}\n]|[^\P{Cf}\u200c\u200d]|[\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u2800\u3164\uffa0\ufe00-\ufe0d\u{e0100}-\u{e01ef}]/u;
+/** Characters that do not show or that turn text around. Instructions the user cannot see must not get into the form. The two joiners and the last two variation selectors are needed in some scripts and in emoji, so the form names them where they stand out. */
+const HIDDEN = /[^\P{Cc}\n]|[^\P{Cf}\u200c\u200d]|[^\P{Default_Ignorable_Code_Point}\u200c\u200d\ufe0e\ufe0f]|[\p{Co}\p{Cs}\p{Zl}\p{Zp}\u2800]/u;
 
 /** Undefined unless it is exactly what was asked for. Nothing is repaired or left out, because then nobody could say what the AI meant. */
 export function readDraft(raw: string, folders = false): DraftAnswer | undefined {
@@ -79,7 +82,8 @@ export function readDraft(raw: string, folders = false): DraftAnswer | undefined
     if (typeof value !== 'string') return undefined;
     const lines = value.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').trim();
     const clean = key === 'instructions' ? lines : lines.replace(/\s+/g, ' ');
-    if (HIDDEN.test(clean) || clean.length > (key === 'note' ? LONGEST_NOTE : LONGEST[key])) return undefined;
+    // Before the spaces are tidied, which would take some of them for a space.
+    if (HIDDEN.test(lines) || clean.length > (key === 'note' ? LONGEST_NOTE : LONGEST[key])) return undefined;
     out[key] = clean;
   }
   const ideas = folders ? readIdeas(Object.hasOwn(found, 'suggestedFolders') ? found.suggestedFolders : undefined) : [];

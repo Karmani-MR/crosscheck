@@ -1,6 +1,6 @@
 import { modelProblem, type RunInput } from '../runtime/run';
 import type { Outcome } from '../providers/types';
-import { LONGEST_WISH, MOST_FOLDER_NAMES, draftSchema, draftText, readDraft, tooManyFolders, type DraftAnswer, type DraftWords } from './agent-draft';
+import { LONGEST_WISH, MOST_FOLDER_NAMES, draftSchema, draftText, readDraft, tooManyFolders, type DraftAnswer, type DraftWords, type Exchange } from './agent-draft';
 import type { AgentRuns } from './agents';
 import type { Result } from './store';
 
@@ -12,7 +12,7 @@ export interface Drafter {
   write(plan: DraftPlan, control: AbortController): Promise<Result<DraftAnswer>>;
 }
 /** `folders` only if the user lets the AI see their names. Without it, an answer that names folders is refused. */
-export interface DraftAsk { provider: string; wish: string; now: DraftWords; folders?: readonly string[] }
+export interface DraftAsk { provider: string; wish: string; now: DraftWords; folders?: readonly string[]; last?: Exchange }
 export interface DraftPlan {
   /** The complete text that is sent. */
   readonly text: string;
@@ -43,7 +43,7 @@ export class AgentDrafter implements Drafter {
   private plans = new WeakMap<DraftPlan, { id: string; ai: string; folders: boolean }>();
   constructor(private around: Around) {}
 
-  prepare({ provider: id, wish, now, folders }: DraftAsk): Result<DraftPlan> {
+  prepare({ provider: id, wish, now, folders, last }: DraftAsk): Result<DraftPlan> {
     const ai = this.around.ai(id);
     if (!ai) return no('Choose an AI first.');
     if (!wish.trim()) return no('Say first what you want.');
@@ -51,7 +51,7 @@ export class AgentDrafter implements Drafter {
     if (folders && tooManyFolders(folders)) return no(`This vault has too many folders to send all their names: ${folders.length.toLocaleString('en')}. At most ${MOST_FOLDER_NAMES.count} names and ${MOST_FOLDER_NAMES.characters.toLocaleString('en')} characters can go. Turn off "Let the AI see folder names", and choose the folders yourself.`);
     const { provider } = ai, model = provider.model === 'none' ? '' : ai.model, problem = modelProblem(provider, model);
     if (problem) return no(problem);
-    const { name, where, adds, limits } = provider, plan: DraftPlan = { text: draftText(wish, now, folders), name, where, adds, limits, model };
+    const { name, where, adds, limits } = provider, plan: DraftPlan = { text: draftText(wish, now, folders, last), name, where, adds, limits, model };
     this.plans.set(plan, { id, ai: JSON.stringify(ai), folders: !!folders });
     return { ok: true, value: plan };
   }
