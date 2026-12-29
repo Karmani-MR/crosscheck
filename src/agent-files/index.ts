@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { parseChanges, type Control, type Entry, type Host, type Operation, type Preview, type Receipt, type Step } from './contract';
+import { parseChanges, type Control, type Entry, type Host, type Operation, type Preview, type Receipt, type RecoveryControl, type Step } from './contract';
 import { Guard, check, digest, fold, MAX_TOTAL, noteName, type Grant, type Image } from './guard';
 import { Journal } from './journal';
 import { canRemember, note, prepare, values } from './prose';
 
 export { CHANGE_SCHEMA } from './contract';
-export type { Control, Entry, Host, Operation, Preview, Receipt, Replacement, Step } from './contract';
+export type { Control, Entry, Host, Operation, Preview, Receipt, RecoveryControl, Replacement, Step } from './contract';
 export type { Grant } from './guard';
 
 type Selected = { grant: Grant; name: string; image: Image };
@@ -23,13 +23,22 @@ const step = (grant: Grant, name: string, before: Image | null, text: string | n
 });
 const conflict = 'A note is open, changed, unavailable or no longer allowed. Check the current files.';
 const undoConflict = 'Undo skipped this change. Check the note, its permissions and folder access.';
+const edited = 'The note changed after this run. Undo left it alone.';
 const openNote = 'Close the note in every tab and try again.';
 const indexing = 'Wait for Obsidian to finish indexing the note.';
 const stopped = 'The run stopped. No further changes were started.';
 const needsReview = 'This write may have been interrupted. Automatic Undo is unavailable. Check the files.';
 
-function permitted(control: Control) {
-  try { return control.authorized() === true && !control.signal.aborted; } catch { return false; }
+type Access = Control | RecoveryControl;
+function permitted(control: Access, undo = false) {
+  try {
+    return (control.recovery ?? false) === undo && control.authorized() === true && !control.signal.aborted;
+  } catch { return false; }
+}
+
+function checkAction(control: Access, undo: boolean, id: string) {
+  check((control.recovery ?? false) === undo, 'Use a separate recovery control only for Undo.');
+  check(control.runId === undefined || control.runId === id, 'This action belongs to a different run.');
 }
 
 export interface Options {
@@ -218,14 +227,18 @@ export class FileGate {
     check(!this.host.busy(path), openNote);
     const image = undo ? s.after && { ...s.after, stamp: s.stamp! } : s.before;
     if (!image) check(!this.guard.exists(s.grant, s.name), conflict);
-    else check(same(image, this.guard.read(s.grant, s.name)), conflict);
+    else {
+      const actual = this.guard.read(s.grant, s.name);
+      if (undo && actual) check(actual.text === image.text, edited);
+      check(same(image, actual), conflict);
+    }
     return image;
   }
 
-  private async change(s: Step, undo: boolean, control: Control, start: () => void, copy?: Step, mode?: number, localNotes?: string[]) {
+  private async change(s: Step, undo: boolean, control: Access, start: () => void, copy?: Step, mode?: number, localNotes?: string[]) {
     const path = pathOf(s), intended = undo ? s.before : s.after;
     const verify = () => {
-      check(permitted(control), stopped);
+      check(permitted(control, undo), stopped);
       if (!undo && localNotes) check(localNotes.every(name => this.host.resolvesNote(name, path)), conflict);
       const current = this.current(s, undo);
       // A move uses two independently recoverable operations. Don't discard
@@ -237,7 +250,7 @@ export class FileGate {
           this.current({ ...copy, before: { ...copy.before, stamp: copy.restoredStamp } }, false);
         }
       }
-      check(permitted(control), stopped);
+      check(permitted(control, undo), stopped);
       return current;
     };
     const expected = verify();
@@ -264,15 +277,16 @@ export class FileGate {
     }
   }
 
-  private async execute(run: Receipt, control: Control, mode: 'apply' | 'approve' | 'undo', trashCreated = false, only?: Entry) {
+  private async execute(run: Receipt, control: Access, mode: 'apply' | 'approve' | 'undo', trashCreated = false, only?: ReadonlySet<Entry>) {
     check(!this.running, 'Another file operation is in progress.');
-    this.running = true;
     const undo = mode === 'undo';
+    checkAction(control, undo, run.id);
+    this.running = true;
     try {
-      this.journal.save(run);
+      this.journal.save(run, mode === 'apply');
       for (const entry of run.entries) {
-        if (only && entry !== only) continue;
-        if (!permitted(control) || (undo && entry.state === 'held')) {
+        if (only && !only.has(entry)) continue;
+        if (!permitted(control, undo) || (undo && entry.state === 'held')) {
           if (undo && entry.state === 'held') entry.message = 'Undo canceled this pending change. Nothing was written.';
           if (entry.state === 'ready' || entry.state === 'held') entry.state = 'stopped';
           if (undo && entry.state === 'applied') entry.message = 'Undo stopped or is no longer authorized.';
@@ -281,7 +295,7 @@ export class FileGate {
         const steps = undo ? entry.steps.filter(s => s.state === 'done').reverse() : entry.steps;
         if (undo) {
           if (!steps.length || entry.steps.some(s => s.state === 'uncertain')) continue;
-          if (!trashCreated && steps.some(s => !s.before)) {
+          if (trashCreated !== true && steps.some(s => !s.before)) {
             entry.message = 'Confirm before moving a created note to trash.';
             continue;
           }
@@ -292,11 +306,11 @@ export class FileGate {
           for (const s of steps) this.current(s, undo);
         } catch (error) {
           entry.state = 'conflict';
-          entry.message = error instanceof Error && error.message === openNote ? openNote : undo ? undoConflict : conflict;
+          entry.message = error instanceof Error && [openNote, edited].includes(error.message) ? error.message : undo ? undoConflict : conflict;
           continue;
         }
         for (const [i, s] of steps.entries()) {
-          if (!permitted(control)) { entry.state = 'stopped'; entry.message = stopped; break; }
+          if (!permitted(control, undo)) { entry.state = 'stopped'; entry.message = stopped; break; }
           s.state = undo ? 'undoing' : 'writing';
           this.journal.save(run);
           let started = false;
@@ -307,9 +321,9 @@ export class FileGate {
             await this.change(s, undo, control, () => { started = true; }, copy, mode, entry.localNotes);
             s.state = undo ? 'undone' : 'done';
           } catch (error) {
-            entry.state = permitted(control) ? 'conflict' : 'stopped';
+            entry.state = permitted(control, undo) ? 'conflict' : 'stopped';
             entry.message = entry.state === 'stopped' ? stopped : undo ? undoConflict : conflict;
-            if (error instanceof Error && [openNote, indexing].includes(error.message)) entry.message = error.message;
+            if (error instanceof Error && [openNote, indexing, edited].includes(error.message)) entry.message = error.message;
             try {
               if (started) this.current(s, undo);
               s.state = undo ? 'done' : 'conflict';
@@ -323,7 +337,7 @@ export class FileGate {
           if (i === steps.length - 1) entry.state = undo ? 'undone' : 'applied';
         }
       }
-      if (!permitted(control)) {
+      if (mode === 'apply' && !permitted(control)) {
         for (const entry of run.entries) if (entry.state === 'held') entry.state = 'stopped';
       }
       this.journal.save(run);
@@ -342,32 +356,57 @@ export class FileGate {
     return this.execute({ id: control.runId ?? randomUUID(), started: Date.now(), decisionIds, entries }, control, 'apply');
   }
 
-  /** Call only after one explicit decision on the exact held before/after images. */
-  async approve(receipt: Receipt, control: Control, alwaysAllow: string[] = []) {
+  private selection(receipt: Receipt, indexes: readonly number[]) {
+    check(!this.running, 'Another file operation is in progress.');
     const run = this.verified(receipt);
-    const held = run.entries.filter(e => e.state === 'held');
+    const invalid = 'Choose only pending changes from this run, each once.';
+    check(Array.isArray(indexes) && indexes.length > 0 && indexes.length <= run.entries.length, invalid);
+    const chosen = new Set<Entry>();
+    for (const index of indexes) {
+      const entry = run.entries[index];
+      check(Number.isInteger(index) && entry?.state === 'held' && !chosen.has(entry), invalid);
+      chosen.add(entry);
+    }
+    return { run, chosen };
+  }
+
+  /** The UI supplies explicit zero-based decisions on this exact receipt. */
+  async approve(receipt: Receipt, control: Control, indexes: readonly number[], alwaysAllow: readonly string[] = []) {
+    const { run, chosen } = this.selection(receipt, indexes);
+    const held = [...chosen];
     const offered = new Set(held.flatMap(e => e.allowProperties ?? []));
+    check(Array.isArray(alwaysAllow), 'Choose only the properties offered for this review.');
     const names = [...new Set(alwaysAllow)];
     check(names.every(n => offered.has(n) && canRemember(n)), 'Choose only the properties offered for this review.');
-    const result = await this.execute(run, control, 'approve');
+    const result = await this.execute(run, control, 'approve', false, chosen);
     if (names.length && permitted(control)) {
       const applied = new Set(held.filter(e => e.state === 'applied').flatMap(e => e.allowProperties ?? []));
-      const chosen = names.filter(n => applied.has(n));
-      if (chosen.length) this.journal.allow(chosen);
+      const remembered = names.filter(n => applied.has(n));
+      if (remembered.length) this.journal.allow(remembered);
     }
     return result;
   }
 
-  async undo(receipt: Receipt, control: Control, trashCreated = false) {
+  async leaveOut(receipt: Receipt, control: Access, indexes: readonly number[]) {
+    const { run, chosen } = this.selection(receipt, indexes);
+    const recovery = control.recovery === true;
+    checkAction(control, recovery, run.id);
+    check(permitted(control, recovery), stopped);
+    for (const entry of chosen) entry.state = 'left-out';
+    this.journal.save(run);
+    return this.remember(run);
+  }
+
+  async undo(receipt: Receipt, control: RecoveryControl, trashCreated = false) {
     return this.execute(this.verified(receipt), control, 'undo', trashCreated);
   }
 
-  async undoEntry(receipt: Receipt, control: Control, index: number, trashCreated = false) {
+  async undoEntry(receipt: Receipt, control: RecoveryControl, index: number, trashCreated = false) {
     const run = this.verified(receipt);
     const only = run.entries[index];
     check(Number.isInteger(index) && only && only.steps.some(s => s.state === 'done') &&
       !only.steps.some(s => s.state === 'uncertain'), 'Choose an applied edit from this run.');
-    return this.execute(run, control, 'undo', trashCreated, only);
+    return this.execute(run, control, 'undo', trashCreated, new Set([only]));
   }
 
   /** Reconcile locally; never continue a write or grant a missing approval on startup. */

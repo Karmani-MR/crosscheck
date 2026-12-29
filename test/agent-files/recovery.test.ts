@@ -1,11 +1,72 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync, lstatSync, readFileSync, readdirSync, renameSync, truncateSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { FileGate } from '../../src/agent-files';
-import { fixture, monday, op, text } from './fixture';
+import { FileGate, type Control, type RecoveryControl } from '../../src/agent-files';
+import { fixture, monday, op, reply, text } from './fixture';
+
+test('store run IDs survive restart and cannot overwrite any existing receipt', async t => {
+  const f = fixture(t);
+  const runId = randomUUID();
+  f.control.runId = runId;
+  const applied = await f.apply(f.append);
+  assert.equal(applied.id, runId);
+  const gate = new FileGate(f.options);
+  assert.deepEqual(gate.history(), [applied]);
+  const again = (id: string) => {
+    const p = gate.preview(f.grants, []);
+    return gate.apply(p, reply({ ...f.create, folder: p.folders[0]!.id }), { ...f.control, runId: id });
+  };
+  await assert.rejects(again('bad run ID'), /Invalid run ID/);
+  await assert.rejects(again(runId), /already exists/);
+  assert.deepEqual(gate.history(), [applied]);
+  const damaged = randomUUID();
+  const path = join(f.history, damaged + '.json');
+  writeFileSync(path, 'Interrupted');
+  await assert.rejects(again(damaged), /already exists/);
+  assert.equal(readFileSync(path, 'utf8'), 'Interrupted');
+  assert.ok(!f.exists('Shop/Handoff.md'));
+  await gate.undo(gate.history()[0]!, f.recovery);
+  assert.equal(f.read(monday), text);
+});
+
+test('local recovery can restore or leave out, never approve, send or make fresh changes', async t => {
+  const f = fixture(t);
+  const held = await f.apply(f.append, { ...f.create, text: '---\ncohort: fall\n---\nBody' });
+  const wrong = { ...f.control, runId: randomUUID() };
+  await assert.rejects(f.gate.approve(held, wrong, [1]), /different run/);
+  await assert.rejects(f.gate.leaveOut(held, wrong, [1]), /different run/);
+  await assert.rejects(f.gate.undo(held, { ...f.recovery, runId: wrong.runId }), /different run/);
+  await assert.rejects(f.gate.undo(held, f.control as unknown as RecoveryControl), /recovery control/);
+  f.control.authorized = () => false;
+  const p = f.preview();
+  const mistaken = f.recovery as unknown as Control;
+  assert.throws(() => f.gate.packet(p, mistaken));
+  await assert.rejects(f.gate.apply(p, reply({ ...f.create, folder: p.folders[0]!.id }), mistaken));
+  await assert.rejects(f.gate.approve(held, mistaken, [1], ['cohort']), /recovery control/);
+  assert.deepEqual(f.gate.history(), [held]);
+  const left = await f.gate.leaveOut(held, f.recovery, [1]);
+  assert.equal(left.entries[1]!.state, 'left-out');
+  assert.equal(f.read(monday), text + f.append.text);
+  const done = await f.gate.undoEntry(left, f.recovery, 0);
+  assert.deepEqual(done.entries.map(e => e.state), ['undone', 'left-out']);
+  assert.equal(f.read(monday), text);
+  assert.ok(!f.exists('Shop/Handoff.md'));
+  assert.ok(!readdirSync(f.history).includes('properties'));
+});
+
+test('recovery of a creation requires explicit confirmation before trash', async t => {
+  const f = fixture(t);
+  const made = await f.apply(f.create);
+  const held = await f.gate.undoEntry(made, f.recovery, 0, 'false' as unknown as boolean);
+  assert.equal(f.read('Shop/Handoff.md'), f.create.text);
+  assert.deepEqual(f.trashed, []);
+  await f.gate.undoEntry(held, f.recovery, 0, true);
+  assert.deepEqual(f.trashed, ['Shop/Handoff.md']);
+});
 
 test('compare inside process and never write over a concurrent user edit', async t => {
   const f = fixture(t);
@@ -29,7 +90,7 @@ test('a late change blocks deletion even after approval', async t => {
     f.write(path, 'User edit');
     await trash(path, verify);
   };
-  const result = await f.gate.approve(held, f.control);
+  const result = await f.gate.approve(held, f.control, [0]);
   assert.equal(result.entries[0]!.state, 'conflict');
   assert.equal(f.read(monday), 'User edit');
   assert.deepEqual(f.trashed, []);
@@ -61,7 +122,7 @@ test('stop after one atomic write records it and never starts the next', async t
   const restarted = new FileGate(f.options);
   const [saved] = restarted.history();
   assert.deepEqual(saved, receipt);
-  await restarted.undo(saved!, { ...f.control, signal: new AbortController().signal });
+  await restarted.undo(saved!, { ...f.recovery, signal: new AbortController().signal });
   assert.equal(f.read(monday), text);
 });
 
@@ -72,11 +133,12 @@ test('Undo restores only the agent post-image and refuses even a replacement wit
     if (change === 'edited') f.write(monday, 'Later edit');
     if (change === 'replaced') { renameSync(f.path(monday), f.path('Shop/Old.md')); f.write(monday, text + f.append.text); }
     if (change === 'opened') f.busy.add(monday);
-    if (change === 'revoked') f.control.authorized = () => false;
+    if (change === 'revoked') f.recovery.authorized = () => false;
     const before = f.read(monday);
     f.write('Shop/Handoff.md', 'My handoff');
-    const undo = await f.gate.undo(run, f.control, true);
+    const undo = await f.gate.undo(run, f.recovery, true);
     if (change === 'opened') assert.match(undo.entries[0]!.message!, /Close the note/);
+    if (change === 'edited') assert.match(undo.entries[0]!.message!, /changed after this run/);
     assert.ok(undo.entries.every(e => e.state !== 'undone'));
     assert.equal(f.read(monday), before);
     assert.equal(f.read('Shop/Handoff.md'), 'My handoff');
@@ -87,9 +149,9 @@ test('Undo restores only the agent post-image and refuses even a replacement wit
 test('Undo never trashes a move destination after a later edit', async t => {
   const f = fixture(t);
   const run = await f.apply(op('move', { file: f.file, folder: f.folder, name: 'Later.md' }));
-  const moved = await f.gate.approve(run, f.control);
+  const moved = await f.gate.approve(run, f.control, [0]);
   f.write('Shop/Later.md', 'Later edit');
-  const undo = await f.gate.undo(moved, f.control, true);
+  const undo = await f.gate.undo(moved, f.recovery, true);
   assert.equal(undo.entries[0]!.state, 'conflict');
   assert.ok(!f.exists(monday));
   assert.equal(f.read('Shop/Later.md'), 'Later edit');
@@ -99,7 +161,7 @@ test('Stop between the two halves of a move leaves the source intact', async t =
   const f = fixture(t);
   const run = await f.apply(op('move', { file: f.file, folder: f.folder, name: 'Later.md' }));
   f.control.changed = () => f.abort.abort();
-  const stopped = await f.gate.approve(run, f.control);
+  const stopped = await f.gate.approve(run, f.control, [0]);
   assert.equal(stopped.entries[0]!.state, 'stopped');
   assert.equal(f.read(monday), text);
   assert.equal(f.read('Shop/Later.md'), text);
@@ -110,13 +172,13 @@ test('a move rechecks the other copy in the trash callback, including on Undo', 
   for (const undo of [false, true]) {
     const f = fixture(t);
     const held = await f.apply(op('move', { file: f.file, folder: f.folder, name: 'Later.md' }));
-    const run = undo ? await f.gate.approve(held, f.control) : held;
+    const run = undo ? await f.gate.approve(held, f.control, [0]) : held;
     const original = f.host.trash;
     f.host.trash = async (path, verify) => {
       f.write(undo ? monday : 'Shop/Later.md', 'Changed copy');
       await original(path, verify);
     };
-    const result = undo ? await f.gate.undo(run, f.control, true) : await f.gate.approve(run, f.control);
+    const result = undo ? await f.gate.undo(run, f.recovery, true) : await f.gate.approve(run, f.control, [0]);
     assert.equal(result.entries[0]!.state, 'conflict');
     assert.equal(f.read(undo ? 'Shop/Later.md' : monday), text);
   }
@@ -127,7 +189,7 @@ test('Stop also cancels an earlier held operation', async t => {
   f.control.changed = () => f.abort.abort();
   const run = await f.apply(op('delete', { file: f.file }), f.create);
   assert.equal(run.entries[0]!.state, 'stopped');
-  await f.gate.approve(run, { ...f.control, signal: new AbortController().signal });
+  await assert.rejects(f.gate.approve(run, { ...f.control, signal: new AbortController().signal }, [0]));
   assert.equal(f.read(monday), text);
 });
 
@@ -153,7 +215,7 @@ test('before-image and intended hash are durable before writing; restart reconci
   assert.equal(recovered!.entries[0]!.state, 'interrupted');
   assert.equal(recovered!.entries[0]!.steps[0]!.state, 'uncertain');
   assert.equal(f.read(monday), text + f.append.text);
-  await gate.undo(recovered!, f.control);
+  await gate.undo(recovered!, f.recovery);
   assert.equal(f.read(monday), text + f.append.text);
 });
 
@@ -162,15 +224,15 @@ test('history is owner-only and tampered local records and forged receipts do no
   const run = await f.apply(f.append);
   assert.equal(lstatSync(f.history).mode & 0o777, 0o700);
   for (const name of readdirSync(f.history)) assert.equal(lstatSync(join(f.history, name)).mode & 0o777, 0o600);
-  await assert.rejects(f.gate.undo(structuredClone(run), f.control));
+  await assert.rejects(f.gate.undo(structuredClone(run), f.recovery));
   const path = join(f.history, run.id + '.json');
   const original = readFileSync(path, 'utf8');
   writeFileSync(path, original.replace('Monday', 'Friday'));
-  await assert.rejects(f.gate.undo(run, f.control), /Undo is not available/);
+  await assert.rejects(f.gate.undo(run, f.recovery), /Undo is not available/);
   writeFileSync(path, original);
   const tampered = f.gate.history()[0]!;
   tampered.entries[0]!.steps[0]!.before!.text = 'Forged';
-  await assert.rejects(f.gate.undo(tampered, f.control));
+  await assert.rejects(f.gate.undo(tampered, f.recovery));
   chmodSync(path, 0o644);
   assert.deepEqual(f.gate.history(), []);
   assert.ok(f.gate.historyProblems[0]?.includes(run.id + '.json'));

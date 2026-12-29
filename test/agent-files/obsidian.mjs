@@ -17,6 +17,7 @@ try {
     const gate = app.plugins.plugins[id].gate(history);
     const grants = [gate.bind('Pilot', true, true)];
     const control = { signal: new AbortController().signal, authorized: () => true };
+    const recovery = { recovery: true, signal: new AbortController().signal, authorized: () => true };
     const apply = async (field) => {
       const p = gate.preview(grants, [note.path]);
       const change = { kind: 'replace', file: p.files[0].id, folder: null, name: null,
@@ -37,12 +38,12 @@ try {
     const create = { kind: 'create', file: null, folder: p.folders[0].id, name: 'New.md',
       text: 'See [[One]].', removeProperties: [] };
     const made = await gate.apply(p, JSON.stringify({ operations: [create] }), control);
-    const undone = await gate.undo(made, control, true);
+    const undone = await gate.undo(made, recovery, true);
     const embed = async (name) => {
       const p = gate.preview(grants, []);
       const change = { ...create, folder: p.folders[0].id, name: 'Reference.md', text: '![[' + name + ']]' };
       const run = await gate.apply(p, JSON.stringify({ operations: [change] }), control);
-      await gate.undo(run, control, true);
+      await gate.undo(run, recovery, true);
       return run.entries[0].state;
     };
     const unknown = await embed('Missing'), local = await embed('One');
@@ -55,7 +56,7 @@ try {
     const changed = await app.vault.read(second);
     const leaf = app.workspace.getLeaf('tab');
     await leaf.openFile(second);
-    const busy = await gate.undoEntry(run, control, 0);
+    const busy = await gate.undoEntry(run, recovery, 0);
     await window.recordGatePreview();
     leaf.detach();
     for (let i = 0; i < 100; i++) {
@@ -66,8 +67,18 @@ try {
       if (!open) break;
       await new Promise(done => requestAnimationFrame(done));
     }
-    const retry = await gate.undoEntry(busy, control, 0);
-    return { broken, lost, nested, type, published, untouched, updated, undo: undone.entries[0].state, unknown, local,
+    const retry = await gate.undoEntry(busy, recovery, 0);
+    const review = gate.preview(grants, [note.path, second.path]);
+    const held = await gate.apply(review, JSON.stringify({ operations: [
+      { ...patch, file: review.files[0].id, kind: 'delete', text: null },
+      { ...patch, file: review.files[1].id, text: 'Changed.' },
+    ] }), control);
+    const approved = await gate.approve(held, control, [1]);
+    await gate.leaveOut(approved, control, [0]);
+    const saved = gate.history().find(r => r.id === held.id);
+    await gate.undoEntry(saved, recovery, 1);
+    return { approved: approved.entries.map(e => e.state), saved: saved.entries.map(e => e.state),
+      kept: await app.vault.read(note), broken, lost, nested, type, published, untouched, updated, undo: undone.entries[0].state, unknown, local,
       changed, applied: run.entries[0].state, busy: busy.entries[0].state, retry: retry.entries[0].state,
       message: retry.entries[0].message, originalMatches: (await app.vault.read(second)) === keys };
   }, [manifest.id, join(dir, 'history'), original]);
@@ -83,6 +94,9 @@ try {
   assert.equal(result.busy, 'conflict');
   assert.equal(result.retry, 'undone', result.message);
   assert.equal(result.originalMatches, true);
+  assert.deepEqual(result.approved, ['held', 'applied']);
+  assert.deepEqual(result.saved, ['left-out', 'applied']);
+  assert.match(result.kept, /owner: Kim/);
   assert.equal(result.untouched, original);
   assert.equal(result.updated, 'applied');
   assert.equal(result.undo, 'undone');

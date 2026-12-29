@@ -57,10 +57,10 @@ export class Journal {
     } finally { closeSync(fd); }
   }
 
-  private write(name: string, bytes: Buffer) {
+  private write(name: string, bytes: Buffer, exclusive = false) {
     check(this.directory() === this.identity, lost);
     const path = join(this.dir, name);
-    const temp = name === 'key' ? path : join(this.dir, randomUUID() + '.tmp');
+    const temp = exclusive || name === 'key' ? path : join(this.dir, randomUUID() + '.tmp');
     const fd = openSync(temp, 'wx', 0o600);
     try {
       try { writeFileSync(fd, bytes); fsyncSync(fd); }
@@ -106,18 +106,21 @@ export class Journal {
     this.propertyProblem = undefined;
   }
 
-  save(run: Receipt) {
-    check(UUID.test(run.id) && this.readKey().equals(this.key), lost);
+  save(run: Receipt, initial = false) {
+    check(typeof run.id === 'string' && UUID.test(run.id), 'Invalid run ID.');
+    check(this.readKey().equals(this.key), lost);
     const body = JSON.stringify(run);
     const bytes = Buffer.from(this.sign(body) + '\n' + body);
     const name = run.id + '.json';
     const names = readdirSync(this.dir);
+    check(!initial || !names.includes(name), 'A receipt already exists for this run.');
     const used = names.filter(n => n !== name).reduce((total, n) => total + lstatSync(join(this.dir, n)).size, 0);
     // A new run must leave room for result stamps and later Undo messages
     // on every existing receipt. Updates can use that reserve.
     const reserve = names.includes(name) ? 0 : 16384 * names.length;
     check(used + bytes.length + reserve <= LIMIT, full);
-    this.write(name, bytes);
+    // Create the first record exclusively even if another writer won the race.
+    this.write(name, bytes, initial);
   }
 
   load(id: string): Receipt {

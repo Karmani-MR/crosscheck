@@ -39,7 +39,7 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
     folders: [{ path: 'Shop', edit: true, create: true }, { path: 'Archive', edit: false, create: false }] };
   const release = () => { writeFileSync(answerFile, answer(readFileSync(sent, 'utf8'))); writeFileSync(goFile, ''); };
   const until = async (test: () => boolean, what = 'the run to get there') => { for (let i = 0; i < 1000 && !test(); i++) await wait(10); assert.ok(test(), `Waited in vain for ${what}`); };
-  const begun = () => until(() => existsSync(sent), 'Codex to be asked');
+  const begun = () => until(() => existsSync(`${sent}-args`), 'Codex to be asked');
   const last = (from = agents): AgentRun => from.get().runs[0]!;
   const over = (from = agents) => until(() => !['working', 'changing'].includes(last(from).state), 'the run to end');
   const on = () => { value(agents.turnOn(true)); return value(agents.saveAgent(draft)); };
