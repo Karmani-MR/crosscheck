@@ -211,16 +211,21 @@ export class Composer extends Component {
       question.scrollTop = scrollTop;
     } else {
       question.value = add(was);
-      if (at.freeToFocus()) at.focus();
+      // Cancel is gone by now, and leaves the focus nowhere.
+      if (at.freeToFocus(at.mic.button)) at.focus();
     }
     draft.question = question.value;
     at.changed();
   }
 
-  /** Only when the user has gone nowhere else since pressing the microphone. Otherwise what they type next would land in the question. Cancel is gone by now, and leaves the focus nowhere. */
-  private freeToFocus() {
-    const { activeElement, body } = this.el.doc;
-    return inFront(this.el) && (!activeElement || activeElement === body || activeElement === this.mic.button) && !body.querySelector('.modal-container, .menu');
+  /**
+   * After any wait, the focus moves only if this is true. Otherwise what the user types next would land in the wrong place.
+   * It is free when it is nowhere, on something here that is out of sight by now, or on one of the elements given. An open menu or dialog keeps it.
+   */
+  private freeToFocus(...from: HTMLElement[]) {
+    const { activeElement: at, body } = this.el.doc;
+    if (!inFront(this.el) || body.querySelector('.modal-container, .menu')) return false;
+    return !at || at === body || from.some(el => el.contains(at)) || (this.el.contains(at) && at.instanceOf(HTMLElement) && !at.isShown());
   }
 
   warn(message: string) { this.error.setText(message); this.error.show(); }
@@ -273,7 +278,15 @@ export class Composer extends Component {
     if (!this.modelsFor.startsWith(`${p.id} `)) fill(this.modelBox, p.id, () => { this.buildModel(p, [], true); });
     this.modelsFor = key;
     const found = await this.host.store.models(p.id);
-    if (this.modelsFor === key) fill(this.modelBox, [p.id, p.modelUse, found], () => this.buildModel(p, found));
+    if (this.modelsFor !== key) return;
+    const { modelField: field } = this, inside = !!field && field === field.doc.activeElement;
+    // A name that is being typed is finished first, and the new list is read after that.
+    if (inside && field.instanceOf(HTMLInputElement)) {
+      this.modelsFor = `${p.id} `;
+      field.addEventListener('blur', () => { field.win.setTimeout(() => { if (this.el.isConnected) this.drawProviders(); }); }, { once: true });
+      return;
+    }
+    fill(this.modelBox, [p.id, p.modelUse, found], () => { this.buildModel(p, found); if (inside) this.modelField?.focus(); });
   }
 
   private buildModel(p: ProviderView, found: ModelChoice[], reading = false, typing = false) {
@@ -513,7 +526,9 @@ export class Composer extends Component {
     this.drawPacket();
     this.changed();
     // Focus goes to a choice, but not onto its buttons, where a held Enter would press one.
-    if (this.stale && inFront(this.el)) this.notice.focus(); else this.host.say(why || STALE);
+    // The question is left only if nothing was typed in it since.
+    const from = [this.send, this.notice, ...this.question.value === ask.question ? [this.question] : []];
+    if (this.stale && this.freeToFocus(...from)) this.notice.focus(); else this.host.say(why || STALE);
   }
 
   private sent(question: string) {
@@ -522,8 +537,7 @@ export class Composer extends Component {
       if (!this.draft.edit) void this.togglePreview(false);
     }
     this.changed();
-    const { activeElement, body } = this.el.doc;
-    if (inFront(this.el) && (activeElement === body || this.el.contains(activeElement))) this.focus();
+    if (this.freeToFocus(this.send)) this.focus();
   }
 
   /** Runs in the window the page is in, because a window that is out of sight slows its timers down. */

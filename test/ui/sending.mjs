@@ -967,6 +967,164 @@ try {
     assert.match(await cc('packet').inputValue(), /Write your answer as Markdown/);
   });
 
+  /** Holds the next call of the store until the returned function is called, like a slow disk. */
+  const hold = async name => {
+    await fake((f, name) => {
+      const real = f[name].bind(f), done = new Promise(go => { f.go = go; });
+      f.waits = false;
+      f[name] = async (...args) => { f.waits = true; await done; delete f[name]; return real(...args); };
+    }, name);
+    return async () => { await fake(f => f.go()); await wait(400); };
+  };
+  const held = async () => { for (let i = 0; i < 50 && !(await fake(f => f.waits)); i++) await wait(50); assert.ok(await fake(f => f.waits), 'nothing waits'); };
+  const at = () => page.evaluate(() => document.activeElement.dataset.cc ?? document.activeElement.tagName);
+  const value = name => cc(name).inputValue();
+
+  await test('16. a model name that is being typed stays there when the question has been saved', async () => {
+    const go = await hold('send');
+    await cc('question').fill('Where do they go?');
+    await keys.press('Enter');
+    await held();
+    await cc('model').selectOption('another model');
+    await keys.type('modelpart');
+    await page.evaluate(() => document.activeElement.setSelectionRange(5, 9, 'backward'));
+    await go();
+    await cc('stop').waitFor();
+    assert.deepEqual(await page.evaluate(() => { const el = document.activeElement; return [el.dataset.cc, el.selectionStart, el.selectionEnd, el.selectionDirection]; }), ['model', 5, 9, 'backward']);
+    await keys.press('End');
+    await keys.type('-remaining');
+    assert.deepEqual([await at(), await value('model'), await value('question')], ['model', 'modelpart-remaining', '']);
+    await keys.press('Enter');
+    await wait(300);
+    const calls = await sent();
+    assert.deepEqual(calls.map(ask => [ask.question, ask.model]), [['Where do they go?', '']]);
+  });
+
+  await test('16. so does an edit of the text, which stays open', async () => {
+    await cc('question').fill('Where do they go?');
+    await clickPreview();
+    await cc('packet').waitFor();
+    await read();
+    const go = await hold('send');
+    await cc('question').press('Enter');
+    await held();
+    await cc('packet').focus();
+    await page.evaluate(() => document.activeElement.setSelectionRange(0, 0));
+    await keys.type('MY');
+    await go();
+    await keys.type(' OWN ');
+    assert.equal(await at(), 'packet');
+    assert.match(await value('packet'), /^MY OWN You are helping/);
+    assert.equal(await value('question'), '');
+    assert.equal((await sent()).length, 1);
+  });
+
+  await test('16. a question that is typed on keeps its text and cursor', async () => {
+    const go = await hold('send');
+    await cc('question').fill('Where do they go?');
+    await keys.press('Enter');
+    await held();
+    await cc('question').fill('And the paddles?');
+    await page.evaluate(() => document.activeElement.setSelectionRange(4, 7, 'backward'));
+    await go();
+    assert.deepEqual(await page.evaluate(() => { const el = document.activeElement; return [el.dataset.cc, el.value, el.selectionStart, el.selectionEnd, el.selectionDirection]; }), ['question', 'And the paddles?', 4, 7, 'backward']);
+  });
+
+  await test('16. a menu that is open keeps the keyboard', async () => {
+    const go = await hold('send');
+    await cc('question').fill('Where do they go?');
+    await keys.press('Enter');
+    await held();
+    await page.locator('.workspace-tab-header.is-active.mod-active').click({ button: 'right' });
+    await page.locator('.menu').waitFor();
+    const before = await at();
+    await go();
+    assert.notEqual(before, 'question');
+    assert.equal(await at(), before);
+    await keys.press('Escape');
+  });
+
+  await test('16. from Send, and from text that closes, the keyboard goes back to the question', async () => {
+    for (const from of ['send', 'packet']) {
+      await fake((f, path) => { f.calls = []; f.update(path, { run: null }); f.edit(path, p => { p.turns = []; }); }, path);
+      await cc('question').fill('Where do they go?');
+      if (from === 'packet') { await clickPreview(); await cc('packet').waitFor(); await read(); }
+      const go = await hold('send');
+      await cc('send').focus();
+      await keys.press('Enter');
+      await held();
+      if (from === 'packet') await cc('packet').focus();
+      await go();
+      assert.deepEqual([await at(), await value('question')], ['question', ''], from);
+    }
+  });
+
+  /** The list is read again after an answer, for example. It arrives while a name is being typed. */
+  const newList = async () => {
+    await cc('model').selectOption('another model');
+    await keys.type('modelpart');
+    const go = await hold('models');
+    await fake(f => { f.modelLists.codex = [{ id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' }, { id: 'gpt-6.2-new', name: 'GPT-6.2 new' }]; f.provider('codex', { state: 'signed-in' }); });
+    await held();
+    await go();
+    await keys.type('-remaining');
+  };
+  const oldList = () => fake(f => { f.modelLists.codex = [{ id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' }, { id: 'gpt-6.2-mini', name: 'GPT-6.2 mini' }]; f.provider('codex', { state: 'answered' }); });
+
+  for (const how of ['Enter', 'a click on Send']) await test(`16. a new list of models waits until the name is typed, and it is used: ${how}`, async () => {
+    try {
+      await cc('question').fill('Where do they go?');
+      await newList();
+      assert.deepEqual([await at(), await value('model')], ['model', 'modelpart-remaining']);
+      if (how === 'Enter') { await keys.press('Enter'); await wait(300); assert.equal(await at(), 'model'); await cc('question').press('Enter'); } else await cc('send').click();
+      await cc('stop').waitFor();
+      assert.deepEqual((await sent()).map(ask => ask.model), ['modelpart-remaining']);
+      await cc('model').locator('option[value="gpt-6.2-new"]').waitFor({ state: 'attached' });
+      assert.equal(await value('model'), 'modelpart-remaining');
+    } finally { await oldList(); }
+  });
+
+  await test('16. a new list of models is not read for a tab that was closed meanwhile', async () => {
+    try {
+      await newList();
+      await fake(f => { f.reads = 0; const real = f.models; f.models = (...args) => { f.reads++; return real.apply(f, args); }; });
+      await close();
+      await wait(300);
+      assert.equal(await fake(f => { delete f.models; return f.reads; }), 0);
+    } finally { await oldList(); await show(); }
+  });
+
+  for (const [name, start, more, text] of [
+    ['a model name', async () => { await cc('model').selectOption('another model'); await keys.type('modelpart'); }, '-remaining', 'modelpart-remaining'],
+    ['the question', async () => { await cc('question').press('End'); await keys.type(' And'); }, ' the paddles?', 'Where do they go? And the paddles?'],
+  ]) await test(`16. ${name} that is being typed stays there when the text needs a choice first`, async () => {
+    await cc('question').fill('Where do they go?');
+    await clickPreview();
+    await cc('packet').fill('ONLY THIS');
+    await wait(400);
+    // No view has been told, so the change is found by the press.
+    await fake((f, path) => { f.pages.get(path).view.page.goal = 'UNSEEN'; }, path);
+    const go = await hold('preview');
+    await cc('question').press('Enter');
+    await held();
+    await start();
+    const field = await at();
+    await go();
+    await cc('as-edited').waitFor();
+    await keys.type(more);
+    assert.deepEqual([await at(), await value(field)], [field, text]);
+    // The reason is still on screen, and a screen reader hears it.
+    await says('changed after you edited this text');
+    assert.match((await inFront()).said, /changed/);
+    if (field === 'model') {
+      await o.shot('sending-notice');
+      await keys.press('Enter');
+      await wait(300);
+      assert.deepEqual([await value('model'), await value('question'), await value('packet')], [text, 'Where do they go?', 'ONLY THIS']);
+    }
+    assert.deepEqual(await sent(), []);
+  });
+
   /** Presses Send, and returns how a button is right after and once the text can have been read. */
   const pressAndLook = (name, focus) => page.evaluate(async ([name, focus]) => {
     const find = name => document.querySelector(`.workspace-leaf.mod-active [data-cc="${name}"]`), at = () => {
