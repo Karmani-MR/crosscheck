@@ -61,6 +61,7 @@ export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: 
     try { child = start(file, args, env, cwd); }
     catch (error) { resolve({ code: null, stdout: '', stderr: String(error) }); return; }
     let done = false, exited = false;
+    const ended = new Promise<void>(end => { child.on('exit', () => end()); child.on('error', () => end()); });
     // Once it has exited, its number may belong to another program.
     const kill = () => { if (!exited) signalTree(child.pid, 'SIGKILL'); };
     const stopped = () => finish(null);
@@ -70,7 +71,7 @@ export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: 
       signal?.removeEventListener('abort', stopped);
       clearTimeout(timer);
       kill();
-      resolve({ code, ...out });
+      resolve({ code, ...out, ended });
     };
     const timer = setTimeout(() => { out.stderr += '\nTimed out.'; finish(null); }, ms);
     for (const name of ['stdout', 'stderr'] as const) {

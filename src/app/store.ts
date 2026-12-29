@@ -81,6 +81,8 @@ export interface Settings {
   taskFolder: string;
   /** Last provider used, for new pages. */
   provider: string;
+  /** Answers to spoken questions are read aloud unless this is on. */
+  mute: boolean;
 }
 
 export interface ProviderView {

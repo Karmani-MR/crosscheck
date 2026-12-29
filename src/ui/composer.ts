@@ -2,6 +2,7 @@ import { Component, Notice, type TFile } from 'obsidian';
 import type { Ask, ModelChoice, Packet, PageView, ProviderView, Result } from '../app/store';
 import { button, fill, inFront, list, named, plural } from './dom';
 import type { Host } from './host';
+import { Mic } from './mic';
 import { modelOptions, OTHER, showModel, typedModel } from './model-menu';
 import { label, remedy, usable } from './providers';
 
@@ -16,6 +17,12 @@ export interface Draft {
   edit?: { text: string; from: string };
   /** From the press on Send until the store has answered, also if the tab moves on meanwhile. */
   sending?: boolean;
+  /** Some of it was spoken, so the answer is read aloud. */
+  spoken?: boolean;
+  /** The view the user spoke in. */
+  speaker?: Composer;
+  /** The texts of views that closed before the spoken words were there, the last one at the end. The next view that opens goes on with them. */
+  left?: string[];
   /** Where it is on screen: nowhere after its tab closed or moved on, twice if the page is open twice. */
   shownBy?: Set<Composer>;
 }
@@ -40,7 +47,8 @@ export class Composer extends Component {
   private bar = this.el.createDiv({ cls: 'crosscheck-bar' });
   private provider = this.bar.createEl('select', { cls: 'dropdown', attr: { 'data-cc': 'provider' } });
   private modelBox = this.bar.createDiv({ cls: 'crosscheck-model-box' });
-  private send = button(this.bar, { text: 'Send', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', run: () => { void this.submit(); } });
+  private mic: Mic;
+  private send = button(this.bar, { text: 'Send', icon: 'arrow-up', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', run: () => { void this.submit(); } });
   private foot = this.el.createDiv({ cls: 'crosscheck-foot' });
   private summary = this.foot.createSpan({ cls: 'crosscheck-summary' });
   private previewButton = button(this.foot, { text: 'Show the text', cls: 'crosscheck-text', run: () => { void this.togglePreview(); } });
@@ -66,7 +74,16 @@ export class Composer extends Component {
   private stopClock?: () => void;
 
   /** `file` is the page this was made for. Its tab may show another page by the time something has been waited for. */
-  constructor(private host: Host, private file: TFile | null, private draft: Draft, private enterStrip: () => void) { super(); }
+  constructor(private host: Host, private file: TFile | null, private draft: Draft, private enterStrip: () => void) {
+    super();
+    this.mic = this.addChild(new Mic(host, this.bar, {
+      about: draft,
+      began: () => { draft.speaker = this; },
+      visible: () => this.mic.visible(),
+      words: text => this.said(text),
+    }));
+    this.send.before(this.mic.button);
+  }
 
   onload() {
     named(this.packetText, 'The text that will be sent');
@@ -77,8 +94,22 @@ export class Composer extends Component {
     this.previewButton.dataset.cc = 'preview';
     this.previewButton.setAttr('aria-expanded', 'false');
     for (const el of [this.wayIn, this.run, this.help, this.error, this.packetBox]) el.hide();
+    this.question.before(this.mic.line);
+    // What went wrong before is no longer the point.
+    this.mic.button.addEventListener('click', () => this.error.hide());
+    if (this.draft.left !== undefined) {
+      const { left, question, speaker } = this.draft, others = [...this.draft.shownBy ?? []];
+      // Text typed in another view since is kept too, if that view is closed as well.
+      this.draft.question = [...left, others.some(it => it.question.value === question) ? '' : question].filter(text => text.trim()).join('\n');
+      this.draft.left = undefined;
+      if (!speaker || !others.includes(speaker)) this.draft.speaker = this;
+    }
     this.question.value = this.draft.question;
-    this.question.addEventListener('input', () => { this.draft.question = this.question.value; this.changed(this.previewOpen ? 0 : 150); });
+    this.question.addEventListener('input', () => {
+      this.draft.question = this.question.value;
+      if (!this.question.value) this.draft.spoken = false;
+      this.changed(this.previewOpen ? 0 : 150);
+    });
     this.question.addEventListener('keydown', event => {
       if (event.isComposing) return;
       if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (!event.repeat) void this.submit(); }
@@ -89,7 +120,7 @@ export class Composer extends Component {
       this.draft.model = undefined;
       void this.host.store.setSettings({ provider: this.provider.value });
       this.drawProviders();
-      this.changed();
+      for (const composer of this.draft.shownBy ?? []) composer.changed();
     });
     this.packetText.addEventListener('input', () => {
       this.draft.edit = { text: this.packetText.value, from: this.draft.edit?.from ?? this.draft.seen?.text ?? '' };
@@ -97,11 +128,20 @@ export class Composer extends Component {
     });
     const on = this.draft.shownBy ??= new Set();
     on.add(this);
-    this.register(() => { on.delete(this); window.clearTimeout(this.pending); window.clearTimeout(this.wake); });
+    this.register(() => {
+      on.delete(this);
+      if (this.draft.speaker === this && this.mic.busy) {
+        (this.draft.left ??= []).push(this.question.value);
+        if (this.draft.question === this.question.value) this.draft.question = '';
+      }
+      window.clearTimeout(this.pending);
+      window.clearTimeout(this.wake);
+    });
     this.startClock();
     this.register(this.el.onWindowMigrated(() => this.startClock()));
     this.register(() => this.stopClock?.());
     this.register(this.host.store.subscribe(() => this.drawProviders()));
+    this.register(this.host.voice.subscribe(() => this.drawSend()));
     this.drawProviders();
   }
 
@@ -151,6 +191,25 @@ export class Composer extends Component {
     this.focus();
   }
 
+  /** Spoken words go only to the view they were spoken in, after what is there by now. Another view keeps its own text. */
+  private said(words: string) {
+    const { draft } = this, at = draft.speaker;
+    const add = (text: string) => [text.trimEnd(), words].filter(Boolean).join(' ');
+    draft.spoken = true;
+    if (!at || !draft.shownBy?.has(at)) {
+      // It was the last to close, because only one view is spoken in at a time.
+      const left = draft.left ??= [];
+      left.push(add(left.pop() ?? ''));
+      new Notice(`What you said is kept. It is in the question field when you open "${this.file?.basename}" again.`);
+      return;
+    }
+    draft.question = at.question.value = add(at.question.value);
+    at.changed();
+    if (inFront(at.el)) at.focus();
+  }
+
+  warn(message: string) { this.error.setText(message); this.error.show(); }
+
   async togglePreview(open = !this.previewOpen) {
     // Never show a packet that is a moment behind the question.
     if (open) await this.rebuild();
@@ -169,7 +228,8 @@ export class Composer extends Component {
 
   private drawProviders() {
     const { providers } = this.host.store.get(), chosen = this.chosen;
-    fill(this.provider, providers.map(label), () => providers.forEach(p => this.provider.createEl('option', { value: p.id, text: label(p) })));
+    fill(this.provider, providers.map(label), () => providers.forEach(p => this.provider.createEl('option', { value: p.id, text: inShort(label(p)), title: label(p) })));
+    this.bar.toggleClass('is-long', !!chosen && label(chosen).length > 14);
     if (!chosen) return;
     // Kept, so a change of settings elsewhere cannot swap the AI under a half-typed question.
     if (chosen.state !== 'checking') this.draft.provider ??= chosen.id;
@@ -354,7 +414,7 @@ export class Composer extends Component {
     const chosen = this.chosen;
     this.send.toggle(!this.view?.run);
     // The AI's name is the last thing read before the press.
-    this.send.find('span').setText(chosen ? `Send to ${chosen.name}` : 'Send');
+    this.send.find('span:not(.crosscheck-icon)').setText(chosen ? `Send to ${chosen.name}` : 'Send');
     for (const el of [this.send, this.notice.querySelector<HTMLButtonElement>('[data-cc="as-edited"]')]) {
       if (!el) continue;
       el.disabled = !this.question.value.trim() || !chosen || !usable(chosen);
@@ -363,7 +423,8 @@ export class Composer extends Component {
     }
   }
 
-  private get waiting() { return !!this.draft.sending || (this.previewOpen && this.reading); }
+  /** The question is not finished before its spoken words are written down. */
+  private get waiting() { return !!this.draft.sending || (this.previewOpen && this.reading) || this.mic.busy; }
 
   private async submit(asEdited = false) {
     if (this.send.disabled || this.waiting || this.view?.run) return;
@@ -382,7 +443,7 @@ export class Composer extends Component {
    * What there is to say afterwards goes to wherever the draft is on screen by then.
    */
   private async deliver(asEdited: boolean) {
-    const { draft } = this, { store } = this.host, ask = this.ask(), { seen, edit } = draft;
+    const { draft } = this, { store } = this.host, ask = this.ask(), { seen, edit, spoken } = draft;
     const shown = this.previewOpen ? this.packetText.value : undefined;
     let built: Result<Packet>;
     // Again if the page got a new name meanwhile.
@@ -403,7 +464,8 @@ export class Composer extends Component {
     if (!result.ok) { this.refuse(result.message); return; }
     // Anything typed while the question was being saved stays.
     if (draft.edit === edit) draft.edit = undefined;
-    if (draft.question === ask.question) { draft.question = ''; draft.seen = undefined; }
+    if (spoken && this.file) this.host.voice.asked.set(this.file, result.value);
+    if (draft.question === ask.question) { draft.question = ''; draft.seen = undefined; draft.spoken = false; }
     for (const composer of draft.shownBy ?? []) composer.sent(ask.question);
   }
 
@@ -422,8 +484,7 @@ export class Composer extends Component {
     if (this.gone) { new Notice(`"${this.file?.basename}" was deleted, so your question on it was not sent.`); return; }
     const at = this.nowAt();
     if (!at) { this.tellAway(message); return; }
-    at.error.setText(message);
-    at.error.show();
+    at.warn(message);
   }
 
   /** Opens the text and says why it was not sent yet. */
@@ -466,6 +527,8 @@ export class Composer extends Component {
 }
 
 const CHAT_CHANGED = 'The chat changed, so the text did too. Check it, then send.';
+/** A long name loses its middle, so that its ending, such as "(added)", stays in sight. */
+const inShort = (name: string) => name.length > 32 ? `${name.slice(0, 19).trimEnd()}…${name.slice(-12).trimStart()}` : name;
 const STALE = 'The question, the AI or the chat changed after you edited this text. That change is not in it.';
 
 /** A text field turns every line ending into a plain one. */

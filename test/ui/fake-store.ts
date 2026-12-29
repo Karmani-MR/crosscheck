@@ -53,7 +53,7 @@ export class FakeStore implements Store {
   ready = true;
   tasks: TaskNote[] = [];
   orphans: OrphanRun[] = [];
-  settings: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: 'codex' };
+  settings: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: 'codex', mute: false };
   modelLists: Record<string, ModelChoice[]> = { codex: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' }, { id: 'gpt-6.2-mini', name: 'GPT-6.2 mini' }] };
   providers = [
     provider('perplexity', 'Perplexity', 'signed-in', 'Signed in. Not tested with a question yet.', { where: 'Online, at Perplexity', limits: 'It may use services connected to your account, and it has no setting to prevent that.' }),

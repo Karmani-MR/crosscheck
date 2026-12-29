@@ -1,5 +1,6 @@
 import { Events, MarkdownView, Notice, type App, type PaneType, type Plugin } from 'obsidian';
 import type { Store } from '../app/store';
+import { ASSISTANT_VIEW, CrosscheckAssistantView } from './assistant-view';
 import type { Drafts } from './composer';
 import { AGENTS_VIEW } from './agents/view';
 import { tell } from './dom';
@@ -37,6 +38,26 @@ export class Actions {
     // The tab may have moved on while it was being shown.
     if (leaf.view instanceof CrosscheckPageView && leaf.view.path === path) { leaf.view.focusQuestion(); return leaf.view; }
     return undefined;
+  }
+
+  /** The panel beside a note. Without a chat to show it opens the one in front, or a new one. */
+  async openAssistant(path?: string) {
+    const { workspace } = this.app, open = workspace.getLeavesOfType(ASSISTANT_VIEW)[0];
+    const shown = open?.getViewState().state?.path as string | undefined;
+    // The panel comes back with Obsidian, and its chat may be gone by then.
+    path ??= [shown, this.current()].find(it => it && (!this.store.get().ready || this.isPage(it)));
+    if (!path) {
+      const made = await this.store.newChat();
+      if (!made.ok) { new Notice(made.message); return; }
+      path = made.value;
+    }
+    const leaf = await workspace.ensureSideLeaf(ASSISTANT_VIEW, 'right', { active: true, reveal: true, state: { path } });
+    if (leaf.view instanceof CrosscheckAssistantView) leaf.view.focusQuestion();
+  }
+
+  async newInAssistant(at?: HTMLElement) {
+    const made = await this.store.newChat();
+    if (made.ok) await this.openAssistant(made.value); else tell(at, made.message);
   }
 
   /** The start screen, for when there is no chat to open. */

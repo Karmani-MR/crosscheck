@@ -63,7 +63,8 @@ export const MAX_MODEL_LENGTH = 256;
 /** It can become an argument, so it must never look like a flag. */
 export const isModelName = (name: string) => /^\w[\w./:@-]*$/.test(name);
 export type AuthState = 'signed-in' | 'signed-out' | 'unknown';
-export interface ExecResult { code: number | null; stdout: string; stderr: string }
+/** `ended` is when the process is really gone, which can be a moment after it was stopped. */
+export interface ExecResult { code: number | null; stdout: string; stderr: string; ended?: Promise<void> }
 export interface RunOptions {
   model?: string;
   timeoutSeconds: number;
