@@ -1,0 +1,506 @@
+// The agent screens in a real Obsidian with the real engine and file gate, and a stand-in for Codex. Worked as a user would.
+// Run with: node test/ui/agents.mjs [light]
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+
+const look = process.argv.includes('light') ? 'light' : 'dark';
+const box = mkdtempSync(path.join(tmpdir(), 'agent-screens-'));
+const script = path.join(box, 'script.json'), gate = path.join(box, 'gate'), log = path.join(box, 'log');
+const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: path.join(box, 'state') };
+const tool = value => { rmSync(gate, { force: true }); writeFileSync(script, JSON.stringify(value)); };
+// What comes after the last line break is still being written.
+const asked = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1).map(l => JSON.parse(l)) : [];
+const step = name => console.log('-', name);
+const PLAN = 'Harbor/Kayak rental plan.md', FLEET = 'Harbor/Fleet.md', OPENING = 'Harbor/Season opening.md', BOOKING = 'Notes/Booking questions.md';
+
+let o = await open({ env, dark: look === 'dark' }), page = o.page, keys = page.keyboard;
+const engine = (name, ...args) => page.evaluate(([id, name, args]) => window.app.plugins.plugins[id].store.agents[name](...args), [manifest.id, name, args]);
+const until = async (what, test) => { for (let i = 0; i < 100; i++) { if (await test()) return; await wait(100); } throw new Error(`Timed out: ${what}`); };
+const command = id => page.evaluate(id => window.app.commands.executeCommandById(`crosscheck:${id}`), id);
+const pane = selector => page.locator(`.crosscheck-pane:visible ${selector}`);
+const press = action => pane(`[data-action="${action}"]`).first().click();
+const card = i => pane(`[data-change="${i}"]`);
+const lines = async i => (await card(i).locator('.crosscheck-diff-line:not([data-line="same"])').evaluateAll(els => els.map(e => ({ added: '+', removed: '-' })[e.dataset.line] + e.querySelector('.crosscheck-diff-text').textContent)));
+const inPane = () => page.evaluate(() => !!document.activeElement.closest('.crosscheck-pane'));
+const shot = name => o.shot(`agents-${name}-${look}`);
+const ran = () => until('the run ends', async () => !['working', 'changing'].includes((await engine('get')).runs[0].state));
+const text = () => page.locator('.crosscheck-desk-main').innerText();
+const noOverflow = async () => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.crosscheck-desk *')].filter(e => e.checkVisibility() && !e.closest('.crosscheck-unseen, textarea') && e.clientWidth && e.scrollWidth > e.clientWidth + 8 && getComputedStyle(e).overflowX === 'visible' && getComputedStyle(e).display !== 'inline').map(e => e.className)), []);
+
+try {
+  step('nothing of it shows until the pilot is turned on');
+  await page.evaluate(([id, file]) => window.app.plugins.plugins[id].store.setProvider('codex', { file }), [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  await command('open-agents');
+  await wait(300);
+  assert.equal(await page.locator('.crosscheck-desk').count(), 0);
+  await command('open-list');
+  await page.locator('.crosscheck-list-bar').waitFor();
+  assert.equal(await page.locator('[data-action="agents"]').isVisible(), false);
+  assert.ok((await engine('turnOn', true)).ok);
+  await page.locator('[data-action="agents"]').click();
+  await page.locator('.crosscheck-desk').waitFor();
+  assert.match(await text(), /Give a job once/);
+  await shot('first');
+
+  step('make an agent, by keyboard');
+  await pane('button').first().focus();
+  await keys.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'name');
+  await keys.type('Editor');
+  await keys.press('Tab');
+  await keys.type('Keep the shop notes up to date');
+  await press('save');
+  assert.match(await pane('[role="alert"]').innerText(), /at least one folder/);
+  for (const [folder, access] of [['Harbor', 'create'], ['Notes', 'edit']]) {
+    await pane('[data-action="add-folder"]').focus();
+    await keys.press('Enter');
+    await page.locator('.prompt-input').waitFor();
+    await keys.type(folder);
+    await keys.press('Enter');
+    await until('the new folder has the focus', () => page.evaluate(() => document.activeElement.tagName === 'SELECT'));
+    assert.equal(await page.evaluate(() => document.activeElement.value), 'read', 'a new folder is read only');
+    await page.locator(`[data-folder="${folder}"] select`).selectOption(access);
+  }
+  assert.match(await text(), /Not available yet\s+Search the web\s+Run commands on this computer\s+Work in the cloud/);
+  assert.equal(await pane(':is(input[type="checkbox"], .checkbox-container)').count(), 0, 'no switches for what is not there');
+  await noOverflow();
+  await shot('form');
+  await press('save');
+  const [agent] = (await engine('get')).agents;
+  assert.deepEqual(agent.folders, [{ path: 'Harbor', edit: true, create: true }, { path: 'Notes', edit: true, create: false }]);
+
+  step('type a task, choose notes and see exactly what goes out');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'task');
+  await press('run');
+  assert.match(await pane('[role="alert"]').innerText(), /Write a task first/);
+  await keys.type('Add an owner to each open point.');
+  for (const note of [PLAN, FLEET, OPENING, BOOKING]) await pane(`[data-note="${note}"]`).check();
+  await until('what is sent shows', async () => /It may change Harbor\/Kayak rental plan\.md/.test(await text()));
+  await press('show-text');
+  let exact = await pane('.crosscheck-exact-text').inputValue();
+  assert.ok(exact.includes('Add an owner to each open point.') && exact.includes('Twelve kayaks'));
+  await noOverflow();
+  await shot('task');
+  await press('show-text');
+  await pane('[data-action="run"]').scrollIntoViewIfNeeded();
+  await shot('task-end');
+
+  step('a note that changed after the look is not sent');
+  const plan = o.read(PLAN);
+  writeFileSync(path.join(o.vault, PLAN), `${plan}- Changed\n`);
+  await wait(300);
+  await press('run');
+  assert.match(await pane('[role="alert"]').innerText(), /Look at the text again/);
+  writeFileSync(path.join(o.vault, PLAN), plan);
+  await wait(300);
+  await press('run');
+  assert.match(await pane('[role="alert"]').innerText(), /Look at the text again/);
+  assert.equal(asked().length, 0);
+
+  step('watch it, type elsewhere, stop it');
+  tool({ gate, activity: 3, operations: [{ kind: 'append', file: 'Fleet.md', text: '- Never.' }] });
+  const fleet = o.read(FLEET);
+  // Every new look has IDs of its own.
+  exact = await pane('.crosscheck-exact-text').inputValue();
+  await press('run');
+  await pane('[data-action="stop"]').waitFor();
+  await until('it started', () => asked().length === 1);
+  assert.equal(asked()[0].prompt, exact, 'what was on screen is what was sent');
+  await wait(1200);
+  await shot('working');
+  await pane('[data-action="stop"]').focus();
+  await keys.press('Enter');
+  await ran();
+  assert.match(await text(), /You stopped this run\. No notes were changed/);
+  assert.equal(o.read(FLEET), fleet);
+  assert.ok(await inPane(), 'the focus is not lost');
+
+  step('every added, replaced, removed and created line shows');
+  const booking = o.read(BOOKING), first = booking.split('\n').find(l => /^- /.test(l)), changed = first.replace(/(\w+)(\W*)$/, 'soon$2');
+  tool({ operations: [
+    { kind: 'append', file: 'Kayak rental plan.md', text: '- Owner: Ana\n- Backup: Ben' },
+    { kind: 'replace', file: 'Booking questions.md', text: booking.replace(first, `${changed}\n- Who calls the school group?`) },
+    { kind: 'create', folder: 'Harbor', name: 'Handoff.md', text: '# Handoff\n\n- Call Ana first' },
+    { kind: 'replace', file: 'Season opening.md', text: `---\nsupplier: North pier\n---\n${o.read(OPENING).replace(/^---\n[\s\S]*?\n---\n/, '')}` },
+    { kind: 'delete', file: 'Fleet.md' },
+  ] });
+  const opening = o.read(OPENING);
+  await page.locator('[data-place^="task:"]').click();
+  await press('run');
+  await ran();
+  await until('the result shows', () => card(4).isVisible());
+  assert.deepEqual(await lines(0), ['+- Owner: Ana', '+- Backup: Ben']);
+  assert.deepEqual(await lines(1), [`-${first}`, `+${changed}`, '+- Who calls the school group?']);
+  assert.deepEqual(await lines(2), ['+# Handoff', '+', '+- Call Ana first']);
+  assert.deepEqual(await lines(4), fleet.replace(/\n$/, '').split('\n').map(l => `-${l}`));
+  assert.ok((await lines(3)).includes('+supplier: North pier'));
+  assert.equal(await pane('.crosscheck-changes').last().locator('[data-state="held"]').count(), 2, 'what waits is at the end');
+  await noOverflow();
+  await shot('result');
+  const nameless = await page.evaluate(() => [...document.querySelectorAll('.crosscheck-desk :is(button, input, select, textarea)')].filter(e => e.checkVisibility()
+    && !(e.ariaLabel || (e.innerText?.trim() && e.tagName === 'BUTTON') || e.closest('label')?.innerText.trim() || document.getElementById(e.getAttribute('aria-labelledby'))?.textContent)).map(e => e.outerHTML.slice(0, 120)));
+  assert.deepEqual(nameless, []);
+
+  step('approve one with its property, then leave the other out');
+  await press('waiting');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.change), '3');
+  await shot('waiting');
+  const tick = card(3).locator('[data-allow="supplier"]');
+  assert.equal(await tick.isChecked(), false);
+  await tick.check();
+  await card(4).locator('[data-action="leave-out"]').click();
+  await until('it is left out', async () => await card(4).getAttribute('data-state') === 'left-out');
+  assert.equal(o.read(FLEET), fleet);
+  assert.equal(await tick.isChecked(), true, 'the tick stays when another change is settled');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.change), '3', 'the focus goes to what still waits');
+  await card(3).locator('[data-action="approve"]').click();
+  await until('it is applied', async () => await card(3).getAttribute('data-state') === 'applied');
+  assert.match(o.read(OPENING), /supplier: North pier/);
+  assert.ok(await inPane());
+
+  step('undo one file, and a note edited since is left alone');
+  await card(0).locator('[data-action="undo"]').click();
+  await until('it is undone', async () => await card(0).getAttribute('data-state') === 'undone');
+  assert.equal(o.read(PLAN), plan);
+  assert.match(o.read(BOOKING), /Who calls the school group/);
+  const mine = `${o.read(OPENING)}Mine.\n`;
+  writeFileSync(path.join(o.vault, OPENING), mine);
+  await wait(500);
+  await card(3).locator('[data-action="undo"]').click();
+  await until('it says why', async () => /changed after this run/.test(await card(3).innerText()));
+  assert.equal(o.read(OPENING), mine);
+  assert.match(await card(3).innerText(), /^Changed, not undone/);
+  await shot('undone');
+
+  step('after a restart the same lines show, and the whole run can be undone');
+  const before = [await lines(0), await lines(1), await lines(2), await lines(3), await lines(4)], { vault } = o;
+  assert.deepEqual(o.errors, []);
+  await o.close({ keep: true });
+  o = await open({ env, vault, dark: look === 'dark' });
+  ({ page } = o); keys = page.keyboard;
+  await command('open-agents');
+  await page.locator('[data-place^="run:"]').first().click();
+  assert.deepEqual([await lines(0), await lines(1), await lines(2), await lines(3), await lines(4)], before);
+  await press('undo-run');
+  const ask = page.locator('.modal:visible');
+  await ask.waitFor();
+  assert.match(await ask.innerText(), /Harbor\/Handoff\.md/);
+  await shot('ask');
+  await ask.getByRole('button', { name: 'Undo' }).click();
+  await until('the note is gone', () => !existsSync(path.join(vault, 'Harbor/Handoff.md')));
+  await until('the question closes', async () => await ask.count() === 0);
+  assert.equal(o.read(BOOKING), booking);
+  assert.equal(o.read(OPENING), mine);
+  await wait(300);
+  assert.ok(await inPane(), 'the focus is not lost');
+  assert.match(await text(), /Not everything could be undone/);
+
+  step('an open note is not sent, and closing it makes it usable again');
+  const openNote = path => page.evaluate(async path => { const { workspace, vault } = window.app; await workspace.getLeaf('tab').openFile(vault.getFileByPath(path)); }, path);
+  const closeNotes = () => page.evaluate(() => { const { workspace } = window.app; workspace.detachLeavesOfType('markdown'); workspace.setActiveLeaf(workspace.getLeavesOfType('crosscheck-agents')[0]); });
+  const back = () => page.evaluate(() => { const { workspace } = window.app; workspace.setActiveLeaf(workspace.getLeavesOfType('crosscheck-agents')[0], { focus: true }); });
+  const place = name => page.locator(`[data-place="${name}"]`).click();
+  await place(`task:${agent.id}`);
+  await pane('[data-field="task"]').fill('Tidy the harbor notes.');
+  for (const note of [FLEET, PLAN]) await pane(`[data-note="${note}"]`).check();
+  await openNote(FLEET);
+  await back();
+  await until('it says so', async () => /Not sent: Harbor\/Fleet\.md\. Close the note/.test(await text()));
+  await shot('open-note');
+  await closeNotes();
+  await until('it is sent again', async () => { const t = await text(); return /It may change .*Harbor\/Fleet\.md/.test(t) && !/Not sent/.test(t); });
+
+  step('the list of notes follows the vault, and the task, the ticks and the focus stay');
+  const change = (how, from, to) => page.evaluate(async ([how, from, to]) => {
+    const { vault } = window.app;
+    if (how === 'create') await vault.create(from, 'New');
+    else await vault[how](vault.getFileByPath(from), to);
+  }, [how, from, to]);
+  const choice = note => pane(`[data-note="${note}"]`);
+  const held = () => page.evaluate(() => document.activeElement.dataset.note ?? document.activeElement.dataset.field ?? document.activeElement.className);
+  const kept = async () => { assert.equal(await pane('[data-field="task"]').inputValue(), 'Tidy the harbor notes.'); assert.equal(await choice(PLAN).isChecked(), true); };
+  await choice(PLAN).focus();
+  await change('create', 'Harbor/Extra.md');
+  await choice('Harbor/Extra.md').waitFor();
+  assert.equal(await held(), PLAN);
+  await change('rename', FLEET, 'Harbor/Boats.md');
+  await choice('Harbor/Boats.md').waitFor();
+  assert.equal(await choice(FLEET).count(), 0);
+  assert.equal(await choice('Harbor/Boats.md').isChecked(), false, 'another name is not chosen by itself');
+  assert.match(await text(), /Not sent: Harbor\/Fleet\.md/);
+  assert.equal(await held(), PLAN);
+  await kept();
+  await shot('renamed-note');
+  // Run pressed at once, before the list was drawn again: nothing starts, and the list is still right.
+  const runs = (await engine('get')).runs.length;
+  await page.evaluate(async ([from, to]) => {
+    const { vault } = window.app;
+    await vault.rename(vault.getFileByPath(from), to);
+    [...document.querySelectorAll('.crosscheck-pane [data-action="run"]')].find(b => b.offsetParent).click();
+  }, ['Harbor/Boats.md', FLEET]);
+  await choice(FLEET).waitFor({ timeout: 3000 });
+  assert.equal(await choice('Harbor/Boats.md').count(), 0);
+  assert.equal((await engine('get')).runs.length, runs);
+  await choice('Harbor/Extra.md').focus();
+  await change('delete', 'Harbor/Extra.md');
+  await until('it is gone', async () => await choice('Harbor/Extra.md').count() === 0);
+  assert.ok(await inPane(), 'the focus is not lost with its note');
+  assert.equal(await choice(FLEET).isChecked(), true);
+  await until('all of it is sent again', async () => !/Not sent/.test(await text()));
+  await kept();
+
+  step('an update leaves typing, the selection and the focus alone');
+  const draft = { name: 'Reader', job: 'Second agent', instructions: '', model: '', enabled: true, folders: [{ path: 'Notes', edit: false, create: false }] };
+  const steady = async (field, value, update) => {
+    await pane(`[data-field="${field}"]`).fill(value);
+    await page.evaluate(field => { const e = document.querySelector(`.crosscheck-pane:not([style*="none"]) [data-field="${field}"]`); e.setSelectionRange(2, 5); }, field);
+    assert.ok((await update()).ok);
+    assert.deepEqual(await page.evaluate(() => { const e = document.activeElement; return [e.dataset.field, e.value, e.selectionStart, e.selectionEnd]; }), [field, value, 2, 5]);
+  };
+  await steady('task', 'Tidy the harbor notes now.', () => engine('saveAgent', draft));
+  const reader = (await engine('get')).agents.find(a => a.name === 'Reader');
+  await press('copy');
+  assert.equal(await pane('[data-field="name"]').inputValue(), 'Editor copy');
+  await steady('name', 'Harbor editor', () => engine('saveAgent', { ...draft, job: 'Third job' }, reader.id));
+
+  step('duplicate an agent, then remove it');
+  await press('save');
+  const twin = (await engine('get')).agents.find(a => a.name === 'Harbor editor');
+  assert.deepEqual([twin.job, twin.folders], [agent.job, agent.folders]);
+  await press('remove');
+  await page.locator('.modal:visible').getByRole('button', { name: 'Remove' }).click();
+  await until('it is gone', async () => !(await engine('get')).agents.some(a => a.id === twin.id));
+  await until('the focus is back in the tab', inPane);
+
+  step('a change that cannot be saved stays in the form, and nothing is removed');
+  const own = path.join(box, 'state/crosscheck', readdirSync(path.join(box, 'state/crosscheck'))[0]);
+  await place(`task:${reader.id}`);
+  await press('edit');
+  await pane('[data-field="job"]').fill('Not saved');
+  chmodSync(own, 0o500);
+  try {
+    await press('save');
+    await until('the form says why', async () => (await pane('[role="alert"]').innerText()).trim() !== '');
+    assert.equal(await pane('[data-field="job"]').inputValue(), 'Not saved');
+    assert.equal((await engine('get')).agents.find(a => a.id === reader.id).job, 'Third job');
+    await shot('not-saved');
+    await press('cancel');
+    await press('remove');
+    await page.locator('.modal:visible').getByRole('button', { name: 'Remove' }).click();
+    await until('the question says why', async () => /could not|cannot|can't/i.test(await page.locator('.modal:visible').innerText()));
+    assert.ok((await engine('get')).agents.some(a => a.id === reader.id));
+    await page.locator('.modal:visible').getByRole('button', { name: 'Cancel' }).click();
+  } finally { chmodSync(own, 0o700); }
+
+  step('a move, a deletion and hidden characters wait, and each says what it is');
+  tool({ operations: [
+    { kind: 'move', file: 'Fleet.md', folder: 'Harbor', name: 'Boats.md' },
+    { kind: 'append', file: 'Kayak rental plan.md', text: '- Price\u200b list' },
+    { kind: 'create', folder: 'Harbor', name: 'Season opening.md', text: 'Never written' },
+  ] });
+  await place(`task:${agent.id}`);
+  await wait(400);
+  await press('run');
+  await ran();
+  await until('the result shows', () => card(1).isVisible());
+  const gone = fleet.replace(/\n$/, '').split('\n');
+  assert.match(await card(0).innerText(), /^Wants to move\s+Harbor\/Fleet\.md to Harbor\/Boats\.md/);
+  assert.deepEqual(await lines(0), [...gone.map(l => `+${l}`), ...gone.map(l => `-${l}`)], 'the new place and the old one');
+  assert.match(await card(1).innerText(), /Price\s*U\+200B\s* list/);
+  assert.match(await card(2).innerText(), /^Skipped[\s\S]*already exists/);
+  await noOverflow();
+  await shot('move');
+
+  step('a refused approval says why and can be repeated');
+  await openNote(FLEET);
+  await back();
+  await card(0).locator('[data-action="approve"]').click();
+  await until('it says why', async () => /Close the note in every tab/.test(await card(0).innerText()));
+  assert.equal(o.read(FLEET), fleet);
+  await closeNotes();
+  await card(0).locator('[data-action="approve"]').click();
+  await until('it moved', async () => await card(0).getAttribute('data-state') === 'applied');
+  assert.equal(o.read('Harbor/Boats.md'), fleet);
+  assert.equal(existsSync(path.join(vault, FLEET)), false);
+
+  step('undoing the run says what is canceled, and Cancel does nothing');
+  await press('undo-run');
+  assert.match(await page.locator('.modal:visible').innerText(), /1 change that still waits for you will be canceled/);
+  await page.locator('.modal:visible').getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.action), 'undo-run');
+  assert.equal(await card(1).getAttribute('data-state'), 'held');
+
+  step('after the agent changed, what waits can only be left out');
+  const moved = await page.locator('.crosscheck-desk-list .is-active').getAttribute('data-place');
+  await place(`task:${agent.id}`);
+  await press('edit');
+  assert.equal(await pane('input[type="checkbox"]').isChecked(), true);
+  await pane('[data-field="job"]').fill('Keep the harbor notes up to date');
+  await press('save');
+  await place(moved);
+  assert.match(await text(), /changed after this run, so what still waits can only be left out/);
+  assert.equal(await pane('[data-action="approve"]').count(), 0);
+  await shot('no-approval');
+  await card(1).locator('[data-action="leave-out"]').click();
+  await until('it is left out', async () => await card(1).getAttribute('data-state') === 'left-out');
+  await card(0).locator('[data-action="undo"]').click();
+  if (await page.locator('.modal:visible').count()) await page.locator('.modal:visible').getByRole('button', { name: 'Undo' }).click();
+  await until('the move is undone', async () => await card(0).getAttribute('data-state') === 'undone');
+  assert.equal(o.read(FLEET), fleet);
+  assert.equal(existsSync(path.join(vault, 'Harbor/Boats.md')), false);
+
+  step('a run that was cut off says so and is not sent again');
+  tool({ gate, operations: [{ kind: 'append', file: 'Fleet.md', text: '- Never.' }] });
+  await place(`task:${agent.id}`);
+  await wait(400);
+  const count = asked().length;
+  await press('run');
+  await until('it started', () => asked().length === count + 1);
+  assert.deepEqual(o.errors, []);
+  await o.close({ kill: true, keep: true });
+  writeFileSync(gate, '');
+  o = await open({ env, vault, dark: look === 'dark' });
+  ({ page } = o); keys = page.keyboard;
+  await command('open-agents');
+  await page.locator('[data-place^="run:"]').first().click();
+  assert.match(await text(), /Cut off[\s\S]*closed before Codex answered\. No notes were changed/);
+  assert.equal(await pane('[data-action="stop"]:visible').count(), 0);
+  assert.equal(asked().length, count + 1);
+  assert.match(await page.locator('.crosscheck-desk-list').innerText(), /Keep the harbor notes up to date[\s\S]*Reader/, 'the agents are as they were left');
+  await shot('cut-off');
+
+  step('Save uses only this tab’s form, including its model, folders and access');
+  const otherTab = () => page.evaluate(async () => {
+    const { workspace } = window.app;
+    window.firstAgentTab = workspace.activeLeaf;
+    window.secondAgentTab = workspace.getLeaf('tab');
+    await window.secondAgentTab.setViewState({ type: 'crosscheck-agents', active: true });
+  });
+  const switchTab = second => page.evaluate(second => {
+    window.app.workspace.setActiveLeaf(second ? window.secondAgentTab : window.firstAgentTab, { focus: true });
+  }, second);
+  const closeOther = () => page.evaluate(() => {
+    window.secondAgentTab.detach();
+    window.app.workspace.setActiveLeaf(window.firstAgentTab, { focus: true });
+  });
+  const openAgent = id => page.locator(`[data-place="task:${id}"]:visible`).click();
+  const instructions = () => pane('.crosscheck-agent-form textarea');
+  const level = folder => pane(`[data-folder="${folder}"] select`);
+  const savedReader = async () => (await engine('get')).agents.find(a => a.id === reader.id);
+  const beforeTabs = await savedReader();
+  await openAgent(reader.id);
+  await press('edit');
+  await otherTab();
+  await openAgent(reader.id);
+  await press('edit');
+  await switchTab(false);
+  await instructions().fill('Keep the original dates.');
+  await switchTab(true);
+  await pane('[data-field="name"]').fill('Other reader');
+  await pane('[data-field="job"]').fill('Read the plans');
+  await instructions().fill('Group the notes by topic.');
+  await pane('input[type="checkbox"]').uncheck();
+  const tabModel = () => pane('[data-field="model"]');
+  if (await pane('select[data-field="model"]').count()) await tabModel().selectOption('stand-in-large');
+  else await tabModel().fill('stand-in-large');
+  await level('Notes').selectOption('create');
+  await press('add-folder');
+  await page.locator('.prompt-input').fill('Harbor');
+  await keys.press('Enter');
+  await level('Harbor').selectOption('edit');
+  await shot('other-form');
+  await switchTab(false);
+  assert.equal(await instructions().inputValue(), 'Keep the original dates.');
+  assert.equal(await level('Notes').inputValue(), 'read');
+  assert.equal(await level('Harbor').count(), 0);
+  assert.equal(await tabModel().inputValue(), '');
+  await shot('saving-form');
+  await press('save');
+  assert.deepEqual(await savedReader(), { ...beforeTabs, instructions: 'Keep the original dates.' });
+
+  step('saving in one tab leaves the other draft intact through navigation and a closed tab');
+  await switchTab(true);
+  await openAgent(reader.id);
+  await press('edit');
+  assert.equal(await instructions().inputValue(), 'Group the notes by topic.');
+  await closeOther();
+  await otherTab();
+  await openAgent(reader.id);
+  await press('edit');
+  assert.equal(await instructions().inputValue(), 'Group the notes by topic.');
+  assert.equal(await tabModel().inputValue(), 'stand-in-large');
+  assert.equal(await level('Notes').inputValue(), 'create');
+  assert.equal(await level('Harbor').inputValue(), 'edit');
+  assert.equal(await pane('[data-field="name"]').inputValue(), 'Other reader');
+  assert.equal(await pane('[data-field="job"]').inputValue(), 'Read the plans');
+  assert.equal(await pane('input[type="checkbox"]').isChecked(), false);
+  await press('cancel');
+  await closeOther();
+  const narrowRun = await page.locator('[data-place^="run:"]').nth(2).getAttribute('data-place');
+
+  step('Run sends only this tab’s task and notes, with the exact text hidden or open');
+  tool({ operations: [] });
+  await openAgent(agent.id);
+  await otherTab();
+  await openAgent(agent.id);
+  const outgoing = [];
+  for (const show of [false, true]) {
+    await switchTab(false);
+    await openAgent(agent.id);
+    await pane('[data-field="task"]').fill('Check the fleet.');
+    await choice(PLAN).uncheck();
+    await choice(FLEET).check();
+    await switchTab(true);
+    await pane('[data-field="task"]').fill('Check the plan.');
+    await choice(FLEET).uncheck();
+    await choice(PLAN).check();
+    await switchTab(false);
+    await openAgent(agent.id);
+    await wait(400);
+    if (show) await press('show-text');
+    assert.equal(await pane('[data-field="task"]').inputValue(), 'Check the fleet.');
+    assert.equal(await pane('.crosscheck-exact-text').isVisible(), show);
+    await shot(show ? 'two-tasks-open' : 'two-tasks-closed');
+    const preview = await pane('.crosscheck-exact-text').inputValue();
+    const fleetTick = await choice(FLEET).isChecked(), planTick = await choice(PLAN).isChecked();
+    const start = asked().length;
+    await press('run');
+    await until('the stand-in got a task', () => asked().length === start + 1);
+    await ran();
+    const { prompt } = asked()[start];
+    assert.equal(prompt, preview);
+    outgoing.push({ show, fleetTick, planTick, task: prompt.split('Task from the user:\n').at(-1),
+      fleet: prompt.includes('name="Fleet.md"'), plan: prompt.includes('name="Kayak rental plan.md"') });
+  }
+  assert.deepEqual(outgoing, [false, true].map(show => ({ show, fleetTick: true, planTick: false, task: 'Check the fleet.', fleet: true, plan: false })));
+  await closeOther();
+  await otherTab();
+  await openAgent(agent.id);
+  assert.equal(await pane('[data-field="task"]').inputValue(), 'Check the plan.');
+  assert.equal(await choice(PLAN).isChecked(), true);
+  assert.equal(await choice(FLEET).isChecked(), false);
+  await closeOther();
+  await place(narrowRun);
+
+  step('a narrow tab shows one thing at a time');
+  await page.evaluate(() => { const l = window.app.workspace.getLeavesOfType('crosscheck-agents')[0]; l.view.containerEl.style.width = '380px'; });
+  await wait(300);
+  await noOverflow();
+  await shot('narrow');
+  await page.getByRole('button', { name: 'All agents' }).click();
+  assert.equal(await page.locator('.crosscheck-desk-list').isVisible(), true);
+  assert.equal(await page.locator('.crosscheck-desk-main').isVisible(), false);
+  await shot('narrow-list');
+  await page.locator('[data-action="new-agent"]').click();
+  await press('cancel');
+  assert.ok(await page.evaluate(() => !!document.activeElement.closest('.crosscheck-desk-list')), 'the focus is in the list that shows');
+
+  step('turning it off hides it all and says so');
+  await engine('turnOn', false);
+  assert.match(await page.locator('.crosscheck-start:visible').innerText(), /pilot, and turned off/);
+  assert.deepEqual(o.errors, []);
+  console.log('passed');
+} catch (error) { console.log(o.errors); await shot('failed').catch(() => {}); throw error; } finally { await o.close(); rmSync(box, { recursive: true, force: true }); }

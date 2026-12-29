@@ -112,6 +112,18 @@ export function tell(button: HTMLElement | undefined, short: string, long = shor
   }, 3000);
 }
 
+/** The up and down arrows go from one button of a list to the next. */
+export function arrowKeys(root: HTMLElement) {
+  root.addEventListener('keydown', event => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    const all = root.findAll('button').filter(el => el.isShown()), next = all[all.indexOf(event.target as HTMLElement) + step];
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+  });
+}
+
 let labels = 0;
 /** Names a field or group for screen readers. Obsidian shows every aria-label as a tooltip, which is only noise here. */
 export function named(el: HTMLElement, text: string) {

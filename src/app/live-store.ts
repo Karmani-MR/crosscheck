@@ -14,6 +14,9 @@ import { findProgram, forgetShell } from '../runtime/locate';
 import { stopAllNow } from '../runtime/process';
 import { check, listModels, modelProblem, run, type RunInput } from '../runtime/run';
 import { stay } from '../notice';
+import { obsidianFiles, templateFolders } from '../agent-files/obsidian';
+import { privateFolder } from './agent-log';
+import { AgentRuns } from './agents';
 import { Answers, isAnswer } from './answers';
 import { crashFile } from './crash-file';
 import { asAsked, buildPacket, copyText } from './packet';
@@ -70,6 +73,8 @@ export class LiveStore implements Store {
   private closed = false;
   private device = '';
   private leftovers: Leftovers;
+  /** Apart from the chats: only its file gate writes to notes, and only while the user has it on. */
+  readonly agents: AgentRuns;
   private answers: Answers;
   /** Names of notes being made. Obsidian would write a second one over the first. */
   private taken = new Set<string>();
@@ -79,7 +84,31 @@ export class LiveStore implements Store {
   constructor(private plugin: Plugin) {
     const adapter = this.app.vault.adapter;
     this.leftovers = new Leftovers(crashFile(plugin.manifest.id, adapter instanceof FileSystemAdapter ? adapter.getBasePath() : ''));
-    this.answers = new Answers(this.app.vault, () => this.settings.answers.trim() || DEFAULTS.answers);
+    const answers = () => this.settings.answers.trim() || DEFAULTS.answers;
+    this.answers = new Answers(this.app.vault, answers);
+    this.agents = new AgentRuns({
+      folder: make => {
+        const problem = !(adapter instanceof FileSystemAdapter) ? 'Agents need a vault on this computer.' : process.platform === 'win32' ? 'Agents do not work on Windows yet.' : '';
+        if (problem && make) throw new Error(problem);
+        return problem ? '' : privateFolder((adapter as FileSystemAdapter).getBasePath(), make);
+      },
+      gate: history => {
+        // Asked first, because reading the history without it would mark cut-off changes as uncertain for good.
+        templateFolders(this.app);
+        return obsidianFiles(this.app, history, true, () => [answers()]);
+      },
+      tool: () => this.local<Prefs>('provider-codex')?.file ?? '',
+      ask: input => this.ask(input),
+      tree: () => {
+        const folders: string[] = [], notes: string[] = [];
+        for (const file of this.app.vault.getAllLoadedFiles()) {
+          if (file instanceof TFolder) { if (!file.isRoot()) folders.push(file.path); }
+          else if (file instanceof TFile && file.extension === 'md') notes.push(file.path);
+        }
+        return { folders, notes };
+      },
+      closed: () => this.closed,
+    });
   }
 
   private get app() { return this.plugin.app; }
@@ -128,6 +157,8 @@ export class LiveStore implements Store {
       await Promise.all(vault.getMarkdownFiles().filter(file => this.isPage(file)).map(file => this.read(file)));
       this.ready = true;
       this.emit();
+      // Not earlier: until the other plugins are loaded, the gate cannot tell which folders hold templates.
+      if (!this.closed) this.agents.start();
     });
     return true;
   }
@@ -534,7 +565,7 @@ export class LiveStore implements Store {
     if (change.model) void this.remember(provider, change.model);
     const moved = change.file !== undefined && change.file.trim() !== (this.prefs(provider).file ?? '');
     this.savePrefs(provider, { ...change, ...(change.file === undefined ? {} : { file: change.file.trim() }), ...(moved ? { answeredAt: undefined } : {}) });
-    if (moved) void this.look(provider);
+    if (moved) { this.agents.changed(); void this.look(provider); }
     else { const view = this.views.get(id)!; this.show(provider, view.state, view.message); }
   }
 

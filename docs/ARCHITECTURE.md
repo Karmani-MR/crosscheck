@@ -3,12 +3,14 @@
 ```
 src/ui  ->  src/app (Store)  ->  src/page (text in, text out)
                              ->  src/runtime  ->  src/providers
+        ->  src/app (Agents) ->  src/runtime, src/agent-files
 ```
 
 - **Page** (`src/page/`): pure functions from page text to page text. No Obsidian, no clock. The format is in [PAGE_FORMAT.md](PAGE_FORMAT.md).
 - **Providers** (`src/providers/`): data and parsers for each tool, and in `own.ts` what makes an AI the user added valid. See [ADDING_A_PROVIDER.md](ADDING_A_PROVIDER.md).
 - **Runtime** (`src/runtime/`): finds tools, starts them without a shell, stops them and cleans up after a crash. `server.ts` asks a server on this computer or a service online, with a key that `key.ts` reads for that one request.
-- **App** (`src/app/`): the store. The only code that touches the vault, builds the packet and starts runs.
+- **App** (`src/app/`): the store. It alone changes chats, builds the text to send and starts runs. `agents.ts` runs agents.
+- **File gate** (`src/agent-files/`): the only code that changes notes that are not chats. See [AGENT_FILES.md](AGENT_FILES.md).
 - **UI** (`src/ui/`): draws a `Snapshot` and a `PageView` and calls the store. It holds no facts of its own.
 
 ## One turn
@@ -25,6 +27,18 @@ Every change goes the same way: read the note and its answer files, prepare the 
 Every turn sends a full packet, so no tool needs its own memory of the conversation, and switching costs nothing.
 
 Added AIs are kept in Obsidian's local storage under `crosscheck-own-ais`, and checked again each time they are read. They never go into `data.json`, which may sync.
+
+## One agent run
+
+`src/app/agents-contract.ts` is what the UI sees.
+
+1. `prepare` asks the gate for the picked notes and builds the text. The plan it returns can be used once, and only as that same object.
+2. `run` reads the notes again. The text must still be the same. The run is saved as "working" in `runs.json` before Codex starts.
+3. Codex runs as for a chat, with its tools off, with the gate's reply format.
+4. The run is saved as "changing". The gate checks the whole list of changes, saves its own record and applies them one by one, asking before each whether this very agent may still work.
+5. Approve, leave out and undo go to the gate one change at a time, and only for the record that was on screen.
+
+`runs.json` and the gate's records are in a private folder outside the vault. The gate's record is what counts: `runs.json` only labels it. At a start, "working" and "changing" become "interrupted". The agents, their folders and the switch are in `agents.json` beside it. They are not in local storage, which reaches the disk seconds late: after a crash, a folder right that was just taken away came back.
 
 ## Run states
 
@@ -45,6 +59,7 @@ View types are `crosscheck-page` and `crosscheck-list`. Command IDs are `new-pag
 | `[data-group="needs-you"] [data-page="path"]` | List entry. Groups are `needs-you`, `running`, `quiet` |
 | `[data-provider="codex"][data-state]` | Settings row |
 | `[data-memory="codex"]` | Its memory switch |
+| `[data-agents="switch"]` | The switch for agents |
 | `.crosscheck-own-form [data-own="name"]` | Form for an added AI. Fields are `name`, `url`, `env`, `file`, `args`, `model`, as far as they apply |
 
 ## Testing

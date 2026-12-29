@@ -1,7 +1,9 @@
 import { ItemView, Keymap, type WorkspaceLeaf } from 'obsidian';
+import type { Agents } from '../app/agents-contract';
 import type { PageSummary, Snapshot, Store, TaskNote } from '../app/store';
 import type { Actions } from './actions';
-import { Row, Rows, button, fill } from './dom';
+import { AGENTS_ICON } from './agents/view';
+import { Row, Rows, arrowKeys, button, fill } from './dom';
 import { ICON } from './host';
 import { noteName } from './names';
 import { drawOrphans } from './orphans';
@@ -16,7 +18,7 @@ export class CrosscheckListView extends ItemView {
   private empty!: HTMLElement;
   private orphans!: HTMLElement;
 
-  constructor(leaf: WorkspaceLeaf, private store: Store, private actions: Actions) { super(leaf); }
+  constructor(leaf: WorkspaceLeaf, private store: Store, private actions: Actions, private agents?: Agents) { super(leaf); }
   getViewType() { return LIST_VIEW; }
   getIcon() { return ICON; }
   getDisplayText() { return 'Crosscheck'; }
@@ -26,6 +28,13 @@ export class CrosscheckListView extends ItemView {
     root.addClass('crosscheck-list');
     const bar = root.createDiv({ cls: 'crosscheck-list-bar' });
     button(bar, { text: 'New chat', icon: 'plus', run: event => { void this.actions.newChat(event.currentTarget as HTMLElement); } });
+    const { agents } = this;
+    if (agents) {
+      const open = button(bar, { text: 'Agents', icon: AGENTS_ICON, action: 'agents', run: () => { void this.actions.openAgents(); } });
+      const draw = () => open.toggle(agents.get().on);
+      this.register(agents.subscribe(draw));
+      draw();
+    }
     this.orphans = root.createDiv();
     this.empty = root.createDiv({ cls: 'crosscheck-list-empty' });
     for (const [id, title] of GROUPS) {
@@ -35,14 +44,7 @@ export class CrosscheckListView extends ItemView {
       const note = el.createDiv({ cls: 'crosscheck-list-note', text: 'A task opens as a new chat. Answers are not written back to the task note.' });
       this.groups.push({ id, el, note, rows: this.addChild(new Rows<Entry>(rows, e => e.kind === 'page' ? e.page.path : `task ${e.task.path}`, () => new EntryRow(this.actions))) });
     }
-    this.registerDomEvent(root, 'keydown', event => {
-      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-      if (!step) return;
-      const all = root.findAll('button').filter(el => el.isShown()), next = all[all.indexOf(event.target as HTMLElement) + step];
-      if (!next) return;
-      event.preventDefault();
-      next.focus();
-    });
+    arrowKeys(root);
     this.register(this.store.subscribe(() => this.draw(this.store.get())));
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.mark()));
     this.registerEvent(this.app.workspace.on('layout-change', () => this.mark()));
