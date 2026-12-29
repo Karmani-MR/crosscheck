@@ -7,6 +7,9 @@
 - Use agents only in a separate vault that does not sync, and keep a copy of it.
 - Agents do not work on Windows yet. They have not been tried on a Mac or with a real Codex.
 - If you move or rename the vault's folder, agents start there with no agents and an empty history.
+- Fixed: if you picked a Perplexity model and sent before its list had loaded, the chat named the model by its ID. Send now waits for the list first.
+- Fixed: after you changed the path of Perplexity, names from the earlier list could still be used.
+- Fixed: a very long, empty or malformed name in Perplexity's list is replaced by the model's ID.
 
 ## 0.2.1 (2026-12-29)
 
