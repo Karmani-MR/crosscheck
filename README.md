@@ -50,7 +50,7 @@ Where your voice goes:
 
 - The microphone is off until you press it. While it is on, the panel says **Listening** and shows the time.
 - It turns off when you press it again, hide or close the chat, or after five minutes. What you said is then written down. **Cancel**, turning the plugin off and quitting Obsidian turn it off and throw the recording away.
-- While you talk, the sound is in memory. It is then written to a temporary file that only your user account can read. The file is deleted once no yap is reading it: after the words are written down, or after you cancel. When you quit Obsidian or turn the plugin off, yap is stopped and the file is deleted right away. After a crash it is normally deleted the next time Crosscheck starts.
+- While you talk, the sound is in memory. It is then written to a temporary file that only your user account can read. The file is deleted once no yap is reading it: after the words are written down, or after you cancel. When you quit Obsidian or turn the plugin off, yap is stopped and every recording still on disk is deleted right away, also one you just cancelled. After a crash it is normally deleted the next time Crosscheck starts.
 - Crosscheck gives the file only to yap, on your computer. Apple says that the kind of speech recognition yap uses [does not send audio to Apple's servers](https://developer.apple.com/documentation/speech/asking-permission-to-use-speech-recognition). We have not checked network traffic. The first time, macOS may download a language model.
 - Only the text goes to the AI, and only when you send it.
 - Answers are read aloud by a voice that the system lists as installed on your computer. If it lists only online voices, nothing is read.
@@ -133,7 +133,7 @@ This is a pilot:
 
 1. Turn on **Settings → Crosscheck → Agents (pilot) → Let agents change notes in this vault**.
 2. Run **Crosscheck: Open agents (pilot)**, or press **Agents** above the list of chats.
-3. Press **New agent**. Give it a name, a job and instructions. Add each folder it may use with **Add a folder**, choose **Read only**, **Read and edit** or **Read, edit and make new notes**, and press **Save**. A folder includes the folders inside it. You can type a model, or leave it empty for the one Codex picks.
+3. Press **New agent**. Give it a name, a job and instructions. Add each folder it may use with **Add a folder**, choose **Read only**, **Read and edit** or **Read, edit and make new notes**, and press **Save**. A folder includes the folders inside it. Under **Model**, keep the default of Codex, pick one from the list, or choose **Another model…** and type a name. You can save while the list is still loading. To read the list, Crosscheck starts Codex, which may contact OpenAI. That sends no text of yours.
 4. Write the **Task** and tick the notes under **Notes it gets**.
 5. **Show the exact text** shows what will be sent. Then press **Run**, which carries the agent's name.
 6. Read what changed. Under **Needs you**, press **Approve** or **Leave out** for each change that waits. **Undo this file** and **Undo the whole run** take changes back.
@@ -163,6 +163,8 @@ Changes like these can still be wrong. A changed line can have another amount, n
 
 The check is cautious, so ordinary edits sometimes wait too. The details are in [docs/AGENT_FILES.md](docs/AGENT_FILES.md).
 
+Approving works only while the note has the text you were shown, and is closed in every tab. If the note is open, close it and press **Approve** again. If its text has changed when you press **Approve**, that change is refused for good: putting the text back does not bring it back, so run the agent again. Undo is different: there, putting the text back helps.
+
 ### What is never changed
 
 Chats and answer files, hidden folders, your template folders, files that instruct agents such as `AGENTS.md` and `CLAUDE.md`, files that are not Markdown, links to files elsewhere, and anything outside the folders you chose. A note with unusual characters in its name is refused. A note that is open in an Obsidian editor or canvas is not changed. Crosscheck cannot see that a note is open in another app or in another plugin's own editor.
@@ -171,7 +173,7 @@ Chats and answer files, hidden folders, your template folders, files that instru
 
 - **Stop** before Codex has answered: no note is changed. **Stop** while notes are being changed: the step under way finishes, and nothing after it starts. A stopped move can leave the note in both places. What was changed stays, is shown, and can be undone. Text already sent stays with OpenAI.
 - If Obsidian closes during a run, the run is marked as cut off at the next start. Nothing is resumed or sent again.
-- **Undo** works only while the note has the text the agent left, and is closed in every tab. If you changed the text and put it back, Undo works again. Undo puts back the text. Finder tags and other extended attributes stay on a changed note, but a note that Undo has to make again, after a deletion or a move, does not get them back. Undoing a move removes the new copy only if the original is back in its place.
+- **Undo** works only while the note has the text the agent left, and is closed in every tab. If you changed the text and put it back, Undo works again, unless Obsidian was cut off in the middle of an Undo of that note. Undo puts back the text. Finder tags and other extended attributes stay on a changed note, but not on a moved note, and a note that Undo has to make again, after a deletion or a move, does not get them back. Undoing a move removes the new copy only if the original is back in its place.
 - A note that an agent deletes, or that Undo removes because the agent made it, goes to your system's trash. If that fails, Obsidian puts it in the vault's `.trash` folder. Undo asks before it removes a note.
 - If you change an agent, or the path of Codex, what still waits in its earlier runs can only be left out. Undo keeps working.
 - While agents are off, you cannot see earlier runs or undo them.
@@ -299,7 +301,7 @@ The plugin keeps the folder names, the last-used provider and whether answers ar
 
 - Desktop only. There is no mobile version.
 - Talking works only on a Mac with macOS 26 or later. Elsewhere the microphone button says so, and typing works.
-- Writing down what you said can be slow. If there is no answer after 3 seconds plus a tenth of the recording's length, another yap is started beside the first, three at most. The first answer counts and the others are stopped. All are stopped after 10 minutes.
+- Writing down what you said can be slow. If there is no answer after 1.5 seconds plus a tenth of the recording's length, another yap is started beside the first, three at most. The first answer counts and the others are stopped. All are stopped after 10 minutes.
 - If the same chat is open in two tabs with different questions you have not sent, closing the tab you did not type in last loses its text.
 - One run at a time in each chat, with a ten-minute limit.
 - Answers appear when they are finished. While you wait you see the elapsed time and whatever the tool reports.
