@@ -17,12 +17,7 @@ const tool = (value) => { rmSync(gate, { force: true }); writeFileSync(script, J
 const asked = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0;
 
 let o = await open({ env });
-// Held in the page, so an answer that never comes is a time-out with a name, not a lost promise.
-const call = (name, ...args) => o.page.evaluate(([id, name, args]) => {
-  const work = Promise.resolve(window.app.plugins.plugins[id].store[name](...args)), held = window.crosscheckCalls ??= new Set();
-  held.add(work);
-  return Promise.race([work, new Promise((_, reject) => { setTimeout(() => reject(new Error(`${name} never finished`)), 60000); })]).finally(() => held.delete(work));
-}, [manifest.id, name, args]);
+const call = (name, ...args) => o.page.evaluate(([id, name, args]) => window.app.plugins.plugins[id].store[name](...args), [manifest.id, name, args]);
 const good = async (name, ...args) => { const r = await call(name, ...args); assert.ok(r.ok, `${name}: ${r.message}`); return r.value; };
 const until = async (what, test) => { for (let i = 0; i < 100; i++) { if (await test()) return; await wait(100); } throw new Error(`Timed out: ${what}`); };
 const ask = async (file, question = 'What is quickest?', provider = 'codex') => {
@@ -69,8 +64,8 @@ await call('setSettings', { taskFolder: '/' });
 await until('it is listed', async () => (await call('get')).tasks.some(t => t.path === 'Top task.md'));
 rmSync(path.join(o.vault, 'Top task.md'));
 await call('setSettings', { taskFolder: 'Tasks' });
-await o.page.evaluate(async () => { await window.app.vault.create('Empty properties.md', '---\n---\nWhich one?'); });
-assert.doesNotMatch(o.read((await good('startFromNote', 'Empty properties.md')).path).split('## Goal')[1].split('\n## ')[0], /---/);
+await o.page.evaluate(async () => { await window.app.vault.create('Empty properties.md', '---\n---\nVisit May 18\n\n---\n\nCall Tuesday'); });
+assert.match(o.read((await good('startFromNote', 'Empty properties.md')).path).split('## Goal')[1].split('\n## ')[0], /^[^-]*Visit May 18\s+\S*---\s+Call Tuesday\s*$/);
 
 step('a page that only mentions a task note does not hide the task');
 writeFileSync(path.join(o.vault, 'Tasks/Mentioned.md'), before);
@@ -754,7 +749,7 @@ await call('setSettings', { answers: ANSWERS });
 step('a question that is too long to keep, or an empty message, is refused and not sent');
 const lengthy = await good('createPage', { title: 'Lengthy', goal: 'Short' }), lengthyBefore = o.read(lengthy), lengthyAsked = asked();
 const tooLong = { ...about1(lengthy), question: 'x'.repeat(4 * 1024 * 1024) };
-assert.match((await call('send', { ...tooLong, packet: (await good('preview', tooLong)).text })).message, /too long to keep/);
+assert.match((await call('send', { ...tooLong, packet: (await good('preview', tooLong)).text })).message, /too large/);
 assert.equal((await call('send', { ...about1(lengthy), packet: '', seen: true })).ok, false);
 await wait(500);
 assert.deepEqual([o.read(lengthy), asked()], [lengthyBefore, lengthyAsked]);
@@ -944,7 +939,7 @@ tool({ mode: 'none', signInMs: 60000 });
 const sent = asked();
 const early = { path: off, provider: 'codex', model: '', question: 'Too late?' };
 await good('send', { ...early, packet: (await good('preview', early)).text });
-await until('sign-in check', () => existsSync(`${log}.sign-in`));
+await until('sign-in check', () => existsSync(`${log}.sign-in`) && readFileSync(`${log}.sign-in`, 'utf8'));
 await o.page.evaluate(() => window.app.plugins.disablePlugin('crosscheck'));
 const checking = readFileSync(`${log}.sign-in`, 'utf8').trim().split('\n').at(-1);
 await until('the sign-in check is stopped', () => ended(checking));

@@ -225,7 +225,7 @@ export class LiveStore implements Store {
     if (!note) return no('That note no longer exists.');
     const text = await this.contents(note);
     if (text === undefined) return no(UNREAD);
-    const body = text.replace(/^\uFEFF?---\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/, '').trim();
+    const body = text.replace(/^\uFEFF?---\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*(?:\r?\n|$)/, '').trim();
     const link = this.linkTo(note, normalizePath(`${this.settings.folder.trim()}/page.md`));
     const goal = body.length > NOTE_LIMIT ? `${body.slice(0, NOTE_LIMIT)}\n\n(The rest of the note was left out.)` : body;
     const made = await this.createPage({ title: note.basename, goal, from: link });

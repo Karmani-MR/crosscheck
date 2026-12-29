@@ -63,6 +63,31 @@ const freePort = () => new Promise(resolve => {
   const server = createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)); });
 });
 
+/** The debugging interface can say "Resulting promise was garbage collected" about a call that did finish, when memory is cleaned up
+ * at the wrong moment. So the page keeps each call, and is then asked again for its result, without running it twice.
+ * A call that really never ends still fails, by name. */
+function keepCalls(page) {
+  const evaluate = page.evaluate.bind(page), finished = [];
+  let calls = 0;
+  page.evaluate = async (work, arg) => {
+    const ask = [++calls, String(work), typeof work === 'function', finished.splice(0), arg];
+    for (let tries = 0; ; tries++) try {
+      const { value, error } = await evaluate(([id, source, isFunction, finished, arg]) => {
+        const kept = window.testCalls ??= new Map();
+        for (const id of finished) kept.delete(id);
+        if (!kept.has(id)) kept.set(id, Promise.race([
+          (async () => { const work = (0, eval)(`(${source})`); return { value: await (isFunction ? work(arg) : work) }; })(),
+          new Promise(done => { setTimeout(() => done({ error: `This never finished: ${source.slice(0, 200)}` }), 90000); }),
+        ]).catch(error => ({ error: String(error?.stack ?? error) })));
+        return kept.get(id);
+      }, ask);
+      finished.push(ask[0]);
+      if (error !== undefined) throw new Error(`In the page: ${error}`);
+      return value;
+    } catch (error) { if (tries === 5 || !/promise was garbage collected/.test(String(error))) throw error; }
+  };
+}
+
 /** The plugin is built from `entry` into the throwaway vault, so parallel runs do not share main.js.
  * `env` is added to Obsidian's own environment. `vault` reopens an earlier copy, for restart tests. */
 export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts', size = '1440x900' } = {}) {
@@ -92,6 +117,7 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
   for (let i = 0; i < 40 && !page; i++) { page = browser.contexts()[0]?.pages().find(p => p.url().startsWith('app://')); if (!page) await wait(250); }
   const errors = [];
   const listen = page => {
+    keepCalls(page);
     // An Electron fault, fixed in Electron 42: closing any window can break off work that is waiting in the main one.
     // It happens with an empty plugin too. https://github.com/electron/electron/pull/52964
     page.on('pageerror', error => { if (String(error) !== 'illegal access') errors.push(String(error)); });
@@ -104,8 +130,8 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
   if (await trust.isVisible({ timeout: 3000 }).catch(() => false)) await trust.click();
   await page.waitForFunction(id => window.app.plugins.plugins[id], manifest.id, { timeout: 15000 });
   await wait(300);
-  // Closing a window can drop what the main one is waiting for (electron/electron#52964), this very call too, so it is over first.
-  const closeSettings = async () => { await page.evaluate(() => { setTimeout(() => window.app.setting.close(), 100); }); await wait(1000); };
+  // Closing a window can drop what the main one is waiting for (electron/electron#52964), so nothing is asked of it just after.
+  const closeSettings = async () => { await page.evaluate(() => window.app.setting.close()); await wait(1000); };
   // Trusting the vault opens the settings, in a window of their own from 1.16 on.
   await closeSettings();
   const [w, h] = size.split('x').map(Number);

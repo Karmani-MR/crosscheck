@@ -27,6 +27,8 @@ const alive = (pid: number) => {
   // An ended process its parent has not collected yet still accepts signals.
   return !spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim().startsWith('Z');
 };
+// A file is there a moment before what is in it.
+const written = (file: string) => existsSync(file) && readFileSync(file, 'utf8') !== '';
 const gone = async (pid: number) => { for (let i = 0; i < 40 && alive(pid); i++) await wait(50); return !alive(pid); };
 const on = (mode: string, extra = {}): Host => ({ env: { PATH: process.env.PATH, FAKE_MODE: mode, ...extra }, home: box, shellPath: async () => '' });
 const go = (mode: string, more: Partial<RunInput> = {}, extra = {}) =>
@@ -77,7 +79,7 @@ test('Stop and timeout also end a tool that ignores signals, with its helper', p
     const pids = path.join(box, how);
     const control = new AbortController();
     const running = go('stubborn', { signal: control.signal, timeoutSeconds: how === 'stop' ? 20 : 1 }, { FAKE_PIDS: pids });
-    for (let i = 0; i < 60 && !existsSync(pids); i++) await wait(50);
+    for (let i = 0; i < 60 && !written(pids); i++) await wait(50);
     if (how === 'stop') { await wait(200); control.abort(); }
     const result = await running as { status: string; partial: string };
     assert.equal(result.status, how === 'stop' ? 'stopped' : 'timed-out');
@@ -118,7 +120,7 @@ test('What a tool says after its answer does not replace it', posixOnly, async (
 test('Stop also ends the sign-in check and the wait for the login shell', posixOnly, async () => {
   const pids = path.join(box, 'sign-in'), control = new AbortController();
   const checking = go('slow-sign-in', { signal: control.signal }, { FAKE_PIDS: pids });
-  for (let i = 0; i < 100 && !existsSync(pids); i++) await wait(50);
+  for (let i = 0; i < 100 && !written(pids); i++) await wait(50);
   const pressed = Date.now();
   control.abort();
   assert.equal((await checking).status, 'stopped');
@@ -240,7 +242,7 @@ test('Cloud work that was not confirmed stopped is reported as possibly running'
 test('Only Perplexity itself can say that online work has ended', posixOnly, async () => {
   const pids = path.join(box, 'early'), control = new AbortController();
   const running = go('silent', { provider: perplexity, signal: control.signal }, { FAKE_PIDS: pids });
-  for (let i = 0; i < 100 && !existsSync(pids); i++) await wait(50);
+  for (let i = 0; i < 100 && !written(pids); i++) await wait(50);
   control.abort();
   const early = await running as { status: string; message: string; mayStillBeRunning: boolean };
   assert.deepEqual([early.status, early.mayStillBeRunning], ['stopped', true]);

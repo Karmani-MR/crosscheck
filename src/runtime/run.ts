@@ -256,7 +256,7 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, out }: Job):
 
     // Only there to stop a program that would fill the disk.
     const watch = out === undefined ? undefined : setInterval(() => { if (sizeOf(out) > MAX_OUTPUT) stop('flooded'); }, 500);
-    child.on('error', error => { if (pid) finish(null); else { settled = true; clearInterval(watch); timers.forEach(clearTimeout); reject(error); } });
+    child.on('error', error => { if (pid) finish(null); else { settled = true; signal?.removeEventListener('abort', aborted); clearInterval(watch); timers.forEach(clearTimeout); reject(error); } });
     child.stdout?.on('data', (chunk: Buffer) => {
       if (settled) return;
       // After a flood nothing more is read, so what is left cannot freeze Obsidian either.
