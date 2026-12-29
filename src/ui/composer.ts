@@ -203,9 +203,24 @@ export class Composer extends Component {
       new Notice(`What you said is kept. It is in the question field when you open "${this.file?.basename}" again.`);
       return;
     }
-    draft.question = at.question.value = add(at.question.value);
+    const { question, el: { doc } } = at, was = question.value, { scrollTop, selectionStart, selectionEnd, selectionDirection } = question;
+    if (was && doc.activeElement === question) {
+      // The user may be in the middle of a word, so the cursor, a selection and every space stay as they are.
+      question.value = `${was} ${words}`;
+      question.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+      question.scrollTop = scrollTop;
+    } else {
+      question.value = add(was);
+      if (at.freeToFocus()) at.focus();
+    }
+    draft.question = question.value;
     at.changed();
-    if (inFront(at.el)) at.focus();
+  }
+
+  /** Only when the user has gone nowhere else since pressing the microphone. Otherwise what they type next would land in the question. Cancel is gone by now, and leaves the focus nowhere. */
+  private freeToFocus() {
+    const { activeElement, body } = this.el.doc;
+    return inFront(this.el) && (!activeElement || activeElement === body || activeElement === this.mic.button) && !body.querySelector('.modal-container, .menu');
   }
 
   warn(message: string) { this.error.setText(message); this.error.show(); }

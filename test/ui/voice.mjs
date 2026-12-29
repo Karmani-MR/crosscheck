@@ -23,8 +23,9 @@ const cc = name => page.locator(`.crosscheck-assistant [data-cc="${name}"]:visib
 const question = () => cc('question').inputValue();
 const line = words => page.locator('.crosscheck-assistant .crosscheck-voice:visible', { hasText: words }).waitFor();
 const quiet = () => page.locator('.crosscheck-assistant .crosscheck-voice:visible').waitFor({ state: 'detached' });
-const mine = () => readdirSync(tmpdir()).filter(name => name.startsWith('crosscheck-voice-') && !before.includes(name));
-const before = readdirSync(tmpdir());
+/** Recordings of this run. Another Obsidian on this computer can have its own. */
+const mine = () => readdirSync(tmpdir()).filter(name => windows.some(pid => name.startsWith(`crosscheck-voice-${pid}-`)));
+const windows = [];
 const panel = () => page.evaluate(() => { window.app.commands.executeCommandById('crosscheck:open-assistant'); });
 
 /** This computer has no voice, so a stand-in writes down what it would say. */
@@ -32,6 +33,7 @@ async function start(options = {}) {
   o = await open({ ...app, ...options });
   ({ page } = o);
   page.setDefaultTimeout(4000);
+  windows.push(await page.evaluate(() => process.pid));
   await page.evaluate(() => {
     window.spoken = []; window.streams = []; window.voices = [{ name: 'Cloud', lang: 'en-US', localService: false, default: true }, { name: 'Local', lang: 'en-US', localService: true, default: false }];
     window.SpeechSynthesisUtterance = class extends EventTarget { constructor(text) { super(); this.text = text; } };
@@ -487,6 +489,179 @@ try {
     assert.deepEqual(await both(), Array(2).fill('Draft A Spoken A\nDraft B Spoken B'));
     await closeFull();
     assert.deepEqual(await sent(), []);
+  });
+
+  // Real keys, because they go to whatever has the focus.
+  const keys = text => page.keyboard.type(text), focused = () => page.evaluate(() => document.activeElement?.dataset.cc ?? document.activeElement?.tagName);
+  const speak = async (wait = 1500, change = {}) => { await engine({ wait, ...change }); await talk(); await writing(); };
+
+  await test('a model name that is being typed stays there when the words arrive', async () => {
+    await cc('provider').selectOption('codex');
+    await cc('question').fill('Typed');
+    await speak(2500);
+    await cc('model').selectOption('another model');
+    await keys('partial');
+    await quiet();
+    await wait(200);
+    await keys('-suffix');
+    assert.deepEqual([await focused(), await cc('model').inputValue(), await question()], ['model', 'partial-suffix', `Typed ${words}`]);
+    await o.shot(`voice-model-${look}`);
+    await page.keyboard.press('Enter');
+    await wait(300);
+    assert.deepEqual([await focused(), await cc('model').inputValue()], ['model', 'partial-suffix']);
+    assert.deepEqual(await sent(), []);
+    await cc('model').selectOption('');
+  });
+
+  await test('so does the cursor in the text that will be sent', async () => {
+    await cc('question').fill('Typed');
+    await cc('preview').click();
+    await speak(2500);
+    await cc('packet').focus();
+    await page.evaluate(() => { const el = document.activeElement; el.setSelectionRange(3, 3); });
+    await keys('MY-');
+    await quiet();
+    await wait(400);
+    await keys('OWN');
+    assert.equal(await focused(), 'packet');
+    assert.equal((await cc('packet').inputValue()).slice(3, 9), 'MY-OWN');
+    assert.equal(await question(), `Typed ${words}`);
+    // The words are not in this text, so it is not sent before the user has seen that.
+    await cc('question').press('Enter');
+    await wait(400);
+    assert.deepEqual(await sent(), []);
+    assert.equal((await cc('packet').inputValue()).slice(3, 9), 'MY-OWN');
+    await o.shot(`voice-packet-${look}`);
+    await cc('start-again').click();
+    await cc('preview').click();
+  });
+
+  await test('so does the cursor in a note, also when the panel was closed or opened again meanwhile', async () => {
+    const path = 'Notes/Focus test.md';
+    await page.evaluate(async path => { await window.app.vault.create(path, ''); }, path);
+    const note = () => page.evaluate(() => window.app.workspace.activeEditor?.editor?.getValue());
+    const openNote = () => page.evaluate(async path => { const leaf = window.app.workspace.getLeaf('tab'); await leaf.openFile(window.app.vault.getFileByPath(path), { active: true, state: { mode: 'source' } }); leaf.view.editor.focus(); }, path);
+    for (const step of ['open', 'closed', 'opened again']) {
+      await cc('question').fill('Typed');
+      await speak(3500);
+      await openNote();
+      await page.evaluate(() => window.app.workspace.activeEditor.editor.setValue(''));
+      await keys('Life ');
+      if (step !== 'open') await closePanel();
+      if (step === 'opened again') await page.evaluate(async path => { await window.app.workspace.ensureSideLeaf('crosscheck-assistant', 'right', { active: false, reveal: true, state: { path } }); }, PATH);
+      await keys('jackets ');
+      await wait(3600);
+      await keys('are free.');
+      assert.equal(await note(), 'Life jackets are free.', step);
+      if (step === 'closed') await panel();
+      await cc('question').waitFor();
+      assert.equal(await question(), `Typed ${words}`, step);
+      await page.evaluate(path => { for (const leaf of window.app.workspace.getLeavesOfType('markdown')) if (leaf.view.file?.path === path) leaf.detach(); }, path);
+      await panel();
+    }
+  });
+
+  await test('so does the cursor in a dialog of Obsidian', async () => {
+    await speak(2000);
+    await page.evaluate(() => { window.app.commands.executeCommandById('command-palette:open'); });
+    await page.locator('.prompt-input').waitFor();
+    await keys('open ');
+    await quiet();
+    await wait(200);
+    await keys('graph');
+    assert.equal(await page.locator('.prompt-input').inputValue(), 'open graph');
+    assert.equal(await question(), words);
+    await page.keyboard.press('Escape');
+  });
+
+  await test('typing in the question goes on where the cursor was', async () => {
+    const cursor = at => page.evaluate(at => document.activeElement.setSelectionRange(at, at), at);
+    for (const [text, at, before, after, expected] of [
+      ['Refunds rain', 8, 'for ', 'heavy ', `Refunds for heavy rain ${words}`],
+      ['', 0, 'Refunds ', 'for rain.', `Refunds for rain. ${words}`],
+    ]) {
+      await cc('question').fill(text);
+      await speak(2000);
+      await cc('question').focus();
+      await cursor(at);
+      await keys(before);
+      await quiet();
+      await keys(after);
+      assert.equal((await question()).replace(/ +/g, ' '), expected);
+    }
+    // A selection stays selected, and in the direction it was made.
+    for (const [start, end, direction] of [[2, 7, 'forward'], [2, 7, 'backward']]) {
+      await cc('question').fill('Refunds rain');
+      await speak();
+      await cc('question').focus();
+      await page.evaluate(range => document.activeElement.setSelectionRange(...range), [start, end, direction]);
+      await quiet();
+      assert.deepEqual(await page.evaluate(() => { const { selectionStart, selectionEnd, selectionDirection } = document.activeElement; return [selectionStart, selectionEnd, selectionDirection]; }), [start, end, direction]);
+      assert.equal(await question(), `Refunds rain ${words}`);
+    }
+    // With nothing typed there is no place to keep, so it goes on after the words.
+    await cc('question').fill('');
+    await speak();
+    await cc('question').focus();
+    await quiet();
+    await keys(' Today.');
+    assert.equal(await question(), `${words} Today.`);
+    // A long question stays where it was scrolled to.
+    await cc('question').fill('A line\n'.repeat(60));
+    await speak(2000);
+    await cc('question').focus();
+    await cursor(0);
+    const top = () => page.evaluate(() => document.activeElement.scrollTop);
+    await page.evaluate(() => { document.activeElement.scrollTop = 40; });
+    const was = await top();
+    await quiet();
+    await wait(300);
+    assert.equal(await top(), was);
+    assert.deepEqual(await sent(), []);
+  });
+
+  await test('from the microphone, from Cancel and from nowhere, the cursor goes after the words', async () => {
+    for (const from of ['mic', 'cancel-voice', 'nowhere']) {
+      await cc('question').fill('Typed');
+      await speak();
+      if (from === 'nowhere') await page.evaluate(() => document.activeElement.blur()); else await cc(from).focus();
+      await quiet();
+      await keys('!');
+      assert.equal(await question(), `Typed ${words}!`, from);
+    }
+  });
+
+  await test('Cancel keeps the focus when another try begins, and an error puts it on Close', async () => {
+    await speak(20000, { stuck: true });
+    await cc('cancel-voice').focus();
+    await line('Trying again');
+    assert.equal(await focused(), 'cancel-voice');
+    await page.keyboard.press('Enter');
+    await quiet();
+    assert.equal(await focused(), 'mic');
+    await speak(1500, { stuck: false, fail: 'It did not work.' });
+    await cc('cancel-voice').focus();
+    await line('It did not work.');
+    assert.equal(await focused(), 'close-voice');
+    await page.keyboard.press('Enter');
+    await quiet();
+    assert.equal(await focused(), 'mic');
+  });
+
+  await test('an error, and Cancel in another view, leave the cursor in the model name', async () => {
+    for (const how of ['error', 'canceled']) {
+      await speak(2500, { fail: how === 'error' ? 'It did not work.' : '' });
+      await cc('model').selectOption('another model');
+      await keys('par');
+      if (how === 'error') await line('It did not work.'); else { await plugin(p => { p.app.workspace.getLeavesOfType('crosscheck-assistant')[0].view.host.voice.cancel(); }); await quiet(); }
+      await wait(200);
+      await keys('tial');
+      assert.deepEqual([await focused(), await cc('model').inputValue(), await question()], ['model', 'partial', ''], how);
+      await page.keyboard.press('Enter');
+      await wait(300);
+      await cc('model').selectOption('');
+      if (how === 'error') await cc('close-voice').click();
+    }
   });
 
   await test('the microphone of another chat does not end this recording', async () => {

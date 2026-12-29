@@ -53,7 +53,7 @@ export class Mic extends Component {
 
     this.line.toggle(step !== 'idle' || !!problem || !!reading);
     this.line.dataset.step = problem ? 'problem' : reading || step;
-    const again = step === 'writing' && voice.again;
+    const again = step === 'writing' && voice.again, { doc } = this.line, inside = this.line.contains(doc.activeElement);
     fill(this.line, [step, problem, reading, again], () => {
       this.time = this.meter = this.slow = undefined;
       if (problem) { this.drawProblem(problem.message, problem.command); return; }
@@ -78,6 +78,8 @@ export class Mic extends Component {
       }
       button(this.line, { text: 'Cancel', label: 'Cancel. What you said is thrown away.', run: () => { voice.cancel(); this.button.focus(); } }).dataset.cc = 'cancel-voice';
     });
+    // The button that had the focus was drawn again, or an error with a Close button took its place.
+    if (inside && !this.line.contains(doc.activeElement)) this.line.findAll('button').at(-1)?.focus({ preventScroll: true });
     if (this.mine && step !== 'idle') this.startClock(); else this.stopClock?.();
     if (this.mine) this.host.say(problem?.message ?? { idle: '', starting: '', listening: 'Listening.', writing: again ? 'No answer yet. Trying again to write down what you said.' : 'Writing down what you said.' }[step]);
   }
