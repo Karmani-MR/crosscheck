@@ -135,6 +135,39 @@ try {
   assert.equal(o.read(FLEET), fleet);
   await good('undo', first.id, (await now()).version, { change: 0 });
   assert.equal(o.read(PLAN), before);
+  // An open note is left alone. Closed, it is free, even while the Outgoing links pane still names it.
+  const made = 'Harbor/Handoff.md';
+  const naming = () => o.page.evaluate(file => { const types = []; window.app.workspace.iterateAllLeaves(l => { if (l.getViewState().state?.file === file) types.push(l.view.getViewType()); }); return types; }, made);
+  await o.page.evaluate(async file => {
+    const { workspace, vault } = window.app;
+    await workspace.getRightLeaf(false).setViewState({ type: 'outgoing-link', active: true });
+    window.madeTab = workspace.getLeaf('tab');
+    await window.madeTab.openFile(vault.getFileByPath(file));
+  }, made);
+  await until('the pane names the note', async () => (await naming()).includes('outgoing-link') && (await naming()).includes('markdown'));
+  await agents('undo', first.id, (await now()).version, { change: 1, trash: true });
+  assert.ok(existsSync(path.join(o.vault, made)), 'open in a tab');
+  await o.page.evaluate(() => window.madeTab.detach());
+  await wait(500);
+  assert.deepEqual([...new Set(await naming())], ['outgoing-link'], 'only the pane still names it');
+  // A card being edited in a canvas has no tab of its own, and can hold text that is not saved yet.
+  await o.page.evaluate(async file => {
+    const { workspace, vault } = window.app;
+    const canvas = await vault.create('Board.canvas', JSON.stringify({ nodes: [{ id: 'a', type: 'file', file, x: 0, y: 0, width: 500, height: 400 }], edges: [] }));
+    window.madeTab = workspace.getLeaf('tab');
+    await window.madeTab.openFile(canvas);
+  }, made);
+  await until('the card is edited', () => o.page.evaluate(file => {
+    const { canvas } = window.madeTab.view, node = canvas && [...canvas.nodes.values()][0];
+    if (window.app.workspace.activeEditor?.file?.path === file) return true;
+    if (node) { canvas.selectOnly(node); node.startEditing(); }
+    return false;
+  }, made));
+  const refused = await agents('undo', first.id, (await now()).version, { change: 1, trash: true });
+  assert.ok(existsSync(path.join(o.vault, made)), 'edited in a canvas');
+  assert.match(JSON.stringify([refused, await now()]), /Close the note in every tab/);
+  await o.page.evaluate(() => window.madeTab.detach());
+  await wait(500);
   await good('undo', first.id, (await now()).version, { change: 1, trash: true });
   assert.equal(existsSync(path.join(o.vault, 'Harbor/Handoff.md')), false);
 
