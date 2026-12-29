@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-29)
 
 - **Open the assistant** shows a chat in a panel beside your notes, with the AI, the model and a microphone.
 - Talk instead of typing, on a Mac with macOS 26 and [yap](https://github.com/finnvoor/yap). Your words appear in the question for you to check, and nothing is sent by voice.
