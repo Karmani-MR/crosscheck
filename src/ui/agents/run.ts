@@ -1,7 +1,7 @@
 import type { AgentRun, AgentsView } from '../../app/agents-contract';
 import { Rows, button, fill } from '../dom';
 import { Pane, type Desk } from './desk';
-import { BLOCKED, Progress, RUN_STATES, live, section, when } from './progress';
+import { BLOCKED, Progress, RUN_STATES, disclosure, live, section, when } from './progress';
 import { ChangeCard, type Shown } from './review';
 import { RunActions, lock } from './run-actions';
 
@@ -18,13 +18,13 @@ export class RunPane extends Pane {
   private undo = button(this.notes.el, { text: 'Undo the whole run', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo-run', run: e => {
     if (this.run) this.actions.undo(this.run, e.currentTarget as HTMLElement);
   } });
-  private details = this.el.createEl('details', { cls: 'crosscheck-audit' });
+  private details = disclosure(this.el, 'Run details').details;
   private info: HTMLElement;
   private run?: AgentRun;
 
   constructor(desk: Desk, private id: string) {
     super(desk);
-    this.details.createEl('summary', { text: 'Run details' });
+    this.details.addClass('crosscheck-audit');
     this.info = this.details.createDiv();
     this.waits.show(0);
     this.notes.show(0);
