@@ -57,3 +57,10 @@ export class FuzzySuggestModal<T> {
   /** Takes the first one, as Enter would: at once, or when the test says so. */
   open() { const choose = () => this.onChooseItem(this.getItems()[0]!); if (picker.wait) picker.choose = choose; else choose(); }
 }
+export class ButtonComponent {
+  buttonEl: HTMLElement;
+  constructor(parent: HTMLElement) { this.buttonEl = parent.appendChild(make('button')); }
+  setButtonText(text: string) { this.buttonEl.textContent = text; return this; }
+  setCta() { return this; } setWarning() { return this; }
+  onClick(run: () => void) { this.buttonEl.addEventListener('click', run); return this; }
+}
