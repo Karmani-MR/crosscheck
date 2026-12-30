@@ -48,7 +48,8 @@ export class NotesSettings {
   private busy = false;
   /** He has left the field, and what he typed there is not in use yet. */
   private left = false;
-  private pressed = false;
+  private press?: { id: number; inside: boolean };
+  private pending?: number;
   /** He pressed "Start again" once, and reads what that clears. */
   private clearing = false;
 
@@ -66,12 +67,32 @@ export class NotesSettings {
     new Setting(this.el).setName('More choices').setHeading();
     this.rest = part('rest');
     this.more();
-    const { doc } = this.el, down = () => { this.pressed = true; }, up = () => { this.pressed = false; };
+    const { doc } = this.el;
+    // The title bar can close its window long after pointerup. The press itself
+    // tells us to keep the draft, even if its target is an icon inside the button.
+    const inside = (event: PointerEvent) => {
+      const path = event.composedPath();
+      const closing = path.some(node => (node as Element).matches?.('.modal-close-button, .titlebar-button.mod-close'));
+      return !closing && path.includes(this.el);
+    };
+    const down = (event: PointerEvent) => {
+      this.cancelBlur();
+      this.press = { id: event.pointerId, inside: inside(event) };
+    };
+    const up = (event: PointerEvent) => {
+      if (this.press?.id !== event.pointerId) return;
+      const accept = event.type === 'pointerup' && this.press.inside && inside(event);
+      this.press = undefined;
+      if (!accept) this.cancelBlur();
+      else if (this.left) this.afterBlur();
+    };
     doc.addEventListener('pointerdown', down, true);
-    for (const end of ['pointerup', 'pointercancel']) doc.addEventListener(end, up, true);
+    for (const end of ['pointerup', 'pointercancel'] as const) doc.addEventListener(end, up, true);
     this.stop = [notes.subscribe(() => this.draw()), store.subscribe(() => this.draw()), () => {
       doc.removeEventListener('pointerdown', down, true);
-      for (const end of ['pointerup', 'pointercancel']) doc.removeEventListener(end, up, true);
+      for (const end of ['pointerup', 'pointercancel'] as const) doc.removeEventListener(end, up, true);
+      this.press = undefined;
+      this.cancelBlur();
     }];
     this.draw();
   }
@@ -217,15 +238,15 @@ export class NotesSettings {
       named(this.field, 'Exclude a folder or note');
     });
     this.field.addEventListener('input', () => { draft.exclude = this.field.value; this.fieldError.setText(''); this.typed(); });
-    this.field.addEventListener('focus', () => { this.left = false; });
+    this.field.addEventListener('focus', () => this.cancelBlur());
     this.field.addEventListener('keydown', event => { if (event.key !== 'Enter' || event.isComposing) return; event.preventDefault(); this.add(); });
-    this.field.addEventListener('blur', () => {
+    this.field.addEventListener('blur', event => {
       // Another window has the focus now: he is still in the field.
       if (this.field.doc.activeElement === this.field) return;
+      if (this.press && !this.press.inside) return;
+      if (event.relatedTarget && !this.el.contains(event.relatedTarget as Node)) return;
       this.left = true;
-      const { win, doc } = this.field, soon = () => win.setTimeout(() => { if (this.open && this.left) this.finish(); }, 0);
-      // A press ends in what it was for. If that closes the settings, he has not finished here.
-      if (this.pressed) doc.addEventListener('pointerup', soon, { once: true }); else soon();
+      if (!this.press) this.afterBlur();
     });
     setting.addButton(b => b.setButtonText('Choose…').onClick(() => {
       const { folders, notes } = this.notes.tree(), { excluded } = this.notes.get().choice;
@@ -234,9 +255,18 @@ export class NotesSettings {
   }
 
   private typed() { const text = this.draft.exclude.trim(); this.status.setText(text ? `${quoted(text)} is not excluded yet. Press Enter to exclude it.` : ''); }
+  private cancelBlur() {
+    this.left = false;
+    if (this.pending !== undefined) this.field.win.clearTimeout(this.pending);
+    this.pending = undefined;
+  }
+  private afterBlur() {
+    // A settings control can finish the draft itself in its click handler.
+    this.pending = this.field.win.setTimeout(() => { if (this.open && this.left) this.finish(); }, 0);
+  }
   /** Whatever he does next counts only together with the exclusion he typed before it. */
   private finish() {
-    this.left = false;
+    this.cancelBlur();
     if (this.draft.exclude.trim()) this.add();
     if (!this.draft.exclude.trim()) return true;
     this.field.scrollIntoView({ block: 'nearest' });
