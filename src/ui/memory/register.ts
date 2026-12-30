@@ -70,6 +70,11 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       } });
       plugin.addCommand({ id: 'memory-write', name: 'Memory: write a memory', callback: () => { if (ready()) show(writeMemory(book, ctx)); } });
       plugin.addCommand({ id: 'memory-review', name: 'Memory: review memories', callback: () => { if (ready()) new ReapproveModal(app, book, ctx, 'system').open(); } });
+      plugin.addCommand({ id: 'memory-forget', name: 'Memory: forget a memory', callback: async () => {
+        await wire.refresh();
+        const { ForgetPicker } = await import('./forget');
+        new ForgetPicker(app, book, () => wire.list(), () => void wire.refresh()).open();
+      } });
       plugin.addCommand({ id: 'memory-ai-switches', name: 'Memory: choose which AIs may get memories', callback: async () => {
         const { MemorySwitchesModal } = await import('./switches');
         new MemorySwitchesModal(app, store, settings, async (next: MemorySettings) => { await priv.write(SETTINGS, JSON.stringify(next)); settings = next; await wire.refresh(); }).open();

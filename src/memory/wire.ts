@@ -60,6 +60,9 @@ export class MemoryWire implements MemoryHook {
   private read = false;
   constructor(private book: MemoryBook, private ctx: Context, private memoryOn: (ai: string) => boolean) {}
 
+  /** The memories as last read, for Marc's own lists. Not for sending: prepare() checks again. */
+  list(): readonly Memory[] { return this.memories; }
+
   async refresh() {
     try { const u = await this.book.usable(this.ctx); this.memories = u.memories; this.prints = u.prints; this.read = true; }
     catch { this.memories = []; this.prints = new Map(); this.read = false; }
