@@ -80,7 +80,7 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       const priv = privateFiles(plugin), ctx = liveContext(app);
       let settings: MemorySettings = DEFAULT_MEMORY_SETTINGS;
       try { const raw = await priv.read(SETTINGS); if (raw) settings = normalSettings(JSON.parse(raw)); } catch { settings = DEFAULT_MEMORY_SETTINGS; }
-      const book = await MemoryBook.open({ vault: vaultFiles(app, readSync), priv, vaultPath: (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.() ?? '', chatFolder: store.get().settings.folder });
+      const book = await MemoryBook.open({ vault: vaultFiles(app, readSync), priv, vaultPath: (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.() ?? '', chatFolder: store.get().settings.folder, parseYaml });
       const saver = switchSaver(text => priv.write(SETTINGS, text), settings);
       const on = (ai: string) => memorySwitch(saver.get(), ai2 => { try { return store.noteChoices?.about(ai2); } catch { return { program: true }; } })(ai);
       const about = (ai: string) => { try { return store.noteChoices?.about(ai); } catch { return { program: true }; } };

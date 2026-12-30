@@ -14,7 +14,16 @@ export function memoryReader(root: string) {
     let base: string;
     try { base = realpathSync(root); } catch { return refuse(); }
     const full = join(base, ...parts);
-    try { lstatSync(full); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; return refuse(); }
+    try { lstatSync(full); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return refuse();
+      // Not there: but only "not there" if no folder on the way is a link elsewhere; otherwise it can't be told.
+      for (let i = parts.length - 1; i > 0; i--) {
+        const up = join(base, ...parts.slice(0, i));
+        try { if (lstatSync(up).isSymbolicLink() || realpathSync(up).normalize('NFC') !== up.normalize('NFC')) return refuse(); break; }
+        catch (e2) { if ((e2 as NodeJS.ErrnoException).code !== 'ENOENT') return refuse(); }
+      }
+      return null;
+    }
     try {
       if (realpathSync(full).normalize('NFC') !== full.normalize('NFC')) refuse();
       const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

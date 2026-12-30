@@ -5,7 +5,7 @@ import { memoryBlock, WITH_MEMORIES } from './block';
 import type { Context, MemoryBook } from './lifecycle';
 import { isLockedOff, pick, type AiInfo } from './picker';
 import type { Memory, Picked } from './types';
-import { approvedCopy, isMemoryNote, noteBody } from './note';
+import { isMemoryNote, noteBody } from './note';
 
 /** A memory block's opening line, whatever its fence. */
 const FENCE = /<<<MEMORY-[0-9a-f]{16}/;
@@ -61,6 +61,8 @@ const QUESTION = '\n\nQuestion from the user:\n';
  *   and seen. A block he took out entirely is his choice.
  */
 export function checkSent(packet: string, built: string, now: Prepared, seen: boolean): string {
+  // Line ends as one kind, so a CRLF copy is judged like the text itself.
+  packet = packet.replace(/\r\n?/g, '\n'); built = built.replace(/\r\n?/g, '\n');
   const have = blocks(packet), may = blocks(built);
   const left = new Map<string, number>(); for (const b of may) if (b !== now.block) left.set(b, (left.get(b) ?? 0) + 1);
   for (const b of have) { if (b === now.block) continue; const n = left.get(b) ?? 0; if (!n) return MEMORY_CHANGED; left.set(b, n - 1); }
@@ -72,6 +74,11 @@ export function checkSent(packet: string, built: string, now: Prepared, seen: bo
   if (!tok.has(fence)) return '';
   if (count(packet, now.block) !== 1 || count(built, now.block) !== 1) return MEMORY_CHANGED;
   if (count(packet, now.block + QUESTION) !== 1) return MEMORY_CHANGED;
+  // Its slot is right before the real question: as many "Question from the user:" follow it, and precede it, as in the built text,
+  // so a second one can't stand in front of it.
+  const split = (t: string) => { const i = t.indexOf(now.block); return [count(t.slice(0, i), QUESTION.trim()), count(t.slice(i), QUESTION.trim())]; };
+  const [pb, pa] = split(packet), [bb, ba] = split(built);
+  if (pb !== bb || pa !== ba) return MEMORY_CHANGED;
   // The lead that speaks of memories, exactly the one built has, as often, and before the block.
   const lead = [WITH_BOTH, MEMORIES_ONLY, WITH_MEMORIES].find(l => count(built, l) > 0);
   if (!lead || count(packet, lead) !== count(built, lead) || packet.indexOf(lead) > packet.indexOf(now.block)) return MEMORY_CHANGED;
@@ -90,7 +97,7 @@ export class MemoryWire implements MemoryHook {
   /** Each memory's own note, read from disk now, waiting for nothing: there, and holding exactly the approved words. No reader: as last read. */
   private onDisk(m: Memory) {
     if (!this.readSync) return true;
-    try { return approvedCopy(this.readSync(m.path), m.record.hash, t => this.book.records.hash(t)); } catch { return false; }
+    try { return this.book.isApproved(this.readSync(m.path), m.record.hash); } catch { return false; }
   }
   private isReady() { try { return this.ready() === true; } catch { return false; } }
   /** Switch and lock as they are now, with fresh information about the AI. */

@@ -83,11 +83,16 @@ const sourceKey = (s: Source) => s.kind === 'typed' ? null : `${s.kind}:${s.path
 export class MemoryBook {
   private drafts = new Map<string, Draft>();
   private constructor(private vault: VaultIO, public records: Records, private folder: string, private vaultPath: string, private now: () => Date, private fileMs: number) {}
-  static async open(o: { vault: VaultIO; priv: PrivateIO; vaultPath: string; chatFolder: string; now?: () => Date; fileLimitMs?: number }) {
+  static async open(o: { vault: VaultIO; priv: PrivateIO; vaultPath: string; chatFolder: string; now?: () => Date; fileLimitMs?: number; parseYaml?: (s: string) => unknown }) {
     const folder = memoryFolder(o.chatFolder);
     // Every file call has a time limit, so one lost answer can't hang memory or hold later writes.
-    return new MemoryBook(steadyVault(o.vault, o.fileLimitMs), await Records.open(steadyPrivate(o.priv, o.fileLimitMs), o.vaultPath, folder), folder, o.vaultPath, o.now ?? (() => new Date()), o.fileLimitMs ?? FILE_LIMIT_MS);
+    const book = new MemoryBook(steadyVault(o.vault, o.fileLimitMs), await Records.open(steadyPrivate(o.priv, o.fileLimitMs), o.vaultPath, folder), folder, o.vaultPath, o.now ?? (() => new Date()), o.fileLimitMs ?? FILE_LIMIT_MS);
+    book.parseYaml = o.parseYaml; return book;
   }
+  /** Obsidian's own YAML reader, when there is one, for the opt-out too. */
+  parseYaml?: (s: string) => unknown;
+  /** The one check that a file is still the copy Marc approved with these words. */
+  isApproved(note: string | null, hash: string) { return approvedCopy(note, hash, t => this.records.hash(t), this.parseYaml); }
 
   /**
    * One queue for every operation that reads or changes the records: each runs alone, start to end, so none sees another half done.
@@ -123,8 +128,8 @@ export class MemoryBook {
       let note: string | null = null;
       try { note = await this.vault.read(this.currentPath(rec)); } catch { note = null; }
       const body = note === null ? '' : noteBody(note);
-      const ok = note !== null && approvedCopy(note, rec.hash, t => this.records.hash(t));
-      const name = rec.path.slice(rec.path.lastIndexOf('/') + 1);
+      const ok = note !== null && this.isApproved(note, rec.hash);
+      const at = this.currentPath(rec), name = at.slice(at.lastIndexOf('/') + 1);
       // A changed file is found by its file name and by the words it holds now; the old words are not kept anywhere.
       const nowWords = body.split('\n')[0]!.slice(0, 80);
       out.push({ id: rec.id, state: ok ? 'approved' : note === null ? 'missing' : 'changed',
@@ -243,7 +248,7 @@ export class MemoryBook {
     let keep: string[] = [];
     if (old) {
       const now = await this.vault.read(this.currentPath(old));
-      if (!approvedCopy(now, old.hash, t => this.records.hash(t))) return back('note-changed');
+      if (!this.isApproved(now, old.hash)) return back('note-changed');
       keep = foreignProperties(now!);
     }
     const approved = this.now().toISOString();
@@ -256,12 +261,12 @@ export class MemoryBook {
     // A memory from a note or chat needs words to watch: a selection with no plain text is refused.
     if (!old && d.source.kind !== 'typed' && !rec.anchor) return back('empty-selection');
     // A new memory never writes over a file that is already there, unless it is this same approved wording from an earlier press.
-    if (!old) { const there = await this.vault.read(rec.path); if (there !== null && !approvedCopy(there, rec.hash, t => this.records.hash(t))) return back('note-exists'); }
+    if (!old) { const there = await this.vault.read(rec.path); if (there !== null && !this.isApproved(there, rec.hash)) return back('note-exists'); }
     if (!g.final()) return back('changed-while-saving');
     const before = this.records.one(rec.id);
     this.records.put(rec); this.noteApproved(rec.id, rec.hash);
     const prior = old?.hash;
-    const mayWrite = (now: string | null) => prior === undefined ? now === null || approvedCopy(now, rec.hash, t => this.records.hash(t)) : approvedCopy(now, prior, t => this.records.hash(t));
+    const mayWrite = (now: string | null) => prior === undefined ? now === null || this.isApproved(now, rec.hash) : this.isApproved(now, prior);
     try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved, keep), mayWrite); }
     catch (e) { this.records.restore(rec.id, before); this.drafts.set(d.id, d); if (e instanceof Error && e.message === NOT_MINE) return back(old ? 'note-changed' : 'note-exists'); throw e instanceof Error && e.message === IN_FLIGHT ? e : new Error('write-failed'); }
     // Forget pressed while this waited: it is not committed.
@@ -301,7 +306,7 @@ export class MemoryBook {
     const where = deleted === 'local' ? 'local' : 'system';
     // Only the exact copy Marc approved is trashed. A replaced or changed file at that path is left where it is, and he is told.
     const words = new Set([rec.hash, ...this.approvedWords.get(id) ?? []]);
-    const isMine = (note: string | null) => [...words].some(h => approvedCopy(note, h, t => this.records.hash(t)));
+    const isMine = (note: string | null) => [...words].some(h => this.isApproved(note, h));
     const mine = async (p: string) => isMine(await this.vault.read(p));
     for (const p of paths) {
       try {
@@ -427,7 +432,7 @@ export class MemoryBook {
       const note = await this.vault.read(rec.path);
       if (note === null) { needsApproval.push({ id: rec.id, path: rec.path, why: 'missing' }); continue; }
       const text = noteBody(note);
-      if (!approvedCopy(note, rec.hash, t => this.records.hash(t))) { needsApproval.push({ id: rec.id, path: rec.path, why: 'changed' }); continue; }
+      if (!this.isApproved(note, rec.hash)) { needsApproval.push({ id: rec.id, path: rec.path, why: 'changed' }); continue; }
       memories.push({ id: rec.id, path: rec.path, text, record: rec });
     }
     // Notes in the folder with no record are listed, never used. They can only become memories as new cards.
