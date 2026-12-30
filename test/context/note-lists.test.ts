@@ -386,6 +386,34 @@ test('a correction or giving an exclusion up counts only once it is saved, and s
   }
 });
 
+test('an exclusion taken out of the list that names nothing any more is not ended by confirming, only by giving it up', async () => {
+  for (const again of [false, true]) for (const now of [[], ['Private/'], ['Letters']]) {
+    const excluded = ['Private'], what = JSON.stringify([again, now]);
+    let it = start(undefined, { 'Private/One.md': 'kayak MARKER', 'Shop/Rain.md': 'A kayak tour.' }, undefined, excluded);
+    await it.finder.ready();
+    // Gone without a word from Obsidian, so nobody knows where to.
+    delete it.files['Private/One.md'];
+    it.notes.changed('Private/One.md');
+    await it.finder.ready();
+    await closed(it, ['Private'], what);
+    excluded.splice(0, 1, ...now);
+    if (again) it = start(it.app, { ...it.files }, undefined, excluded);
+    it.notes.refresh();
+    await it.finder.ready();
+    assert.ok(it.asks().includes('Private'), what);
+    assert.equal(await answer(it), false, what);
+    assert.ok(it.asks().includes('Private') && it.app.lists().open.includes('Private'), what);
+    assert.equal(it.notes.standing('Shop/Rain.md'), 'confirm', what);
+    // Under its old name it is still closed.
+    it.files['Private/One.md'] = 'kayak MARKER';
+    it.notes.changed('Private/One.md');
+    await it.finder.ready();
+    assert.notEqual(it.notes.standing('Private/One.md'), 'yes', what);
+    assert.equal(await it.notes.drop('Private', it.finder.doubts().find(one => one.entry === 'Private')!.print), true, what);
+    assert.ok(!it.app.lists().open.includes('Private'), what);
+  }
+});
+
 test('while the disk goes on changing a search ends and says to try again', { timeout: 60000 }, async () => {
   const files: Record<string, string> = { 'Private/One.md': 'x', 'Shop/Rain.md': 'A kayak tour is cancelled.' }, shelf = shelfOf(files);
   let on = false, n = 0;

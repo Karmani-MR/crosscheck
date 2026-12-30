@@ -99,7 +99,9 @@ test('a question stays open whatever has the old name now, and one answer closes
     // It was asked before a restart, so that alone is no answer: nobody knows whether that is all of it.
     assert.equal(await corrected(half.finder, entry), false, name);
     assert.deepEqual([(await half.state()).state, (await half.state()).open], ['confirm', []], name);
-    assert.equal(await yes(half.finder, entry), true, name);
+    // If the settings do not have it any more, only giving it up ends the question. What he took over stays excluded.
+    const has = [...now, ...note].includes(entry);
+    assert.deepEqual([await yes(half.finder, entry), await drop(half.finder, entry)], [has, !has], name);
     const right = await half.state();
     assert.deepEqual([right.state, right.open.includes(SECRET), half.kept.open], ['ready', false, []], name);
     // Removed.

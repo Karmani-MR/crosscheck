@@ -208,10 +208,10 @@ export class Finder {
   /**
    * He says that an exclusion is right as it is now. `shown` is the print of the question that he had on screen. True once that is saved.
    * False if that is not the question any more, now or once it is saved, so that he has to look again, or if he can only correct or remove it.
-   * Also false if the settings no longer cover what it names now: then only `corrected` or `drop` ends it. Fails if it could not be saved.
+   * Also false if the settings do not have it any more, in this or another spelling, whatever else covers it: then only `corrected` or `drop` ends it. Fails if it could not be saved.
    */
   confirm(entry: string, shown: string): Promise<boolean> {
-    return this.settle(entry, shown, ({ folders, notes, inside }) => !this.gate!.unreadable.has(entry) && (this.memory.has(entry) || this.memory.covered([...folders, ...notes, ...inside])));
+    return this.settle(entry, shown, () => !this.gate!.unreadable.has(entry) && this.memory.stands(entry));
   }
 
   /**

@@ -160,8 +160,8 @@ class Vault {
     assert.equal(this.finder.doubts().some(still => still.entry === one.entry), false, this.log.join('\n'));
   }
   /** A step of its own, for the first question that it can end. Then he is not asked about it again, also not after a restart. */
-  async confirm() {
-    const one = this.finder.doubts().find(one => one.unknown && one.why !== 'unreadable' && this.excluded.includes(one.entry)) ?? this.finder.doubts()[0];
+  async confirm(left = false) {
+    const one = left ? this.finder.doubts().find(one => !this.excluded.includes(one.entry)) : this.finder.doubts().find(one => one.unknown && one.why !== 'unreadable' && this.excluded.includes(one.entry)) ?? this.finder.doubts()[0];
     if (!one) return;
     const done = await this.finder.confirm(one.entry, one.print);
     this.log.push(`${done ? 'confirmed' : 'could not confirm'} ${one.entry} (${one.why}${one.unknown ? ', unknown' : ''})`);
@@ -171,6 +171,8 @@ class Vault {
     this.confirmed++;
     const free = this.free(one.entry);
     this.opened += free.length;
+    // One that the settings do not have any more ends only in another way.
+    assert.equal(this.excluded.some(raw => form(raw) === form(one.entry)), true, this.log.join('\n'));
     // If all of it was followed, he saw each place that is open now.
     if (!one.unknown) for (const path of free) assert.equal(one.now.some(raw => this.covers(raw, path)), true, `${path} was not named\n${this.log.join('\n')}`);
     await this.look();
@@ -266,7 +268,7 @@ for (const confirms of [false, true]) test(`after any mix of moves, corrections,
         else if (what < 0.6) await vault.other(source, goal, pick([0, 8]));
         // Known limit: what was never saved cannot be known after a restart. The next search tries again.
         else if (what < 0.7) { vault.fails = () => false; await vault.look(); await vault.restart(); }
-        else if (what < 0.76) { if (next() < 0.5) await vault.set([...new Set([...vault.excluded.filter(raw => !/^\.?\/?private/i.test(raw)), ...next() < 0.2 ? [] : [pick(['Private', 'Private/', 'private', 'PRIVATE', 'Private/D', 'Private.md'])]])]); else await vault.look(); if (confirms && next() < 0.7) { vault.fails = () => false; await vault.drop(); } }
+        else if (what < 0.76) { if (next() < 0.5) await vault.set([...new Set([...vault.excluded.filter(raw => !/^\.?\/?private/i.test(raw)), ...next() < 0.2 ? [] : [pick(['Private', 'Private/', 'private', 'PRIVATE', 'Private/D', 'Private.md'])]])]); else await vault.look(); if (confirms && next() < 0.5) { vault.fails = () => false; await vault.confirm(true); } if (confirms && next() < 0.7) { vault.fails = () => false; await vault.drop(); } }
         else if (what < 0.83) await vault.add(pick(['Private/n.md', 'Private.md', 'Old/n.md', 'Private/D/m.md']));
         else { await vault.correct(); if (confirms && next() < 0.5) { if (next() < 0.3) { vault.fails = () => false; await vault.look(); await vault.restart(); } vault.fails = () => false; await vault.confirm(); } }
         await vault.look();
@@ -330,8 +332,9 @@ test('the list without an exclusion for a moment, half typed or empty, ends no q
       assert.deepEqual(vault.finder.doubts().map(({ entry, now, unknown }) => [entry, now, unknown]), [['Work/Private', own ? ['Open/x.md', 'Work/Private'] : ['Work/Private'], own ? undefined : true]]);
       await vault.set(['Work/Private']); assert.equal(await vault.look(), 'confirm'); await vault.set(['Work']);
       assert.equal(await vault.finder.open('Open/x.md'), undefined);
-      // "Work" covers all that is still there, so he can say that this is right. Open/x.md is free then.
-      assert.equal(await yes(vault.finder, 'Work/Private'), true);
+      // "Work" covers all that is still there, but it is another exclusion, so only his own step gives this one up. Open/x.md is free then.
+      assert.deepEqual([await yes(vault.finder, 'Work/Private'), await vault.finder.open('Open/x.md')], [false, undefined]);
+      await vault.drop();
       assert.deepEqual([vault.finder.doubts(), !!await vault.finder.open('Open/x.md'), await vault.finder.open('Work/Private/y.md')], [[], true, undefined]);
     } finally { vault.end(); }
   }
@@ -463,6 +466,91 @@ test('a correction ends the question only if the settings have every place', asy
     assert.deepEqual([vault.finder.doubts(), !!await vault.finder.open('Old/a.md')], [[], how === 'drop']);
     vault.end();
   }
+});
+
+test('confirm does not give up an exclusion that is no longer in the settings, also if it names nothing now', async () => {
+  for (const place of [inMemory, realFolders]) for (const own of [true, false]) for (const restart of [false, true]) for (const list of [[], ['Work'], ['Privat'], ['Private/D'], ['Old'], ['Private.md'], ['Private/']]) {
+    const vault = new Vault(place(), FILES, ['Private']), why = JSON.stringify([own, restart, list]);
+    try {
+      await vault.start(); await (own ? vault.own('Private', 'Old') : vault.other('Private', 'Old'));
+      await vault.set(list);
+      if (restart) await vault.restart();
+      assert.equal(await vault.look(), 'confirm', why);
+      assert.deepEqual([await yes(vault.finder, 'Private'), vault.finder.safe(), vault.finder.doubts().some(one => one.entry === 'Private')], [false, false, true], why);
+      // Something with the old name comes back, and it is still excluded.
+      await vault.add('Private/back.md');
+      assert.deepEqual([await yes(vault.finder, 'Private'), await vault.finder.open('Private/back.md'), await vault.finder.open('Old/a.md')], [false, undefined, undefined], why);
+      await vault.drop();
+      assert.equal(vault.finder.doubts().some(one => one.entry === 'Private'), false, why);
+    } finally { vault.end(); }
+  }
+});
+
+test('another spelling in the settings is the same exclusion, and confirm does what it does for that', async () => {
+  for (const place of [inMemory, realFolders]) for (const own of [true, false]) for (const before of [false, true]) for (const after of [false, true]) {
+    const seen: unknown[] = [];
+    for (const now of ['Private', 'private', './Private']) {
+      const vault = new Vault(place(), [...FILES, 'Private.md'], ['Private']), why = JSON.stringify([own, before, after, now]);
+      try {
+        await vault.start();
+        for (const [from, to] of [['Private', 'Old'], ['Private.md', 'Old.md']] as const) await (own ? vault.own(from, to) : vault.other(from, to));
+        await vault.set([now]);
+        if (before) await vault.restart();
+        assert.equal(await vault.finder.open('Old/a.md'), undefined, why);
+        const asked = vault.finder.doubts().map(({ now, why, unknown }) => ({ now, why, unknown }));
+        assert.equal(await yes(vault.finder, 'Private'), true, why);
+        if (after) await vault.restart();
+        // He was told where it went, or that some of it is unknown. What has the name, now or later, stays excluded.
+        const free = !!await vault.finder.open('Old/a.md');
+        assert.equal(free, true, why);
+        for (const path of ['Private/back.md', 'Private.md']) { await vault.add(path); assert.equal(await vault.finder.open(path), undefined, `${why} ${path}`); }
+        seen.push([asked, free, vault.finder.doubts().map(({ now, why, unknown }) => ({ now, why, unknown }))]);
+      } finally { vault.end(); }
+    }
+    for (const one of seen) assert.deepEqual(one, seen[0]);
+  }
+});
+
+test('with only something else in the settings that covers it, confirm ends nothing, and there is always another way out', async () => {
+  // What the settings have then, where it goes, and whether they cover all it had if that was followed.
+  const cases = [
+    ['Private', 'Private/', 'Private', 'Old', false], ['Private', 'Private/', 'Private/a.md', 'Work/a.md', false], ['Private', 'Private/', 'Private.md', 'Old.md', false],
+    ['Work/Private', 'Work', 'Work/Private', 'Old', false], ['Work/Private', 'Work', 'Work/Private', 'Work/Old', true], ['Work/Private', 'Work/', 'Work/Private/x.md', 'Work/x.md', true],
+    ['Private/', 'Private', 'Private', 'Old', false], ['Private/', 'Private', 'Private/a.md', 'Private.md', true],
+  ] as const;
+  for (const place of [inMemory, realFolders]) for (const own of [true, false]) for (const restart of [false, true]) for (const [entry, now, from, to, enough] of cases) for (const extra of [[], [to]]) {
+    const folder = entry.replace(/\/$/, ''), vault = new Vault(place(), [...FILES, 'Work/Private/x.md', 'Work/Private/y.md', ...from === 'Private.md' ? [from] : []], [entry]), why = JSON.stringify([entry, now, from, to, own, restart, extra]);
+    try {
+      await vault.start(); await (own ? vault.own(from, to) : vault.other(from, to)); await vault.set([now, ...extra]);
+      if (restart) await vault.restart();
+      assert.equal(await yes(vault.finder, entry), false, why);
+      // If it is known where all of it is, and the settings have that, he does not have to give it up.
+      const can = own && !restart && (enough || !!extra.length);
+      if (!can) {
+        for (const path of [`${folder}/back.md`, ...entry.endsWith('/') ? [] : [`${folder}.md`]]) { await vault.add(path); assert.equal(await vault.finder.open(path), undefined, `${why} ${path}`); }
+        assert.equal(await yes(vault.finder, entry), false, why);
+      }
+      assert.equal(await corrected(vault.finder, entry), can, why);
+      if (!can) { assert.equal(vault.finder.doubts().some(one => one.entry === entry), true, why); await vault.drop(); }
+      for (let i = 0; i < 2; i++) { assert.equal(vault.finder.doubts().some(one => one.entry === entry), false, why); await vault.restart(); }
+    } finally { vault.end(); }
+  }
+});
+
+test('an exclusion that he confirmed as naming nothing, taken out while the disk does not answer, ends only through drop', async () => {
+  const vault = new Vault(inMemory(), FILES, ['Nothing']);
+  await vault.start();
+  assert.equal(await yes(vault.finder, 'Nothing'), true);
+  assert.equal(await vault.look(), 'ready');
+  const { shelf } = vault.finder as unknown as { shelf: Shelf }, { gone } = shelf;
+  shelf.gone = () => { throw new Error('busy'); };
+  await vault.set([]);
+  shelf.gone = gone;
+  const [one] = vault.finder.doubts();
+  assert.deepEqual([one!.entry, one!.now, one!.unknown], ['Nothing', [], undefined]);
+  assert.deepEqual([await corrected(vault.finder, 'Nothing'), await yes(vault.finder, 'Nothing'), vault.finder.safe()], [false, false, false]);
+  assert.deepEqual([await drop(vault.finder, 'Nothing'), vault.finder.doubts(), vault.finder.safe()], [true, [], true]);
+  vault.end();
 });
 
 test('a disk that says something else each time never holds a search for ever, and nothing else can stop meanwhile', async () => {
