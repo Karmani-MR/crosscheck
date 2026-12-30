@@ -1,31 +1,88 @@
+import { randomUUID } from 'node:crypto';
+import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import type { App } from 'obsidian';
 import type { Saved } from '../context/index';
 import { NOT_SAVED } from '../context/sentences';
 
-const KEY = 'crosscheck-note-exclusions', isList = (value: unknown): value is string[] => Array.isArray(value) && value.every(one => typeof one === 'string');
+const KEY = 'crosscheck-this-computer', NAME = /^note-questions-([0-9a-f-]{36})\.json$/, nameOf = (id: string) => `note-questions-${id}.json`;
+const isList = (value: unknown): value is string[] => Array.isArray(value) && value.every(one => typeof one === 'string');
+type Storage = Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>;
+
+/** Nothing if it is there but cannot be read. */
+function readLists(file: string): Saved | undefined {
+  try {
+    if (!lstatSync(file).isFile()) return;
+    const { open, missing } = JSON.parse(readFileSync(file, 'utf8')) as Saved;
+    return isList(open) && isList(missing) ? { open, missing } : undefined;
+  } catch { return; }
+}
+
+/** Whole or not at all, and on the disk when it returns. Nothing is awaited: a window that closes, or a crash right after, loses nothing. */
+function writeLists(file: string, lists: Saved) {
+  const next = `${file}.new`, text = JSON.stringify(lists);
+  // One that a crash left behind.
+  rmSync(next, { force: true });
+  try {
+    const at = openSync(next, 'wx', 0o600);
+    try { writeFileSync(at, text); fsyncSync(at); } finally { closeSync(at); }
+    renameSync(next, file);
+  } catch (error) {
+    try { rmSync(next, { force: true }); } catch { /* The next save tries again. */ }
+    throw error;
+  }
+  // Not every disk can do this for a folder. Without it only a power cut can still take the new name away.
+  try { const at = openSync(path.dirname(file), 'r'); try { fsyncSync(at); } finally { closeSync(at); } } catch { /* The file itself is safe. */ }
+  let back = '';
+  try { back = readFileSync(file, 'utf8'); } catch { /* Not the same. */ }
+  if (back === text) return;
+  // The old lists are gone by now, and he is told that nothing was saved. An empty file makes the next start ask about everything.
+  try { writeFileSync(file, ''); } catch { /* Then what is there is most likely no list either. */ }
+  throw new Error(NOT_SAVED);
+}
 
 /**
- * The questions about exclusions that are open, and the exclusions he confirmed as missing. Only their paths, in Obsidian's own storage for this vault on this computer.
- * It writes without waiting: when the settings window closes, Obsidian can lose the answer to a file call, and he closes it right after he answers. It also means that no older write can land over a newer one.
- * Reading it back shows what Obsidian has, not what is on the disk already. After a crash the last change can be missing.
+ * The questions about exclusions that are open, and the exclusions he confirmed as missing. Only entries of the exclusion list, never a note's text.
+ * They stand in a small file in the plugin's folder. Each computer has its own, because a synced vault must not let one answer for another. Which one is
+ * this computer's stands in Obsidian's local storage, and that can be lost: after a crash in the first seconds, or in another copy of the vault.
+ * So whatever is not certain can only make him answer again. Without any file it is the first day: he is asked about each exclusion that names nothing, but a
+ * folder that was renamed and replaced by another of the same name is not noticed then.
  */
-export function noteLists(app: Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>) {
-  const load = (): Saved | undefined => {
+export function noteLists(storage: Storage, folder: string) {
+  const stored = (): string => { try { const id = storage.loadLocalStorage(KEY) as unknown; return typeof id === 'string' && NAME.test(nameOf(id)) ? id : ''; } catch { return ''; } };
+  let id = stored(), now: Saved | undefined, all = false, asked: string[] = [];
+  try {
+    const files = readdirSync(folder).filter(name => NAME.test(name));
+    if (id && files.includes(nameOf(id))) { now = readLists(path.join(folder, nameOf(id))); all = !now; }
+    else if (files.length) {
+      const others = files.map(name => readLists(path.join(folder, name)));
+      // Nobody knows what was in one that cannot be read. What was confirmed there does not count here.
+      all = others.includes(undefined);
+      asked = others.flatMap(one => one?.open ?? []);
+    }
+  } catch { all = true; }
+
+  const save = ({ open, missing }: Saved) => {
+    const next = { open: [...open], missing: [...missing] };
     try {
-      const { open, missing } = app.loadLocalStorage(KEY) as Saved;
-      return isList(open) && isList(missing) ? { open, missing } : undefined;
-    } catch { return; }
+      if (!id) {
+        const made = randomUUID();
+        storage.saveLocalStorage(KEY, made);
+        if (stored() !== made) throw new Error(NOT_SAVED);
+        id = made;
+      }
+      writeLists(path.join(folder, nameOf(id)), next);
+    } catch { throw new Error(NOT_SAVED); } // The real error could hold a path.
+    now = next;
   };
-  // Without them it is like the first day: the finder asks about each exclusion that names nothing.
-  let now = load() ?? { open: [], missing: [] };
   return {
-    read: () => structuredClone(now),
-    /** Fails if it is not there afterwards. The error of the storage could hold a path. */
-    save({ open, missing }: Saved) {
-      const next = { open: [...open], missing: [...missing] };
-      try { app.saveLocalStorage(KEY, next); } catch { throw new Error(NOT_SAVED); }
-      if (JSON.stringify(load()) !== JSON.stringify(next)) throw new Error(NOT_SAVED);
-      now = next;
+    /** `excluded`: his exclusions as they are now, because sometimes he has to be asked about each of them. */
+    read(excluded: string[]): Saved {
+      if (now) return structuredClone(now);
+      // Every question of another computer as it was written there, also if the list of now spells that entry otherwise or has it no more.
+      return { open: [...new Set([...all ? excluded : [], ...asked])], missing: [] };
     },
+    /** Fails if it is not there afterwards. */
+    save,
   };
 }

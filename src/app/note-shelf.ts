@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { FileSystemAdapter, TFile, TFolder, type Plugin } from 'obsidian';
 import { NotesConnector, type Rules } from '../context/connector';
 import { Finder, diskLook, diskReader, type Bounds } from '../context/index';
@@ -26,8 +27,9 @@ export function openNotes(plugin: Plugin, choices: Choices, parseYaml: (text: st
     // Counted and never compared, so that a path that is back again is noticed too.
     version: () => version,
   });
-  const lists = noteLists(plugin.app), rules: Rules = {
-    bounds: () => { const bounds = choices.bounds(); return bounds && { ...bounds, ...lists.read() }; },
+  const lists = noteLists(plugin.app, path.join(root, plugin.manifest.dir ?? `${vault.configDir}/plugins/${plugin.manifest.id}`)), rules: Rules = {
+    // The lists stand in the config folder, whatever its name is, so it is always left out.
+    bounds: () => { const bounds = choices.bounds(); return bounds && { ...bounds, fixed: [...bounds.fixed, vault.configDir], ...lists.read(bounds.excluded) }; },
     about: ai => choices.about(ai), allowed: ai => choices.allowed(ai), always: () => choices.always(), version: () => choices.version(),
   };
   const finder = new Finder(shelf, { parseYaml, save: next => { lists.save(next); } }), notes = new NotesConnector(finder, shelf, rules, parseYaml);

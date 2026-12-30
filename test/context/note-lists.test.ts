@@ -1,6 +1,10 @@
-// His answers about exclusions in Obsidian's own storage, with a stand-in for it. All paths are made up.
+// His answers about exclusions in a file of this computer, with a stand-in for Obsidian's storage and a real temporary folder. All paths are made up.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
 import { noteLists } from '../../src/app/note-lists';
 import { NotesConnector } from '../../src/context/connector';
 import type { Who } from '../../src/context/contract';
@@ -11,65 +15,247 @@ import { shelfOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' }, NONE: Saved = { open: [], missing: [] };
 const asking = { question: 'What about the kayak tour?', always: [], last: [], added: [], removed: [], written: {} };
+const folders: string[] = [];
+after(() => { for (const folder of folders) fs.rmSync(folder, { recursive: true, force: true }); });
 
-/** Keeps text, as the real one does. `write` and `limit` are changed by a test. */
-function storage() {
+/** Obsidian's storage on one computer, and the plugin's folder, which can be shared with another one. */
+function computer(folder = fs.mkdtempSync(path.join(tmpdir(), 'note-lists-'))) {
+  folders.push(folder);
   const kept = new Map<string, string>(), it = {
-    kept, write: (key: string, value: unknown) => { kept.set(key, JSON.stringify(value)); },
+    folder, kept, write: (key: string, value: unknown) => { kept.set(key, JSON.stringify(value)); },
     loadLocalStorage: (key: string): unknown => { const text = kept.get(key); return text === undefined ? null : JSON.parse(text); },
     saveLocalStorage: (key: string, value: unknown) => { it.write(key, value); },
+    names: () => fs.readdirSync(folder).sort(),
+    /** The file of this computer. */
+    file: () => path.join(folder, `note-questions-${it.loadLocalStorage('crosscheck-this-computer') as string}.json`),
+    lists: () => JSON.parse(fs.readFileSync(it.file(), 'utf8')) as Saved,
   };
   return it;
 }
-function start(app = storage(), files: Record<string, string> = { 'Old/Diary.md': 'kayak MARKER-PRIVATE', 'Shop/Rain.md': 'A kayak tour is cancelled.' }, limit?: number) {
-  const shelf = shelfOf(files), hook: { stuck?: boolean } = {}, lists = noteLists(app);
+type Computer = ReturnType<typeof computer>;
+const GONE = { 'Old/Diary.md': 'kayak MARKER-PRIVATE', 'Shop/Rain.md': 'A kayak tour is cancelled.' }, SWAPPED = { ...GONE, 'Private/New.md': 'kayak MARKER-NEW' };
+function start(app: Computer = computer(), files: Record<string, string> = { ...GONE }, limit?: number, excluded = ['Private']) {
+  const shelf = shelfOf(files), hook: { stuck?: boolean } = {}, lists = noteLists(app, app.folder);
   let last = '', version = 0;
   const below = withRaw({ ...shelf, stamp: path => files[path], read: (path, may) => hook.stuck ? new Promise(() => {}) : shelf.read(path, may), version: () => { const now = Object.keys(files).join('\n'); if (now !== last) { last = now; version++; } return version; } });
   const finder = new Finder(below, { pause: async () => {}, save: next => { lists.save(next); }, ...(limit ? { limit } : {}) });
-  const notes = new NotesConnector(finder, below, { bounds: () => ({ whole: true, folders: [], excluded: ['Private'], fixed: [], chats: false, ...lists.read() }), about: () => ({}), allowed: () => true, always: () => [], version: () => 0 });
+  const notes = new NotesConnector(finder, below, { bounds: () => ({ whole: true, folders: [], excluded, fixed: [], chats: false, ...lists.read(excluded) }), about: () => ({}), allowed: () => true, always: () => [], version: () => 0 });
   notes.refresh();
-  return { app, files, hook, lists, finder, notes };
+  return { app, files, hook, lists, finder, notes, asks: () => finder.doubts().map(one => one.entry) };
 }
-const only = (app: ReturnType<typeof storage>) => JSON.parse([...app.kept.values()][0] ?? 'null') as unknown;
+/** With a question open, not one note is given out. */
+async function closed(it: ReturnType<typeof start>, asks: string[], what?: string) {
+  assert.deepEqual(it.asks(), asks, what);
+  assert.equal(it.notes.standing('Shop/Rain.md'), 'confirm', what);
+  assert.equal((await it.notes.find(CODEX, asking)).refusal, 'confirm', what);
+  assert.equal(await it.notes.openForUser('Old/Diary.md'), undefined, what);
+}
+const answer = (it: ReturnType<typeof start>, entry = 'Private') => it.notes.confirm(entry, it.finder.doubts().find(one => one.entry === entry)!.print);
 
-test('an answer is stored at once, holds after a restart, and only paths are stored', async () => {
-  const it = start(), { print } = it.finder.doubts()[0]!;
-  assert.deepEqual(only(it.app), { open: ['Private'], missing: [] });
-  assert.equal(await it.notes.confirm('Private', print), true);
-  assert.deepEqual(only(it.app), { open: [], missing: ['Private'] });
-  assert.doesNotMatch([...it.app.kept.values()].join(), /MARKER|kayak/);
-  assert.deepEqual(start(it.app).finder.doubts(), []);
+/** Lets one call of Node fail. */
+function failing(name: 'openSync' | 'writeFileSync' | 'fsyncSync' | 'renameSync' | 'readFileSync' | 'readdirSync' | 'rmSync', how: (real: (...args: never[]) => unknown) => (...args: never[]) => unknown) {
+  const all = fs as unknown as Record<string, (...args: never[]) => unknown>, real = all[name]!;
+  all[name] = how(real);
+  syncBuiltinESMExports();
+  return () => { all[name] = real; syncBuiltinESMExports(); };
+}
+const refuse = () => () => { throw new Error("EACCES: permission denied, open '/Users/someone/Private'"); };
+
+test('a question is in the file in the same turn, an answer too, and only entries of the exclusion list are stored', async () => {
+  const it = start();
+  assert.deepEqual(it.app.lists(), { open: ['Private'], missing: [] });
+  const saved = answer(it);
+  assert.equal(await saved, true);
+  assert.deepEqual(it.app.lists(), { open: [], missing: ['Private'] });
+  assert.deepEqual(it.app.names(), [path.basename(it.app.file())]);
+  assert.equal(fs.statSync(it.app.file()).mode & 0o077, 0);
+  assert.doesNotMatch([...it.app.kept.values(), fs.readFileSync(it.app.file(), 'utf8')].join(), /MARKER|kayak|Diary|Old|Rain/);
+  assert.deepEqual(start(it.app).asks(), []);
+  // A folder goes to a new name while the program runs. Nothing is awaited here.
+  const other = start(undefined, { 'Private/Diary.md': 'MARKER-PRIVATE', 'Shop/Rain.md': 'x' });
+  assert.deepEqual(other.app.names(), []);
+  other.files['Moved/Diary.md'] = other.files['Private/Diary.md']!;
+  delete other.files['Private/Diary.md'];
+  other.notes.renamed('Private', 'Moved');
+  assert.deepEqual(other.app.lists(), { open: ['Private'], missing: [] });
 });
 
-test('a storage that fails, keeps nothing or keeps something else leaves the question open, and a second press works', async () => {
-  const fails: ((app: ReturnType<typeof storage>) => (key: string, value: unknown) => void)[] = [
-    () => () => { throw new Error('QuotaExceededError /Users/someone/Private'); },
-    () => () => {},
-    app => key => { app.kept.set(key, JSON.stringify({ open: ['Private'], missing: ['Private'] })); },
-    app => key => { app.kept.set(key, '{"open":["Pri'); },
+test('an open question holds after a restart, also with something new under the old name', async () => {
+  const it = start();
+  await closed(start(it.app, { ...SWAPPED }), ['Private']);
+});
+
+test('a write that fails at any step leaves the question open, says no path, and a second press works', async () => {
+  const id = (app: Computer) => { const good = app.write; return (how: typeof good) => { app.write = how; return () => { app.write = good; }; }; };
+  const steps: [string, (app: Computer) => () => void][] = [
+    ['taking away a left-over', () => failing('rmSync', refuse)],
+    ['making the new file', () => failing('openSync', refuse)],
+    ['writing', () => failing('writeFileSync', refuse)],
+    ['fsync', () => failing('fsyncSync', refuse)],
+    ['rename', () => failing('renameSync', refuse)],
+    ['reading back', app => failing('readFileSync', real => (...args) => String(args[0]) === app.file() ? '{"open":["Private"],"missing":["Private"]}' : real(...args))],
+    ['reading back at all', () => failing('readFileSync', refuse)],
   ];
-  for (const fail of fails) {
-    const it = start(), good = it.app.write;
-    it.app.write = fail(it.app);
-    await assert.rejects(it.notes.confirm('Private', it.finder.doubts()[0]!.print), (error: Error) => error.message === NOT_SAVED && error.cause === undefined);
-    assert.equal(it.notes.standing('Shop/Rain.md'), 'confirm');
-    assert.equal((await it.notes.find(CODEX, asking)).refusal, 'confirm');
-    it.app.write = good;
-    assert.equal(await it.notes.confirm('Private', it.finder.doubts()[0]!.print), true);
-    assert.deepEqual(only(it.app), { open: [], missing: ['Private'] });
-    assert.equal(it.notes.standing('Shop/Rain.md'), 'yes');
+  for (const [what, fail] of steps) {
+    const it = start(), undo = fail(it.app);
+    try {
+      await assert.rejects(answer(it), (error: Error) => error.message === NOT_SAVED && error.cause === undefined, what);
+      assert.equal(it.notes.standing('Shop/Rain.md'), 'confirm', what);
+    } finally { undo(); }
+    // Killed now, he is asked again.
+    await closed(start(it.app, { ...SWAPPED }), ['Private'], what);
+    assert.equal(await answer(it), true, what);
+    assert.deepEqual(it.app.lists(), { open: [], missing: ['Private'] }, what);
+    assert.deepEqual(it.app.names(), [path.basename(it.app.file())], what);
+    assert.equal(it.notes.standing('Shop/Rain.md'), 'yes', what);
+  }
+  // The lists themselves: what failed does not count in memory either, whatever was there before.
+  for (const [what, fail] of steps) for (const before of [undefined, { open: ['Private'], missing: ['Letters'] }]) {
+    const app = computer(), lists = noteLists(app, app.folder), excluded = ['Private', 'Letters'];
+    if (before) lists.save(before); else { fs.writeFileSync(path.join(app.folder, 'note-questions-00000000-0000-4000-8000-000000000000.json'), 'x'); lists.read(excluded); }
+    const now = lists.read(excluded), undo = fail(app);
+    try { assert.throws(() => lists.save({ open: [], missing: ['Private'] }), (error: Error) => error.message === NOT_SAVED && error.cause === undefined && !/[\\/]|EACCES/.test(String(error.stack).split('\n')[0]!), what); } finally { undo(); }
+    assert.deepEqual(lists.read(excluded), now, what);
+    assert.deepEqual(noteLists(app, app.folder).read(excluded).open.includes('Private'), true, what);
+    lists.save({ open: [], missing: ['Private'] });
+    assert.deepEqual(lists.read(excluded), { open: [], missing: ['Private'] }, what);
+  }
+  // The first save also needs the ID.
+  for (const how of [() => { throw new Error('QuotaExceededError /Users/someone/Private'); }, () => {}]) {
+    const app = computer(), undo = id(app)(how), it = start(app);
+    await assert.rejects(answer(it), (error: Error) => error.message === NOT_SAVED && error.cause === undefined);
+    assert.deepEqual(app.names(), []);
+    undo();
+    assert.equal(await answer(it), true);
+    assert.deepEqual(app.lists(), { open: [], missing: ['Private'] });
   }
 });
 
-test('without lists that can be read it starts like the first day, and asks about an exclusion that names nothing', () => {
-  for (const text of [undefined, 'null', '5', '{"open":["Pri', '{"open":[]}', '{"open":[1],"missing":["Private"]}', '{"open":"Private","missing":["Private"]}']) {
-    const app = storage();
-    if (text !== undefined) for (const key of [...start(storage()).app.kept.keys()]) app.kept.set(key, text);
-    assert.deepEqual(noteLists(app).read(), NONE, text);
-    const it = start(app);
-    assert.deepEqual(it.finder.doubts().map(one => one.entry), ['Private'], text);
-    assert.equal(it.notes.standing('Shop/Rain.md'), 'confirm');
+test('a question that cannot be written keeps every note closed, and the next look writes it', async () => {
+  const files: Record<string, string> = { 'Private/Diary.md': 'kayak MARKER-PRIVATE', 'Shop/Rain.md': 'A kayak tour is cancelled.', 'Old/Diary.md': 'x' }, it = start(undefined, files);
+  await it.finder.ready();
+  assert.equal(it.notes.standing('Shop/Rain.md'), 'yes');
+  const undo = failing('openSync', refuse);
+  try {
+    files['Moved/Diary.md'] = files['Private/Diary.md']!;
+    delete files['Private/Diary.md'];
+    it.notes.renamed('Private', 'Moved');
+    await closed(it, ['Private']);
+    assert.equal(await it.notes.openForUser('Moved/Diary.md'), undefined);
+    await assert.rejects(answer(it), { message: NOT_SAVED });
+    await closed(it, ['Private']);
+    assert.deepEqual(it.app.names(), []);
+  } finally { undo(); }
+  await it.notes.find(CODEX, asking);
+  assert.deepEqual(it.app.lists(), { open: ['Private'], missing: [] });
+});
+
+test('a folder that cannot be flushed does not stop a save', async () => {
+  let calls = 0;
+  const it = start(), undo = failing('fsyncSync', real => (...args) => { if (++calls % 2 === 0) throw new Error('EINVAL'); return real(...args); });
+  try { assert.equal(await answer(it), true); } finally { undo(); }
+  assert.equal(calls, 2);
+});
+
+test('a damaged or unreadable file asks about every exclusion and gives out nothing', async () => {
+  const files = { ...SWAPPED, 'Letters/One.md': 'MARKER-LETTER' }, excluded = ['Private', 'Letters'];
+  for (const text of ['', 'null', '5', '{"open":["Pri', '{"open":[]}', '{"open":[1],"missing":["Private"]}', '{"open":"Private","missing":["Private"]}', undefined]) {
+    const app = start().app;
+    // Not a plain file, so it cannot be read as one.
+    if (text === undefined) { fs.rmSync(app.file()); fs.mkdirSync(app.file()); } else fs.writeFileSync(app.file(), text);
+    const it = start(app, { ...files }, undefined, excluded);
+    await closed(it, excluded, String(text));
+    if (text === undefined) continue;
+    // Asked again until each has its answer, and one answer does not count for the other.
+    assert.equal(await answer(it), true);
+    assert.deepEqual(app.lists(), { open: ['Letters'], missing: [] });
+    await closed(start(app, { ...files }, undefined, excluded), ['Letters']);
   }
+  const app = start().app, undo = failing('readdirSync', refuse);
+  let it;
+  try { it = start(app, { ...files }, undefined, excluded); } finally { undo(); }
+  await closed(it, excluded, 'a folder that cannot be listed');
+});
+
+test('without any file it is the first day, which asks about an exclusion that names nothing', async () => {
+  assert.deepEqual(noteLists(computer(), computer().folder).read(['Private']), NONE);
+  await closed(start(), ['Private']);
+  assert.deepEqual(start(undefined, { ...SWAPPED }).asks(), []);
+  // The same with an ID whose file is gone. A limit: what has the old name now is taken for the excluded folder.
+  const { app } = start();
+  fs.rmSync(app.file());
+  await closed(start(app), ['Private']);
+  fs.rmSync(app.file());
+  assert.deepEqual(start(app, { ...SWAPPED }).asks(), []);
+  // Nothing that a test build kept there is read.
+  const old = computer();
+  old.kept.set('crosscheck-note-exclusions', JSON.stringify({ open: [], missing: ['Private'] }));
+  await closed(start(old), ['Private']);
+});
+
+test('a lost ID: every open question is asked again, no confirmation counts, and no other file is touched', async () => {
+  for (const lost of [undefined, 'null', '"../../data"', '5', '{}']) {
+    const { app } = start(), before = app.file(), text = fs.readFileSync(before, 'utf8');
+    if (lost === undefined) app.kept.clear(); else for (const key of app.kept.keys()) app.kept.set(key, lost);
+    const it = start(app, { ...SWAPPED });
+    await closed(it, ['Private'], lost);
+    assert.equal(await answer(it), true);
+    assert.equal(fs.readFileSync(before, 'utf8'), text);
+    assert.equal(app.names().length, 2);
+    assert.notEqual(app.file(), before);
+    assert.deepEqual(start(app, { ...SWAPPED }).asks(), [], 'its own file counts now');
+  }
+});
+
+test('another computer: its open question is asked here too, its confirmation does not count, and its file stays as it is', async () => {
+  const one = start(), here = computer(one.app.folder);
+  await closed(start(here, { ...SWAPPED }), ['Private']);
+  assert.equal(await answer(one), true);
+  const text = fs.readFileSync(one.app.file(), 'utf8');
+  assert.deepEqual(one.app.lists(), { open: [], missing: ['Private'] });
+  const it = start(here);
+  await closed(it, ['Private'], 'confirmed there only');
+  assert.equal(await answer(it), true);
+  assert.equal(fs.readFileSync(one.app.file(), 'utf8'), text);
+  assert.notEqual(here.file(), one.app.file());
+  // With a file of its own, only that counts.
+  fs.writeFileSync(one.app.file(), '{"open":["Private"],"missing":[]}');
+  assert.deepEqual(start(here).asks(), []);
+  // One of the others cannot be read, so nobody knows what was asked there.
+  fs.writeFileSync(one.app.file(), 'x');
+  await closed(start(computer(one.app.folder), { ...SWAPPED }), ['Private']);
+});
+
+test('questions of other computers are taken over exactly as written, whatever the list of now says', () => {
+  const dir = computer().folder;
+  const put = (n: number, open: string[]) => fs.writeFileSync(path.join(dir, `note-questions-0000000${n}-0000-4000-8000-000000000000.json`), JSON.stringify({ open, missing: ['Private'] }));
+  put(1, ['Private/', ' private', 'Old diary']);
+  put(2, ['Old diary', 'Pr\u0131vate']);
+  const read = () => noteLists(computer(dir), dir).read(['Private']);
+  assert.deepEqual(read(), { open: ['Private/', ' private', 'Old diary', 'Pr\u0131vate'], missing: [] });
+  fs.writeFileSync(path.join(dir, 'note-questions-00000003-0000-4000-8000-000000000000.json'), 'x');
+  assert.deepEqual(read(), { open: ['Private', 'Private/', ' private', 'Old diary', 'Pr\u0131vate'], missing: [] }, 'and every exclusion, if one file cannot be read');
+});
+
+test('an answer here does not close a question that is open on another computer', async () => {
+  const there = start(computer(), { ...GONE }), here = computer(there.app.folder), text = fs.readFileSync(there.app.file(), 'utf8');
+  assert.deepEqual(there.app.lists(), { open: ['Private'], missing: [] });
+  const it = start(here, { ...SWAPPED });
+  await closed(it, ['Private']);
+  assert.equal(await answer(it), true);
+  assert.equal(it.notes.standing('Shop/Rain.md'), 'yes');
+  assert.equal(fs.readFileSync(there.app.file(), 'utf8'), text);
+  await closed(start(there.app, { ...SWAPPED }), ['Private'], 'still open there after its restart');
+});
+
+test('a temporary file that a crash left behind is no list, and the next save takes it away', async () => {
+  const it = start(), left = `${it.app.file()}.new`, other = path.join(it.app.folder, 'note-questions-00000000-0000-4000-8000-000000000000.json.new');
+  for (const file of [left, other]) fs.writeFileSync(file, '{"open":[],"missing":["Private"]}');
+  const again = start(it.app, { ...SWAPPED });
+  await closed(again, ['Private']);
+  assert.equal(await answer(again), true);
+  assert.deepEqual(it.app.names(), [path.basename(it.app.file()), path.basename(other)].sort());
+  assert.deepEqual(it.app.lists(), { open: [], missing: [] });
 });
 
 test('a disk that never answers holds nothing up for good: every question ends with no', { timeout: 20000 }, async () => {

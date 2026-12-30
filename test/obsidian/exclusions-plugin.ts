@@ -31,7 +31,7 @@ export default class Main extends Plugin {
     workspace.onLayoutReady(() => { this.begin(vault); });
   }
   private begin(vault: Plugin['app']['vault']) {
-    Object.assign(this, openNotes(this, { bounds: () => ({ whole: true, folders: [], excluded: ['Private'], fixed: ['.obsidian'], chats: false }), about: () => ({}), allowed: () => true, always: () => [], version: () => 0 }, parseYaml));
+    Object.assign(this, openNotes(this, { bounds: () => ({ whole: true, folders: [], excluded: ['Private'], fixed: [], chats: false }), about: () => ({}), allowed: () => true, always: () => [], version: () => 0 }, parseYaml));
     this.addSettingTab(new Answers(this));
     // These come after the connector's own.
     const told = (what: string, to: string, from?: string) => {
