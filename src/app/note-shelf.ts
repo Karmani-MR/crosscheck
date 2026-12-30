@@ -45,7 +45,7 @@ export function openNotes(plugin: Plugin, choices: Choices, parseYaml: (text: st
   plugin.registerEvent(vault.on('modify', file => { changed(file.path); }));
   plugin.register(() => { finder.close(); });
   notes.refresh();
-  return { finder, notes, version: () => version };
+  return { finder, notes, version: () => version, /** The plugin's own folder cannot be read, so no notes are used. Each look at what is allowed tries again. */ unread: () => lists.unread() };
 }
 
 const isNote = (path: string) => /\.md$/i.test(path);

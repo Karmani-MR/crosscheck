@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { App } from 'obsidian';
 import type { Saved } from '../context/index';
@@ -35,10 +35,17 @@ function writeLists(file: string, lists: Saved) {
   try { const at = openSync(path.dirname(file), 'r'); try { fsyncSync(at); } finally { closeSync(at); } } catch { /* The file itself is safe. */ }
   let back = '';
   try { back = readFileSync(file, 'utf8'); } catch { /* Not the same. */ }
-  if (back === text) return;
-  // The old lists are gone by now, and he is told that nothing was saved. An empty file makes the next start ask about everything.
-  try { writeFileSync(file, ''); } catch { /* Then what is there is most likely no list either. */ }
-  throw new Error(NOT_SAVED);
+  if (back !== text) throw new Error(NOT_SAVED);
+}
+
+/** For a save that failed. What is in the file is not the lists of now, and an empty one makes the next start ask about every exclusion. This also works on a full disk. */
+function emptyLists(file: string) {
+  try {
+    // Never through a link, and no new file: an ID without one asks about every exclusion too.
+    if (!lstatSync(file).isFile()) return;
+    const at = openSync(file, 'r+');
+    try { ftruncateSync(at, 0); fsyncSync(at); } finally { closeSync(at); }
+  } catch { /* The limit in contract.ts. */ }
 }
 
 /**
@@ -51,12 +58,14 @@ function writeLists(file: string, lists: Saved) {
  */
 export function noteLists(storage: Storage, folder: string) {
   const stored = (): string => { try { const id = storage.loadLocalStorage(KEY) as unknown; return typeof id === 'string' && NAME.test(nameOf(id)) ? id : ''; } catch { return ''; } };
-  let id = stored(), now: Saved | undefined, first: { all: boolean; asked: string[] } | undefined, unlisted = false;
+  let id = stored(), unlisted = false, unread = false;
+  /** `now` is what the file holds. `wanted` could not be written yet, and `first` is what the finder got at its first use, so that a later change of his list changes nothing in it. */
+  let now: Saved | undefined, wanted: Saved | undefined, first: Saved | undefined;
 
   /** What the files say at the first use. Fails if the folder cannot be read, because a file nobody saw could hold a question. */
   const load = () => {
     let files: string[];
-    try { files = readdirSync(folder).filter(name => NAME.test(name)); } catch { unlisted = true; throw new Error('The questions about exclusions could not be read.'); }
+    try { files = readdirSync(folder).filter(name => NAME.test(name)); unread = false; } catch { unlisted = unread = true; throw new Error('The questions about exclusions could not be read.'); }
     if (id && files.includes(nameOf(id))) {
       const own = readLists(path.join(folder, nameOf(id)));
       if (own && !unlisted) now = own;
@@ -67,31 +76,43 @@ export function noteLists(storage: Storage, folder: string) {
     return { all: !!id || unlisted || others.includes(undefined), asked: others.flatMap(one => one?.open ?? []) };
   };
 
-  const save = ({ open, missing }: Saved) => {
-    const next = { open: [...open], missing: [...missing] };
-    try {
-      if (!id) {
-        const made = randomUUID();
-        storage.saveLocalStorage(KEY, made);
-        if (stored() !== made) throw new Error(NOT_SAVED);
-        id = made;
-      }
-      writeLists(path.join(folder, nameOf(id)), next);
-    } catch { throw new Error(NOT_SAVED); } // The real error could hold a path.
+  const write = (next: Saved) => {
+    if (!id) {
+      const made = randomUUID();
+      storage.saveLocalStorage(KEY, made);
+      if (stored() !== made) throw new Error(NOT_SAVED);
+      id = made;
+    }
+    writeLists(path.join(folder, nameOf(id)), next);
     now = next;
+    wanted = undefined;
+  };
+  const save = ({ open, missing }: Saved) => {
+    const next = { open: [...open], missing: [...missing] }, before = wanted ?? now;
+    try { write(next); } catch {
+      if (id) emptyLists(path.join(folder, nameOf(id)));
+      // If it was his answer that failed, it does not count. So every question of before stays, and a new one is added.
+      wanted = { open: [...new Set([...before?.open ?? [], ...open])], missing: missing.filter(one => before?.missing.includes(one)) };
+      throw new Error(NOT_SAVED); // The real error could hold a path.
+    }
   };
   return {
     /** `excluded`: his exclusions as they are now, because sometimes he has to be asked about each of them. Fails if the folder cannot be read, and then nothing may be used. */
     read(excluded: string[]): Saved {
-      if (!now) first ??= load();
-      if (now) return structuredClone(now);
-      // Every question of another computer as it was written there, also if the list of now spells that entry otherwise or has it no more.
-      const { all, asked } = first!, lists: Saved = { open: [...new Set([...all ? excluded : [], ...asked])], missing: [] };
-      // They are this computer's own from here on, or an answer on the other one would close them here too. Until that is saved they stay open, and each look tries again.
-      if (lists.open.length) try { save(lists); } catch { /* The next look. */ }
-      return lists;
+      if (!first) {
+        const { all, asked } = load();
+        // Every question of another computer as it was written there, also if the list of now spells that entry otherwise or has it no more.
+        first = now ?? { open: [...new Set([...all ? excluded : [], ...asked])], missing: [] };
+        // They are this computer's own from here on, or an answer on the other one would close them here too.
+        if (!now && first.open.length) wanted ??= first;
+      }
+      // Until that is saved the questions stay open, and each look tries again.
+      if (wanted) try { write(wanted); } catch { /* The next look. */ }
+      return structuredClone(now ?? first);
     },
     /** Fails if it is not there afterwards. */
     save,
+    /** Whether the last look could not read the folder. Then no notes are used, and he has no question to answer, so the screen has to say why. */
+    unread: () => unread,
   };
 }

@@ -103,7 +103,7 @@ export interface Connector extends Policy {
    * Every note has to be what the finder read last, with its keys. If the finder is behind, the run is refused until it has read the note again.
    * It counts as changed from Obsidian's event on, or if its file has another size, time or number, also if the text is the same. So have the finder read each note (`openForUser`) right before `mayUse`.
    * An open question about an exclusion is in a file on this computer before anything from a note can go out. It can be lost in a power cut or a crash of the whole system in the moment of writing,
-   * if it could not be written (a full disk, no permission) until Obsidian was closed,
+   * if it could not be written until Obsidian was closed and the older lists on the disk could not be emptied either (no permission; a full disk is no problem),
    * or if another program deletes that file together with the ID in Obsidian's storage, or puts an older one back. Then a folder that was renamed and replaced by another of the same name is not noticed.
    * What stays unnoticed is a change in the moment between this last look and the send, or one the file system does not show in size, times or file number.
    */
