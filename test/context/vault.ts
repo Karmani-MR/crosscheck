@@ -1,4 +1,5 @@
 import type { Shelf } from '../../src/context/index';
+import { opening } from '../../src/context/gate';
 import { NOTES } from './notes';
 
 /** The same numbers every time. */
@@ -48,12 +49,11 @@ export function bigVault(notes = 730, characters = 3_100_000) {
 
 /** A vault in memory that writes down what it was asked, so a test can prove what was never read. */
 export function shelfOf(files: Record<string, string>) {
-  const read: string[] = [], linked: string[] = [], stamps = new Map<string, number>();
+  const read: string[] = [], linked: string[] = [];
   const target = (name: string) => Object.keys(files).find(path => path === name || path === `${name}.md` || path.endsWith(`/${name}.md`));
-  const shelf: Shelf & { files: typeof files; asked: string[]; linksOf: string[]; touch(path: string): void } = {
+  const shelf: Shelf & { files: typeof files; asked: string[]; linksOf: string[] } = {
     files, asked: read, linksOf: linked,
-    touch(path) { stamps.set(path, (stamps.get(path) ?? 0) + 1); },
-    notes: () => Object.keys(files).map(path => ({ path, stamp: `${stamps.get(path) ?? 0}:${files[path]!.length}` })),
+    notes: () => Object.keys(files),
     folders: () => [...new Set(Object.keys(files).flatMap(path => path.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/'))))],
     links(path) {
       linked.push(path);
@@ -61,7 +61,13 @@ export function shelfOf(files: Record<string, string>) {
       for (const [, name] of files[path]!.matchAll(/\[\[([^\]|#]+)/g)) { const to = target(name!); if (to) out[to] = (out[to] ?? 0) + 1; }
       return out;
     },
-    async read(path) { read.push(path); const text = files[path]; if (text === undefined) throw new Error('gone'); return text; },
+    async read(path, may) {
+      const text = files[path];
+      if (text === undefined) throw new Error('gone');
+      if (!may(opening(text))) return null;
+      read.push(path);
+      return text;
+    },
   };
   return shelf;
 }
