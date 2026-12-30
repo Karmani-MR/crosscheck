@@ -7,7 +7,7 @@
 - The answer to a spoken question is read aloud, if you can see the chat, reading aloud is on and your computer has a voice for it. Any other answer has a **Read aloud** button.
 - In a chat, **Send** sends nothing and shows you the text again if it is not what you last saw, or if it holds characters that do not show or that turn text around.
 - Agents, a pilot that is off unless you turn it on. An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes, open the exact text, and then press run. Characters in it that do not show, or that turn text around, are counted and marked on screen. You choose its Codex model from the same menu as in chats, or type a name.
-- Added lines, changed lines, simple properties and new notes are made at once, where you allowed it, and can be undone. A change that adds a web or e-mail address that is not already in the note waits for you, and so does any change to a property that holds one. So do moves, deletions, removed lines and anything the check is unsure of.
+- Added lines, changed lines, simple properties and new notes are made at once, where you allowed it, and can be undone. A change that adds a web or e-mail address that is not already in the note waits for you, and so does any change to a property if its new text holds one. So do moves, deletions, removed lines and anything the check is unsure of.
 - Use agents only in a separate vault that does not sync, and keep a copy of it.
 - Agents do not work on Windows yet. They have been tried only in part on a Mac with a real Codex.
 - If you move or rename the vault's folder, agents start there with no agents and an empty history.

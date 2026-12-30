@@ -159,7 +159,7 @@ Codex gets a fixed reply format with it, and adds its own instructions, your glo
 - Adding text at the end of a picked note, or changing lines and simple properties in it, if you allowed editing in that folder.
 - Making a new note, if you allowed that in that folder.
 
-A change that adds a web or e-mail address is not one of these: it waits. So does any change to a property that holds one.
+A change that adds a web or e-mail address is not one of these: it waits. So does any change to a property if its new text holds one.
 
 Changes like these can still be wrong. A changed line can have another amount, name or meaning. The run shows the text before and after each change.
 
@@ -168,7 +168,7 @@ Changes like these can still be wrong. A changed line can have another amount, n
 - Moving or deleting a note, or writing over one. Moving a note does not update links to it.
 - Removing lines, emptying a note, reordering lines, or rewriting a line so much that it no longer matches the old one.
 - Adding a web or e-mail address that is not already in that note, with or without a label, also in a new note. The reason shows the new words in full. The check goes by signs: it holds a new word, from one space or line end to the next, with `www.` or `//` in it, an `@` inside it or with a full stop after it, a colon before anything but a digit or closing marks, a number after a word and a colon, such as `skype:4200`, or a site name with a path, `?` or `#`. New Markdown links, HTML tags and codes such as `:tada:` wait as well, and so does ordinary text such as `Status:done`. A word is known only if the note already holds exactly the same one. A bare site name such as `kayak.example`, with no `https://`, `www.` or path, does not wait. Letters that look like others in a site name are not pointed out.
-- Any change to a property that holds such a word, for example a new item in a list of links. In a property, a word that ends in a colon counts too, so a title such as "Notes:" waits.
+- Any change to a property if its new text holds such a word, for example a new item in a list of links. In a property, a word that ends in a colon counts too, so a title such as "Notes:" waits.
 - Anything that could run, load, hide, share or publish something, as far as the check can tell. This includes some Markdown and properties.
 - Removing a property or its value, changing what type it is, or adding or changing one that the check does not know. For some, you can tick **Always allow this property**.
 - Long or complex Markdown.
