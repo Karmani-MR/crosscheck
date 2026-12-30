@@ -133,6 +133,23 @@ test('after "Correct" nothing that was excluded can be found', async () => {
   }
 });
 
+test('another program renamed the folder: he adds the new name while he is asked, the question stays, and after his answer the notes stay excluded', async () => {
+  const it = start();
+  await it.list();
+  await it.move('Private', 'Old', false);
+  assert.ok(!await leaks(it));
+  assert.deepEqual(it.finder.doubts().map(one => one.entry), ['Private']);
+  it.now.excluded = ['Private', 'Old'];
+  it.notes.refresh();
+  await it.finder.ready();
+  assert.deepEqual(it.finder.doubts().map(one => one.entry), ['Private'], 'the new entry closed the question');
+  assert.equal((await it.notes.find(CODEX, asking)).refusal, 'confirm');
+  assert.ok(!await leaks(it));
+  assert.equal(await it.notes.confirm('Private', first(it).print), true);
+  assert.equal((await it.list()).length, 1);
+  assert.ok(!await leaks(it), 'the new name protects nothing');
+});
+
 test('a rename while notes are switched off is asked about once they are on', async () => {
   const it = start();
   it.now.whole = false; it.now.version++;
