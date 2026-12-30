@@ -103,3 +103,17 @@ test('A failing listener is reported without its error text', async () => {
   finally { console.error = orig; }
   assert.ok(logged.length >= 1); assert.ok(!JSON.stringify(logged.map(a => a.map(String))).includes('secret'));
 });
+
+test('A recording cancelled while "listening" is announced installs no timer, and a newer recording is never finished by it', async () => {
+  const w = world(); let shownA = true;
+  const a = { about: { id: 'A' }, began() {}, words() { w.events.push('A words'); }, visible: () => shownA };
+  const b = { about: { id: 'B' }, began() {}, words() { w.events.push('B words'); }, visible: () => true };
+  const off = w.voice.subscribe(() => { if (w.voice.step === 'listening' && w.voice.speech === a) { shownA = false; w.voice.cancel(); } });
+  const sa = w.voice.start(a as any); await tick(); w.allow(); await sa; await tick();
+  off(); assert.equal(w.voice.step, 'idle');
+  const sb = w.voice.start(b as any); await tick(); w.allow(); await sb; await tick();
+  assert.equal(w.voice.step, 'listening');
+  await new Promise(r => setTimeout(r, 450));
+  assert.equal(w.voice.step, 'listening', 'B is not finished without Done'); assert.ok(!w.events.includes('transcribe'));
+  assert.ok(!w.events.includes('B words')); w.voice.close();
+});

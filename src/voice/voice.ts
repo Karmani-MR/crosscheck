@@ -73,7 +73,11 @@ export class Voice {
     if (attempt !== this.attempt || !stillWanted(speech)) { recording.drop(); if (attempt === this.attempt) this.cancel(); return; }
     this.recording = recording;
     this.go('listening');
-    this.timer = window.setInterval(() => {
+    // A listener may have ended this recording while it was announced: then no timer is installed.
+    if (attempt !== this.attempt) return;
+    const timer = this.timer = window.setInterval(() => {
+      // A timer from an older recording never acts on a newer one.
+      if (attempt !== this.attempt) { window.clearInterval(timer); return; }
       let shown: boolean;
       try { shown = speech.visible(); } catch { this.cancel(); return; } // a chat that cannot answer: the sound is dropped, not written down
       if (!shown || Date.now() - this.since > MOST_MS) void this.finish();
