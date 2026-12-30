@@ -188,7 +188,8 @@ export class AgentForm extends Pane {
     const free = this.desk.agents.folders().filter(path => !folders.some(f => f.path === path));
     if (!free.length) { this.wrong('There is no other folder an agent may use.'); return; }
     new FolderPicker(this.desk.app, free, path => {
-      folders.push({ path, edit: false, create: false });
+      // Not the list from before: an answer may have come while the picker was open.
+      this.draft.folders.push({ path, edit: false, create: false });
       this.drawFolders();
       // The picker gives the focus back to the button when it closes.
       this.el.win.setTimeout(() => {
