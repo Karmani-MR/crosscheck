@@ -177,7 +177,8 @@ test('the finder and the connector cannot have two shelves', () => {
 async function onDisk() {
   const root = mkdtempSync(join(tmpdir(), 'crosscheck-last-look-')), files = base(), at = (path: string) => join(root, path), hook: { fn?: (n: number) => Promise<void> | void; n: number } = { n: 0 };
   const put = (path: string, text: string) => { mkdirSync(dirname(at(path)), { recursive: true }); writeFileSync(at(path), text); };
-  for (const [path, text] of Object.entries(files)) put(path, text);
+  // Whole seconds, because a program can put no finer time back.
+  for (const [path, text] of Object.entries(files)) { put(path, text); utimesSync(at(path), 1_700_000_000, 1_700_000_000); }
   // A file system may count time in steps of a few milliseconds.
   await wait(12);
   const shelf = shelfOf(files), read = diskReader(root);
@@ -190,7 +191,7 @@ async function onDisk() {
 type Disk = Awaited<ReturnType<typeof onDisk>>;
 
 /** Same length and the old time, as a sync program may leave it. */
-const sameSize = ({ at, put, files }: Disk, path: string) => { const { atime, mtime } = statSync(at(path)); put(path, files[path]!.replace(/kayak/, 'canoe')); utimesSync(at(path), atime, mtime); };
+const sameSize = ({ at, put, files }: Disk, path: string) => { const { atime, mtime } = statSync(at(path)); put(path, files[path]!.replace(/kayak/, 'canoe')); utimesSync(at(path), atime, mtime); assert.equal(statSync(at(path)).mtimeMs, mtime.getTime()); };
 const WAYS: Record<string, (it: Disk, path: string) => void> = {
   'edited': ({ put, files }, path) => { put(path, `New ${files[path]}`); },
   'edited, with the size and time of before': sameSize,
