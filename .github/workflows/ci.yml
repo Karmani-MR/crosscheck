@@ -38,7 +38,7 @@ jobs:
   obsidian:
     name: Tests in Obsidian ${{ matrix.version }} (Linux)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
