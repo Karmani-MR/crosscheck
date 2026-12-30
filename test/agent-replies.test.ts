@@ -1,8 +1,10 @@
 // What an agent says, and what of it goes into a later task. Everything real but Codex.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hiddenCharacters } from '../src/hidden';
+import { AgentLog } from '../src/app/agent-log';
 import { cut } from '../src/app/agents';
 import type { Plan } from '../src/app/agents-contract';
 import { monday, op, reply, says, test, text } from './agent-files/fixture';
@@ -115,6 +117,24 @@ test('A cut never goes through an emoji, a flag or a joined letter, so it leaves
   // Marks piled on one letter do not take the whole text with them.
   assert.equal(cut(`a${'\u0301'.repeat(30000)}`, 20000).length, 20000);
   assert.equal(cut(`a${'\u0301'.repeat(90)}`, 79).length, 79);
+});
+
+test('A cut through very many marks or joined emoji on one letter tears no character and leaves nothing new that does not show', () => {
+  const marks = '\u0301'.repeat(150), all = (text: string) => Array.from({ length: text.length + 1 }, (_, at) => at);
+  for (const text of [
+    `a${marks}`, marks, `Hello a${marks}`, `a${'\u{1d165}'.repeat(100)}`, `a${'\u0301'.repeat(98)}\u{1d165}${'\u0301'.repeat(20)}`,
+    `👩${'\u200d👩'.repeat(60)}`, `❤️${'\u200d❤️'.repeat(50)}`, `👩🏽${'\u200d👩🏽'.repeat(40)}`, `👩${'\u0301'.repeat(100)}\u200d💻`,
+    `\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}${marks}`, `1\ufe0f\u20e3${marks}`, `葛\u{e0100}${marks}`, `ᠠ\u180b${marks}`,
+    `ا${marks}\u200cا`, `ا\u200c${marks}ا`, `ก\u200bก${marks}`, `\u200bا${marks}\u200cا`,
+  ]) {
+    const known = new Set(hiddenCharacters(text).map(it => it.index));
+    for (const at of all(text)) {
+      const kept = cut(text, at), said = JSON.stringify([text.slice(0, 12), at, kept.length]);
+      assert.ok(text.startsWith(kept) && kept.length <= at, said);
+      assert.doesNotMatch(kept, /\p{Cs}/u, said);
+      assert.deepEqual(hiddenCharacters(kept).filter(it => !known.has(it.index)), [], said);
+    }
+  }
 });
 
 test('A long reply cut beside an emoji, a flag or a joined letter: nothing hidden is kept, sent or warned about', async t => {
@@ -249,6 +269,23 @@ test('An unknown ID refuses the whole answer, also in a change that would only b
     assert.match(run.message, /Only selected, editable notes can be changed|Choose an existing allowed destination folder/);
     assert.deepEqual([s.read(monday), s.read(april), s.read('Shop/April/Plan.md')], [text, 'Look only', 'Plan']);
     for (const path of ['Shop/Moved.md', 'Archive/Moved.md', 'Other/Moved.md']) assert.equal(s.exists(path), false);
+  }
+});
+
+test('An unknown ID refuses the whole answer wherever it stands among a skipped and a sound change', async t => {
+  const s = setup(t, () => reply()), id = s.on(), skipped: Make = p => op('append', { file: fileOf(p, 'April'), text: 'More.' });
+  for (const bad of [
+    // Unknown, empty, and an ID of the other kind.
+    ...['made-up', ''].flatMap(no => [
+      () => op('create', { folder: no, name: 'New.md', text: 'x' }), () => op('append', { file: no, text: 'x' }), p => op('move', { file: fileOf(p, 'April'), folder: no, name: 'New.md' }),
+      p => op('move', { file: no, folder: ids(p).folder, name: 'New.md' }),
+    ] as Make[]),
+    p => op('create', { folder: fileOf(p, 'Monday'), name: 'New.md', text: 'x' }), p => op('append', { file: ids(p).folder, text: 'x' }), p => op('delete', { file: ids(p).folder }),
+    p => op('move', { file: ids(p).folder, folder: ids(p).folder, name: 'New.md' }),
+  ] as Make[]) for (const order of [[bad, skipped, addOwner], [skipped, bad, addOwner], [skipped, addOwner, bad]]) {
+    const { run } = await again(s, id, p => says('Done.', ...order.map(make => make(p))), { notes: [monday, april] });
+    assert.deepEqual([run.state, run.changes, run.noteChanges], ['failed', [], 'none']);
+    assert.deepEqual([s.read(monday), s.read(april), s.exists('Shop/New.md')], [text, 'Look only', false]);
   }
 });
 
@@ -690,6 +727,54 @@ test('A folder of replies that is a link is neither read nor written, on loading
   assert.deepEqual([failed.state, failed.reply, failed.noteChanges], ['failed', '', 'none']);
   assert.match(failed.message, /is not a folder of its own/);
   assert.equal(s.read(monday), text); same();
+});
+
+const replyName = (id: string) => `${createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`;
+
+test('Replies swapped for a link while an agent works: a file of the very same name in that folder is neither replaced nor cleaned up', async t => {
+  const s = setup(t, p => says('Ana owns it.', op('append', { file: ids(p).file, text: '- Owner: Ana.' }))), id = s.on(), other = join(s.dir, 'elsewhere');
+  mkdirSync(repliesDir(s), { mode: 0o700 }); mkdirSync(other);
+  const runId = value(s.agents.run(planned(s, id, [])));
+  await s.begun();
+  writeFileSync(join(other, replyName(runId)), '"Not yours."');
+  rmSync(repliesDir(s), { recursive: true }); symlinkSync(other, repliesDir(s));
+  s.release(); await s.over();
+  const run = s.last();
+  assert.deepEqual([run.state, run.reply, run.noteChanges, s.read(monday)], ['failed', '', 'none', text]);
+  assert.deepEqual(readdirSync(other), [replyName(runId)]);
+  assert.equal(readFileSync(join(other, replyName(runId)), 'utf8'), '"Not yours."');
+  assert.ok(lstatSync(repliesDir(s)).isSymbolicLink());
+});
+
+test('Replies swapped for a link to nowhere or for a file while an agent works: the answer is not used', async t => {
+  for (const swap of [(s: Setup) => symlinkSync(join(s.dir, 'nowhere'), repliesDir(s)), (s: Setup) => writeFileSync(repliesDir(s), 'A file.')]) {
+    const s = setup(t, p => says('Ana owns it.', op('append', { file: ids(p).file, text: '- Owner: Ana.' }))), id = s.on();
+    value(s.agents.run(planned(s, id, [])));
+    await s.begun(); swap(s); s.release(); await s.over();
+    const run = s.last();
+    assert.deepEqual([run.state, run.reply, run.noteChanges, s.read(monday)], ['failed', '', 'none', text]);
+    assert.match(run.message, /is not a folder of its own/);
+    assert.equal(existsSync(join(s.dir, 'nowhere')), false);
+  }
+});
+
+test('An empty reply needs no folder: swapped for a link while an agent works, nothing is written there and the changes count', async t => {
+  const s = setup(t, p => says('\u200b', op('append', { file: ids(p).file, text: '- Owner: Ana.' }))), id = s.on(), other = join(s.dir, 'elsewhere');
+  mkdirSync(repliesDir(s), { mode: 0o700 }); mkdirSync(other); writeFileSync(join(other, 'mine.json'), '"Mine."');
+  value(s.agents.run(planned(s, id, [])));
+  await s.begun();
+  rmSync(repliesDir(s), { recursive: true }); symlinkSync(other, repliesDir(s));
+  s.release(); await s.over();
+  assert.deepEqual([s.last().state, s.last().reply, s.last().noteChanges], ['done', '', 'some']);
+  assert.match(s.read(monday), /Owner: Ana/);
+  assert.deepEqual([readdirSync(other), readFileSync(join(other, 'mine.json'), 'utf8')], [['mine.json'], '"Mine."']);
+});
+
+test('A reply is never written through a second name of a file elsewhere', async t => {
+  const s = setup(t), outside = join(s.dir, 'outside.txt'), file = join(repliesDir(s), replyName('one'));
+  mkdirSync(repliesDir(s)); writeFileSync(outside, '"Mine."'); linkSync(outside, file);
+  new AgentLog(s.dir).save([{ id: 'one', agentId: 'a', revision: 'r', agent: 'Editor', task: 'x', model: '', started: 1, stage: 'answered', message: '', reply: 'New.' }]);
+  assert.deepEqual([readFileSync(outside, 'utf8'), readFileSync(file, 'utf8')], ['"Mine."', '"New."']);
 });
 
 test('The private folder can go back to 0.3.0 and forward again: nothing is lost, and what 0.3.0 did is never included', async t => {
