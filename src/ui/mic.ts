@@ -104,6 +104,8 @@ export class Mic extends Component {
     // A press that began on Stop never starts a recording. The stale look stays until a redraw succeeds; the guard handles a failed one.
     if (action === 'finish') void voice.finish();
     else if (action === 'start') void voice.start(this.speech);
+    // A click with no press of its own, held back just after Talk appeared, says so; nothing is queued.
+    else if (action === 'ignore' && !this.by(event)[0] && voice.step === 'idle') new Notice('Microphone is off. Press Talk again to start.');
     else if (action === 'redraw') { try { this.draw(); } catch { this.reset(); } }
   }
 

@@ -11,13 +11,11 @@ test('pointer down on Stop, up after the retry made it Talk, never starts', () =
   assert.equal(g.decide('talk', false, 1, 'pointer', 1), 'redraw');
 });
 test('a second press 62 ms after a stale Stop does not start', () => {
-  // Both presses go down while the button still looks like Stop; the second has lost is-listening by then.
-  const g = pressGate(); g.drawn('stop'); g.down('pointer', 'stop', 1);
+  let t = 0; const g = pressGate(300, () => t);
+  g.drawn('stop'); g.down('pointer', 'stop', 1);
   assert.equal(g.decide('stop', false, 1, 'pointer', 1), 'redraw');
-  g.down('pointer', 'stop', 1);
-  assert.equal(g.decide('talk', false, 1, 'pointer', 1), 'redraw');
-  g.down('pointer', 'stop', 1);
-  assert.equal(g.decide('talk', false, 2, 'pointer', 1), 'redraw');
+  g.drawn('talk'); t = 62; g.down('pointer', 'talk', 1);
+  assert.equal(g.decide('talk', false, 2, 'pointer', 1), 'ignore');
 });
 for (const [how, ms] of [['mouse', 82], ['Enter', 76], ['Space', 78], ['assistive click', 68], ['mouse', 103]] as const) {
   test(`a genuine ${how} Stop ${ms} ms after Talk stops at once`, () => {
@@ -96,16 +94,25 @@ test('a pointer click with no down of its own never starts', () => {
   const g = afterStop(0);
   assert.equal(g.decide('talk', false, 1, 'pointer', 8), 'ignore');
 });
-test('an assistive click starts at once on Talk, but not within 300 ms of a Stop press', () => {
+test('an assistive click after Stop: ignored at once, starts after 300 ms of Talk', () => {
   let t = 0; const g = pressGate(300, () => t);
-  assert.equal(g.decide('talk', false, 0), 'start');
   g.drawn('stop'); t = 100; assert.equal(g.decide('stop', true, 0), 'finish'); g.drawn('talk');
-  t = 150; assert.equal(g.decide('talk', false, 0), 'ignore');
-  t = 450; assert.equal(g.decide('talk', false, 0), 'start');
+  t = 169; assert.equal(g.decide('talk', false, 0), 'ignore');
+  t = 400; assert.equal(g.decide('talk', false, 0), 'start');
 });
-test('an assistive click right after Cancel (no Stop press) starts at once', () => {
-  const g = pressGate(300, () => 0); g.drawn('stop'); g.drawn('talk');
-  assert.equal(g.decide('talk', false, 0), 'start');
+test('an assistive click after Cancel: ignored at once, starts after 300 ms of Talk', () => {
+  let t = 0; const g = pressGate(300, () => t);
+  g.drawn('stop'); t = 50; g.drawn('talk');
+  t = 160; assert.equal(g.decide('talk', false, 0), 'ignore');
+  t = 432; assert.equal(g.decide('talk', false, 0), 'start');
+});
+test('a press with its own down is not delayed after Cancel', () => {
+  let t = 0; const g = pressGate(300, () => t);
+  g.drawn('stop'); t = 50; g.drawn('talk'); t = 60; g.down('pointer', 'talk', 1);
+  assert.equal(g.decide('talk', false, 1, 'pointer', 1), 'start');
+});
+test('an assistive click on a fresh button starts', () => {
+  assert.equal(pressGate().decide('talk', false, 0), 'start');
 });
 test('a down from a different window clock is still valid in its epoch', () => {
   const g = afterStop(); g.down('pointer', 'talk', 1);

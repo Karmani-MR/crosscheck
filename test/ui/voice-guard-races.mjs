@@ -52,7 +52,9 @@ try{
   A.mic.button.click();
  });
  await p.waitForFunction(()=>rig.A.throws===1&&rig.A.voice.step==='idle');
- await press();await p.waitForFunction(()=>rig.A.voice.step==='listening');
+ // A real pointer down/up: a click with no down of its own is held for 300 ms after Talk appears, by the build lead's rule.
+ const box=await p.evaluate(()=>{const r=rig.A.mic.button.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}});
+ await p.mouse.click(box.x,box.y);await p.waitForFunction(()=>rig.A.voice.step==='listening');
  const early=await p.evaluate(()=>rig.snapshot());console.log('New press',early);
  await wait(550);
  const late=await p.evaluate(()=>rig.snapshot());console.log('After old redraw deadline',late);

@@ -52,18 +52,18 @@ export type Input = 'pointer' | 'key';
  * Decides a press on one rule.
  * 1. If this chat's recording is live, any press that began on Stop, or lands on Stop, stops it at once.
  * 2. A new recording starts only from a gesture whose own pointerdown or keydown came while the button showed Talk,
- *    after it last became Talk (the same draw epoch). A click with no matching down (assistive) starts only on Talk, and not within
- *    `settle` ms of a Stop press. Downs are kept per pointer id and per key, and dropped when that gesture completes. Nothing expires into a start.
+ *    after it last became Talk (the same draw epoch). A click with no matching down (assistive) starts only once Talk has shown
+ *    for `settle` ms since it last changed from Stop. Downs are kept per pointer id and per key, and dropped when that gesture completes. Nothing expires into a start.
  */
 export function pressGate(settle = 300, clock: () => number = () => performance.timeOrigin + performance.now()) {
   // Validity of a down is a draw epoch, not a time, so windows with different clocks can't disagree.
   type Down = { look: Look; epoch: number };
   const downs = new Map<string, Down>();
   const name = (input: Input, id: number) => `${input}:${id}`;
-  let epoch = 0, showsTalk = true, stopPress = -Infinity;
+  let epoch = 0, showsTalk = true, talkSince = -Infinity;
   return {
     /** The button's look after each draw. Turning into Talk starts a new epoch. */
-    drawn(look: Look) { if (look === 'talk' && !showsTalk) epoch++; showsTalk = look === 'talk'; },
+    drawn(look: Look) { if (look !== 'stop' && !showsTalk) { epoch++; talkSince = clock(); } showsTalk = look !== 'stop'; },
     down(input: Input, look: Look, id: number) { downs.set(name(input, id), { look, epoch }); },
     /** That gesture is over, with no click from it. */
     abandon(input: Input, id: number) { downs.delete(name(input, id)); },
@@ -73,7 +73,6 @@ export function pressGate(settle = 300, clock: () => number = () => performance.
       const own = key ? downs.get(key) : undefined;
       if (key) downs.delete(key);
       const stop = shown === 'stop' || own?.look === 'stop';
-      if (stop) stopPress = clock();
       if (listening) return stop ? 'finish' : 'redraw';
       if (stop) return 'redraw';
       if (clicks > 1) return 'ignore';
@@ -81,8 +80,9 @@ export function pressGate(settle = 300, clock: () => number = () => performance.
       if (own) return own.look === 'talk' && own.epoch === epoch ? 'start' : 'ignore';
       // A pointer click with no down of its own never starts.
       if (by === 'pointer') return 'ignore';
-      // A click with no down (assistive) starts on Talk, unless it follows a Stop press within `settle` ms on one shared clock.
-      return showsTalk && clock() - stopPress >= settle ? 'start' : 'ignore';
+      // A click with no down (assistive or programmatic) starts only once Talk has shown for `settle` ms since it last changed from Stop,
+      // whatever the cause. An ignored click costs one more press; an unexpected live microphone costs much more.
+      return showsTalk && clock() - talkSince >= settle ? 'start' : 'ignore';
     },
   };
 }
