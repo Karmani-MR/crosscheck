@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { Receipt } from '../src/agent-files';
 import type { AgentRuns } from '../src/app/agents';
 import type { Plan } from '../src/app/agents-contract';
 import { openTexts } from '../src/agent-files/obsidian';
@@ -85,6 +86,35 @@ test('A line deleted in an open editor counts before Obsidian has saved it', asy
   s.write(monday, without);
   drafts.clear();
   assert.equal(out(look(s, id), runId, CHANGED).changed, entry.changed, 'saving it changes nothing more');
+});
+
+test('A line deleted outside Obsidian counts while an open tab still shows it', async t => {
+  const { s, id, runId } = await quoted(t);
+  s.host.drafts = path => path === monday ? [before] : [];
+  assert.deepEqual(s.agents.latest(id), [runId]);
+  s.write(monday, without);
+  assert.deepEqual(s.agents.latest(id), []);
+  const entry = out(look(s, id), runId, CHANGED);
+  // Once the tab has caught up, nothing more has changed.
+  s.host.drafts = () => [];
+  assert.equal(out(look(s, id), runId, CHANGED).changed, entry.changed);
+});
+
+test('With several tabs, one that differs is enough, whichever it is', async t => {
+  const { s, id, runId } = await quoted(t);
+  for (const drafts of [[before, without], [without, before], [before, before, '']]) {
+    s.host.drafts = path => path === monday ? drafts : [];
+    assert.deepEqual(s.agents.latest(id), []);
+    out(look(s, id), runId, /was changed since|is empty now/);
+  }
+  s.host.drafts = () => [before, before];
+  assert.deepEqual(s.agents.latest(id), [runId]);
+  // The file and the first tab differ but fit, because the agent only added a line. The second tab does not.
+  await again(s, id, p => says('Added.', op('append', { file: ids(p).file, text: '- Line.' })), { notes: [monday], earlier: [] });
+  s.host.drafts = path => path === monday ? [before] : [];
+  assert.ok(s.agents.latest(id).includes(runId));
+  s.host.drafts = path => path === monday ? [before, without] : [];
+  assert.ok(!s.agents.latest(id).includes(runId));
 });
 
 test('Through a second and a third message: once the first is out of date, so is each one after it', async t => {
@@ -306,6 +336,46 @@ test('Lines count as kept only if each one is there as it was, as often and in t
   for (const [a, b] of [['a', ''], ['a\nb', 'a'], ['a', 'a b'], ['a\na', 'a'], ['a\nb', 'b\na'], ['  a', 'a'], ['a', 'A']] as const) assert.equal(losesLines(a, b), true, JSON.stringify([a, b]));
 });
 
+// A change nobody knows the end of, beside one that is known
+
+const twoChanges = (p: string) => says('I wrote SECRET4200 there.', op('append', { file: ids(p).file, text: '- Line.' }), op('create', { folder: ids(p).folder, name: 'Code.md', text: `# Code\n${code}` }));
+const UNCLEAR = /^Left out: It is not clear what this run changed\./;
+
+test('An Undo that fails after it deleted the note keeps the message out, also beside another change that was made', async t => {
+  const { s, id, runId, run } = await quoted(t, twoChanges);
+  assert.deepEqual(s.agents.latest(id), [runId]);
+  s.host.trash = async (path, verify) => { verify(); rmSync(s.path(path)); throw new Error('The disk failed.'); };
+  refused(await s.agents.undo(runId, run.version, { change: 1, trash: true }), /\w/);
+  assert.deepEqual(s.last().changes.map(c => c.steps[0]!.state), ['done', 'uncertain']);
+  assert.deepEqual(s.agents.latest(id), []);
+  out(look(s, id), runId, UNCLEAR);
+  s.close();
+  const next = s.reopen();
+  assert.deepEqual(next.latest(id), []);
+  out(look(s, id, {}, next), runId, UNCLEAR);
+});
+
+for (const state of ['uncertain', 'writing', 'undoing', 'conflict'] as const) {
+  test(`A step that is "${state}" and was cut off keeps the message out, also beside one that is done`, async t => {
+    const { s, id, runId } = await quoted(t, twoChanges);
+    // As a crash leaves it: the note is gone, and the record was not finished.
+    rmSync(s.path('Shop/Code.md'));
+    const spoil = (receipt: Receipt) => { const entry = receipt.entries[1]!; entry.steps[0]!.state = state; entry.state = 'interrupted'; };
+    const { receipts } = s.agents as unknown as { receipts: Map<string, Receipt> };
+    spoil(receipts.get(runId)!);
+    assert.equal(receipts.get(runId)!.entries[0]!.steps[0]!.state, 'done');
+    assert.deepEqual(s.agents.latest(id), []);
+    out(look(s, id), runId, UNCLEAR);
+    s.close();
+    const { journal } = s.around.gate(join(s.dir, 'history')) as unknown as { journal: { load(id: string): Receipt; save(run: Receipt): void } }, kept = journal.load(runId);
+    spoil(kept);
+    journal.save(kept);
+    const next = s.reopen();
+    assert.deepEqual(next.latest(id), []);
+    out(look(s, id, {}, next), runId, state === 'undoing' ? /A change of this run was undone\./ : UNCLEAR);
+  });
+}
+
 // Added back
 
 test('The user can add one back: for one text, marked, exactly where the screen is told, and it sends nothing', async t => {
@@ -393,6 +463,7 @@ test('A line deleted between the look and the press: nothing starts', async t =>
 const also = (s: Setup) => s.write(plan, 'Plan. Shorter.');
 for (const [what, change, said] of [
   ['a line deleted from a note behind an earlier message', s => s.write(monday, without), /A note or an earlier message was changed\./],
+  ['a line deleted outside Obsidian while a tab still shows it', s => { s.host.drafts = path => path === monday ? [before] : []; s.write(monday, without); }, /A note or an earlier message was changed\./],
   ['the note behind it emptied', s => s.write(monday, ''), /A note or an earlier message was changed\./],
   ['the note behind it moved', s => renameSync(s.path(monday), s.path('Shop/Tuesday.md')), /A note or an earlier message was changed\./],
   ['the note behind it protected', s => { s.excluded.push(monday); }, /A note or an earlier message was changed\./],
@@ -443,7 +514,7 @@ test('A run keeps a fingerprint of each note it was sent and which messages went
   const { s, id, runId } = await quoted(t);
   await again(s, id, () => says('Fine.'));
   const [one, two] = saved(s), file = readFileSync(join(s.dir, 'runs.json'), 'utf8');
-  const print = s.gate.fingerprint(s.grants, monday).print;
+  const [print] = s.gate.fingerprint(s.grants, monday).prints as [string];
   assert.match(print, /^[0-9a-f]{64}$/);
   assert.deepEqual([one.sent, one.took], [[{ path: monday, print }], []]);
   assert.deepEqual([two.sent.map((n: { path: string }) => n.path), two.took], [[plan], [runId]]);

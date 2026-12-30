@@ -51,9 +51,9 @@ async function done(count) {
   return (await runs())[0];
 }
 
-async function seed(task, notes, earlier, reply) {
+async function seed(task, notes, earlier, reply, operations = []) {
   const count = (await runs()).length + 1;
-  answer(reply);
+  answer(reply, operations);
   const result = await page.evaluate(args => {
     const agents = window.agents;
     const plan = agents.prepare({ agent: agents.get().agents[0].id, ...args });
@@ -279,6 +279,58 @@ try {
   await expectBlocked(/no longer read Harbor/, 'permission');
   assert.equal(calls().length, count + 1);
   console.log('Moved, replaced and no longer allowed notes stay out with a visible reason.');
+
+  // The agent itself takes a line away, with approval. The reply to an earlier message still has it.
+  const rates = 'Rentals/Rates.md', full = 'One day costs 40.\nThe old price was 731.\nA vest is included.\n', short = full.replace('The old price was 731.\n', '');
+  const old = 'The old price was 731, says the note.';
+  await page.evaluate(async ([file, text]) => {
+    await window.app.vault.create(file, text);
+    const agent = window.agents.get().agents[0];
+    const saved = window.agents.saveAgent({ ...agent, folders: [{ path: 'Rentals', edit: true, create: false }] }, agent.id);
+    if (!saved.ok) throw Error(saved.message);
+  }, [rates, full]);
+  const quoting = await seed('What did it cost?', [rates], [], old);
+  const remover = await seed('Remove the old price.', [rates], [], 'One line less.', [{ kind: 'replace', file: 'Rates.md', text: short }]);
+  assert.equal((await runs())[0].state, 'needs-you');
+  await size(sizes[0]);
+  await task.fill('What does a day cost?');
+  await row(quoting).waitFor();
+  assert.ok((await preview.inputValue()).includes(old));
+  const act = name => page.evaluate(async ([id, what]) => {
+    const { agents } = window, { version } = agents.get().runs.find(r => r.id === id);
+    const done = what === 'approve' ? await agents.approve(id, version, 0) : await agents.undo(id, version, { trash: true });
+    if (!done.ok) throw Error(done.message);
+  }, [remover, name]);
+  await act('approve');
+  await out(quoting).waitFor();
+  assert.match(await out(quoting).innerText(), /The agent removed or replaced lines in Rentals\/Rates\.md\. This reply can quote them\./);
+  assert.doesNotMatch(await preview.inputValue(), /731/);
+  for (const dims of sizes) {
+    await size(dims);
+    await out(quoting).evaluate(el => el.scrollIntoView({ block: 'center' }));
+    await shot('approved-' + dims.join('x'));
+  }
+  await restore(quoting).click();
+  await row(quoting).waitFor();
+  assert.ok((await preview.inputValue()).includes(old));
+  await row(quoting).locator('[data-action="omit-one"]').click();
+  await out(quoting).waitFor();
+  assert.doesNotMatch(await preview.inputValue(), /731/);
+  await act('undo');
+  await row(quoting).waitFor();
+  assert.ok((await preview.inputValue()).includes(old));
+  console.log('An approved removal takes the earlier reply out, with its reason and Add back. Undo brings it in again.');
+
+  // Written outside Obsidian, and asked before the open tab can catch up.
+  const outside = await page.evaluate(async ([file, text, id]) => {
+    const { vault, workspace } = window.app, { agents } = window, leaf = workspace.getLeaf('tab');
+    await leaf.openFile(vault.getFileByPath(file));
+    const agent = agents.get().agents[0].id, before = agents.latest(agent).includes(id);
+    require('fs').writeFileSync(vault.adapter.getFullPath(file), text);
+    return { before, tab: leaf.view.getViewData(), after: agents.latest(agent).includes(id) };
+  }, [rates, short, quoting]);
+  assert.deepEqual(outside, { before: true, tab: full, after: false });
+  console.log('A line deleted outside Obsidian counts while the open tab still shows it.');
   assert.deepEqual(o.errors, []);
 } catch (error) {
   await o.shot('changed-replies-failure-' + theme).catch(() => {});

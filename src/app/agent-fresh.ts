@@ -6,8 +6,8 @@ import type { SavedRun } from './agent-log';
 export const fingerprint = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 const EMPTY = fingerprint('');
 
-/** Which file a note is now and the fingerprint of what it says now. Both empty if the agent cannot read it. */
-export interface Seen { identity: string; print: string }
+/** Which file a note is now and the fingerprints of what it says now, in the file and in open editors that differ from it. Both empty if the agent cannot read it. */
+export interface Seen { identity: string; prints: string[] }
 /** `what` is a sentence. `quotes` are the words its reply can hold. `state` is another one after any further change. */
 export interface Stale { what: string; quotes: string; state: string }
 
@@ -36,7 +36,7 @@ export class Freshness {
   private texts = new Map<string, string>();
   private known = new Map<string, Stale | undefined>();
 
-  /** `runs` are those of one agent. `unclear`: nobody knows whether this run changed something. */
+  /** `runs` are those of one agent. `unclear`: nobody knows whether this run changed something, or what became of one of its changes. */
   constructor(runs: SavedRun[], private receipts: ReadonlyMap<string, Receipt>, private look: (path: string) => Seen, private unclear: (run: SavedRun) => boolean) {
     this.runs = new Map(runs.map(r => [r.id, r]));
     for (const { id } of runs) for (const { path, before, after, stamp } of this.steps(id)) {
@@ -72,17 +72,22 @@ export class Freshness {
     // Undo that only put lines back took nothing away that the reply could quote.
     if (this.receipts.get(run.id)?.entries.some(e => e.steps.some(s => s.state === 'undone' && losesLines(s.after?.text ?? '', s.before?.text ?? '')))) add('A change of this run was undone.', 'words that went with it');
     // Every note behind it, so what the user added back is out again after a change in any of them, also without a fingerprint to compare.
-    for (const path of new Set(run.notes?.map(n => n.path))) state.push([path, this.look(path)]);
+    // Of one with a fingerprint only what differs counts, so saving an open editor changes nothing more.
+    const other = (path: string, print?: string) => { const now = this.look(path); return [path, now.identity, now.prints.filter(p => p !== print)]; };
+    for (const path of new Set(run.notes?.map(n => n.path))) state.push(other(path, run.sent?.find(n => n.path === path)?.print));
     // Each note as it was sent, and as this run left it. The reply can quote both.
     const sent = new Set((run.sent ?? []).map(n => n.path)), said = (run.sent ?? []).map(n => [n.path, n.print] as const);
     for (const { path, after } of this.steps(run.id)) if (after) said.push([path, after.hash]);
     for (const [path, print] of said) {
       const now = this.look(path);
-      state.push([path, now.identity, now.print]);
+      state.push(other(path, print));
       if (!now.identity) add(`${path}${sent.has(path) ? '' : ', which this run wrote,'} was moved or deleted since, or the agent can no longer read it.`, 'words from it');
-      else if (!this.leads(path, print, now.print, run)) add(now.print === EMPTY ? `${path} is empty now.` : `${path} was changed since.`);
-      // Every text on the way is in the record, so both of these are.
-      else if (print !== now.print && losesLines(this.texts.get(print)!, this.texts.get(now.print)!)) add(`The agent removed or replaced lines in ${path}.`, 'them');
+      // The file and every open editor have to hold what it said. One that is behind says nothing about the others.
+      for (const text of now.prints) {
+        if (!this.leads(path, print, text, run)) add(text === EMPTY ? `${path} is empty now.` : `${path} was changed since.`);
+        // Every text on the way is in the record, so both of these are.
+        else if (print !== text && losesLines(this.texts.get(print)!, this.texts.get(text)!)) add(`The agent removed or replaced lines in ${path}.`, 'them');
+      }
     }
     for (const id of run.took ?? []) {
       const before = this.runs.get(id), stale = before ? this.of(before) : { what: 'It is not in the list of runs any more.', quotes: REMOVED, state: 'gone' };
