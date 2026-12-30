@@ -7,7 +7,7 @@ import { obsidianFiles } from '../src/agent-files/obsidian';
 import { AgentRuns } from '../src/app/agents';
 import type { AgentsView } from '../src/app/agents-contract';
 import type { Choices, openNotes } from '../src/app/note-shelf';
-import { mayNameForDraft, noteQuestions, notesFailed, refreshNotes, sharedNotes, startNotes } from '../src/app/shared-notes';
+import { watchNamesForDraft, mayNameForDraft, noteQuestions, notesFailed, refreshNotes, sharedNotes, startNotes } from '../src/app/shared-notes';
 import { reached, unconfirmed } from '../src/app/agent-draft';
 import { AgentDrafter } from '../src/app/agent-drafter';
 import { providers } from '../src/providers';
@@ -300,6 +300,7 @@ test('A drafting AI gets the names the real connector lets it have, and no other
   const sent: string[] = [];
   const drafter = new AgentDrafter({
     mayName: (folder, ai, model) => mayNameForDraft(s.app, folder, ai, model),
+    watchNames: (ai, model) => watchNamesForDraft(s.app, ai, model),
     ai: id => ({ provider: providers.find(p => p.id === id)!, model: '' }), closed: () => false, explain: o => o.message,
     runs: { holdForDraft: () => ({ ok: true as const, value: () => {} }) },
     ask: async input => {
@@ -337,4 +338,45 @@ test('A drafting AI gets the names the real connector lets it have, and no other
   assert.ok(!refused.ok && /Nothing was sent/.test(refused.message));
   assert.equal(sent.length, 1);
   assert.deepEqual(plan().folders, ['Shop']);
+});
+
+for (const when of ['before Ask', 'during sign-in']) test(`A note closed outside Obsidian ${when}, with no event yet, keeps its folder name from being sent`, async t => {
+  const s = setup(t), codex = providers.find(p => p.id === 'codex')!;
+  Object.assign(s.shelf.files, { 'Work/a.md': 'Plan' });
+  const close = () => { s.shelf.files['Work/a.md'] = '---\ncrosscheck-context: false\n---\nPlan'; };
+  const sent: string[] = [];
+  const drafter = new AgentDrafter({
+    mayName: (folder, ai, model) => mayNameForDraft(s.app, folder, ai, model),
+    watchNames: (ai, model) => watchNamesForDraft(s.app, ai, model),
+    ai: () => ({ provider: codex, model: '' }), closed: () => false, explain: o => o.message,
+    runs: { holdForDraft: () => ({ ok: true as const, value: () => {} }) },
+    ask: async input => {
+      if (when === 'during sign-in') close();
+      const refused = input.stillAllowed!();
+      if (refused) return { status: 'failed', message: refused, notSent: true, partial: '', mayStillBeRunning: false };
+      sent.push(input.prompt);
+      return { status: 'failed', message: 'No.', partial: '', mayStillBeRunning: false };
+    },
+  });
+  s.start(); s.layout();
+  await s.finder().ready();
+  const plan = () => {
+    const made = drafter.prepare({ provider: codex.id, wish: 'Tidy', now: { name: '', job: '', instructions: '' }, folders: ['Work'] });
+    assert.ok(made.ok, made.ok ? '' : made.message);
+    return made.value;
+  };
+  const shown = plan();
+  assert.deepEqual(shown.folders, ['Work']);
+  if (when === 'before Ask') close();
+  // What was read before still says yes. Only the disk knows.
+  assert.ok(mayNameForDraft(s.app, 'Work', 'codex', ''));
+  const refused = await drafter.write(shown, new AbortController());
+  assert.ok(!refused.ok && /folder names .* changed\. Nothing was sent/.test(refused.message), refused.ok ? 'sent' : refused.message);
+  assert.deepEqual(sent, []);
+  await s.finder().ready();
+  const next = plan();
+  assert.deepEqual(next.folders, [], 'the new text is shown without the name');
+  assert.ok(!next.text.includes('"Work"'));
+  await drafter.write(next, new AbortController());
+  assert.deepEqual(sent, [next.text]);
 });

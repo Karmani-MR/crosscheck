@@ -45,6 +45,8 @@ interface Around {
   closed(): boolean;
   /** Whether the note settings let this AI have the name of this folder now. */
   mayName(folder: string, ai: string, model: string): boolean;
+  /** Taken when Ask is pressed. Ask it last, right before the text leaves: false if one of these names may no longer go, by the disk as it is then. */
+  watchNames(ai: string, model: string): (folders: readonly string[]) => boolean;
   runs: Pick<AgentRuns, 'holdForDraft'>;
 }
 /** The only rule for who may write a draft: an AI that may not see folder names cannot, whatever it would get. `limits` of a built-in tool says what it can still do. */
@@ -56,6 +58,8 @@ function noDrafts({ provider: p, model }: Ai) {
   return no(p.kind !== 'server' || isLockedOff('', info) ? 'turn off all of its tools' : 'tell which model gets the text');
 }
 const no = (message: string): { ok: false; message: string } => ({ ok: false, message });
+/** The model that goes with a question to this AI. */
+const sentModel = ({ provider, model }: Ai) => provider.model === 'none' ? '' : model;
 
 export class AgentDrafter implements Drafter {
   /** With each plan, the AI as it was set up then. */
@@ -78,7 +82,7 @@ export class AgentDrafter implements Drafter {
     if (wish.trim().length > LONGEST_WISH) return no(`That is too long. It can have ${LONGEST_WISH.toLocaleString('en')} characters.`);
     const folders = asked?.filter(folder => this.nameable(folder, id, ai.model));
     if (folders && tooManyFolders(folders)) return no(`This vault has too many folders to send all their names: ${folders.length.toLocaleString('en')}. At most ${MOST_FOLDER_NAMES.count} names and ${MOST_FOLDER_NAMES.characters.toLocaleString('en')} characters can go. Turn off "Let the AI see folder names", and choose the folders yourself.`);
-    const { provider } = ai, model = provider.model === 'none' ? '' : ai.model, problem = modelProblem(provider, model);
+    const { provider } = ai, model = sentModel(ai), problem = modelProblem(provider, model);
     if (problem) return no(problem);
     const destination = JSON.stringify([provider, ai.file]);
     // A note goes back only to who wrote it, and only while that one still gets everything it had then.
@@ -100,6 +104,9 @@ export class AgentDrafter implements Drafter {
     if (why) return no(why);
     const held = around.runs.holdForDraft(control);
     if (!held.ok) return held;
+    // Before anything is waited for, so that a choice taken back and given again in between is noticed too.
+    let stillNamed: ReturnType<Around['watchNames']> | undefined;
+    try { if (made!.folders) stillNamed = around.watchNames(made!.id, plan.model); } catch { /* then no name goes */ }
     const recipient = ai.provider.kind === 'server' ? `${plan.name} at ${ai.provider.url}` : plan.name;
     try {
       const outcome = await around.ask({
@@ -108,9 +115,12 @@ export class AgentDrafter implements Drafter {
         // Sign-in and reading a key can take time. Keep the approved model, not a new one.
         stillAllowed: () => {
           const now = around.ai(made!.id);
-          if (!now || JSON.stringify([now.provider, now.file]) !== plan.destination || noDrafts(now))
+          // The model in the text on screen is the one sent, even if the setting has moved on. So it is the one asked about.
+          if (!now || JSON.stringify([now.provider, now.file]) !== plan.destination || noDrafts(now) || noDrafts({ ...now, model: plan.model }))
             return 'This AI changed or can no longer write drafts. Nothing was sent. Check the settings before asking again.';
-          if (!(made!.folders ?? []).every(folder => this.nameable(folder, made!.id, now.model)))
+          // Last the disk, because what is known can be behind it. Nothing is waited for between this and the send.
+          const names = made!.folders ?? [];
+          if (!names.every(folder => this.nameable(folder, made!.id, plan.model)) || (made!.folders && !stillNamed?.(names)))
             return 'Which folder names this AI may have has changed. Nothing was sent. Check the text before asking again.';
         },
       });

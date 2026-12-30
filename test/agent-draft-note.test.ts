@@ -40,7 +40,7 @@ async function form() {
   const agents = { get: () => ({ on: true, problem: '', historyProblems: [], adds: '', where: '', seconds: 60, agents: [], runs: [] }), subscribe, folders: () => [...state.folders], notes: () => [], holdForDraft: () => ({ ok: true, value: () => {} }) };
   const asked: { to: string; prompt: string }[] = [];
   const drafter = new AgentDrafter({
-    mayName: (folder: string, ai: string) => !state.denied(folder, ai),
+    mayName: (folder: string, ai: string) => !state.denied(folder, ai), watchNames: () => () => true,
     ai: (id: string) => { const provider = all.find(p => p.id === id); return provider && { provider, model: provider.model === 'needed' ? models[id] ?? 'first-model' : '' }; },
     ask: async (input: { provider: { id: string }; prompt: string }) => { asked.push({ to: input.provider.id, prompt: input.prompt }); return { status: 'answered', text: state.answer }; },
     explain: () => '', closed: () => false, runs: agents,

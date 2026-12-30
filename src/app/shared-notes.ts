@@ -22,6 +22,24 @@ export const sharedNotes = (app: App) => sessions.get(app)?.opened?.notes;
 export const mayNameForDraft = (app: App, folder: string, ai: string, model: string): boolean =>
   sharedNotes(app)?.mayName(folder, { kind: 'chat', ai, ...(model && { model }) }).use === 'yes';
 
+/**
+ * The same names once more, by the disk: the connector's own last check, as for notes. `mayNameForDraft` answers from what was read
+ * before, so a note that was just changed outside Obsidian can still count there. Make it when Ask is pressed, and ask it right before the send.
+ */
+export function watchNamesForDraft(app: App, ai: string, model: string): (folders: readonly string[]) => boolean {
+  const notes = sharedNotes(app), still = notes?.watch({ kind: 'chat', ai, ...(model && { model }) });
+  return folders => {
+    const [first, ...rest] = folders.map(folder => ({ folder }));
+    if (!first) return true;
+    if (!notes || sharedNotes(app) !== notes || still!([first, ...rest]) !== undefined) {
+      // So that the next look at the text already leaves out what changed, also before Obsidian tells of it.
+      notes?.recheck(folders);
+      return false;
+    }
+    return true;
+  };
+}
+
 /** Settles when the finder has read what it is reading now. Undefined if it reads nothing, or there is none. */
 export const notesReading = (app: App): Promise<void> | undefined => sessions.get(app)?.opened?.finder.busy();
 

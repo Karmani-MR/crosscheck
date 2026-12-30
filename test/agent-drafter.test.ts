@@ -44,7 +44,7 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   const world = { model: '', closed: false, removed: false, tool, instead: undefined as RunInput['provider'] | undefined }, inputs: RunInput[] = [];
   const ask = (input: RunInput) => { inputs.push(input); return run({ ...input, graceMs: 200 }); };
   const agents = new AgentRuns({ folder: () => dir, gate: () => ({ history: () => [], historyProblems: [] }) as never, tool: () => '', ask, tree: () => ({ folders: [], notes: [] }), closed: () => world.closed });
-  const drafter = new AgentDrafter({ mayName: () => true,
+  const drafter = new AgentDrafter({ mayName: () => true, watchNames: () => () => true,
     ai: id => { const provider = world.instead ? { ...world.instead, id } as RunInput['provider'] : [...providers, ...ADDED].find(p => p.id === id); return !world.removed && provider ? { provider, file: world.tool, model: world.model } : undefined; },
     ask, explain: o => o.message + (o.mayStillBeRunning ? ' It may still be working in the cloud.' : ''), closed: () => world.closed, runs: agents,
   });
@@ -216,7 +216,7 @@ for (const change of ['locked', 'removed', 'another host', 'another path', 'key 
   const real = https.request;
   t.after(() => { https.request = real; });
   https.request = (() => { sent++; throw new Error('Stand-in only'); }) as typeof https.request;
-  const drafter = new AgentDrafter({ mayName: () => true,
+  const drafter = new AgentDrafter({ mayName: () => true, watchNames: () => () => true,
     ai: () => ai, closed: () => false, explain: o => o.message,
     runs: { holdForDraft: () => ({ ok: true, value: () => {} }) },
     ask: input => run({ ...input, vault: { get() {
@@ -255,7 +255,7 @@ test('Stop ends it, one at a time, and turning agents off or closing drops it', 
 test('A folder name the note settings keep from this AI is not in the text, and one taken away later stops the send', async () => {
   const closed = new Set(['Private']), asked: RunInput[] = [], codex = providers.find(p => p.id === 'codex')!;
   const drafter = new AgentDrafter({
-    mayName: folder => !closed.has(folder), ai: () => ({ provider: codex, model: '' }), closed: () => false, explain: o => o.message,
+    mayName: folder => !closed.has(folder), watchNames: () => () => true, ai: () => ({ provider: codex, model: '' }), closed: () => false, explain: o => o.message,
     runs: { holdForDraft: () => ({ ok: true as const, value: () => {} }) },
     ask: async input => { asked.push(input); closed.add('Trips'); const refused = input.stillAllowed!(); return { status: 'failed', message: refused!, notSent: true, partial: '', mayStillBeRunning: false }; },
   });
@@ -265,4 +265,27 @@ test('A folder name the note settings keep from this AI is not in the text, and 
   const done = await drafter.write(plan, new AbortController());
   assert.ok(!done.ok && /folder names .* changed. Nothing was sent/.test(done.message));
   assert.equal(asked.length, 1);
+});
+
+test('The folder names are asked about for the model that is sent, also when the setting moved on during sign-in', async () => {
+  const codex = providers.find(p => p.id === 'codex')!;
+  for (const closed of [false, true]) {
+    let model = 'shown', asked = false, sent = 0;
+    const models: string[] = [];
+    const drafter = new AgentDrafter({
+      mayName: (_folder, _ai, m) => { if (asked) models.push(m); return !(closed && asked && m === 'shown'); },
+      watchNames: (_ai, m) => { assert.equal(m, 'shown'); return () => true; },
+      ai: () => ({ provider: codex, model }), closed: () => false, explain: o => o.message,
+      runs: { holdForDraft: () => ({ ok: true as const, value: () => {} }) },
+      ask: async input => {
+        assert.equal(input.model, 'shown');
+        model = 'later'; asked = true;
+        const refused = input.stillAllowed!();
+        if (!refused) sent++;
+        return { status: 'failed', message: refused ?? 'No.', notSent: true, partial: '', mayStillBeRunning: false };
+      },
+    });
+    await drafter.write(value(drafter.prepare({ provider: 'codex', wish: 'Tidy', now: NOW, folders: ['Trips'] })), new AbortController());
+    assert.deepEqual([models, sent], [['shown'], closed ? 0 : 1]);
+  }
 });

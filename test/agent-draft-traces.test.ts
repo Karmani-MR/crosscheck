@@ -46,7 +46,7 @@ const all = []; process.stdin.on('data', c => all.push(c)).on('end', () => {
   chmodSync(tool, 0o755);
   const agents = new AgentRuns({ folder: () => home, gate: () => ({ history: () => [], historyProblems: [] }) as never, tool: () => '', ask: run, tree: () => ({ folders: ['Trips'], notes: [] }), closed: () => false });
   value(agents.turnOn(true));
-  const drafter = new AgentDrafter({ mayName: () => true,
+  const drafter = new AgentDrafter({ mayName: () => true, watchNames: () => () => true,
     ai: id => { const provider = providers.find(p => p.id === id); return provider && { provider, file: tool, model: '' }; },
     ask: input => run({ ...input, graceMs: 200 }), explain: o => o.message, closed: () => false, runs: agents,
   });
@@ -88,7 +88,7 @@ test('The address path is shown but not copied to a prompt, failed chat, record 
   const provider = ownAi('own-00000002', { kind: 'server', name: 'Harbor', url }), model = 'kayak-red';
   const { agents } = await setup('good'), log = new AgentLog(home), before = log.load();
   let prompt = '';
-  const drafter = new AgentDrafter({ mayName: () => true,
+  const drafter = new AgentDrafter({ mayName: () => true, watchNames: () => () => true,
     ai: () => ({ provider, model }), explain: o => o.message, closed: () => false, runs: agents,
     ask: input => { prompt = input.prompt; return run(input); },
   });

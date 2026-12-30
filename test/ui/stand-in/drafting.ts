@@ -53,7 +53,7 @@ const store = { get: () => ({ providers, settings }), subscribe, checkProvider: 
 /** What the stand-in was asked, and how it answers: at once, or when the test calls `answer`. */
 const asked: { provider: string; prompt: string; memory?: boolean; signal?: AbortSignal }[] = [];
 const ai = { next: undefined as string | undefined, cloud: false, broken: '', answer: (_: string) => {}, wait: false, start: () => {}, refusal: undefined as Outcome | undefined };
-const drafter = new AgentDrafter({ mayName: () => true,
+const drafter = new AgentDrafter({ mayName: () => true, watchNames: () => () => true,
   ai: id => { const provider = all.find(p => p.id === id); return provider && { provider, model: provider.model === 'needed' ? models[id] ?? 'example' : '' }; },
   ask: async input => {
     if (ai.refusal) return ai.refusal;

@@ -25,7 +25,7 @@ import type { Choices } from './note-shelf';
 import type { VaultNotes } from './notes';
 import { neverWhy } from './notes-words';
 import { sentNotes } from './sent-notes';
-import { mayNameForDraft } from './shared-notes';
+import { mayNameForDraft, watchNamesForDraft } from './shared-notes';
 import type { Ask, LiveRun, Packet, PageSummary, PageView, ProviderView, Recipient, Result, Settings, Snapshot, Store, TaskNote } from './store';
 
 const RUN_SECONDS = 600;
@@ -123,6 +123,7 @@ export class LiveStore implements Store {
       ask: input => this.ask(input), explain, closed: () => this.closed, runs: this.agents,
       // Without the connector, no name goes.
       mayName: (folder, ai, model) => mayNameForDraft(this.plugin.app, folder, ai, model),
+      watchNames: (ai, model) => watchNamesForDraft(this.plugin.app, ai, model),
     });
   }
 

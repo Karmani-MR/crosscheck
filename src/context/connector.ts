@@ -125,6 +125,13 @@ export class NotesConnector implements Connector {
     this.finder.changed(path);
   }
 
+  /** Has the finder read again each note in these folders that is no longer as it was read, ahead of what Obsidian will tell. */
+  recheck(folders: readonly string[]) {
+    this.guarded(() => {
+      for (const path of this.listed?.notes ?? this.shelf.notes()) if (folders.some(folder => path.startsWith(`${folder}/`)) && !this.shelf.unchanged(path)) this.changed(path);
+    }, undefined);
+  }
+
   confirm(entry: string, shown: string) { return this.settle('confirm', entry, shown); }
   corrected(entry: string, shown: string) { return this.settle('corrected', entry, shown); }
   drop(entry: string, shown: string) { return this.settle('drop', entry, shown); }
