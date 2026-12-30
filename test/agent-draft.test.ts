@@ -163,6 +163,13 @@ test('Folder names are found as whole words, whatever the capitals, accents or s
   assert.equal(withoutNames('Archive', []), 'Archive');
 });
 
+test('A folder with signs or a number in front is found without them, if enough letters are left', () => {
+  const names = namesOf(['📁 Clients', 'Shop/01 - Prices', '2026', '3 Ab']);
+  assert.deepEqual([...names], ['📁 Clients', 'Clients', 'Shop/01 - Prices', 'Shop', '01 - Prices', 'Prices', '2026', '3 Ab']);
+  assert.equal(withoutNames('Sort clients by PRICES in 2026, ab. See 📁 Clients and Shop/01 - Prices.', [...names]), 'Sort [folder] by [folder] in [folder], ab. See [folder] and [folder].');
+  assert.deepEqual([...namesOf(['01 Clients'])], ['01 Clients', 'Clients']);
+});
+
 test('The names of the form are marked where they stand in the text that is sent', () => {
   const now = { name: 'Archive "x"', job: 'name: Archive', instructions: '- "One"\n- Archive\\\n\u0007Archive' }, text = draftText('Look in Archive', now, undefined, { user: 'Archive', note: 'Archive' });
   const found = namesSent(text, now, ['Archive']);

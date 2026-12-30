@@ -160,8 +160,10 @@ function plainly(text: string) {
   return { out, at };
 }
 
-/** Every name in some paths: each whole path, and each folder on the way. */
-export const namesOf = (paths: Iterable<string>) => new Set([...paths].flatMap(path => [path, ...path.split('/')]));
+/** "01 Clients" is often written as "Clients". Shorter ones would be found everywhere. */
+const bare = (name: string) => { const rest = name.replace(/^\P{L}+/u, ''); return (rest.match(/\p{L}/gu)?.length ?? 0) >= 3 ? [rest] : []; };
+/** Every name in some paths: each whole path, and each folder on the way, also without signs and numbers in front. */
+export const namesOf = (paths: Iterable<string>) => new Set([...paths].flatMap(path => [path, ...path.split('/').flatMap(name => [name, ...bare(name)])]));
 
 /** Where any of these names stands as whole words, also one inside another. */
 function places(text: string, names: Iterable<string>) {

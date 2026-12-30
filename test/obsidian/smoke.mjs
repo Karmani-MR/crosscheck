@@ -52,7 +52,7 @@ await o.page.evaluate(async ([id, file]) => {
   const { store } = window.app.plugins.plugins[id], value = r => { if (!r.ok) throw new Error(r.message); return r.value; };
   value(store.agents.turnOn(true));
   const provider = value(await store.saveOwn({ kind: 'program', name: 'Mine', file, args: ['slow'] }, ''));
-  void store.drafter.write(value(store.drafter.prepare({ provider, wish: 'Tidy my notes', now: { name: '', job: '', instructions: '' } })), new AbortController());
+  void store.drafter.write(value(store.drafter.prepare({ provider, wish: 'Tidy my notes', now: { name: '', job: '', instructions: '' }, notHis: [] })), new AbortController());
 }, [manifest.id, slow]);
 const draft = () => path.join(box, runs()[0], 'answer');
 for (let i = 0; i < 100 && !(runs().length && existsSync(draft()) && readFileSync(draft(), 'utf8')); i++) await wait(100);
