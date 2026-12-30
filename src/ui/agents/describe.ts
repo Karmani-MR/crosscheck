@@ -55,6 +55,8 @@ const SETTLE = 700;
 /** One message of the user, and what came of it. */
 interface Entry {
   said: string;
+  /** Another message went out while this answer waited. */
+  unused?: boolean;
   ai: string;
   /** The whole draft as it was when this was sent. */
   before: DraftWords & ReturnType<typeof restOf>;
@@ -100,8 +102,8 @@ export class Describe extends Component {
   private control?: AbortController;
   private closed = false;
   private pending?: Entry;
-  /** Failed or stopped, with their words still above the box, oldest first. */
-  private unanswered: Entry[] = [];
+  /** Those whose words are not in the form in any way yet, oldest first: under way, failed, stopped, or with an answer that waits or was not used. */
+  private open: Entry[] = [];
   /** The AI that was asked first. The one for chats may change meanwhile, and that must not send this conversation elsewhere. */
   private asking = '';
   /** An answer that is here, but not in the form. */
@@ -187,6 +189,8 @@ export class Describe extends Component {
     this.closed = true;
     this.control?.abort();
     const over = this.form.over();
+    // Reopened, the words go to the same AI, whatever is used in chats by then.
+    if (this.wish.text) this.wish.provider ||= this.asking;
     if (!over && (this.wish.text || this.wish.provider)) this.waiting.push(this.wish);
     // Words for a form that was saved or cancelled have nowhere to go.
     if (over && this.help.voice.speech?.about === this) this.help.voice.cancel();
@@ -213,7 +217,7 @@ export class Describe extends Component {
   private said(words: string) {
     const add = (text: string) => [text.trimEnd(), words].filter(Boolean).join(' '), { text } = this, was = text.value;
     if (this.closed) {
-      const left = this.waiting.pop() ?? { text: '', provider: '' };
+      const left = this.waiting.pop() ?? { text: '', provider: this.wish.provider || this.asking };
       this.waiting.push({ ...left, text: add(left.text) });
       new Notice('What you said is kept, and will be there when you open this agent form again.');
       return;
@@ -269,7 +273,7 @@ export class Describe extends Component {
     this.bar(chosen);
     const { text, folders } = this, last = this.earlier();
     // Messages without an answer in the form come back to the box if the tab closes.
-    this.wish.text = [...this.unanswered.map(e => e.said), this.held?.said, this.pending?.said, text.value].filter(Boolean).join('\n');
+    this.wish.text = [...this.open.map(e => e.said), text.value].filter(Boolean).join('\n');
     const words = this.words(), filled = PARTS.some(p => words[p].trim()), blank = !text.value.trim();
     this.asked.setText(filled ? 'What should change?' : 'What should this agent do?');
     text.placeholder = filled ? 'Make it shorter. It should also check the dates.' : 'Say it in your own words: what it should do with your notes, how the result should look, and what it must leave alone.';
@@ -329,10 +333,12 @@ export class Describe extends Component {
 
     if (this.held) {
       this.say(this.held, 'This answer was not used.');
+      this.held.unused = true;
       this.held = undefined;
     }
     this.asking = chosen!.id;
     const control = this.control = new AbortController(), entry = this.pending = this.entry(plan.name, text.value), { win } = this.el;
+    this.open.push(entry);
     const row = entry.answer.createDiv({ cls: 'crosscheck-describe-run' });
     row.createSpan({ cls: 'crosscheck-ring', attr: { 'aria-hidden': 'true' } });
     row.createSpan({ text: `${plan.name} is writing. It has ${DRAFT_SECONDS / 60} minutes.` });
@@ -388,15 +394,15 @@ export class Describe extends Component {
   /** The words are never lost: they go back into the box, or stay above it if the next ones are there already. */
   private failed(entry: Entry, message: string) {
     if (!this.text.value) {
+      this.open = this.open.filter(e => e !== entry);
       entry.answer.parentElement!.remove();
       this.write(entry.said);
       this.wrong(message);
       return;
     }
-    this.unanswered.push(entry);
     this.say(entry, message);
     button(entry.answer, { text: 'Put my words back in the box', cls: 'crosscheck-text', action: 'use-again', run: () => {
-      this.unanswered = this.unanswered.filter(e => e !== entry);
+      this.open = this.open.filter(e => e !== entry);
       this.write([entry.said, this.text.value].filter(Boolean).join('\n'));
       entry.answer.parentElement!.remove();
       this.settle();
@@ -427,6 +433,8 @@ export class Describe extends Component {
     // Only the user's own words are searched, never the answer.
     this.ideas = [...suggested, ...namedFolders(entry.said, real).filter(path => !suggested.some(i => i.path === path)).map(path => ({ path, access: 'read' as const, named: true }))];
     this.held = undefined;
+    // An answer that was not used is made up for by this one. Words of a failed message may still be wanted.
+    this.open = this.open.filter(e => e !== entry && !e.unused);
     undo?.remove();
     this.placed = entry;
     this.last = { user: entry.said, note: reply.note, sawFolders: entry.sawFolders };

@@ -856,6 +856,73 @@ try {
     });
   }
 
+  await check('Words come back after the tab closes until an answer is in the form, in order, and only once', async () => {
+    let view;
+    const start = async () => { await fresh(); view = 0; await make(); };
+    const reopen = async () => { await page.evaluate(i => window.t.close(i), view); await t(() => window.t.open()); await page.evaluate(i => window.t.views[i].go({ kind: 'new', id: '' }), ++view); return await field('wish').inputValue(); };
+    /** An answer that waits, because he changed the form meanwhile. */
+    const waits = async words => { await ask(words); await field('name').fill(`Mine ${words}`); await answer(say()); await has(/because the name changed since you asked/); };
+    await start();
+    await waits('HELD');
+    assert.equal(await reopen(), 'HELD');
+    assert.equal(await reopen(), 'HELD', 'once, however often he reopens');
+
+    await start();
+    await waits('HELD');
+    await ask('SECOND');
+    await field('wish').fill('NEXT');
+    await answer('no');
+    await has(/did not answer in the form/);
+    assert.equal(await reopen(), 'HELD\nSECOND\nNEXT');
+
+    // The same with an empty box, where the failed words go back at once.
+    await start();
+    await waits('HELD');
+    await ask('SECOND', 'no');
+    await has(/did not answer in the form/);
+    assert.equal(await field('wish').inputValue(), 'SECOND');
+    assert.equal(await reopen(), 'HELD\nSECOND');
+
+    await start();
+    await waits('HELD');
+    await ask('SECOND', say({ name: 'Other' }));
+    await has(/Changed the name/);
+    assert.equal(await reopen(), '', 'the later answer made up for it');
+
+    await start();
+    await ask('FAILED');
+    await field('wish').fill('GOOD');
+    await answer('no');
+    await has(/did not answer in the form/);
+    await press('ask-draft');
+    await answer(say());
+    await has(/Filled in/);
+    assert.equal(await reopen(), 'FAILED', 'words of a failed message still wait');
+
+    await start();
+    await waits('HELD');
+    await press('keep-mine');
+    assert.equal(await reopen(), '');
+  });
+
+  await check('Words of a closed tab go to the AI that was asked, or to none', async () => {
+    const reopen = async i => { await page.evaluate(i => window.t.close(i), i); await t(() => window.t.open()); await page.evaluate(i => window.t.views[i].go({ kind: 'new', id: '' }), i + 1); };
+    await make();
+    await ask('First', 'no');
+    await has(/did not answer in the form/);
+    await page.evaluate(() => { window.t.settings.provider = 'claude'; window.t.tell(); });
+    await reopen(0);
+    assert.deepEqual([await field('wish').inputValue(), await field('draft-ai').inputValue()], ['First', 'codex']);
+    await has(/Codex gets what you wrote here/);
+    await t(() => { window.t.providers.splice(0, 1); });
+    await reopen(1);
+    await has(/no longer set up\. Choose another one/);
+    assert.equal(await field('draft-ai').inputValue(), '');
+    await rest();
+    await at('[data-action="ask-draft"]').dispatchEvent('click');
+    assert.equal(await t(() => window.t.asked.length), 1);
+  });
+
   await check('Keyboard and names for a screen reader', async () => {
     await make();
     await at('[data-action="example"]').first().focus();
