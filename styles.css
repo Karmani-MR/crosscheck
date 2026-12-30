@@ -824,3 +824,57 @@
 
 /* Exclusions are optional and folded away. */
 .crosscheck-settings .crosscheck-optional > summary { padding: 12px 0; border-top: 1px solid var(--background-modifier-border); color: var(--text-muted); cursor: pointer; }
+
+/* ===== UI polish: chat, side list and agents. Look only: nothing here hides or shortens anything. ===== */
+
+/* Side list: a full-width way to start, then quiet rounded rows. */
+.workspace-leaf-content .view-content.crosscheck-list { padding: 10px; }
+.crosscheck-list-bar { gap: 4px; margin-bottom: 18px; }
+.crosscheck-list .crosscheck-list-bar .crosscheck-button { flex: 1 1 90px; height: 32px; justify-content: start; border-radius: var(--radius-m); }
+.crosscheck-list-group { margin-bottom: 20px; }
+.crosscheck-list-group .crosscheck-heading { margin-bottom: 4px; font-size: var(--font-ui-smaller); }
+.crosscheck-list .crosscheck-entry { gap: 2px; margin-bottom: 2px; padding: 7px 8px; border-radius: var(--radius-m); }
+.crosscheck-list .crosscheck-entry.is-active .crosscheck-entry-title { font-weight: var(--font-medium); }
+
+/* Chat: a calmer empty page, and a softer box to write in. */
+.crosscheck-empty.is-fresh { font-size: 1.7em; letter-spacing: -0.02em; line-height: 1.3; }
+.crosscheck-view:not(.crosscheck-assistant) .crosscheck-question-field { padding: 10px 12px; border-radius: 12px; }
+.crosscheck-view:not(.crosscheck-assistant) .crosscheck-frame.is-plain .crosscheck-composer { border-top-color: transparent; padding-bottom: 16px; }
+.crosscheck-question { border-radius: 12px; }
+
+/* Agents: the list. */
+.crosscheck-desk-list .crosscheck-section > h2, .crosscheck-desk-list > .crosscheck-section h2 { font-size: var(--font-ui-medium); }
+.crosscheck-desk-list .crosscheck-person {
+  margin-bottom: 8px; padding: 12px 14px;
+  border: 1px solid var(--background-modifier-border); border-radius: 12px;
+}
+.crosscheck-desk-list .crosscheck-person:hover { background: var(--background-modifier-hover); }
+
+/* New agent: the description comes first, in its own card, then the fields. */
+.crosscheck-describe { margin-top: 18px; padding: 18px; border-radius: 14px; background: var(--background-primary-alt); }
+.crosscheck-describe > .crosscheck-field > span { margin-bottom: 8px; color: var(--text-normal); font-size: var(--font-ui-medium); font-weight: var(--font-semibold); }
+.crosscheck-describe textarea { min-height: 84px; padding: 10px 12px; border-radius: 10px; line-height: 1.5; }
+.crosscheck-clean .crosscheck-describe-examples > .crosscheck-button { min-height: 28px; padding: 3px 12px; border-radius: 999px; }
+.crosscheck-clean .crosscheck-describe > .crosscheck-actions > [data-action="ask-draft"] {
+  min-height: 40px; padding: 8px 20px; border-radius: 10px; font-size: var(--font-ui-medium); font-weight: var(--font-semibold);
+}
+.crosscheck-clean .crosscheck-describe > .crosscheck-actions .crosscheck-mic { min-height: 40px; border-radius: 10px; }
+.crosscheck-agent-form { margin-top: 22px; }
+.crosscheck-agent-form .crosscheck-field > input[type="text"] { height: 36px; border-radius: var(--radius-m); }
+.crosscheck-agent-form h2.crosscheck-section { margin: 26px 0 4px; }
+.crosscheck-agent-form > .crosscheck-actions { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--background-modifier-border); }
+.crosscheck-agent-form > .crosscheck-actions .crosscheck-button { min-width: 84px; justify-content: center; text-align: center; }
+
+/* What a task would send: the same content, set closer together. */
+.crosscheck-plan { margin-top: 18px; padding: 14px; border-radius: 12px; }
+.crosscheck-sent { gap: 8px 14px; line-height: 1.45; }
+.crosscheck-next-task .crosscheck-field > textarea { padding: 10px 12px; border-radius: 12px 12px 0 0; }
+.crosscheck-task-files { padding: 6px 8px; border-radius: 0 0 12px 12px; }
+
+@container crosscheck (max-width: 440px) {
+  .crosscheck-describe { padding: 14px 12px; }
+  .crosscheck-clean .crosscheck-describe > .crosscheck-actions > [data-action="ask-draft"] { flex: 1; justify-content: center; text-align: center; }
+}
+@container crosscheck (max-width: 360px) {
+  .crosscheck-describe { padding: 12px 10px; }
+}
