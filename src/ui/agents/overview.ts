@@ -203,7 +203,11 @@ class Finished extends Row<Past> {
         named(this.undo, 'Undo the whole run: ' + run.agent + ' · ' + when(run.startedAt));
       } else button(this.el, { text: 'Details', cls: 'crosscheck-quiet', run: () => this.desk.go({ kind: 'run', id: run.id }) });
     });
-    if (this.undo) lock(this.undo, blocked);
+    if (this.undo) {
+      lock(this.undo, blocked);
+      this.undo.setAttr('aria-description', blocked ? 'Available when the current run ends.' : '');
+      this.undo.lastElementChild!.setText(blocked ? 'Undo after the current run' : 'Undo run');
+    }
   }
 }
 

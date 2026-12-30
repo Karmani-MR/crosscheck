@@ -123,11 +123,18 @@ try {
   }
   const current = desk.locator('.crosscheck-running:visible');
   await shots('overview', desk.locator('.crosscheck-desk-list:visible .crosscheck-pending').first());
-  assert.ok(await current.locator('strong').evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'));
+  for (const id of [live.value, held.id, silent.id]) {
+    const row = desk.locator('[data-place="run:' + id + '"]:visible');
+    const gap = await row.evaluate(el => el.parentElement.querySelector('[data-action]').getBoundingClientRect().top - el.getBoundingClientRect().bottom);
+    assert.ok(gap >= 0, (await row.innerText()) + ': gap ' + gap);
+    assert.equal(await row.locator('strong').evaluate(el => getComputedStyle(el).webkitLineClamp), '2');
+  }
+  assert.equal(await finished.locator('..').locator('[data-action="undo-run"]').innerText(), 'Undo after the current run');
   await shots('running-title', current);
-  await shots('finished-title', finished);
+  await shots('finished-title', finished.locator('..'));
   await current.locator('[data-action="stop"]').click();
   await current.waitFor({ state: 'hidden' });
+  assert.equal(await finished.locator('..').locator('[data-action="undo-run"]').innerText(), 'Undo run');
   await desk.locator('[data-place="task:' + agent.value + '"]:visible').first().click();
   const thread = (await turn(silent).innerText()).includes(warning);
   const conflict = turn(skipped).locator('[data-state="conflict"]');
