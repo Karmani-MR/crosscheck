@@ -49,6 +49,8 @@ const find = async (it: ReturnType<typeof setup>, who = CODEX, question = 'What 
   await it.finder.ready();
   return it.notes.find(who, asking(question, more));
 };
+/** The finder has read all it may. */
+const known = async (it: ReturnType<typeof setup>) => { it.notes.refresh(); await it.finder.ready(); };
 const why = (packed: Awaited<ReturnType<NotesConnector['pack']>>) => { assert.ok(!packed.ok); return packed.changed; };
 
 test('the sentences are the approved ones, word for word', () => {
@@ -112,7 +114,8 @@ test('an added AI is locked off by its address, its model or for being a program
   const cases: [string, ReturnType<Rules['about']>, string | undefined, boolean][] = [
     ['a local server', { address }, model, true],
     ['a server that takes no model name', { address: 'http://127.0.0.1:1234' }, '', false],
-    ...['openrouter/auto', ' OpenRouter/auto-beta', 'openrouter/fusion', '@preset/mine', 'openai/gpt-4@Preset/email-copywriter', 'openai/gpt-4:ONLINE', 'example/model:free:online', 'Auto', ' auto '].map(name => [`the model name "${name}"`, { address: 'https://openrouter.ai/api/v1' }, name, false] as [string, { address: string }, string, boolean]),
+    ...['openrouter/auto', ' OpenRouter/auto-beta', 'openrouter/fusion', '@preset/mine', 'openai/gpt-4@Preset/email-copywriter', 'openai/gpt-4:ONLINE', 'example/model:free:online', 'Auto', ' auto ', 'auto:free', 'x/auto', 'openrouter:auto', 'switchpoint/router', 'Switchpoint/Router:free', 'router', 'router:free', 'x:router'].map(name => [`the model name "${name}"`, { address: 'https://openrouter.ai/api/v1' }, name, false] as [string, { address: string }, string, boolean]),
+    ['a name that only begins like it', { address: 'https://openrouter.ai/api/v1' }, 'example/autocoder', true],
     ['a free model', { address: 'https://openrouter.ai/api/v1' }, 'example/model:free', true],
     ['a single model with auto in its name', { address: 'https://openrouter.ai/api/v1' }, 'example/autobahn-2', true],
     ['Perplexity by its address', { address: 'https://api.perplexity.ai' }, model, false],
@@ -594,38 +597,41 @@ test('what a text was packed for is asked once more right before it leaves', asy
   assert.ok(none.ok && none.still() === undefined);
 });
 
-test('an agent run is asked once more too, about every choice since it began', () => {
+test('an agent run is asked once more too, about every choice since it began', async () => {
   const path = 'Shop/Rain policy.md', who: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] };
-  const begin = (as = who) => {
-    const it = setup({ ais: ['codex', 'claude'] }), still = it.notes.watch(as);
+  const begin = async (as = who) => {
+    const it = setup({ ais: ['codex', 'claude'] });
+    await known(it);
+    const still = it.notes.watch(as);
     const use = () => { const may = it.notes.mayUse(path, it.shelf.files[path]!, who); return [{ path, print: may.use === 'yes' ? may.print : '' }]; };
     return { ...it, still, use };
   };
-  let it = begin();
+  let it = await begin();
+  const read = it.shelf.asked.length;
   assert.equal(it.still(it.use()), undefined);
   assert.equal(it.still([]), undefined);
-  assert.deepEqual(it.shelf.asked, [], 'reads nothing');
+  assert.equal(it.shelf.asked.length, read, 'reads nothing');
   for (const [name, change] of [
     ['taken away and given back', () => { it.now.ais.delete('codex'); it.notes.mayRead(path, who); it.now.ais.add('codex'); }],
     ['an exclusion', () => { it.now.bounds = bounds({ excluded: ['Private', 'Kitchen'] }); }],
     ['other chats', () => { it.now.bounds = bounds({ chats: true }); }],
     ['a choice that cannot be read', () => { it.now.broken = true; }],
   ] as [string, () => void][]) {
-    it = begin();
+    it = await begin();
     const checked = it.use();
     change();
     assert.match(it.still(checked) ?? '', /allowed/, name);
     assert.match(it.still([]) ?? '', /allowed/, `${name}, without notes`);
-    it = begin();
+    it = await begin();
     change();
     assert.match(it.still(it.use()) ?? '', /allowed/, `${name}, between watch and mayUse`);
   }
   for (const other of [{ ...who, folders: ['Kitchen'] }, { ...who, folders: [] }, { kind: 'agent', ai: 'codex' }, { ...who, ai: 'gemini' }, { ...who, model: 'sonar-pro' }] as Who[]) {
-    it = begin(other);
+    it = await begin(other);
     assert.ok(it.still(it.use()), JSON.stringify(other));
     assert.equal(it.still([]), undefined);
   }
-  it = begin();
+  it = await begin();
   const checked = it.use();
   delete it.shelf.files[path];
   assert.match(it.still(checked) ?? '', /^A note/);
@@ -751,10 +757,13 @@ test('no answer goes through the whole vault again while its paths stay the same
   assert.ok(walks > once);
 });
 
-test('the name of a folder goes out only if a note in it could', () => {
+test('the name of a folder goes out only if a note in it could', async () => {
   const more = { ...files(), 'Shop/Inner/Deep.md': 'x', 'Private/Inner/Deep.md': 'x', 'Templates/Day.md': 'x', 'Crosscheck answers/One.md': 'x', [`Shop/${KEY}/Note.md`]: 'x' };
   const it = setup({ files: more, bounds: bounds({ excluded: ['Private', 'Shop/Inner'] }), ais: ['codex', 'perplexity'] }), who: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] };
   const may = (folder: string, as = who) => { const said = it.notes.mayName(folder, as); return said.use === 'yes' ? 'yes' : said.why; };
+  assert.equal(may('Shop'), 'unreadable', 'nothing was read yet');
+  await known(it);
+  const read = it.shelf.asked.length;
   assert.equal(may('Shop'), 'yes', 'the parent of an excluded folder');
   for (const [folder, why] of [['Shop/Inner', 'excluded'], ['Private', 'excluded'], ['Private/Inner', 'excluded'], ['Private/Gone', 'excluded'], ['Templates', 'excluded'], ['Crosscheck answers', 'excluded'], ['Kitchen', 'folder'], ['Shop/Gone', 'missing'], ['shop', 'missing'], ['Shop\\Inner', 'excluded'], [`Shop/${KEY}`, 'unreadable']] as const) assert.equal(may(folder), why, folder);
   for (const folder of ['Shop\u200b', 'Shop/Inner\u200b', 'Private ', 'Shop/', '', '/', '.', 'Shop/../Private']) assert.notEqual(may(folder), 'yes', JSON.stringify(folder));
@@ -763,16 +772,18 @@ test('the name of a folder goes out only if a note in it could', () => {
   assert.equal(may('Shop', { kind: 'agent', ai: 'codex' }), 'folder');
   it.now.bounds = undefined;
   assert.equal(may('Private'), 'not-chosen');
-  assert.deepEqual(it.shelf.asked, [], 'reads nothing');
+  assert.equal(it.shelf.asked.length, read, 'reads nothing');
 });
 
-test('a folder that is excluded or gone after watch stops an agent run', () => {
+test('a folder that is excluded or gone after watch stops an agent run', async () => {
   const who: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] };
   for (const [change, says] of [
     [(it: ReturnType<typeof setup>) => { it.now.bounds = bounds({ excluded: ['Private', 'Shop'] }); }, /allowed/],
     [(it: ReturnType<typeof setup>) => { for (const path of Object.keys(it.shelf.files)) if (path.startsWith('Shop/')) delete it.shelf.files[path]; }, /^A folder/],
   ] as const) {
-    const it = setup(), still = it.notes.watch(who);
+    const it = setup();
+    await known(it);
+    const still = it.notes.watch(who);
     assert.equal(it.notes.mayName('Shop', who).use, 'yes');
     assert.equal(still([{ folder: 'Shop' }]), undefined);
     assert.ok(still([{ folder: 'Shop' }, { folder: 'Private' }]));
@@ -852,6 +863,7 @@ async function answers(excluded: string[], missing: string[], path: string) {
   const packed = await it.notes.pack(CODEX, [note]);
   assert.ok(packed.ok, 'it could go before');
   const earlier = it.notes.watch(CODEX);
+  assert.equal(it.notes.mayUse(path, 'Plain.', CODEX).use, 'yes');
   assert.equal(earlier([{ path, print: row.print }]), undefined);
   it.now.bounds = bounds({ excluded, missing });
   it.now.version++;
@@ -878,6 +890,90 @@ test('no spelling of an exclusion leaves its folder open without a word', async 
     assert.ok(now.standing === 'excluded' || now.standing === 'confirm', `${JSON.stringify(one)} ${now.standing}`);
     assert.deepEqual(now, refused(now.standing), JSON.stringify(one));
   }
+});
+
+test('an excluded folder that gets a new name stops every question, also if a note has the old name', async () => {
+  for (const missing of [[], ['Health']]) {
+    const it = setup({ bounds: bounds({ excluded: ['Private', 'Health'], missing }), files: { ...files(), 'Health.md': 'kayak', 'Health/Visit.md': `kayak ${EXCLUDED}` } }), shown = kept((await find(it)).notes), one = shown[0]!;
+    assert.deepEqual([it.notes.standing('Health/Visit.md'), it.notes.standing('Health.md'), it.notes.standing(one.path)], ['excluded', 'excluded', 'yes']);
+    const packed = await it.notes.pack(CODEX, shown), earlier = it.notes.watch(CODEX);
+    assert.ok(packed.ok);
+    assert.equal(it.notes.mayUse(one.path, it.shelf.files[one.path]!, CODEX).use, 'yes');
+    assert.equal(earlier([one]), undefined);
+    it.shelf.files['Health old/Visit.md'] = it.shelf.files['Health/Visit.md']!;
+    delete it.shelf.files['Health/Visit.md'];
+    const no = { use: 'no', why: 'confirm' }, read = it.shelf.asked.length;
+    for (const path of ['Health old/Visit.md', 'Health.md', one.path]) {
+      assert.deepEqual([it.notes.mayRead(path, CODEX), it.notes.mayUse(path, 'kayak', CODEX), it.notes.mayName(path.split('/')[0]!, CODEX), it.notes.standing(path)], [no, no, no, 'confirm'], path);
+      assert.deepEqual([await it.notes.open(CODEX, path), await it.notes.openForUser(path)], [undefined, undefined], path);
+      assert.deepEqual(why(await it.notes.pack(CODEX, [{ path, print: one.print, text: one.text }])), [{ path, why: 'confirm' }]);
+      assert.equal(typeof it.notes.watch(CODEX)([{ path, print: one.print }]), 'string', path);
+    }
+    assert.deepEqual([typeof packed.still(), typeof earlier([one]), typeof earlier([{ folder: 'Health old' }])], ['string', 'string', 'string']);
+    const stopped = await it.notes.find(CODEX, asking('kayak'));
+    assert.deepEqual([stopped.refusal, stopped.missing, stopped.notes], ['confirm', ['Health'], []]);
+    assert.equal(it.shelf.asked.length, read, 'nothing was read');
+  }
+});
+
+const ORDERS = ['folder first', 'notes first', 'mixed'] as const;
+/** Moves folders as Obsidian does: all paths first, then one event for each folder and each note in it, in an order nobody promises. */
+function move(it: ReturnType<typeof setup>, order: typeof ORDERS[number], ...moves: [from: string, to: string][]) {
+  const before = { ...it.shelf.files }, events: [string, string][] = [];
+  for (const [from] of moves) for (const path of Object.keys(before)) if (path.startsWith(`${from}/`)) delete it.shelf.files[path];
+  for (const [from, to] of moves) {
+    const notes = Object.keys(before).filter(path => path.startsWith(`${from}/`)).map((path): [string, string] => [path, to + path.slice(from.length)]);
+    for (const [path, now] of notes) it.shelf.files[now] = before[path]!;
+    events.push(...(order === 'folder first' ? [[from, to] as [string, string], ...notes] : order === 'notes first' ? [...notes, [from, to] as [string, string]] : [...notes.slice(0, 1), [from, to] as [string, string], ...notes.slice(1)]));
+  }
+  for (const [from, to] of events) { it.notes.renamed(from, to); if (/\.md$/.test(to)) { it.finder.changed(from); it.finder.changed(to); } }
+}
+/** Every question says no, reads nothing, and names the exclusion he has to look at. */
+async function allRefuse(it: ReturnType<typeof setup>, one: Kept, paths: string[], entry: string) {
+  const no = { use: 'no', why: 'confirm' }, read = it.shelf.asked.length;
+  for (const path of [...paths, one.path]) {
+    assert.deepEqual([it.notes.mayRead(path, CODEX), it.notes.mayUse(path, 'kayak', CODEX), it.notes.mayName(path.split('/')[0]!, CODEX), it.notes.standing(path)], [no, no, no, 'confirm'], path);
+    assert.deepEqual([await it.notes.open(CODEX, path), await it.notes.openForUser(path)], [undefined, undefined], path);
+    assert.deepEqual(why(await it.notes.pack(CODEX, [{ path, print: one.print, text: one.text }])), [{ path, why: 'confirm' }]);
+    assert.equal(typeof it.notes.watch(CODEX)([{ path, print: one.print }]), 'string', path);
+  }
+  const stopped = await it.notes.find(CODEX, asking('kayak'));
+  assert.deepEqual([stopped.refusal, stopped.missing, stopped.notes], ['confirm', [entry], []]);
+  assert.equal(it.shelf.asked.length, read, 'nothing was read');
+}
+
+test('an excluded folder whose name another folder takes stops every question until he answers', async () => {
+  const start = { ...files(), 'Health/Visit.md': `kayak ${EXCLUDED}`, 'Health/Plan.md': `kayak ${EXCLUDED}`, 'Sport/Boat.md': 'kayak', 'Sport/Race.md': 'kayak' }, only = bounds({ excluded: ['Private', 'Health'] });
+  const cases: [string, (it: ReturnType<typeof setup>, order: typeof ORDERS[number]) => void, string[]][] = [
+    ['a new folder with the old name', (it, order) => { move(it, order, ['Health', 'Health old']); it.shelf.files['Health/New.md'] = 'kayak'; }, ['Health old/Visit.md', 'Health/New.md']],
+    ['another folder gets the old name', (it, order) => { move(it, order, ['Health', 'Health old']); move(it, order, ['Sport', 'Health']); }, ['Health old/Visit.md', 'Health/Boat.md']],
+    ['two folders swap names', (it, order) => { move(it, order, ['Health', 'Between']); move(it, order, ['Sport', 'Health']); move(it, order, ['Between', 'Sport']); }, ['Sport/Visit.md', 'Health/Boat.md']],
+    ['two folders swap names at once', (it, order) => move(it, order, ['Health', 'Sport'], ['Sport', 'Health']), ['Sport/Visit.md', 'Health/Boat.md']],
+  ];
+  for (const [name, change, paths] of cases) for (const order of ORDERS) {
+    const it = setup({ bounds: only, files: { ...start } }), shown = kept((await find(it)).notes), one = shown.find(note => note.path.startsWith('Shop/'))!;
+    const packed = await it.notes.pack(CODEX, shown), earlier = it.notes.watch(CODEX);
+    assert.ok(packed.ok);
+    assert.equal(it.notes.mayUse(one.path, it.shelf.files[one.path]!, CODEX).use, 'yes');
+    assert.equal(earlier([one]), undefined);
+    change(it, order);
+    assert.deepEqual([typeof packed.still(), typeof earlier([one])], ['string', 'string'], `${name}, ${order}`);
+    await allRefuse(it, one, paths, 'Health');
+  }
+});
+
+test('the questions he has not answered yet reach the finder as they were saved', () => {
+  const open = ['Health', 'Büro/Ärzte', 'health '], saved = { ...bounds({ excluded: ['Private', ...open] }), open }, it = setup({ bounds: saved });
+  const handed: unknown[] = [], use = it.finder.use.bind(it.finder);
+  it.finder.use = next => { handed.push(structuredClone(next)); use(next); };
+  it.notes.refresh();
+  assert.deepEqual(handed, [saved]);
+  // An answer takes the entry off this list alone, and the finder hears of it at once.
+  const answered = { ...saved, open: open.slice(1) };
+  it.now.bounds = answered;
+  it.notes.refresh();
+  assert.deepEqual(handed, [saved, answered]);
+  assert.deepEqual(open, ['Health', 'Büro/Ärzte', 'health '], 'the saved list itself stays as it is');
 });
 
 test('the connector adds nothing to what is excluded, and an entry that cannot be read stops the notes only as long as it is there', async () => {

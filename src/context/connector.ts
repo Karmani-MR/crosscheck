@@ -2,6 +2,7 @@ import { digest } from '../agent-files/guard';
 import type { Checked, Connector, Kept, Packed, Refusal, Verdict, Who } from './contract';
 import { Gate, judge, opening, type Bounds } from './gate';
 import { LIMITS, asBlock, originOf, type Ask, type Finder, type Findings, type Found, type Shelf } from './index';
+import { Memory } from './named';
 import { hideKeys, warnings } from './private';
 import type { Paths, Raw } from './raw';
 import { isLockedOff, type AiInfo } from './locked';
@@ -24,12 +25,16 @@ export interface Rules {
 
 /** Control characters, backslashes, and empty, `.` or `..` parts. */
 const ODD = /[\\\p{Cc}]|(^|\/)\.{0,2}(\/|$)/u;
+const NOT_READ = 'The list of notes could not be read, so nothing was sent.';
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
 
 /** The only way for a chat, an agent or a call to get text of notes for an AI. A thin layer around the finder, which alone reads. */
 export class NotesConnector implements Connector {
   private gate?: Gate;
   private bounds?: Bounds;
+  /** What each exclusion named when it was last looked at. The finder keeps its own, because it may look at another time. */
+  private memory = new Memory();
+  private settling = false;
   private used?: string;
   private followed?: string;
   private sure = true;
@@ -38,9 +43,9 @@ export class NotesConnector implements Connector {
   private ais = new Map<string, string>();
   /** Notes he opened for an AI since Obsidian started, by path and print. A note with personal details needs that, and to be in the list of the AI that gets it. */
   private opened = new Set<string>();
-  /** What mayUse was asked about, by path and print: the print of the text with its keys, and what the finder had last read then. */
-  private checked = new Map<string, { raw: string; read: string | undefined }>();
-  /** What the list showed as included, by AI, path, print and text, and what he opened. Each with the print of the text with its keys. */
+  /** What mayUse last said about each note, whoever asked: the print of the text with its keys, and what the finder had last read then. Without `print` it said no. */
+  private checked = new Map<string, { print?: string; personal?: boolean; raw?: string; read?: string }>();
+  /** What the list showed as included, by AI and model, path, print and text, and what he opened. Each with the print of the text with its keys. */
   private shown = new Map<string, string | undefined>();
 
   constructor(private finder: Finder, private shelf: Pick<Shelf, 'notes' | 'folders'> & Paths & Raw, private rules: Rules, private parseYaml?: (text: string) => unknown) {}
@@ -69,10 +74,31 @@ export class NotesConnector implements Connector {
       if (![folders, excluded, fixed, missing].every(list => Array.isArray(list) && list.every(it => typeof it === 'string'))) return;
       // Only a real yes opens anything.
       const clean = { ...bounds, whole: bounds.whole === true, chats: bounds.chats === true };
-      try { this.gate = new Gate(clean); } catch { return; }
+      try { this.gate = new Gate(clean, this.memory); } catch { return; }
       this.bounds = clean;
     }
     this.sure = true;
+  }
+
+  /**
+   * For every rename Obsidian tells of, of a folder and of a note, not of other files, and also while no AI may get notes.
+   * Hand on all of one rename in the same turn, in any order. It counts before anything else is answered.
+   */
+  renamed(from: string, to: string) {
+    const { memory } = this, all = () => [...this.shelf.folders(), ...this.shelf.notes()];
+    this.look();
+    this.unlist();
+    // What was shown before a question opened no longer counts, even if everything is back later.
+    if (memory.renamed(from, to, path => !!this.gate?.closes(path) || memory.closes(path), all)) this.forget();
+    if (memory.held.size && !this.settling) {
+      this.settling = true;
+      setTimeout(() => {
+        this.settling = false;
+        this.unlist();
+        if (memory.settle(() => ({ folders: this.shelf.folders(), notes: this.shelf.notes() })).opened) this.forget();
+      });
+    }
+    this.finder.renamed(from, to);
   }
 
   private forget() {
@@ -114,7 +140,12 @@ export class NotesConnector implements Connector {
   /** The exclusions to confirm, and those of them that he can only correct or remove. */
   private doubts(refusal: Refusal) {
     const missing = refusal === 'confirm' && this.sure ? this.missing() : [];
-    return { missing, unreadable: missing.filter(raw => this.gate!.unreadable.has(raw)) };
+    return { missing, unreadable: missing.filter(raw => this.gate!.unreadable.has(raw)), ...(missing.length ? { questions: this.gate!.questions } : {}) };
+  }
+
+  /** An error of the vault can hold a path or a text, so none gets out. Then the answer is no, and the list is asked for again. */
+  private guarded<T>(answer: () => T, no: T): T {
+    try { return answer(); } catch { this.unlist(); return no; }
   }
 
   private unlist() { this.listed = this.gone = undefined; }
@@ -124,7 +155,7 @@ export class NotesConnector implements Connector {
   private missing(): string[] {
     const gate = this.gate!, version = this.shelf.version();
     if (this.gone?.gate === gate && this.gone.version === version) return this.gone.missing;
-    const missing = gate.unsure([...this.shelf.folders(), ...this.shelf.notes()]);
+    const missing = gate.unsure(this.shelf.folders(), this.shelf.notes());
     this.gone = { gate, version, missing };
     return missing;
   }
@@ -162,30 +193,38 @@ export class NotesConnector implements Connector {
     if (!this.known(folder, 'folders')) return ODD.test(folder) ? 'unreadable' : 'missing';
     if (!this.gate!.allows(inside, folders)) return 'folder';
     // A name goes out as it is, so one with a key in it does not go out at all.
-    return ODD.test(folder) || hideKeys(folder).keys ? 'unreadable' : undefined;
+    if (ODD.test(folder) || hideKeys(folder).keys) return 'unreadable';
+    // A folder whose notes all opted out keeps its name to itself. So does one that was not read yet, or that the finder does not know with the choices of now.
+    return this.followed === this.used && this.finder.holds(folder, folders) ? undefined : 'unreadable';
   }
 
   mayName(folder: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal } {
-    const why = this.closed(who) ?? this.folder(folder, only(who));
+    const why = this.guarded(() => this.closed(who) ?? this.folder(folder, only(who)), 'unreadable');
     return why ? { use: 'no', why } : { use: 'yes' };
   }
 
   mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal } {
-    const why = this.closed(who) ?? this.path(path, only(who));
+    const why = this.guarded(() => this.closed(who) ?? this.path(path, only(who)), 'unreadable');
     return why ? { use: 'no', why } : { use: 'yes' };
   }
 
   mayUse(path: string, text: string, who: Who): Verdict {
+    return this.guarded<Verdict>(() => this.judged(path, text, who), { use: 'no', why: 'unreadable' });
+  }
+
+  private judged(path: string, text: string, who: Who): Verdict {
     const may = this.mayRead(path, who);
     if (may.use === 'no') return may;
+    // Whatever comes now, an older yes about this note no longer counts.
+    this.checked.set(path, {});
     const kind = text.includes('\0') ? 'unreadable' : judge(opening(text), this.parseYaml);
     if (kind === 'unreadable') return { use: 'no', why: 'unreadable' };
     if (kind === 'excluded' || (kind === 'chat' && !this.gate!.chats)) return { use: 'no', why: 'excluded' };
     const name = hideKeys(nameOf(path)), body = hideKeys(text), hidden = name.keys + body.keys;
     const rest = { print: digest(body.text), text: body.text };
-    this.checked.set(key(path, rest.print), { raw: digest(text), read: this.shelf.raw(path) });
     // By the path too, because a folder called Passwords says as much as the text. A place where a key was hidden is also a sign.
     const { details } = warnings(path, body.text);
+    this.checked.set(path, { print: rest.print, personal: details.length > 0, raw: digest(text), read: this.shelf.raw(path) });
     if (details.length) return { use: 'left-out', why: 'personal', details, ...rest, hidden };
     return hidden ? { use: 'keys-hidden', ...rest, hidden } : { use: 'yes', ...rest, hidden: 0 };
   }
@@ -214,6 +253,8 @@ export class NotesConnector implements Connector {
     if (!after && this.age !== age) return this.search(who, ask);
     if (after === 'unreadable') throw new Error(NO_LIST);
     if (after) return none(after);
+    // It may have looked at another time than the connector. Whoever has a question stops the search.
+    if (found.state === 'confirm') return { ...found, refusal: 'confirm', notes: [], refused: [] };
     const notes = found.notes.filter(note => !this.path(note.path, folders));
     for (const note of notes) {
       if (note.state !== 'included' || !note.shortened) continue;
@@ -227,7 +268,7 @@ export class NotesConnector implements Connector {
     const last = this.closed(who);
     if (last === 'unreadable') throw new Error(NO_LIST);
     if (last || this.age !== age) return last ? none(last) : this.search(who, ask);
-    for (const { path, print, text, state } of notes) if (state === 'included') this.shown.set(key(who.kind, who.ai, path, print, text), this.shelf.raw(path));
+    for (const { path, print, text, state } of notes) if (state === 'included') this.shown.set(key(...of(who), path, print, text), this.shelf.raw(path));
     return { ...found, notes };
   }
 
@@ -242,36 +283,45 @@ export class NotesConnector implements Connector {
     const who = structuredClone(asked);
     if (this.mayRead(path, who).use === 'no') return;
     const note = await this.show(path, only(who), who);
-    if (!note) return;
-    this.opened.add(key(path, note.print));
-    this.shown.set(key(who.kind, who.ai, path, note.print, note.text), this.shelf.raw(path));
-    return note;
+    return this.guarded(() => {
+      if (!note) return;
+      this.shown.set(key(...of(who), path, note.print, note.text), this.shelf.raw(path));
+      this.opened.add(key(path, note.print)).add(key(...of(who), path, note.print));
+      return note;
+    }, undefined);
   }
 
   async openForUser(path: string) { return this.standing(path) === 'yes' ? this.show(path) : undefined; }
 
-  standing(path: string): 'yes' | Refusal { return this.closed() ?? this.path(path) ?? 'yes'; }
+  standing(path: string): 'yes' | Refusal { return this.guarded(() => this.closed() ?? this.path(path) ?? 'yes', 'unreadable'); }
 
   private async show(path: string, folders?: string[], who?: Who) {
     this.refresh();
-    const { age } = this, note = await this.finder.open(path, folders);
+    const { age } = this, note = await this.finder.open(path, folders).catch(() => undefined);
     // What was chosen may have changed while it was read, also in a way that names no path.
-    return !note || this.closed(who) || this.path(path, folders) || this.age !== age ? undefined : note;
+    return this.guarded(() => !note || this.closed(who) || this.path(path, folders) || this.age !== age ? undefined : note, undefined);
   }
 
   async pack(asked: Who, list: Kept[], room: number = LIMITS.all): Promise<Packed> {
     // Copies, because the caller's own can change while the notes are read.
     const who = structuredClone(asked), kept = structuredClone(list);
+    try { return await this.packed(who, kept, room); } catch { this.unlist(); return { ok: false, changed: kept.map(({ path }) => ({ path, why: 'unreadable' })) }; }
+  }
+
+  private async packed(who: Who, kept: Kept[], room: number): Promise<Packed> {
     // Also for an AI without permission: it only learns that it got none, never that some were left out.
     if (!kept.length) return { ok: true, lead: this.locked(who) ? WITHOUT_NOTES_LOCKED : WITHOUT_NOTES, block: '', notes: [], still: () => undefined };
     const changed: { path: string; why: Refusal | 'changed' }[] = [], notes: Pick<Found, 'name' | 'origin' | 'text' | 'shortened' | 'state'>[] = [];
+    // What was read when he saw each text, taken once. What was last read has to be that one, now and later, because another part of Crosscheck can read a note again at any time.
+    const raws = new Map(kept.map(it => [it, this.shown.get(key(...of(who), it.path, it.print, it.text))]));
+    const same = (it: Kept) => { const raw = raws.get(it); return raw !== undefined && this.shelf.raw(it.path) === raw; };
     const paths = new Set<string>(), personal = new Set<string>(), marked = this.marked();
     const most = Number.isFinite(room) ? Math.max(0, Math.min(room, LIMITS.all)) : 0;
     this.closed(who);
     const { age } = this;
     let size = 0;
-    for (const { path, print, text } of kept) {
-      const may = this.mayRead(path, who);
+    for (const it of kept) {
+      const { path, print, text } = it, may = this.mayRead(path, who);
       if (may.use === 'no') { changed.push({ path, why: may.why }); continue; }
       this.refresh();
       const note = await this.finder.open(path, only(who));
@@ -282,7 +332,7 @@ export class NotesConnector implements Connector {
       }
       size += text.length;
       // Only what the list for this AI showed, or the whole text he opened for it, so that no other piece can go out under its name.
-      const at = key(who.kind, who.ai, path, print, text), right = note.print === print && (text === note.text || wholeLines(note.text, text)) && this.shown.has(at) && this.shown.get(at) === this.shelf.raw(path)
+      const right = note.print === print && (text === note.text || wholeLines(note.text, text)) && same(it)
         && (!note.personal.length || this.seen({ path, print }, marked));
       if (!right || paths.has(path) || paths.size >= LIMITS.notes || size > most) { changed.push({ path, why: 'changed' }); continue; }
       paths.add(path);
@@ -290,42 +340,51 @@ export class NotesConnector implements Connector {
       notes.push({ name: note.name, origin: originOf(note.text), text, shortened: text !== note.text, state: 'included' });
     }
     // Reading takes time. An early note can have changed while a later one was read.
-    for (const { path, print, text } of kept) {
+    for (const it of kept) {
+      const { path, print } = it;
       if (changed.some(it => it.path === path)) continue;
       this.refresh();
-      if ((await this.finder.open(path, only(who)))?.print !== print || this.shown.get(key(who.kind, who.ai, path, print, text)) !== this.shelf.raw(path)) changed.push({ path, why: 'changed' });
+      if ((await this.finder.open(path, only(who)))?.print !== print || !same(it)) changed.push({ path, why: 'changed' });
     }
     // The last word on what may be used is the newest, and nothing is waited for after it.
     const open = () => { const marks = this.marked(); return kept.filter(it => !personal.has(it.path) || this.seen(it, marks)).map(it => it.path); };
-    for (const { path } of kept) {
-      const may = this.mayRead(path, who);
+    for (const it of kept) {
+      const { path } = it, may = this.mayRead(path, who);
       if (changed.some(it => it.path === path)) continue;
-      if (may.use === 'no') changed.push({ path, why: may.why }); else if (!open().includes(path)) changed.push({ path, why: 'changed' });
+      if (may.use === 'no') changed.push({ path, why: may.why }); else if (!same(it) || !open().includes(path)) changed.push({ path, why: 'changed' });
     }
     // Also a choice that names no path, such as the one about other chats.
     if (!changed.length && this.age !== age) changed.push(...kept.map(({ path }) => ({ path, why: 'changed' as const })));
     if (changed.length) return { ok: false, changed };
-    const raws = new Map(kept.map(({ path }) => [path, this.shelf.raw(path)]));
     return {
       ok: true, lead: WITH_NOTES, block: asBlock(notes), notes: kept.map(({ path, print }) => ({ path, print })),
-      still: () => this.stands(who, kept, age, ({ path }) => this.shelf.raw(path) === raws.get(path) && open().includes(path)),
+      still: () => this.stands(who, kept, age, it => same(it) && open().includes(it.path)),
     };
   }
 
-  watch(who: Who) {
+  watch(asked: Who) {
+    const who = structuredClone(asked);
     // Also takes note of what is known about this AI now.
-    this.closed(who);
-    const { age } = this, asked = structuredClone(who);
-    return (checked: Checked[]) => this.stands(asked, checked, age, ({ path, print }) => {
-      const it = this.checked.get(key(path, print)), now = this.shelf.raw(path);
-      return !it || now === it.read || now === it.raw;
+    if (!this.closed(who)) this.refresh();
+    const { age } = this;
+    return (checked: Checked[]) => this.stands(who, checked, age, ({ path, print, added }) => {
+      const it = this.checked.get(path), now = this.shelf.raw(path);
+      if (!it?.print || it.print !== print) return false;
+      // Left out until he added it to this run, with exactly this text opened for this AI or marked as always relevant.
+      if (it.personal && !(added && (this.opened.has(key(...of(who), path, print)) || this.marked().has(key(path, print))))) return false;
+      // Without any reading there is nothing to compare with.
+      return now !== undefined && (now === it.raw || now === it.read);
     });
   }
 
   /** The last question before a text leaves. It names no note, because what it says is kept with the run. */
   private stands<T extends Checked>(who: Who, checked: T[], since: number, same: (note: Exclude<T, { folder: string }>) => boolean): string | undefined {
+    return this.guarded(() => this.stopped(who, checked, since, same), NOT_READ);
+  }
+
+  private stopped<T extends Checked>(who: Who, checked: T[], since: number, same: (note: Exclude<T, { folder: string }>) => boolean): string | undefined {
     const closed = this.closed(who);
-    if (closed === 'unreadable' && checked.length) return 'The list of notes could not be read, so nothing was sent.';
+    if (closed === 'unreadable' && checked.length) return NOT_READ;
     if (this.age !== since || (closed && checked.length)) return 'What you allowed for notes changed, so nothing was sent.';
     for (const it of checked) {
       if ('folder' in it) { if (this.folder(it.folder, only(who))) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, only(who)) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
@@ -337,4 +396,6 @@ export class NotesConnector implements Connector {
 /** An agent that brings no folders gets nothing, instead of everything. */
 const only = ({ kind, folders }: Who) => kind === 'agent' ? folders ?? [] : folders;
 
+/** The same AI with another model is another reader. */
+const of = ({ kind, ai, model }: Who) => [kind, ai, model ?? ''];
 const key = (...parts: string[]) => digest(JSON.stringify(parts));

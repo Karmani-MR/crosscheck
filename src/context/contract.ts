@@ -11,7 +11,7 @@ import type { Ask, Detail, Findings, Found } from './index';
  */
 export interface Who { kind: 'chat' | 'agent' | 'call'; ai: string; model?: string; folders?: string[] }
 
-/** 'not-chosen': nothing chosen yet. 'confirm': an exclusion names nothing any more. 'ai': this AI may not get notes. */
+/** 'not-chosen': nothing chosen yet. 'confirm': an exclusion no longer names what it did. 'ai': this AI may not get notes. */
 export type Refusal = 'not-chosen' | 'confirm' | 'ai' | 'folder' | 'excluded' | 'missing' | 'unreadable';
 
 /**
@@ -31,14 +31,20 @@ export type Verdict =
 export interface Policy {
   /** Before a note is read: its path, the folders and the AI. */
   mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal };
-  /** Before the name of a folder goes to an AI. Only a folder exactly as the vault lists it, and only if a note in it could be read. */
+  /** Before the name of a folder goes to an AI. Only a folder exactly as the vault lists it, and only if the finder has read a note in it that may be used. Until then, and whenever that cannot be told, the answer is no. */
   mayName(folder: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal };
-  /** On the text that was just read. Asks `mayRead` too. */
+  /**
+   * On the text that was just read. Asks `mayRead` too. For `watch` only the last answer about a note counts, whoever asked.
+   * That a note may be about someone else ('other-person' and 'unsure' in `find`) only matters for a question about the user, so it changes nothing here.
+   */
   mayUse(path: string, text: string, who: Who): Verdict;
 }
 
-/** What an agent run is about to send: a note with the print `mayUse` gave, or the name of a folder. */
-export type Checked = { path: string; print: string } | { folder: string };
+/**
+ * What an agent run is about to send: a note with the print `mayUse` gave, or the name of a folder.
+ * `added` only if he added this note to this run himself. A note that is 'left-out' needs it, and has to be opened for this AI first.
+ */
+export type Checked = { path: string; print: string; added?: true } | { folder: string };
 
 /** What the list showed for one note, or the whole text that was opened for this AI, exactly. */
 export interface Kept { path: string; print: string; text: string }
@@ -52,6 +58,11 @@ export type Packed =
 export interface Connector extends Policy {
   /** The list for the screen. Reads nothing if this AI may not get notes. Fails with NO_LIST if the vault's list cannot be read, and everything else then says 'unreadable'. */
   find(who: Who, ask: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }>;
+  /**
+   * For every rename Obsidian tells of, of a folder and of a note, not of other files, also while no AI may get notes.
+   * All of one rename belong in the same turn, in any order, and nothing may be waited for in between.
+   */
+  renamed(from: string, to: string): void;
   /** The whole text as the user may see it, before he adds or marks it. */
   open(who: Who, path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } & Pick<Found, 'passwordLines' | 'passwordPlace'> | undefined>;
   /** The same for the user alone: to mark a note in the settings, or to remember something from it. No AI is about to get it, so it never counts as opened for one. */
@@ -64,7 +75,7 @@ export interface Connector extends Policy {
    * For an agent run, called once before its first `mayRead`. What it returns is asked right before the text leaves, as `stillAllowed`:
    * with the notes `mayUse` and the folders `mayName` allowed, it says why they may not go, or undefined. It answers at once and reads nothing.
    * Any choice that changed since `watch` stops it, also one that was taken back. Without notes only that counts.
-   * An edit that nothing has read since then stays unnoticed.
+   * An edit that nothing has read since then stays unnoticed. In the vault a changed note is read again after Obsidian's event, and an agent run reads each of its notes once more right before it starts.
    */
   watch(who: Who): (checked: Checked[]) => string | undefined;
 }
