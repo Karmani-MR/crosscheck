@@ -112,7 +112,8 @@ test('K4b [POSITIVE]: old records without roll still match unchanged source, pau
   pwdLines = [{ from: txt2.indexOf('password:'), to: txt2.length }];
   const uPwd = await b2.usable(ctx);
   assert.equal(uPwd.memories.length, 0);
-  assert.equal(uPwd.needsApproval[0]?.why, 'source-excluded');
+  // Changed by the build lead's rule 2 (3a1162c0 review): a note with any flagged password line pauses every memory from it, as 'source-password', with no Keep.
+  assert.equal(uPwd.needsApproval[0]?.why, 'source-password');
   // 3. Edited away -> source-changed
   pwdLines = undefined;
   sourceNotes.set('Notes/Old.md', 'Sam drinks chamomile.');

@@ -29,11 +29,37 @@ export function memoryPart(r: PickResult, lead: string): SentPart | null {
 
 export { WITH_MEMORIES, WITHOUT_MEMORIES } from './block';
 
-/** Markdown formatting removed, so text selected in reading view matches the note. */
-export const plain = (t: string) => t
-  .replace(/!?\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-  .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+(\[.\]\s+)?|\d+[.)]\s+)/gm, '')
-  .replace(/(\*\*|__|\*|_|~~|==|`)/g, '').replace(/\s+/g, ' ').trim();
+/** Markdown formatting removed, so text selected in reading view matches the note. One pass, no backtracking, so unclosed [[ or [a]( cost linear time. */
+export function plain(t: string): string {
+  // Line starts: headings, quotes, bullets, tasks and numbered items. Anchored and bounded per line.
+  const lines = t.split('\n').map(l => l.replace(/^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[.\][ \t]+)?|\d{1,9}[.)][ \t]+)/, ''));
+  const s = lines.join('\n');
+  const out: string[] = []; let i = 0, from = 0;
+  // Where the next closer is, found once and reused while still ahead, so every search moves only forward.
+  const next = { ']]': -2, ']': -2, ')': -2 } as Record<string, number>;
+  const find = (tok: string, from: number) => { if (next[tok]! !== -1 && next[tok]! < from) next[tok] = s.indexOf(tok, from); return next[tok]! >= from ? next[tok]! : -1; };
+  while (i < s.length) {
+    const bang = s[i] === '!' && s[i + 1] === '[' ? 1 : 0, at = i + bang;
+    if (s.startsWith('[[', at)) {
+      const close = find(']]', at + 2);
+      if (close >= 0) { const inner = s.slice(at + 2, close), bar = inner.indexOf('|'); out.push(s.slice(from, i), bar >= 0 ? inner.slice(bar + 1) : inner); i = from = close + 2; continue; }
+    } else if (s[at] === '[') {
+      const close = find(']', at + 1);
+      if (close >= 0 && s[close + 1] === '(') {
+        const end = find(')', close + 2);
+        if (end >= 0) { out.push(s.slice(from, i), s.slice(at + 1, close)); i = from = end + 1; continue; }
+      }
+    }
+    // Jump to the next character that can start a link.
+    const nb = s.indexOf('[', i + 1); i = nb < 0 ? s.length : (s[nb - 1] === '!' && nb - 1 > i ? nb - 1 : nb);
+  }
+  out.push(s.slice(from));
+  return out.join('').replace(/\*\*|__|\*|_|~~|==|`/g, '').replace(/\s+/g, ' ').trim();
+}
+
+/** Note level: any password warning from the connector, a flagged line or a flagged place, means the note is never a memory source. */
+export const hasPasswordFlag = (o: { passwordLines?: unknown[]; passwordPlace?: true; personal?: readonly string[] }) =>
+  !!o.passwordPlace || !!o.passwordLines?.length || !!o.personal?.includes('possible password');
 
 /**
  * Remember this on a note. The caller first opens the note through the connector (openForUser), which
@@ -41,25 +67,13 @@ export const plain = (t: string) => t
  */
 /** What openForUser() gives: the text with keys hidden, and where it may hold passwords (positions in that same text). */
 export interface Opened { text: string; passwordLines?: { from: number; to: number }[]; passwordPlace?: true; personal?: readonly string[] }
-export function mayRemember(opened: Opened | undefined, note: string, selection: string, parseYaml?: (t: string) => unknown): { ok: true } | { ok: false; why: 'excluded-source' | 'secret' | 'not-in-note' } {
+export function mayRemember(opened: Opened | undefined, note: string, selection: string, parseYaml?: (t: string) => unknown): { ok: true } | { ok: false; why: 'excluded-source' | 'secret' | 'not-in-note' | 'empty-selection' | 'source-password' } {
   if (!opened || sourceOptedOut(note, parseYaml)) return { ok: false, why: 'excluded-source' };
+  // Words to watch are needed: a selection with no plain text is refused.
+  if (!plain(selection)) return { ok: false, why: 'empty-selection' };
+  // Note level: any password line in the note refuses every selection from it, with no override.
+  if (hasPasswordFlag(opened)) return { ok: false, why: 'source-password' };
   if (looksLikeSecret(selection)) return { ok: false, why: 'secret' };
-  // The connector's password warning: refuse outright, and no click overrides it.
-  if (opened.passwordPlace) return { ok: false, why: 'secret' };
-  // Flagged as a possible password, but with no lines to single out: refuse every selection.
-  if (opened.personal?.includes('possible password') && !opened.passwordLines?.length) return { ok: false, why: 'secret' };
-  const lines = opened.passwordLines ?? [];
-  if (lines.length) {
-    const want = selection.trim();
-    let at = opened.text.indexOf(want);
-    // A selection that can't be placed exactly in the text can't be shown to miss every flagged line.
-    if (at < 0) return { ok: false, why: 'secret' };
-    // Every place the words appear counts: one on a flagged line is enough to refuse.
-    for (; at >= 0; at = opened.text.indexOf(want, at + 1)) {
-      const end = at + want.length;
-      if (lines.some(r => at <= r.to && end >= r.from)) return { ok: false, why: 'secret' };
-    }
-  }
   const sel = plain(selection);
   if (plain(opened.text).includes(sel)) return { ok: true };
   // Not in the connector's text: if the connector hid a key there, treat it as one.

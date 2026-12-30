@@ -11,6 +11,8 @@ export const REFUSED: Record<string, string> = {
   'excluded-source': "This note is left out of what Crosscheck may use, so it can't be a source.",
   'already-settled': 'This card was already saved or closed.',
   'source-gone': 'Its source note is gone. Keep it without the source first.',
+  'source-password': "Its source note has a line that may hold a password, so Crosscheck doesn't use it for memories. Remove that line, or forget this memory.",
+  'empty-selection': 'Select some words to remember first.',
   'changed-while-saving': 'Your vault changed while this was being saved, so nothing was saved. Try again.',
   'memory-gone': 'The memory this corrects was forgotten, so there is nothing to correct.',
   'changed-since-shown': 'The note changed after you looked. Look again before approving.',
@@ -64,7 +66,7 @@ export async function rememberSelection(book: MemoryBook, ctx: Context, at: { se
   // Every source goes through the connector first, so no button can skip the check.
   const opened = await ctx.openForUser(at.path);
   const ok = mayRemember(opened, opened?.text ?? '', at.selection, ctx.parseYaml);
-  if (!ok.ok) return REFUSED[ok.why === 'not-in-note' ? 'not-in-note' : ok.why === 'secret' ? 'secret' : 'excluded-source']!;
+  if (!ok.ok) return REFUSED[ok.why]!;
   const source: Source = at.chatAi
     ? { kind: 'chat', path: at.path, ai: at.chatAi, turn: at.turn, origin: 'ai' }
     : { kind: 'note', path: at.path, origin: at.origin ?? 'unknown' };

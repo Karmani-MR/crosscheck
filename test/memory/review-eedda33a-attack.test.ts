@@ -81,7 +81,8 @@ test('E1a [ATTACK]: budget exhaustion from Memory 1 makes usable() misclassify p
   const leaked = uAfterKeep.memories.some((mem: { id: string }) => mem.id === d2.id);
   console.log('[E1a] after keepAfterSourceChanged:', { kept, leaked, uAfterKeepMemIds: uAfterKeep.memories.map((x: { id: string }) => x.id) });
 
-  assert.equal(passNeed?.why, 'source-excluded', `HOLE E1a: password-line memory was misclassified as '${passNeed?.why}' instead of 'source-excluded'!`);
+  // Changed by the build lead's rule 2 (3a1162c0 review): a note with any flagged password line pauses every memory from it, as 'source-password', with no Keep.
+  assert.equal(passNeed?.why, 'source-password', `HOLE E1a: password-line memory was misclassified as '${passNeed?.why}' instead of 'source-excluded'!`);
   assert.equal(leaked, false, 'HOLE E1a: keepAfterSourceChanged() permanently unpaused a password-line memory!');
 });
 
@@ -209,8 +210,11 @@ test('E3b [ATTACK]: adding ONE unrelated password line at top of a 140 KB note (
     uLarge140KBMem: uLargeOnly.memories.length,
     uLarge140KBNeeds: uLargeOnly.needsApproval,
   });
-  assert.equal(reappMid.ok, true, 'HOLE E3b: reapprove() failed permanently on 50 KB note with unrelated password line!');
-  assert.equal(uLargeOnly.memories.length, 1, 'HOLE E3b: usable() paused 140 KB note with unrelated password line!');
+  // Changed by the build lead's rule 2 (3a1162c0 review): a note with any flagged password line pauses every memory from it, as 'source-password', with no Keep.
+  // So an unrelated password line now pauses the memory on purpose: it must say why, and never be used.
+  assert.deepEqual(reappMid, { ok: false, why: 'source-password' });
+  assert.equal(uLargeOnly.memories.length, 0);
+  assert.deepEqual(uLargeOnly.needsApproval.map((n: { why: string }) => n.why), ['source-password']);
 });
 
 // =========================================================================
@@ -254,8 +258,10 @@ test('E3c [ATTACK]: concurrent usable() burning budget causes unrelated reapprov
   // Wait for Big.md scan to finish and Slow.md openForUser to suspend
   await new Promise(r => setTimeout(r, 100));
   // Wait until budget is definitely burned (or yield a bit more)
-  const reappTiny = await b.reapprove(dTiny.id, 'Sam drinks green tea.', ctx);
+  // Changed by the build lead's rule 1: every record operation runs in one queue, so reapprove waits behind usable(); start it, then let usable() go on.
+  const reappTinyP = b.reapprove(dTiny.id, 'Sam drinks green tea.', ctx);
   releaseSecondRead();
+  const reappTiny = await reappTinyP;
   await usablePromise;
   console.log('[E3c] concurrent reapprove on untouched Tiny.md while usable() mid-flight:', reappTiny);
   assert.equal(reappTiny.ok, true, 'HOLE E3c: concurrent usable() starved unrelated reapprove() on a 21-byte note via shared this.inUsable/this.budget!');

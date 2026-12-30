@@ -48,6 +48,15 @@ export class Records {
   /** True when the vault or memory folder moved, or this is another computer: nothing is used until Marc confirms. */
   moved(vaultPath: string, folder: string) { return this.file.vaultPath !== vaultPath || this.file.folder !== folder; }
   snapshot() { return JSON.stringify(this.file); }
+  /** One record as it is now (a copy), or null. */
+  one(id: string): string | null { const m = this.file.memories.find(r => r.id === id); return m ? JSON.stringify(m) : null; }
+  put(rec: RecordFile['memories'][number]) { this.file.memories = [...this.file.memories.filter(m => m.id !== rec.id), rec]; }
+  /** Puts back one record only, never the whole file. */
+  restore(id: string, before: string | null) { this.file.memories = this.file.memories.filter(m => m.id !== id); if (before) this.file.memories.push(JSON.parse(before)); }
+  async saveOrUndoOne(id: string, before: string | null) {
+    try { await this.save(); }
+    catch (e) { this.restore(id, before); await this.save().catch(() => {}); throw e; }
+  }
   /** Saves; if that fails or times out, puts back what was there and saves that, so a memory Marc was told failed is never used, now or after a late write lands. */
   async saveOrUndo(before: string) {
     try { await this.save(); }

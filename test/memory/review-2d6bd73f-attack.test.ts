@@ -292,13 +292,15 @@ test('R6 [NB2 BENCHMARK]: usable() HMAC-per-character anchor scan across large n
       openForUser: (p: string) => {
         const txt = m.files.get(p);
         if (!txt) return undefined;
-        return withPasswordLine
+        return withPasswordLine && flagged
           ? { text: txt, print: txt, passwordLines: [{ from: 0, to: 10 }] }
           : { text: txt, print: txt };
       },
       stillForUser: (p: string, pr: string) => m.files.get(p) === pr ? undefined : 'changed',
       stillMissing: (p: string) => !m.files.has(p),
     };
+    // Changed by the build lead's rule 2: a note with a flagged line can't be a source, so the line is flagged only after the memories are made.
+    let flagged = false;
     const b = await MemoryBook.open({ vault: m.vault, priv: m.io, vaultPath: '/v', chatFolder: 'Crosscheck' });
     for (const s of facts) {
       const c = await rememberSelection(b, ctx, { selection: s, path: 'Work/Big.md', origin: 'marc' });
@@ -306,6 +308,7 @@ test('R6 [NB2 BENCHMARK]: usable() HMAC-per-character anchor scan across large n
       await (c as { approve: () => Promise<unknown> }).approve();
     }
     if (withPasswordLine) {
+      flagged = true;
       // Edit out the facts so anchorIn scans rest (full note) AND then scans opened.text (full note) = 2x
       m.files.set('Work/Big.md', pad + '\nAll facts retracted.\n');
     }

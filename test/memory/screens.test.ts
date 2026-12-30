@@ -234,11 +234,9 @@ test('lines the connector flags as maybe holding a password can never be remembe
   const text = 'Likes tea.\nwifi thing sommerhaus\nOwns a kayak.';
   const from = text.indexOf('wifi'), to = text.indexOf('\nOwns');
   const o = { text, passwordLines: [{ from, to }] };
-  assert.deepEqual(mayRemember(o, text, 'Likes tea.'), { ok: true });
-  assert.deepEqual(mayRemember(o, text, 'sommerhaus'), { ok: false, why: 'secret' });
-  assert.deepEqual(mayRemember(o, text, 'tea.\nwifi'), { ok: false, why: 'secret' }, 'touching the range is enough');
-  assert.deepEqual(mayRemember(o, text, 'Owns a **kayak**.'), { ok: false, why: 'secret' }, 'not placeable exactly: refused');
-  assert.deepEqual(mayRemember({ text, passwordPlace: true }, text, 'Likes tea.'), { ok: false, why: 'secret' });
-  assert.deepEqual(mayRemember({ text, personal: ['possible password'] }, text, 'Likes tea.'), { ok: false, why: 'secret' }, 'flagged with no lines: refuse all');
-  assert.deepEqual(mayRemember({ text, personal: ['possible password'], passwordLines: [{ from, to }] }, text, 'Likes tea.'), { ok: true });
+  // Changed by the build lead's rule 2 (3a1162c0 review): a note with any flagged password line pauses every memory from it, as 'source-password', with no Keep.
+  for (const s of ['Likes tea.', 'sommerhaus', 'tea.\nwifi', 'Owns a **kayak**.']) assert.deepEqual(mayRemember(o, text, s), { ok: false, why: 'source-password' }, s);
+  assert.deepEqual(mayRemember({ text, passwordPlace: true }, text, 'Likes tea.'), { ok: false, why: 'source-password' });
+  assert.deepEqual(mayRemember({ text, personal: ['possible password'] }, text, 'Likes tea.'), { ok: false, why: 'source-password' }, 'flagged with no lines: refuse all');
+  assert.deepEqual(mayRemember({ text, personal: ['possible password'], passwordLines: [{ from, to }] }, text, 'Likes tea.'), { ok: false, why: 'source-password' }, 'rule 2: any flagged line refuses the whole note');
 });
