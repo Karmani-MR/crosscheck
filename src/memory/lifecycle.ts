@@ -82,16 +82,18 @@ export class MemoryBook {
   }
 
   /** One press approves exactly this card. A second press on the same card does nothing. */
-  async approve(draftId: string): Promise<Approved> {
+  async approve(draftId: string, ctx?: Context): Promise<Approved> {
     const d = this.drafts.get(draftId);
     if (!d) return { ok: false, why: 'already-settled' };
+    if (this.records.broken) return { ok: false, why: 'records-unreadable' };
+    if (ctx) this.checks(d, ctx);
     if (d.refused) return { ok: false, why: d.refused };
     const old = d.replaces ? this.records.file.memories.find(m => m.id === d.replaces) : undefined;
     if (d.replaces && !old) { this.drafts.delete(draftId); return { ok: false, why: 'memory-gone' }; }
     this.drafts.delete(draftId);
     const approved = this.now().toISOString();
     const rec: MemoryRecord = old
-      ? { ...old, hash: this.records.hash(d.text), approved, confirmedIn: this.here }
+      ? { ...old, path: this.currentPath(old), hash: this.records.hash(d.text), approved, confirmedIn: this.here }
       : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here };
     await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved));
     this.records.file.memories = [...this.records.file.memories.filter(m => m.id !== rec.id), rec];
@@ -107,6 +109,7 @@ export class MemoryBook {
   /** After Marc confirms: the note goes to the trash, never deleted outright; the record and open corrections go. */
   async forget(id: string, deleted: DeletedFiles) {
     const rec = this.records.file.memories.find(m => m.id === id); if (!rec) return null;
+    if (this.records.broken) throw new Error('records-unreadable');
     const preview = this.forgetPreview(deleted);
     await this.vault.trash(rec.path, deleted === 'local' ? 'local' : 'system');
     for (const [k, d] of this.drafts) if (d.replaces === id) this.drafts.delete(k);
@@ -157,7 +160,7 @@ export class MemoryBook {
     const known = new Set<string>();
     for (const rec of this.records.file.memories) {
       known.add(this.currentPath(rec));
-      if (rec.confirmedIn ? rec.confirmedIn !== this.here : fileMoved) { needsApproval.push({ id: rec.id, path: this.currentPath(rec), why: 'moved' }); continue; }
+      if ((rec.confirmedIn ? rec.confirmedIn !== this.here : fileMoved) || !rec.path.startsWith(this.folder + '/')) { needsApproval.push({ id: rec.id, path: this.currentPath(rec), why: 'moved' }); continue; }
       if (rec.paused) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
       const note = await this.vault.read(rec.path);
       if (note === null) { needsApproval.push({ id: rec.id, path: rec.path, why: 'missing' }); continue; }

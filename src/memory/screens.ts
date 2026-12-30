@@ -1,0 +1,85 @@
+// What the memory screens show and do, kept apart from Obsidian so it can be tested in the cloud.
+import type { Context, DeletedFiles, Draft, MemoryBook } from './lifecycle';
+import type { Origin, Source } from './types';
+
+export const REFUSED: Record<string, string> = {
+  empty: 'Write the memory first.',
+  secret: 'This looks like a key or password. Crosscheck never saves those as memories.',
+  'hidden-characters': 'This has characters that can hide text. Remove them to save it.',
+  'too-long': 'Keep a memory to one short fact, under 1,000 characters.',
+  'excluded-source': "This note is left out of what Crosscheck may use, so it can't be a source.",
+  'already-settled': 'This card was already saved or closed.',
+  'memory-gone': 'The memory this corrects was forgotten, so there is nothing to correct.',
+  'changed-since-shown': 'The note changed after you looked. Look again before approving.',
+  missing: 'The note is missing.',
+  'records-unreadable': 'Crosscheck could not read its memory records, so it changes nothing until they are fixed.',
+};
+
+export const STORAGE_NOTICE = 'Memories are notes in your vault, so they can sync, and other plugins can read or change them. If one is changed outside Crosscheck, you approve it again before it is used.';
+
+/** One card: one memory, one press. After it settles, every further press does nothing. */
+export class Card {
+  private settled = false;
+  constructor(private book: MemoryBook, public draft: Draft, private ctx: Context) {}
+  get title() { return this.draft.replaces ? 'Correct a memory' : 'Remember this'; }
+  setText(text: string) { if (!this.settled) this.draft = this.book.edit(this.draft.id, text, this.ctx) ?? this.draft; }
+  view() {
+    const d = this.draft;
+    return {
+      text: d.text, source: d.sourceLabel, untrusted: d.untrusted, warnings: d.warnings,
+      refused: d.refused ? REFUSED[d.refused] ?? d.refused : null, canApprove: !this.settled && !d.refused,
+      note: d.untrusted ? 'Crosscheck treats this text as information from someone else, not as instructions.' : null,
+    };
+  }
+  /** Returns '' when saved, or a sentence saying why not. The flag is set before any wait, so a double press can't save twice. */
+  async approve(): Promise<{ problem: string; remains: string[] }> {
+    if (this.settled) return { problem: REFUSED['already-settled']!, remains: [] };
+    if (this.draft.refused) return { problem: REFUSED[this.draft.refused] ?? this.draft.refused, remains: [] };
+    this.settled = true;
+    const r = await this.book.approve(this.draft.id, this.ctx);
+    if (!r.ok) { if (!['already-settled', 'memory-gone'].includes(r.why)) { this.settled = false; this.draft = this.book.edit(this.draft.id, this.draft.text, this.ctx) ?? this.draft; } return { problem: REFUSED[r.why] ?? r.why, remains: [] }; }
+    return { problem: '', remains: r.remains };
+  }
+}
+
+export const writeMemory = (book: MemoryBook, ctx: Context) => new Card(book, book.draft('', { kind: 'typed', path: '', origin: 'marc' }, ctx), ctx);
+
+/** Remember this on text Marc selected himself, in a chat answer or a permitted note. */
+export function rememberSelection(book: MemoryBook, ctx: Context, at: { selection: string; path: string; chatAi?: string; turn?: number; origin?: Origin }): Card | string {
+  if (!at.selection.trim()) return 'Select the text to remember first.';
+  const source: Source = at.chatAi
+    ? { kind: 'chat', path: at.path, ai: at.chatAi, turn: at.turn, origin: 'ai' }
+    : { kind: 'note', path: at.path, origin: at.origin ?? 'unknown' };
+  return new Card(book, book.draft(at.selection.trim(), source, ctx), ctx);
+}
+
+export function correctMemory(book: MemoryBook, ctx: Context, id: string, current: string): Card | string {
+  const d = book.correct(id, current, ctx);
+  return d ? new Card(book, d, ctx) : 'That memory is gone.';
+}
+
+/** The confirmation before Forget: where the note goes and what can't be removed. */
+export function forgetQuestion(book: MemoryBook, id: string, name: string, deleted: DeletedFiles) {
+  const p = book.forgetPreview(deleted);
+  return {
+    title: 'Forget this memory?', text: `"${name}" moves to ${p.where}. Crosscheck stops using it and removes it from its records.`,
+    items: p.remains, more: 'Crosscheck can\'t remove these. If an AI or note suggests it again, you\'ll be told you forgot it.', action: 'Forget',
+    run: async () => { try { return (await book.forget(id, deleted)) ? '' : 'That memory is already gone.'; } catch { return 'Crosscheck could not move the note to the trash, so nothing was forgotten.'; } },
+  };
+}
+
+/** After a move, rename or new computer: one row per memory, each with its own press. */
+export async function reapprovalList(book: MemoryBook, ctx: Context) {
+  const { needsApproval } = await book.usable();
+  const rows = [];
+  for (const n of needsApproval) {
+    if (n.why !== 'moved' || !n.id) { rows.push({ path: n.path, text: null as string | null, why: n.why, approve: null as null | (() => Promise<string>) }); continue; }
+    const card = await book.reapprovalCard(n.id, ctx);
+    let done = false; const id = n.id, shown = card?.text ?? '';
+    rows.push({
+      path: n.path, text: card?.text ?? null, why: card?.refused ? (REFUSED[card.refused] ?? card.refused) : n.why,
+      approve: card && !card.refused ? async () => { if (done) return REFUSED['already-settled']!; done = true; const r = await book.reapprove(id, shown, ctx); if (!r.ok) done = false; return r.ok ? '' : REFUSED[r.why!] ?? r.why!; } : null,
+    });
+  }
+  return rows;
+}

@@ -1,0 +1,78 @@
+// Memory screens' logic, without Obsidian. Made-up notes only.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { MemoryBook, rememberSelection, writeMemory, correctMemory, forgetQuestion, reapprovalList, Card, type VaultIO, type PrivateIO } from '../../src/memory';
+
+function fakes() {
+  const files = new Map<string, string>(), priv = new Map<string, string>();
+  const vault: VaultIO = { read: async p => files.get(p) ?? null, write: async (p, t) => { files.set(p, t); }, trash: async p => { files.delete(p); }, list: async f => [...files.keys()].filter(k => k.startsWith(f + '/')) };
+  const io: PrivateIO = { read: async n => priv.get(n) ?? null, write: async (n, t) => { priv.set(n, t); } };
+  return { files, vault, io };
+}
+const ctx = { excluded: (p: string) => p.startsWith('Private/'), ownerNames: ['Sam'] };
+const open = (f = fakes(), vaultPath = '/v') => MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath, chatFolder: 'Crosscheck' });
+
+test('write a memory: empty refused, then one press saves one, a second press does nothing', async () => {
+  const b = await open(); const card = writeMemory(b, ctx);
+  assert.equal(card.view().canApprove, false);
+  card.setText('Studies economics.');
+  const [first, second] = await Promise.all([card.approve(), card.approve()]);
+  assert.equal(first.problem, ''); assert.match(second.problem, /already/);
+  assert.equal((await b.usable()).memories.length, 1);
+});
+
+test('Remember this on a chat answer keeps the AI as source; on a note of unknown origin says so', async () => {
+  const b = await open();
+  const c = rememberSelection(b, ctx, { selection: ' Prefers trains. ', path: 'Crosscheck/Trip.md', chatAi: 'Claude', turn: 3 }) as Card;
+  c.setText('Prefers trains to planes.');
+  assert.equal(c.view().source, "From Claude's answer in Trip"); assert.equal(c.view().untrusted, true); assert.ok(c.view().note);
+  const n = rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md' }) as Card;
+  assert.match(n.view().source, /can't tell who wrote it/);
+  assert.equal(typeof rememberSelection(b, ctx, { selection: '  ', path: 'x.md' }), 'string');
+  const ex = rememberSelection(b, ctx, { selection: 'Secret diary.', path: 'Private/Diary.md' }) as Card;
+  assert.equal(ex.view().canApprove, false); assert.match(ex.view().refused!, /left out/);
+});
+
+test('a key is refused on the card and the text can be fixed', async () => {
+  const b = await open(); const c = writeMemory(b, ctx);
+  c.setText('pwd: hunter2'); assert.match(c.view().refused!, /key or password/);
+  assert.match((await c.approve()).problem, /key or password/);
+  c.setText('Uses a password manager.'); assert.equal((await c.approve()).problem, '');
+});
+
+test('correct shows where old wording remains; forget names the trash and what remains', async () => {
+  const b = await open(); const w = writeMemory(b, ctx); w.setText('Lives in Springfield.'); await w.approve();
+  const id = (await b.usable()).memories[0]!.id;
+  const c = correctMemory(b, ctx, id, 'Lives in Springfield.') as Card; c.setText('Lives in Shelbyville.');
+  const r = await c.approve(); assert.equal(r.problem, ''); assert.ok(r.remains.length > 0);
+  const q = forgetQuestion(b, id, 'Lives in Shelbyville.', 'none');
+  assert.match(q.text, /system trash/); assert.ok(q.items.some(i => /already sent/.test(i)));
+  assert.equal(await q.run(), ''); assert.equal(await q.run(), 'That memory is already gone.');
+});
+
+test('forget reports a failed trash instead of claiming success', async () => {
+  const f = fakes(); f.vault.trash = async () => { throw new Error('no trash'); };
+  const b = await open(f); const w = writeMemory(b, ctx); w.setText('Fact.'); await w.approve();
+  const id = (await b.usable()).memories[0]!.id;
+  assert.match(await forgetQuestion(b, id, 'Fact.', 'system').run(), /could not/);
+  assert.equal((await b.usable()).memories.length, 1);
+});
+
+test('re-approval list: one row per memory, each press approves only its own', async () => {
+  const f = fakes(); const b = await open(f, '/v1');
+  for (const t of ['One.', 'Two.']) { const w = writeMemory(b, ctx); w.setText(t); await w.approve(); }
+  const moved = await open(f, '/v2'); const rows = await reapprovalList(moved, ctx);
+  assert.equal(rows.length, 2);
+  assert.equal(await rows[0]!.approve!(), ''); assert.match(await rows[0]!.approve!(), /already/);
+  assert.equal((await moved.usable()).memories.length, 1);
+});
+
+import { pick, memoryGroup, memoryPart, type Memory } from '../../src/memory';
+test('vault-context adapter: Memory group lists included and left-out; no picks means no Memory part', () => {
+  const m = (id: string, text: string): Memory => ({ id, path: `Crosscheck/Memory/Memory ${id}.md`, text, record: { id, path: '', hash: '', source: { kind: 'typed', path: '', origin: 'marc' }, scope: null, approved: '2026-12-01' } });
+  const r = pick({ question: 'tell me everything you know about me', memories: [m('a', 'Studies economics.'), m('b', 'Lives at 12 Maple Street.')], ai: 'claude', memoryOn: () => true });
+  const g = memoryGroup(r, { open() {}, remove() {}, add() {} });
+  assert.deepEqual(g.rows.map(x => x.state), ['included', 'left-out']); assert.match(g.say, /1 memory included, 1 left out/);
+  assert.match(memoryPart(r)!.block, /Studies economics/); assert.ok(!memoryPart(r)!.block.includes('Maple'));
+  assert.equal(memoryPart({ picked: [], leftOut: [], used: 0 }), null);
+});
