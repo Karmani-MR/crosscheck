@@ -1,5 +1,6 @@
 import { Component, setIcon } from 'obsidian';
 import type { AgentRun, AgentsView, AgentView } from '../../app/agents-contract';
+import { markedText } from '../../hidden';
 import { button, fill, plural } from '../dom';
 import type { Desk } from './desk';
 
@@ -14,6 +15,20 @@ export function statusOf(agent?: AgentView) {
 const format = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const time = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
 export const when = (at: number, short = false) => short && new Date().toDateString() === new Date(at).toDateString() ? time.format(at) : format.format(at);
+
+/** Only the first line takes space. Screen readers get the whole task. */
+export function taskTitle(title: HTMLElement, task: string) {
+  fill(title, task, () => {
+    const text = markedText(task) || 'Task not recorded';
+    const first = text.split(/\r?\n/, 1)[0]!;
+    title.addClass('crosscheck-task-title');
+    title.appendText(first);
+    if (first.length < text.length) title.createSpan({ cls: 'crosscheck-unseen', text: ' ' + text.slice(first.length).trimStart() });
+  });
+}
+
+export const runDetails = (run: AgentRun, outcome: string) =>
+  [markedText(run.agent), when(run.startedAt, true), markedText(outcome)].join(' · ');
 
 export function icon(parent: HTMLElement, name: string) {
   const el = parent.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } });
@@ -80,9 +95,10 @@ export class Progress extends Component {
     if (!run) { this.pause(); return; }
     if (this.overview) this.row.firstElementChild!.setAttribute('data-place', 'run:' + run.id);
     const activity = run.stopping ? 'Stopping' : run.activity || RUN_STATES[run.state];
-    this.name.setText(this.overview ? run.agent : activity);
-    if (this.overview) fill(this.what, [activity, run.task, run.written, run.stopping], () => {
-      this.what.appendText([activity, run.task].filter(Boolean).join(' · '));
+    if (this.overview) taskTitle(this.name, run.task);
+    else this.name.setText(activity);
+    if (this.overview) fill(this.what, [run.id, activity, run.written, run.stopping], () => {
+      this.what.appendText(runDetails(run, activity));
       if (run.state === 'changing') for (const path of run.written) this.what.createDiv({ text: 'Written: ' + path });
       if (run.stopping && run.state === 'changing') this.what.createDiv({ text: 'A change already under way may finish.' });
     });

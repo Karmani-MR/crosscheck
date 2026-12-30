@@ -103,6 +103,31 @@ try {
   await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
   const finished = desk.locator('[data-place="run:' + silent.id + '"]:visible');
   const overview = (await finished.innerText()).includes(warning);
+  // Three tasks by the same agent. The title distinguishes them even in the narrow pane.
+  const runningTask = 'Check\u200b <a>the launch plan</a> for the afternoon trip.\nBring the spare paddles.';
+  writeFileSync(script, JSON.stringify({ operations: [], gate: path.join(box, 'wait') }));
+  const live = await page.evaluate(([id, agent, task]) => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    const plan = agents.prepare({ agent, task, notes: [] });
+    return plan.ok ? agents.run(plan.value) : plan;
+  }, [manifest.id, agent.value, runningTask]);
+  assert.ok(live.ok, live.message);
+  await page.waitForFunction(() => document.querySelector('.crosscheck-running [data-place]'));
+  for (const record of [silent, held, { id: live.value, task: runningTask }]) {
+    const row = desk.locator('[data-place="run:' + record.id + '"]:visible');
+    const text = record.task.replace('\u200b', '[U+200B]');
+    assert.equal(await row.locator('strong').evaluate(el => el.firstChild.textContent), text.split('\n')[0]);
+    assert.equal(await row.locator('a').count(), 0);
+    assert.ok((await row.ariaSnapshot()).includes(text.replace('\n', ' ')));
+    assert.match(await row.locator('.crosscheck-faint').innerText(), /Trip planner · .*\d+:\d+.* · .+/);
+  }
+  const current = desk.locator('.crosscheck-running:visible');
+  await shots('overview', desk.locator('.crosscheck-desk-list:visible .crosscheck-pending').first());
+  assert.ok(await current.locator('strong').evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'));
+  await shots('running-title', current);
+  await shots('finished-title', finished);
+  await current.locator('[data-action="stop"]').click();
+  await current.waitFor({ state: 'hidden' });
   await desk.locator('[data-place="task:' + agent.value + '"]:visible').first().click();
   const thread = (await turn(silent).innerText()).includes(warning);
   const conflict = turn(skipped).locator('[data-state="conflict"]');
@@ -146,7 +171,7 @@ try {
   const error = desk.locator('.crosscheck-plan .crosscheck-error:visible');
   assert.match(await error.innerText(), /not started.*not a folder of its own.*link/);
   await shots('linked', error);
-  assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 6);
+  assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 7);
   assert.deepEqual(o.errors, []);
   console.log('passed');
 } catch (error) {

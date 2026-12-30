@@ -528,6 +528,7 @@
 .crosscheck-row-actions { gap: 6px; flex-wrap: wrap; }
 .crosscheck-info { flex: 1; min-width: 0; }
 .crosscheck-info strong { font-weight: var(--font-semibold); }
+.crosscheck-info .crosscheck-task-title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .crosscheck-info .crosscheck-faint { display: block; margin-top: 2px; line-height: 1.45; }
 .crosscheck-row-link, .crosscheck-clean button.crosscheck-row-link {
   flex: 1; min-width: 0; height: auto; padding: 0; justify-content: start; gap: 10px;
@@ -544,8 +545,6 @@
 .crosscheck-person .crosscheck-row-link > .crosscheck-icon { color: var(--text-muted); }
 .crosscheck-clean .lucide-circle-alert { color: var(--color-orange); }
 @container crosscheck (max-width: 560px) {
-  .crosscheck-past .crosscheck-row-link { flex-wrap: wrap; row-gap: 2px; }
-  .crosscheck-past .crosscheck-agent-time { width: 100%; margin-inline-start: 26px; }
   .crosscheck-past > .crosscheck-button { min-width: 0; }
   .crosscheck-running { padding: 11px 12px; }
 }

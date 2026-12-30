@@ -1,7 +1,7 @@
 import type { AgentRun, AgentsView } from '../../app/agents-contract';
 import { Row, Rows, button, fill, named } from '../dom';
 import { Pane, type Desk, type Place } from './desk';
-import { BLOCKED, Progress, RUN_STATES, icon, live, owner, section, statusOf, when } from './progress';
+import { BLOCKED, Progress, RUN_STATES, icon, live, owner, runDetails, section, statusOf, taskTitle, when } from './progress';
 import { RunActions, lock } from './run-actions';
 import { ChangeCard, labelOf, pathOf, receipt, type Shown } from './review';
 
@@ -133,18 +133,13 @@ export class Overview extends Pane {
   }
 }
 
-function link(row: HTMLElement, desk: Desk, run: AgentRun, mark: string, description: string, past = false) {
+function link(row: HTMLElement, desk: Desk, run: AgentRun, mark: string, description: string) {
   const open = button(row, { text: '', cls: 'crosscheck-row-link', run: () => desk.go({ kind: 'run', id: run.id }) });
   open.dataset.place = 'run:' + run.id;
   icon(open, mark);
   const info = open.createSpan({ cls: 'crosscheck-info' });
-  info.createEl('strong', { text: run.agent });
-  info.createSpan({ cls: 'crosscheck-faint', text: description });
-  if (past) {
-    const date = open.createSpan({ cls: 'crosscheck-agent-time' });
-    date.createSpan({ cls: 'crosscheck-unseen', text: 'Started ' });
-    date.appendText(when(run.startedAt, true));
-  }
+  taskTitle(info.createEl('strong'), run.task);
+  info.createSpan({ cls: 'crosscheck-faint', text: runDetails(run, description) });
 }
 
 export class Waiting extends Row<Shown> {
@@ -201,7 +196,7 @@ class Finished extends Row<Past> {
       const mark = run.state === 'stopped' ? 'circle-stop' : issue || run.state !== 'done' ? 'circle-alert' : undone ? 'undo-2' : 'check';
       const description = run.state !== 'done' ? RUN_STATES[run.state] + ' · ' + summary(run)
         : summary(run) || 'No record of changes.';
-      link(this.el, this.desk, run, mark, description, true);
+      link(this.el, this.desk, run, mark, description);
       this.undo = undefined;
       if (run.changes.some(c => c.canUndo)) {
         this.undo = button(this.el, { text: 'Undo run', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo-run', run: e => this.actions.undo(run, e.currentTarget as HTMLElement) });
