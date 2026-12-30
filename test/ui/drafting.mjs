@@ -56,7 +56,7 @@ const at = (selector, view = 0) => page.locator('.workspace-leaf').nth(view).loc
 const exactText = () => at('.crosscheck-exact-text').evaluate(e => e.textContent);
 /** Past the moment in which a button that just came ignores a press. */
 const rest = () => page.clock.fastForward(750);
-const press = async (action, view) => { if (['ask-draft', 'undo-draft'].includes(action)) await rest(); await at(`[data-action="${action}"]`, view).last().click(); };
+const press = async (action, view) => { if (['ask-draft', 'undo-draft', 'keep-mine', 'use-whole', 'place-draft'].includes(action)) await rest(); await at(`[data-action="${action}"]`, view).last().click(); };
 /** Pressed all the same, it sends nothing. */
 const blocked = async () => {
   const before = await page.evaluate(() => window.t.asked.length);
@@ -402,6 +402,106 @@ try {
     assert.deepEqual(await askedOf(), []);
     await button.evaluate(el => el.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerId: 8, detail: 1 })));
     assert.deepEqual(await askedOf(), ['own-00000004']);
+  });
+
+  const pointerClick = (button, pointerId) => button.evaluate((el, pointerId) => {
+    el.dispatchEvent(new PointerEvent('click', { bubbles: true, detail: 1, pointerId }));
+  }, pointerId);
+
+  for (const how of [0, 1, 'pointer']) for (const early of [false, true]) {
+    await check('Ask merge: voice confirmation, detail ' + how + ', early retry ' + early, async () => {
+      await withList();
+      await field('folder-names').uncheck();
+      await field('draft-ai').selectOption('claude');
+      await field('wish').fill('Keep the dates');
+      await page.clock.pauseAt(Date.now() + 60_000);
+      const button = at('[data-action="ask-draft"]');
+      const click = () => how === 'pointer' ? pointerClick(button, 99) :
+        button.evaluate((el, detail) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })), how);
+      await click();
+      assert.deepEqual(await askedOf(), ['codex']);
+      assert.match(await spoken(), /Claude may not have seen: Bookings\/Archive/);
+      assert.deepEqual(await at('.crosscheck-exact-text mark').allTextContents(), ['Bookings/Archive']);
+      const approved = await exactText();
+      if (early) {
+        await page.clock.runFor(690);
+        await click();
+        assert.deepEqual(await askedOf(), ['codex']);
+      }
+      await page.clock.runFor(early ? 20 : 710);
+      await click();
+      assert.deepEqual(await askedOf(), ['codex', 'claude']);
+      assert.equal(await t(() => window.t.asked[1].prompt), approved);
+    });
+  }
+
+  for (const how of ['right button', 'blur', 'release without click', 'cancel']) await check('Ask merge: a voice click after ' + how, async () => {
+    await router();
+    const button = at('[data-action="ask-draft"]');
+    await page.clock.pauseAt(Date.now() + 60_000);
+    await button.dispatchEvent('pointerdown', { pointerId: 3, button: how === 'right button' ? 2 : 0 });
+    if (how === 'blur') await t(() => window.dispatchEvent(new Event('blur')));
+    if (how === 'cancel') await button.dispatchEvent('pointercancel', { pointerId: 3 });
+    if (how === 'release without click') {
+      await button.dispatchEvent('pointerup', { pointerId: 3, button: 0 });
+      await page.clock.runFor(500);
+    }
+    await pointerClick(button, 9);
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+  });
+
+  await check('Ask merge: another pointer is cancelled while the mouse is held', async () => {
+    await router();
+    const button = at('[data-action="ask-draft"]');
+    await button.hover();
+    await page.mouse.down();
+    await t(() => { window.t.models['own-00000004'] = 'kayak-green'; window.t.tell(); });
+    await page.clock.fastForward(900);
+    await button.dispatchEvent('pointercancel', { pointerId: 9 });
+    await button.hover();
+    await page.mouse.up();
+    assert.deepEqual(await askedOf(), []);
+    await press('ask-draft');
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+  });
+
+  for (const how of ['another cancellation', 'an earlier release']) await check('Ask merge: a held press survives ' + how, async () => {
+    await router();
+    const button = at('[data-action="ask-draft"]');
+    await page.clock.pauseAt(Date.now() + 60_000);
+    if (how === 'an earlier release') {
+      await button.dispatchEvent('pointerdown', { pointerId: 3, button: 0 });
+      await button.dispatchEvent('pointerup', { pointerId: 3, button: 0 });
+    }
+    await button.dispatchEvent('pointerdown', { pointerId: 3, button: 0 });
+    await t(() => { window.t.models['own-00000004'] = 'kayak-green'; window.t.tell(); });
+    if (how === 'another cancellation') await button.dispatchEvent('pointercancel', { pointerId: 9 });
+    await page.clock.runFor(710);
+    await pointerClick(button, 3);
+    assert.deepEqual(await askedOf(), []);
+  });
+
+  for (const how of ['new blur', 'old blur', 'outside release']) await check('Ask merge: ' + how + ' after a window move', async () => {
+    await t(() => {
+      // Only this tab moves. The stand-in normally has one document and no migration events.
+      HTMLElement.prototype.onWindowMigrated = function (notify) {
+        if (this.matches('.crosscheck-describe')) window.moved = notify;
+        return () => {};
+      };
+    });
+    await router();
+    await page.evaluate(how => {
+      const pane = document.querySelector('.crosscheck-describe'), ask = pane.querySelector('[data-action="ask-draft"]');
+      const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+      other.document.body.append(pane.closest('.workspace-leaf'));
+      Object.defineProperties(pane, { doc: { value: other.document }, win: { value: other } });
+      window.moved?.(other);
+      ask.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 3, bubbles: true }));
+      if (how === 'outside release') other.document.body.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 3, bubbles: true }));
+      else (how === 'new blur' ? other : window).dispatchEvent(new Event('blur'));
+      ask.dispatchEvent(new PointerEvent('click', { detail: 1, pointerId: how === 'outside release' ? 9 : 3, bubbles: true }));
+    }, how);
+    assert.deepEqual(await askedOf(), how === 'new blur' ? [] : ['own-00000004']);
   });
 
   await check('Ask race: holding Space across a model change does not send', async () => {
@@ -1094,6 +1194,79 @@ try {
     if (where === 'use-whole') await shot('draft-waiting-focus');
   });
 
+  await check('Ask merge: removing and restoring a folder name after Stop', async () => {
+    await withList();
+    await field('folder-names').uncheck();
+    await field('draft-ai').selectOption('claude');
+    await ask('Keep the dates');
+    await has(/Press again to send them/);
+    await press('ask-draft');
+    await press('stop-draft');
+    const result = /Your words may already have gone to Claude/;
+    await has(result);
+    await press('ask-draft');
+    await has(/Press again to send them/);
+    await openForm();
+    const original = await instructions().inputValue();
+    await instructions().fill('- Keep dates.');
+    assert.doesNotMatch(await text(), /Press again to send them/);
+    assert.equal(await at('.crosscheck-exact-text mark').count(), 0);
+    assert.match(await text(), result);
+    await instructions().fill(original);
+    await press('ask-draft');
+    assert.deepEqual(await askedOf(), ['codex', 'claude']);
+    await has(/Press again to send them/);
+    assert.match(await text(), result);
+    assert.deepEqual(await at('.crosscheck-exact-text mark').allTextContents(), ['Bookings/Archive']);
+    await press('ask-draft');
+    assert.deepEqual(await askedOf(), ['codex', 'claude', 'claude']);
+  });
+
+  await check('Ask merge: new advice preserves the result of Stop', async () => {
+    await router();
+    await press('ask-draft');
+    await press('stop-draft');
+    const result = /Your words may already have gone to Router/;
+    await has(result);
+    await t(() => { window.t.models['own-00000004'] = 'kayak-green'; window.t.tell(); });
+    await t(() => { window.t.models['own-00000004'] = 'kayak-blue'; window.t.tell(); });
+    const line = await at('.crosscheck-describe .crosscheck-error').innerText();
+    assert.match(line, result);
+    assert.equal(line.match(/The model changed/g)?.length, 1);
+    await at('[data-action="ask-draft"]').scrollIntoViewIfNeeded();
+    await shot('draft-stop-and-advice');
+  });
+
+  for (const action of ['use-whole', 'keep-mine', 'place-draft']) await check('Ask merge: Enter after a replacement on ' + action, async () => {
+    await bare();
+    await page.clock.pauseAt(Date.now() + 60_000);
+    await ask('Sort trips');
+    const edit = words => page.evaluate(([action, words]) => {
+      if (action === 'place-draft') window.bare.inUse = true;
+      else window.bare.draft = { ...window.bare.draft, job: words };
+      window.bare.talk.changed();
+    }, [action, words]);
+    await edit('First job');
+    await answer(say());
+    await has(/not in the form yet/);
+    await ask('Keep the dates');
+    await edit('My job');
+    await at(`[data-action="${action}"]`).focus();
+    await answer(say({ name: 'New answer', note: 'Kept dates.' }));
+    await has(/Kept dates/);
+    assert.equal(await focused(), action);
+    await page.keyboard.press('Enter');
+    await page.clock.runFor(690);
+    await page.keyboard.press('Enter');
+    assert.equal(await b(() => window.bare.fills.length), 0);
+    assert.equal(await focused(), action);
+    if (action === 'use-whole') await shot('draft-held-choice');
+    await page.clock.runFor(20);
+    await page.keyboard.press('Enter');
+    assert.equal(await b(() => window.bare.draft.name), 'New answer');
+    assert.equal(await b(() => window.bare.draft.job), action === 'keep-mine' ? 'My job' : JSON.parse(say()).job);
+  }, true);
+
   await check('Words are kept when the request itself breaks, and when the tab closes on an answer that waits', async () => {
     await make();
     await t(() => { window.t.ai.broken = 'The disk is full.'; });
@@ -1565,6 +1738,7 @@ try {
       if (action === 'place-draft') await field('name').click(); else await field('job').fill('My own job');
       await answer(suggest(['Trips', 'edit'], ['Notes', 'read']));
       await button(action).waitFor();
+      await page.clock.runFor(710);
       await twice(button(action));
       const now = async () => [await field('name').inputValue(), await folders(), await asked(), await at('[data-action="undo-draft"]').count()];
       assert.deepEqual(await now(), ['Trip notes', [], 1, 1]);

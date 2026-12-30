@@ -115,6 +115,7 @@ export class Describe extends Component {
   private onAsk?: string;
   /** A press can last longer than the pause after a change. */
   private revision = 0;
+  private down?: { id: number; revision: number; blurred?: boolean };
   private control?: AbortController;
   private closed = false;
   private pending?: Entry;
@@ -155,7 +156,7 @@ export class Describe extends Component {
     // Words from anywhere else: nobody knows who wrote them.
     if (PARTS.some(p => words[p].trim()) && names?.form !== JSON.stringify(words)) this.blame(words, namesOf(desk.agents.folders()));
 
-    let down: number | undefined, pointer = -1, space = -1;
+    let space = -1;
     // Before the button hears of it. Enter and Space come as a click too. Without the mousedown, the focus stays where it is.
     for (const type of ['mousedown', 'click'] as const) el.addEventListener(type, event => {
       const pressed = (event.target as Element).closest('button'), since = pressed && this.since.get(pressed);
@@ -206,19 +207,14 @@ export class Describe extends Component {
     const actions = el.createDiv({ cls: 'crosscheck-actions' });
     this.ask = button(actions, { text: 'Ask', cls: 'crosscheck-main', action: 'ask-draft', run: () => { void this.send(); } });
     const begin = () => performance.now() - (this.since.get(this.ask) ?? -SETTLE) < SETTLE ? -1 : this.revision;
-    this.ask.addEventListener('pointerdown', e => { down = begin(); pointer = e.pointerId; });
-    this.ask.addEventListener('pointercancel', () => { down = undefined; });
-    const up = (e: PointerEvent) => { if (e.pointerId === pointer && !this.ask.contains(e.target as Node)) down = undefined; };
-    const blur = () => { if (down !== undefined) down = -1; };
-    const { doc, win } = el;
-    doc.addEventListener('pointerup', up, true);
-    win.addEventListener('blur', blur);
-    this.register(() => { doc.removeEventListener('pointerup', up, true); win.removeEventListener('blur', blur); });
+    this.ask.addEventListener('pointerdown', e => { if (e.button === 0) this.down = { id: e.pointerId, revision: begin() }; });
+    this.ask.addEventListener('pointercancel', e => { if (this.down?.id === e.pointerId) this.down = undefined; });
     this.ask.addEventListener('click', e => {
       // A keyboard or voice click never consumes a mouse press still in progress.
-      const own = e.detail && 'pointerId' in e && e.pointerId === pointer;
-      const valid = !e.detail || (e.detail === 1 && (down === undefined || !('pointerId' in e) || (own && down === this.revision)));
-      if (own) down = undefined;
+      const down = this.down, own = down && e.detail && 'pointerId' in e && e.pointerId === down.id;
+      const valid = !e.detail || (e.detail === 1 && (!down || !('pointerId' in e) ||
+        (own ? !down.blurred && down.revision === this.revision : down.blurred)));
+      if (own) this.down = undefined;
       if (!valid) { this.again(); e.preventDefault(); e.stopImmediatePropagation(); }
     }, true);
     // Ask moves focus to the message box while Enter may still be down.
@@ -239,6 +235,9 @@ export class Describe extends Component {
   }
 
   onload() {
+    let stop = this.followPointer();
+    this.register(this.el.onWindowMigrated(() => { stop(); stop = this.followPointer(); }));
+    this.register(() => stop());
     this.register(this.help.store.subscribe(() => this.draw()));
     // What the first press changes can put something else under the pointer: here, or in the form below.
     const pane = this.el.parentElement!, second = (event: MouseEvent) => {
@@ -252,6 +251,22 @@ export class Describe extends Component {
     }
     this.register(this.help.voice.subscribe(() => this.drawAsk()));
     this.draw();
+  }
+
+  private followPointer() {
+    const { doc, win } = this.el;
+    // The click belongs to this release. If it never comes, forget only this press.
+    const up = (e: PointerEvent) => {
+      const down = this.down;
+      if (!down || e.pointerId !== down.id || e.button !== 0) return;
+      if (!this.ask.contains(e.target as Node)) this.down = undefined;
+      else win.setTimeout(() => { if (this.down === down) this.down = undefined; }, 350);
+    };
+    // An old release must still be refused, but a different voice click can work.
+    const blur = () => { if (this.down) this.down.blurred = true; };
+    doc.addEventListener('pointerup', up, true);
+    win.addEventListener('blur', blur);
+    return () => { blur(); doc.removeEventListener('pointerup', up, true); win.removeEventListener('blur', blur); };
   }
 
   onunload() {
@@ -408,7 +423,10 @@ export class Describe extends Component {
     const model = !!(before && plan && before.model !== plan.model);
     const wordsChanged = before?.text !== plan?.text;
     if (moved || model || wordsChanged) this.revision++;
-    if (moved || model || wordsChanged || from) this.shown = '';
+    if (moved || model || wordsChanged || from) {
+      if (this.shown) this.clearAdvice();
+      this.shown = '';
+    }
     const changed = from !== 'choose' && (moved || model || from === 'speech' || (!from && drawn && wordsChanged));
     if (changed && plan) this.openText(true);
     const names = this.foreign(), notAll = !!plan && this.mayMiss(plan);
@@ -455,10 +473,13 @@ export class Describe extends Component {
     this.ask.lastElementChild!.setText(PARTS.some(p => words[p].trim()) ? `Ask ${name} to change the draft` : `Ask ${name} for a draft`);
     const disabled = !this.plan || this.mic.busy || !!this.control;
     this.ask.setAttr('aria-disabled', String(disabled));
-    if (disabled && this.advice.parentElement) {
-      this.advice.remove();
-      this.error.toggle(!!this.error.textContent);
-    }
+    if (disabled) this.clearAdvice();
+  }
+
+  private clearAdvice() {
+    if (!this.advice.parentElement) return;
+    this.advice.remove();
+    this.error.toggle(!!this.error.textContent);
   }
 
   private wrong(message: string) {
@@ -468,8 +489,8 @@ export class Describe extends Component {
   }
 
   private advise(message: string) {
-    this.error.empty();
-    this.advice.setText(message);
+    this.advice.remove();
+    this.advice.setText((this.error.textContent ? ' ' : '') + message);
     this.error.append(this.advice);
     this.error.show();
     this.desk.say(message);
@@ -668,9 +689,12 @@ export class Describe extends Component {
       } });
       this.choice.createDiv({ text: changed.length ? `This is not in the form yet, because ${list(changed)} changed since you asked.` : 'This is not in the form yet, because you were working there.' });
       const actions = this.choice.createDiv({ cls: 'crosscheck-actions' });
-      if (!touched.length) { use('Put it in the form', 'place-draft', false, true); return; }
-      use('Keep my changes', 'keep-mine', false, true);
-      use('Use the whole draft', 'use-whole', true);
+      if (!touched.length) use('Put it in the form', 'place-draft', false, true);
+      else {
+        use('Keep my changes', 'keep-mine', false, true);
+        use('Use the whole draft', 'use-whole', true);
+      }
+      this.hold(...this.choice.findAll('button'));
     });
   }
 
