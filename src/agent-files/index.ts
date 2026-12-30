@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Checked } from '../context/contract';
+import type { Checked, Policy } from '../context/contract';
 import type { Review } from './contract';
 import { expectedFor, lastLook } from './send-check';
 import { checkRead, checkUse, disconnected, folderProblem, leftOut, notSent, RefusedNote, safePath, unchanged, vaultProblem, type Access as NoteAccess, type AgentPolicy, type Usable } from './permission';
@@ -37,6 +37,7 @@ const edited = 'The note changed after this run. Undo left it alone.';
 const openNote = 'Close the note in every tab and try again.';
 const indexing = 'Wait for Obsidian to finish indexing the note.';
 const stopped = 'The run stopped. No further changes were started.';
+const withdrawn = 'Your note choice or an exclusion no longer allows this, so it was not written.';
 const needsReview = 'This write may have been interrupted. Automatic Undo is unavailable. Check the files.';
 
 type Access = Control | RecoveryControl;
@@ -501,7 +502,15 @@ export class FileGate {
     return image;
   }
 
-  private async change(s: Step, undo: boolean, control: Access, start: () => void, copy?: Step, mode?: number, localNotes?: string[]) {
+  /** Throws unless the note choice and exclusions of now still allow this step. */
+  private stillAllowed({ policy, who }: NoteAccess, s: Step, wrote: ReadonlySet<string>) {
+    check(policy === this.resolvePolicy(), withdrawn);
+    let may: ReturnType<Policy['mayName']>;
+    try { may = s.before ? policy.mayRead(pathOf(s), who) : policy.mayName(s.grant.path, who); } catch { check(false, withdrawn); }
+    check(may.use === 'yes' || (!s.before && may.why === 'unreadable' && wrote.has(s.grant.path)), withdrawn);
+  }
+
+  private async change(s: Step, undo: boolean, control: Access, start: () => void, copy?: Step, mode?: number, localNotes?: string[], allowed?: () => void) {
     const path = pathOf(s), intended = undo ? s.before : s.after;
     const verify = () => {
       check(permitted(control, undo), stopped);
@@ -518,6 +527,8 @@ export class FileGate {
           this.current({ ...copy, before: { ...copy.before, stamp: copy.restoredStamp } }, false);
         }
       }
+      // Last: his note choice and exclusions as they are at this moment, not as they were when he pressed Run.
+      allowed?.();
       check(permitted(control, undo), stopped);
       return current;
     };
@@ -545,13 +556,15 @@ export class FileGate {
     }
   }
 
-  private async execute(run: Receipt, control: Access, mode: 'apply' | 'approve' | 'undo', trashCreated = false, only?: ReadonlySet<Entry>) {
+  private async execute(run: Receipt, control: Access, mode: 'apply' | 'approve' | 'undo', trashCreated = false, only?: ReadonlySet<Entry>, access?: NoteAccess) {
     check(!this.running, 'Another file operation is in progress.');
     const undo = mode === 'undo';
     checkAction(control, undo, run.id);
     this.running = true;
     try {
       this.journal.save(run, mode === 'apply');
+      // Folders this very action has written to, which the finder may not have read again yet.
+      const wrote = new Set<string>();
       for (const entry of run.entries) {
         if (only && !only.has(entry)) continue;
         if (!permitted(control, undo) || (undo && entry.state === 'held')) {
@@ -580,10 +593,12 @@ export class FileGate {
               if (actual?.text === known.text) { if (undo) s.stamp = actual.stamp; else s.before = actual; }
             }
             this.current(s, undo);
+            // Every step of a change before its first one: a move must not copy from a note that is no longer allowed.
+            if (access && !undo) this.stillAllowed(access, s, wrote);
           }
         } catch (error) {
           entry.state = 'conflict';
-          entry.message = error instanceof Error && [openNote, edited].includes(error.message) ? error.message : undo ? undoConflict : conflict;
+          entry.message = error instanceof Error && [openNote, edited, withdrawn].includes(error.message) ? error.message : undo ? undoConflict : conflict;
           continue;
         }
         for (const [i, s] of steps.entries()) {
@@ -595,12 +610,14 @@ export class FileGate {
             // The new copy of a moved note goes only when the original is known to be in its place.
             const copy = undo && entry.kind === 'move' && s === entry.steps[0] ? entry.steps[1] : steps[i - 1];
             const mode = entry.kind === 'move' ? entry.steps[1]?.before?.mode : undefined;
-            await this.change(s, undo, control, () => { started = true; }, copy, mode, entry.localNotes);
+            const allowed = access && !undo ? () => this.stillAllowed(access, s, wrote) : undefined;
+            await this.change(s, undo, control, () => { started = true; }, copy, mode, entry.localNotes, allowed);
+            wrote.add(s.grant.path);
             s.state = undo ? 'undone' : 'done';
           } catch (error) {
             entry.state = permitted(control, undo) ? 'conflict' : 'stopped';
             entry.message = entry.state === 'stopped' ? stopped : undo ? undoConflict : conflict;
-            if (error instanceof Error && [openNote, indexing, edited].includes(error.message)) entry.message = error.message;
+            if (error instanceof Error && [openNote, indexing, edited, withdrawn].includes(error.message)) entry.message = error.message;
             try {
               if (started) this.current(s, undo);
               s.state = undo ? 'done' : 'conflict';
@@ -629,7 +646,7 @@ export class FileGate {
     const entries = this.plan(snapshot, parseChanges(rawChanges));
     const decisionIds = [...(control.decisionIds ?? [])];
     check(decisionIds.length <= 256 && decisionIds.every(id => /^d\d{1,20}$/.test(id)), 'Invalid decision reference.');
-    return this.execute({ id: control.runId ?? randomUUID(), started: Date.now(), decisionIds, entries }, control, 'apply');
+    return this.execute({ id: control.runId ?? randomUUID(), started: Date.now(), decisionIds, entries }, control, 'apply', false, undefined, snapshot.access);
   }
 
   private selection(receipt: Receipt, indexes: readonly number[]) {
@@ -664,7 +681,7 @@ export class FileGate {
     check(names.every(n => offered.has(n) && canRemember(n)), 'Choose only the properties offered for this review.');
     // The user may have opened a note to review it. Keep the whole selection retryable.
     for (const entry of held) for (const step of entry.steps) check(!this.host.busy(pathOf(step)), openNote);
-    const result = await this.execute(run, control, 'approve', false, chosen);
+    const result = await this.execute(run, control, 'approve', false, chosen, access);
     if (names.length && permitted(control)) {
       const applied = new Set(held.filter(e => e.state === 'applied').flatMap(e => e.allowProperties ?? []));
       const remembered = names.filter(n => applied.has(n));

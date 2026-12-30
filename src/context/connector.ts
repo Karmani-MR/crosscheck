@@ -244,8 +244,8 @@ export class NotesConnector implements Connector {
 
   /** The gate answers for a note right in the folder, so that a folder and what is in it can never differ. */
   private folder(folder: string, who?: Who): Refusal | undefined {
-    // The top of the vault, which has no name that could go anywhere. Only for an agent that has the whole vault.
-    if (folder === '.' && who?.kind === 'agent' && who.whole === true) return undefined;
+    // The top of the vault, which has no name that could go anywhere. Only for an agent that has the whole vault, and only while his note choice is the whole vault too.
+    if (folder === '.' && who?.kind === 'agent' && who.whole === true) return this.bounds?.whole === true ? undefined : 'folder';
     const folders = who && only(who), inside = `${folder}/Note.md`;
     if (this.gate!.excluded(inside)) return 'excluded';
     if (!this.known(folder, 'folders')) return ODD.test(folder) ? 'unreadable' : 'missing';
@@ -342,9 +342,9 @@ export class NotesConnector implements Connector {
       if (!this.sure) return none('confirm');
     }
     const { age } = this, room = ask.room === undefined || Number.isFinite(ask.room) ? ask.room : 0;
-    // A search never takes the whole vault for an agent: it gets no more than the folders it names.
-    const folders = only(who), named = who.kind === 'agent' ? who.folders ?? [] : who.folders;
-    const found = await this.finder.find({ ...ask, ...(room === undefined ? {} : { room }), ...(named ? { agent: { folders: named } } : {}) });
+    // For an agent the finder is told so also without folders (the whole vault): then no always relevant notes either.
+    const folders = only(who), agent = who.kind === 'agent' || folders ? { folders } : undefined;
+    const found = await this.finder.find({ ...ask, ...(room === undefined ? {} : { room }), ...(agent ? { agent } : {}) });
     // It can be taken away while the notes are read.
     const after = this.closed(who);
     // The finder has already tried for a while.

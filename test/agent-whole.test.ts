@@ -1,6 +1,11 @@
 // The whole-vault choice, through the real gate, the real process code and a stand-in for Codex.
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
+import { FileGate } from '../src/agent-files';
+import { NotesConnector } from '../src/context/connector';
+import { diskLook, diskReader } from '../src/context/disk';
+import { Finder, type Bounds } from '../src/context/index';
+import { diskEmpty, diskStamp, withRaw } from '../src/context/raw';
 import { refused, setup, value } from './agents-setup';
 import { monday, op, reply, test } from './agent-files/fixture';
 
@@ -78,4 +83,126 @@ test('with the right to make notes, a new one goes to the top or beside a chosen
   assert.equal(s.read('Summary.md'), '# Summary');
   assert.ok(s.exists(monday), 'the deletion waits for him');
   assert.equal(s.last().state, 'needs-you');
+});
+
+/** The real connector under the real agents, with a note choice that can be changed while they work. */
+async function chosen(t: Parameters<typeof setup>[0], answer: (prompt: string) => string) {
+  const s = ready(t, answer);
+  s.write('Landing.md', 'Landing');
+  let choice: Pick<Bounds, 'whole' | 'folders'> = { whole: false, folders: ['Shop'] }, version = 1;
+  const names = [...EVERY, 'Landing.md'];
+  s.around.tree = () => ({ folders: ['Shop', 'Archive', 'Other', 'Shop/April'], notes: names.filter(name => s.exists(name)) });
+  const shelf = withRaw({ notes: () => s.around.tree().notes, folders: () => s.around.tree().folders, links: () => ({}), version: () => version, gone: diskLook(s.root), stamp: diskStamp(s.root), empty: diskEmpty(s.root), read: diskReader(s.root) });
+  const finder = new Finder(shelf, { pause: async () => {}, patience: 5 });
+  const connector = new NotesConnector(finder, shelf, { bounds: () => ({ ...choice, excluded: [], fixed: [], missing: [], chats: false }), about: () => ({}), allowed: () => true, always: () => [], version: () => version });
+  const choose = async (next: typeof choice) => { choice = next; version++; connector.refresh(); await finder.ready(); };
+  await choose(choice);
+  s.around.gate = history => new FileGate({ ...s.options, policy: connector, history: `${history}-real` });
+  const agents = s.reopen();
+  value(agents.turnOn(true));
+  const id = value(agents.saveAgent({ ...s.draft, folders: [whole({ edit: true, create: true })] }));
+  const plan = () => value(agents.prepare({ agent: id, task: 'Work.', notes: [monday] }));
+  const go = async (during = async () => {}) => {
+    value(agents.run(plan()));
+    await s.begun(); await during(); s.release(); await s.over(agents);
+    return s.last(agents);
+  };
+  return { ...s, agents, id, choose, plan, go, connector };
+}
+const folderIds = (prompt: string) => Object.fromEntries([...prompt.matchAll(/^- (\S+): (.+)$/gm)].map(m => [m[2]!, m[1]!]));
+
+test('his note choice of one folder narrows the whole vault: no top of the vault is offered, read or written', async t => {
+  let ids: Record<string, string> = {};
+  const s = await chosen(t, prompt => { ids = folderIds(prompt); return reply(op('create', { folder: ids.Shop!, name: 'Inside.md', text: 'Inside' })); });
+  assert.deepEqual(s.agents.notes(s.id), ['Shop/April/Plan.md', monday]);
+  for (const note of ['Landing.md', 'Top.md', 'Other/Other.md']) refused(s.agents.prepare({ agent: s.id, task: 'Read it.', notes: [note] }), /./);
+  const who = { kind: 'agent' as const, ai: 'codex', whole: true as const, folders: [] };
+  assert.notEqual(s.connector.mayName('.', who).use, 'yes');
+  assert.ok(!s.plan().text.includes('top of the vault'));
+  await s.go();
+  assert.ok(!('The top of the vault' in ids));
+  assert.equal(s.read('Shop/Inside.md'), 'Inside', 'the chosen folder stays usable');
+});
+
+test('an answer that asks for the top of the vault, or a folder outside the choice, writes nothing there', async t => {
+  for (const folder of ['.', '', 'Archive', 'The top of the vault']) {
+    const s = await chosen(t, () => reply(op('create', { folder, name: 'NewRoot.md', text: 'x' })));
+    await s.go();
+    assert.ok(!s.exists('NewRoot.md') && !s.exists('Archive/NewRoot.md'), folder);
+  }
+  const s = await chosen(t, prompt => reply(op('move', { file: / id="([^"]+)" name="Monday\.md"/.exec(prompt)![1]!, folder: '.', name: 'Monday.md' })));
+  await s.go();
+  assert.ok(s.exists(monday) && !s.exists('Monday.md'));
+});
+
+test('a choice narrowed after the plan was shown sends nothing and writes nothing at the top', async t => {
+  const answer = (prompt: string) => reply(op('create', { folder: folderIds(prompt)['The top of the vault'] ?? '', name: 'NewRoot.md', text: 'x' }));
+  const before = await chosen(t, answer);
+  await before.choose({ whole: true, folders: [] });
+  const plan = before.plan();
+  assert.ok(plan.text.includes('The top of the vault'), 'the control: with the whole vault chosen it is offered');
+  await before.choose({ whole: false, folders: ['Shop'] });
+  const result = before.agents.run(plan);
+  if (result.ok) await before.over(before.agents);
+  assert.ok(!before.exists('NewRoot.md'));
+
+  const during = await chosen(t, answer);
+  await during.choose({ whole: true, folders: [] });
+  await during.go(() => during.choose({ whole: false, folders: ['Shop'] }));
+  assert.ok(!during.exists('NewRoot.md'));
+
+  const control = await chosen(t, answer);
+  await control.choose({ whole: true, folders: [] });
+  await control.go();
+  assert.ok(control.exists('NewRoot.md'));
+});
+
+test('a waiting deletion of a top-level note is not approved after the choice was narrowed', async t => {
+  const s = await chosen(t, prompt => reply(op('delete', { file: / id="([^"]+)" name="Landing\.md"/.exec(prompt)![1]! })));
+  await s.choose({ whole: true, folders: [] });
+  value(s.agents.run(value(s.agents.prepare({ agent: s.id, task: 'Remove it.', notes: ['Landing.md'] }))));
+  await s.begun(); s.release(); await s.over(s.agents);
+  assert.equal(s.last(s.agents).state, 'needs-you');
+  await s.choose({ whole: false, folders: ['Shop'] });
+  const run = s.last(s.agents);
+  assert.equal((await s.agents.approve(run.id, run.version, 0)).ok, false);
+  assert.ok(s.exists('Landing.md'));
+});
+
+for (const [name, folders] of [['whole-vault', [whole({ edit: true, create: true })]], ['folder', [{ path: 'Shop', edit: true, create: true }, { path: 'Archive', edit: true, create: true }]]] as const) {
+  test(`a ${name} agent: a choice narrowed between two changes of one answer stops the second`, async t => {
+    const s = await chosen(t, prompt => reply(
+      op('append', { file: / id="([^"]+)" name="Monday\.md"/.exec(prompt)![1]!, text: 'First' }),
+      op('append', { file: / id="([^"]+)" name="April\.md"/.exec(prompt)![1]!, text: 'Second' })));
+    await s.choose({ whole: false, folders: ['Shop', 'Archive'] });
+    value(s.agents.saveAgent({ ...s.draft, folders: [...folders] }, s.id));
+    const process = s.host.process;
+    s.host.process = async (path, compare) => { await process(path, compare); await s.choose({ whole: false, folders: ['Shop'] }); };
+    t.after(() => { s.host.process = process; });
+    value(s.agents.run(value(s.agents.prepare({ agent: s.id, task: 'Add lines.', notes: [monday, 'Archive/April.md'] }))));
+    await s.begun(); s.release(); await s.over(s.agents);
+    assert.match(s.read(monday), /First/);
+    assert.equal(s.read('Archive/April.md'), 'Look only');
+  });
+}
+
+test('two new notes in one empty folder are both made', async t => {
+  const s = await chosen(t, prompt => { const id = folderIds(prompt).Shop!; return reply(op('create', { folder: id, name: 'A.md', text: 'A' }), op('create', { folder: id, name: 'B.md', text: 'B' })); });
+  await s.go();
+  assert.ok(s.exists('Shop/A.md') && s.exists('Shop/B.md'));
+});
+
+test('a move waiting for approval copies nothing once its note is no longer in the choice', async t => {
+  const s = await chosen(t, prompt => reply(op('move', { file: / id="([^"]+)" name="April\.md"/.exec(prompt)![1]!, folder: folderIds(prompt).Shop!, name: 'Moved.md' })));
+  await s.choose({ whole: false, folders: ['Shop', 'Archive'] });
+  value(s.agents.saveAgent({ ...s.draft, folders: [{ path: 'Shop', edit: true, create: true }, { path: 'Archive', edit: true, create: true }] }, s.id));
+  value(s.agents.run(value(s.agents.prepare({ agent: s.id, task: 'Move it.', notes: ['Archive/April.md'] }))));
+  await s.begun(); s.release(); await s.over(s.agents);
+  await s.choose({ whole: false, folders: ['Shop'] });
+  const run = s.agents.get().runs[0]!;
+  assert.equal(run.changes.length, 1);
+  assert.equal(run.changes[0]!.state, 'held');
+  refused(await s.agents.approve(run.id, run.version, 0), /./);
+  assert.equal(s.exists('Shop/Moved.md'), false);
+  assert.equal(s.read('Archive/April.md'), 'Look only');
 });

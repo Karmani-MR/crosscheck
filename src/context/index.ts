@@ -44,8 +44,8 @@ export interface Ask {
   removed: string[];
   /** Links that Crosscheck wrote into the chat because a note was sent, and how often. They do not count. */
   written: Record<string, number>;
-  /** For an agent: only these folders, and no always relevant notes. */
-  agent?: { folders: string[] };
+  /** For an agent: only these folders, and no always relevant notes. No list means the whole vault, within his note settings. */
+  agent?: { folders?: string[] };
   /** His name, as he typed it. Only to tell his notes from those about others: it is never kept, logged or part of an error. */
   me?: string[];
   /** Characters for all notes together, if something else needs some of the room. Never more than LIMITS.all. */
