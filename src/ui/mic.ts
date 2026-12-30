@@ -1,7 +1,11 @@
 import { Component, Notice, setIcon } from 'obsidian';
 import type { Speech } from '../voice/voice';
 import { button, fill, tell } from './dom';
-import { guard, pressGate, type Input, type Look } from './mic-guard';
+import { guard, newHold, pressGate, type ChatHold, type Input, type Look } from './mic-guard';
+
+/** One hold per chat, shared by every pane that shows it, including panes opened later. */
+const holds = new WeakMap<object, ChatHold>();
+const holdOf = (about: object) => { let h = holds.get(about); if (!h) holds.set(about, h = newHold()); return h; };
 import type { Host } from './host';
 
 const BARS = 5;
@@ -21,6 +25,7 @@ export class Mic extends Component {
     super();
     this.button = button(bar, { text: '', icon: 'mic', cls: 'crosscheck-mic', run: event => this.press(event) });
     this.button.dataset.cc = 'mic';
+    this.gate = pressGate(undefined, undefined, holdOf(this.speech.about));
     // The look is taken when the press begins, per pointer and per key, so a redraw between down and up can never turn a Stop into a start.
     const look = (): Look => this.button.hasClass('is-listening') ? 'stop' : this.button.getAttr('aria-disabled') === 'true' ? 'off' : 'talk';
     this.button.addEventListener('pointerdown', event => {
@@ -51,7 +56,7 @@ export class Mic extends Component {
     this.button.addEventListener('blur', () => { this.gate.abandon('key', 1); this.gate.abandon('key', 2); this.lastKey = undefined; });
   }
 
-  private gate = pressGate();
+  private gate!: ReturnType<typeof pressGate>;
   private lastKey?: number;
 
   onload() {
@@ -64,7 +69,9 @@ export class Mic extends Component {
       later: (run, ms) => { const id = this.line.win.setTimeout(run, ms); this.register(() => this.line.win.clearTimeout(id)); },
     });
     // The hold follows the recording itself, not the screen: this runs apart from drawing, so a draw that fails can't skip it.
+    // A pane opened while this chat is already busy joins its attempt; the end time is the chat's own, not a fresh one.
     let busy = this.busy;
+    if (busy) this.gate.began();
     this.register(this.host.voice.subscribe(() => {
       const now = this.busy;
       if (now && !busy) this.gate.began(); else if (!now && busy) this.gate.ended();

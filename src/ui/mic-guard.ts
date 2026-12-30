@@ -55,20 +55,25 @@ export type Input = 'pointer' | 'key';
  *    after it last became Talk (the same draw epoch). A click with no matching down (assistive) starts only once Talk has shown
  *    for `settle` ms since it last changed from Stop. Downs are kept per pointer id and per key, and dropped when that gesture completes. Nothing expires into a start.
  */
-export function pressGate(settle = 300, clock: () => number = () => performance.timeOrigin + performance.now()) {
+/** One per chat, shared by all its panes: when its last recording attempt ended, and whether one is going on. */
+export interface ChatHold { endedAt: number; active: boolean }
+export const newHold = (): ChatHold => ({ endedAt: -Infinity, active: false });
+
+export function pressGate(settle = 300, clock: () => number = () => performance.timeOrigin + performance.now(), hold: ChatHold = newHold()) {
   // Validity of a down is a draw epoch, not a time, so windows with different clocks can't disagree.
   type Down = { look: Look; epoch: number };
   const downs = new Map<string, Down>();
   const name = (input: Input, id: number) => `${input}:${id}`;
-  let epoch = 0, showsTalk = true, talkSince = -Infinity, active = false;
-  const end = () => { if (!showsTalk) { epoch++; talkSince = clock(); } showsTalk = true; };
+  let epoch = 0, showsTalk = !hold.active;
+  const end = () => { if (!showsTalk) epoch++; showsTalk = true; };
   return {
     /** The button's look after each draw. Turning into Talk starts a new epoch. */
-    drawn(look: Look) { if (look === 'stop') showsTalk = false; else if (!showsTalk && !active) end(); },
+    drawn(look: Look) { if (look === 'stop') showsTalk = false; else if (!showsTalk && !hold.active) end(); },
     /** A recording attempt began, whether or not the screen showed it. */
-    began() { active = true; showsTalk = false; },
+    began() { hold.active = true; showsTalk = false; },
     /** A recording attempt ended, by any means, even if Stop was never painted. Starts the hold once; idle repaints don't extend it. */
-    ended() { active = false; end(); },
+    /** Every pane sees the same end; only the first records its time, so the hold is never extended. */
+    ended() { if (hold.active) { hold.active = false; hold.endedAt = clock(); } end(); },
     down(input: Input, look: Look, id: number) { downs.set(name(input, id), { look, epoch }); },
     /** That gesture is over, with no click from it. */
     abandon(input: Input, id: number) { downs.delete(name(input, id)); },
@@ -87,7 +92,7 @@ export function pressGate(settle = 300, clock: () => number = () => performance.
       if (by === 'pointer') return 'ignore';
       // A click with no down (assistive or programmatic) starts only once Talk has shown for `settle` ms since it last changed from Stop,
       // whatever the cause. An ignored click costs one more press; an unexpected live microphone costs much more.
-      return showsTalk && clock() - talkSince >= settle ? 'start' : 'ignore';
+      return showsTalk && !hold.active && clock() - hold.endedAt >= settle ? 'start' : 'ignore';
     },
   };
 }

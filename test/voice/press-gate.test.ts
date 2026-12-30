@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pressGate } from '../../src/ui/mic-guard';
+import { newHold, pressGate } from '../../src/ui/mic-guard';
 
 // The button showed Stop while recording, then a draw turned it into Talk at `talkAt`.
 function afterStop(_talkAt?: number) { const g = pressGate(); g.drawn('stop'); g.drawn('talk'); return g; }
@@ -96,13 +96,13 @@ test('a pointer click with no down of its own never starts', () => {
 });
 test('an assistive click after Stop: ignored at once, starts after 300 ms of Talk', () => {
   let t = 0; const g = pressGate(300, () => t);
-  g.drawn('stop'); t = 100; assert.equal(g.decide('stop', true, 0), 'finish'); g.drawn('talk');
+  g.began(); g.drawn('stop'); t = 100; assert.equal(g.decide('stop', true, 0), 'finish'); g.ended(); g.drawn('talk');
   t = 169; assert.equal(g.decide('talk', false, 0), 'ignore');
   t = 400; assert.equal(g.decide('talk', false, 0), 'start');
 });
 test('an assistive click after Cancel: ignored at once, starts after 300 ms of Talk', () => {
   let t = 0; const g = pressGate(300, () => t);
-  g.drawn('stop'); t = 50; g.drawn('talk');
+  g.began(); g.drawn('stop'); t = 50; g.ended(); g.drawn('talk');
   t = 160; assert.equal(g.decide('talk', false, 0), 'ignore');
   t = 432; assert.equal(g.decide('talk', false, 0), 'start');
 });
@@ -140,4 +140,47 @@ test('the hold counts from the real end, not from a Talk look while the words ar
   let t = 0; const g = pressGate(300, () => t);
   g.began(); g.drawn('stop'); t = 10; g.drawn('off'); t = 900; g.ended(); g.drawn('talk');
   t = 950; assert.equal(g.decide('talk', false, 0), 'ignore');
+});
+test('a pane opened after an end shares the chat hold, with the real end time', () => {
+  let t = 0; const hold = newHold();
+  const a = pressGate(300, () => t, hold); a.began(); t = 100; a.ended();
+  t = 157; const b = pressGate(300, () => t, hold);
+  assert.equal(b.decide('talk', false, 0), 'ignore');
+  t = 401; assert.equal(b.decide('talk', false, 0), 'start');
+});
+test('a pane opened while the chat is busy waits for its real end', () => {
+  let t = 0; const hold = newHold();
+  const a = pressGate(300, () => t, hold); a.began();
+  t = 28; const b = pressGate(300, () => t, hold);
+  assert.equal(b.decide('talk', false, 0), 'ignore');
+  t = 900; b.ended(); a.ended();
+  t = 950; assert.equal(b.decide('talk', false, 0), 'ignore');
+  t = 1200; assert.equal(a.decide('talk', false, 0), 'start');
+});
+test('every pane seeing the same end never extends the hold', () => {
+  let t = 0; const hold = newHold();
+  const a = pressGate(300, () => t, hold), b = pressGate(300, () => t, hold);
+  a.began(); b.began(); t = 10; a.ended(); t = 200; b.ended(); b.drawn('talk');
+  t = 311; assert.equal(b.decide('talk', false, 0), 'start');
+});
+test('a genuine Stop is never throttled in a shared hold', () => {
+  const hold = newHold(); const a = pressGate(300, () => 0, hold); a.began(); a.drawn('stop');
+  assert.equal(a.decide('stop', true, 0), 'finish');
+});
+test('a pane opened during transcription waits for the real end', () => {
+  let t = 0; const hold = newHold();
+  const a = pressGate(300, () => t, hold); a.began(); a.drawn('stop'); t = 100; a.drawn('off');
+  t = 300; const b = pressGate(300, () => t, hold); b.drawn('off');
+  assert.equal(b.decide('talk', false, 0), 'ignore');
+  t = 700; a.ended(); b.ended(); b.drawn('talk');
+  t = 750; assert.equal(b.decide('talk', false, 0), 'ignore');
+  t = 1001; assert.equal(b.decide('talk', false, 0), 'start');
+});
+test('B joins while listening, Stops in B, 500 ms writing, a click-only press 150 ms after the words never starts', () => {
+  let t = 0; const hold = newHold();
+  const a = pressGate(300, () => t, hold); a.began(); a.drawn('stop');
+  t = 100; const b = pressGate(300, () => t, hold); b.began(); b.drawn('stop'); b.down('pointer', 'stop', 1);
+  t = 200; assert.equal(b.decide('stop', true, 1, 'pointer', 1), 'finish'); b.drawn('off'); a.drawn('off');
+  t = 700; a.ended(); b.ended(); b.drawn('talk');
+  t = 850; assert.equal(b.decide('talk', false, 0), 'ignore');
 });
