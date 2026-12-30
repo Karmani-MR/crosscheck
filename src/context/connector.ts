@@ -214,15 +214,16 @@ export class NotesConnector implements Connector {
   }
 
   /** The gate answers for a note right in the folder, so that a folder and what is in it can never differ. */
-  private folder(folder: string, folders?: string[]): Refusal | undefined {
-    const inside = `${folder}/Note.md`;
+  private folder(folder: string, who?: Who): Refusal | undefined {
+    const folders = who && only(who), inside = `${folder}/Note.md`;
     if (this.gate!.excluded(inside)) return 'excluded';
     if (!this.known(folder, 'folders')) return ODD.test(folder) ? 'unreadable' : 'missing';
     if (!this.gate!.allows(inside, folders)) return 'folder';
     // A name goes out as it is, so one with a key in it does not go out at all.
     if (ODD.test(folder) || hideKeys(folder).keys) return 'unreadable';
     // A folder whose notes all opted out keeps its name to itself. So does one that was not read yet, or that the finder does not know with the choices of now.
-    return this.followed === this.used && (this.finder.holds(folder, folders) || this.empty(folder)) ? undefined : 'unreadable';
+    const chosen = who?.kind === 'agent' && folders?.includes(folder);
+    return this.followed === this.used && (this.finder.holds(folder, folders) || (chosen && this.empty(folder))) ? undefined : 'unreadable';
   }
 
   /** A new folder has no note that could let its name out or keep it. Any note in it or below, whatever it is, ends that. */
@@ -239,7 +240,7 @@ export class NotesConnector implements Connector {
   }
 
   mayName(folder: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal } {
-    const why = this.guarded(() => this.closed(who) ?? this.folder(folder, only(who)), 'unreadable');
+    const why = this.guarded(() => this.closed(who) ?? this.folder(folder, who), 'unreadable');
     return why ? { use: 'no', why } : { use: 'yes' };
   }
 
@@ -465,7 +466,7 @@ export class NotesConnector implements Connector {
     if (closed === 'unreadable' && checked.length) return NOT_READ;
     if (this.age !== since || (closed && checked.length)) return 'What you allowed for notes changed, so nothing was sent.';
     for (const it of checked) {
-      if ('folder' in it) { if (this.folder(it.folder, folders) || (this.finder.holds(it.folder, folders) && !this.carried(it.folder, folders))) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, folders) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
+      if ('folder' in it) { if (this.folder(it.folder, who) || (this.finder.holds(it.folder, folders) && !this.carried(it.folder, folders))) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, folders) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
     }
     // Last, because only this asks the disk, and nothing is waited for between it and the send.
     if (checked.length && (this.followed !== this.used || !this.finder.safe())) return this.checking() ? CHECKING : this.closed(who) === 'unreadable' ? NOT_READ : UNSURE;

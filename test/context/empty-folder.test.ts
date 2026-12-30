@@ -16,7 +16,7 @@ const WHO: Who = { kind: 'agent', ai: 'codex', folders: ['Work', 'Reports'] }, P
 const roots: string[] = [];
 after(() => { for (const root of roots) fs.rmSync(root, { recursive: true, force: true }); });
 
-async function vault(more: Record<string, string> = {}, given: Partial<Bounds> = {}, dirs = ['Reports', 'Outside']) {
+async function vault(more: Record<string, string> = {}, given: Partial<Bounds> = {}, dirs = ['Reports', 'Outside'], agent = WHO) {
   const root = fs.mkdtempSync(path.join(tmpdir(), 'empty-')), at = (name: string) => path.join(root, 'vault', name), away = path.join(root, 'away');
   roots.push(root);
   const put = (name: string, text = PLAIN) => { fs.mkdirSync(path.dirname(at(name)), { recursive: true }); fs.writeFileSync(at(name), text); };
@@ -35,17 +35,27 @@ async function vault(more: Record<string, string> = {}, given: Partial<Bounds> =
   const finder = new Finder(shelf, { pause: async () => {}, patience: 5 }), connector = new NotesConnector(finder, shelf, { bounds: () => bounds, about: () => ({}), allowed: () => true, always: () => [], version: () => 1 });
   connector.refresh();
   await finder.ready();
-  const may = (folder = 'Reports', who = WHO) => { const said = connector.mayName(folder, who); return said.use === 'yes' ? 'yes' : said.why; };
-  const watch = connector.watch(WHO);
+  const may = (folder = 'Reports', who = agent) => { const said = connector.mayName(folder, who); return said.use === 'yes' ? 'yes' : said.why; };
+  const watch = connector.watch(agent);
   return { root, at, away, put, sync, shelf, finder, connector, may, goes: (folder = 'Reports') => { const said = watch([{ folder }]); if (said) assert.doesNotMatch(said, /Reports|Private|MARKER/); return !said; } };
 }
 type Vault = Awaited<ReturnType<typeof vault>>;
 /** Both say no, or both say yes. */
 const both = (v: Vault, yes: boolean, folder = 'Reports', what = folder) => assert.deepEqual([v.may(folder) === 'yes', v.goes(folder)], [yes, yes], what);
 
-test('an empty folder may be named and goes', async () => {
+test('only agents explicitly given the exact empty folder may name and send it', async () => {
   const v = await vault({ 'Reports/chart.png': 'x', 'Reports/Raw/data.csv': 'x' }, {}, ['Work/New/One/Two', 'Work/New/Three', 'Outside']);
-  for (const folder of ['Reports', 'Reports/Raw', 'Work/New', 'Work/New/One', 'Work/New/One/Two']) both(v, true, folder);
+  both(v, true);
+  for (const folder of ['Reports/Raw', 'Work/New', 'Work/New/One', 'Work/New/One/Two']) {
+    both(v, false, folder);
+    const exact = { ...WHO, folders: [folder] };
+    assert.equal(v.may(folder, exact), 'yes');
+    assert.equal(v.connector.watch(exact)([{ folder }]), undefined);
+  }
+  for (const who of [{ ...WHO, kind: 'chat' }, { ...WHO, kind: 'call' }, { ...WHO, folders: ['Reports/'] }, { ...WHO, folders: ['reports'] }] as Who[]) {
+    assert.notEqual(v.may('Reports', who), 'yes');
+    assert.ok(v.connector.watch(who)([{ folder: 'Reports' }]));
+  }
   assert.equal(v.may('Reports', { ...WHO, folders: ['Work'] }), 'folder', 'not one of its folders');
   assert.equal(v.may('Reports', { kind: 'agent', ai: 'codex' }), 'folder');
 });
@@ -74,7 +84,7 @@ test('a link in its place, above it or in it stops it', async () => {
     'gone': v => fs.rmdirSync(v.at('Reports/In')),
   };
   for (const [what, act] of Object.entries(acts)) {
-    const v = await vault({}, {}, ['Reports/In', 'Outside']);
+    const v = await vault({}, {}, ['Reports/In', 'Outside'], { ...WHO, folders: ['Reports/In'] });
     both(v, true, 'Reports/In', what);
     act(v);
     both(v, false, 'Reports/In', what);
@@ -119,7 +129,7 @@ test('an empty folder outside his folders, excluded or with a key in its name is
   assert.equal(open.may('Outside', all), 'folder');
   assert.equal(open.goes('Outside'), false);
   for (const entry of ['Reports', 'reports', 'REPORTS/', '/Reports', '\uff32eports', 'Reports/In']) {
-    const v = await vault({}, { whole: true, folders: [], excluded: [entry] }, dirs);
+    const v = await vault({}, { whole: true, folders: [], excluded: [entry] }, dirs, { ...WHO, folders: ['Reports/In'] });
     both(v, false, 'Reports/In', entry);
   }
 });
