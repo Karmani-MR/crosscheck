@@ -1,9 +1,11 @@
 import { setIcon } from 'obsidian';
 import type { AgentRun, AgentView, AgentsView, EarlierMessage, Plan } from '../../app/agents-contract';
+import { notesReading } from '../../app/shared-notes';
 import type { Review } from '../../agent-files';
 import { safePath } from '../../agent-files/permission';
 import { markedText } from '../../hidden';
 import { button, fill, list, named, plural } from '../dom';
+import { caughtUp } from './caught-up';
 import { ConfirmModal } from '../modals';
 import { Pane, type Desk, type TaskDraft } from './desk';
 import { earlierChoices } from './earlier';
@@ -44,6 +46,8 @@ export class TaskPane extends Pane {
   private added: Review[] = [];
   private problem = '';
   private timer = 0;
+  /** Draws again, and so holds the buttons and asks for a new look at a changed text, as after typing. */
+  private readonly behind = caughtUp(() => notesReading(this.desk.app), () => this.refresh());
 
   constructor(desk: Desk, private id: string, private tools: HTMLElement, private menu: HTMLElement) {
     super(desk);
@@ -99,7 +103,7 @@ export class TaskPane extends Pane {
     }));
     this.registerEvent(vault.on('delete', again));
     this.registerEvent(vault.on('rename', again));
-    this.register(() => window.clearTimeout(this.timer));
+    this.register(() => { window.clearTimeout(this.timer); this.behind.stop(); });
   }
 
   draw({ agents, where, runs }: AgentsView) {
@@ -333,6 +337,7 @@ export class TaskPane extends Pane {
     });
     this.exact.draw(plan, this.agent!, task, notes);
     if (this.el.isShown()) this.desk.hold();
+    this.behind.check();
   }
 
   private run() {

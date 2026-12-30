@@ -316,6 +316,9 @@ export class Finder {
   /** Resolves when everything known so far is in the index. */
   async ready() { while (this.work) await this.work; }
 
+  /** `ready`, but only while something is being read now. */
+  busy(): Promise<void> | undefined { return this.work && this.ready(); }
+
   /** The whole text of one note as he may see it, for the moment before he adds or marks it. For an agent, only from its folders. */
   async open(path: string, only?: string[]): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[]; passwordLines?: Warnings['passwordLines']; passwordPlace?: true } | undefined> {
     if (!this.safe()) return;

@@ -22,6 +22,9 @@ export const sharedNotes = (app: App) => sessions.get(app)?.opened?.notes;
 export const mayNameForDraft = (app: App, folder: string, ai: string, model: string): boolean =>
   sharedNotes(app)?.mayName(folder, { kind: 'chat', ai, ...(model && { model }) }).use === 'yes';
 
+/** Settles when the finder has read what it is reading now. Undefined if it reads nothing, or there is none. */
+export const notesReading = (app: App): Promise<void> | undefined => sessions.get(app)?.opened?.finder.busy();
+
 /** Keep the finder's own list and its errors, even when no notes may be sent. */
 export const noteQuestions = (app: App): Question[] | undefined => {
   const opened = sessions.get(app)?.opened;
