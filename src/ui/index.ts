@@ -29,7 +29,7 @@ export function registerUi(plugin: Plugin, store: Store, agents?: Agents, engine
   plugin.registerView(LIST_VIEW, leaf => new CrosscheckListView(leaf, store, actions, agents));
   if (agents) {
     const typed: AgentDrafts = { tasks: new Map(), forms: new Map() };
-    plugin.registerView(AGENTS_VIEW, leaf => new CrosscheckAgentsView(leaf, agents, typed, () => store.models('codex')));
+    plugin.registerView(AGENTS_VIEW, leaf => new CrosscheckAgentsView(leaf, agents, typed, () => store.models('codex'), () => actions.openList()));
     plugin.addCommand({ id: 'open-agents', name: 'Open agents (pilot)', checkCallback: checking => {
       const { on } = agents.get();
       if (on && !checking) void actions.openAgents();

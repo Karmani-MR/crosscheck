@@ -383,7 +383,7 @@ export class AgentRuns implements Agents {
       : run.stage === 'interrupted' || entries.some(e => stateOf(e) === 'interrupted') ? 'interrupted'
       : waits ? 'needs-you' : run.stage === 'answered' ? 'done' : run.stage === 'stopped' ? 'stopped' : 'failed';
     return {
-      id: run.id, agent: run.agent, task: run.task, model: run.model, startedAt: run.started, state,
+      id: run.id, agentId: run.agentId, agent: run.agent, task: run.task, model: run.model, startedAt: run.started, state,
       message: active ? '' : [run.message, receipt && summary(receipt, run.stage === 'stopped' && !run.message)].filter(Boolean).join(' '),
       activity: active?.activity ?? '', stopping: active?.control.signal.aborted ?? false, written: [...active?.written ?? []],
       version: receipt ? versionOf(receipt) : '', changes: entries.map(changeOf), noApproval: this.noApproval(run),

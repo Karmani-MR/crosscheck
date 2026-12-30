@@ -87,6 +87,8 @@ export interface HiddenIn { part: 'task' | 'instructions' | 'role' | 'folder' | 
 
 export interface AgentRun {
   id: string;
+  /** Stable across renames. Empty when only a receipt survives. */
+  readonly agentId: string;
   /** Names as they were when it ran. */
   agent: string;
   task: string;
