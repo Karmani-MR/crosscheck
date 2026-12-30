@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { hiddenCharacters } from '../src/hidden';
 import type { Plan } from '../src/app/agents-contract';
 import { monday, op, reply, says, test, text } from './agent-files/fixture';
 import { both, ids, refused, setup, value } from './agents-setup';
@@ -79,8 +80,9 @@ test('Whether notes were changed is said for a run that waits, one that was undo
 });
 
 test('Characters nobody can see are taken out of a reply, and an empty one is none', async t => {
-  const s = setup(t, () => says(' One\u202e two\u0007\r\nthree\u200b\u{e0041} \ud800é 👩‍🚀 ')), { id, run } = await s.go();
-  assert.equal(run.reply, 'One two\nthree é 👩‍🚀');
+  const s = setup(t, () => says(' One\u202e two\u0007\r\nthree\u200b\u{e0041} \ud800é 👩‍🚀 \u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} \u2800\u3164')), { id, run } = await s.go();
+  assert.equal(run.reply, 'One two\nthree é 👩‍🚀 \u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}');
+  assert.deepEqual(hiddenCharacters(run.reply), []);
   const { run: empty } = await again(s, id, () => says(' \u2066 \n'));
   assert.deepEqual([empty.reply, empty.message], ['', 'The agent found nothing to change.']);
 });
@@ -196,6 +198,18 @@ test('Several earlier messages: listed one by one, newest first, sent oldest fir
   assert.ok(plan.earlier[1]!.task.length <= 80 && plan.earlier[1]!.task.endsWith('…'));
   assert.ok(plan.text.indexOf('Task one') < plan.text.indexOf('Task two'));
   assert.doesNotMatch(planned(s, id, [two]).text, /Task one|Reply one/);
+});
+
+test('What does not show in an earlier message is counted for that message, with the same code as the rest, and only if it goes along', async t => {
+  const s = setup(t, () => says('Fine.\u200b')), { id, runId: one } = await s.go([monday], 'Task one\u202e');
+  const { run: { id: two } } = await again(s, id, () => says('Fine.'), { task: 'Task\u200b two\u{e0041}' });
+  const plan = planned(s, id, [one, two]);
+  assert.deepEqual(plan.invisible, [{ part: 'earlier', path: two, kind: 'invisible', count: 2 }, { part: 'earlier', path: one, kind: 'direction', count: 1 }]);
+  assert.equal(hiddenCharacters(plan.text).length, 3);
+  assert.ok(plan.text.includes('Task one\u202e') && !plan.text.includes(one));
+  value(s.agents.keepOut(two, true));
+  assert.deepEqual(planned(s, id, [one, two]).invisible.map(it => it.path), [one]);
+  assert.deepEqual(planned(s, id, []).invisible, []);
 });
 
 test('Only runs of the same agent can be included', async t => {

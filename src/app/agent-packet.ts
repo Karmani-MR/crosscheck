@@ -12,8 +12,8 @@ operations are the changes you propose. Each one has all six keys: kind, file, f
 Use only IDs from below. A note with edit="no" is only for reading. Prefer small changes. Moves, deletions and removed lines wait for the user's approval.`;
 
 type Packet = ReturnType<FileGate['packet']>;
-/** One earlier run, as it goes into a later task. */
-export interface EarlierText { date: string; body: string }
+/** One earlier run, as it goes into a later task. Its ID, `run`, stays here. */
+export interface EarlierText { run: string; date: string; body: string }
 /** `left` counts the ones the user asked for that are not in it. */
 export interface Earlier { texts: EarlierText[]; left: number }
 

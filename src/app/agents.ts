@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { CHANGE_SCHEMA, parseReply, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl } from '../agent-files';
-import { countHidden } from '../hidden';
+import { countHidden, hiddenCharacters } from '../hidden';
 import { codex } from '../providers/codex';
 import { isModelName, type Outcome } from '../providers/types';
 import type { RunInput } from '../runtime/run';
@@ -208,6 +208,7 @@ export class AgentRuns implements Agents {
         invisible: countHidden([
           [place('task'), task], [place('instructions'), agent.instructions], [place('role'), `${agent.name}. ${agent.job}`],
           ...preview.folders.map(f => [place('folder', f.path), nameOf(f.path)] as const), ...preview.files.map(f => [place('note', f.path), `${nameOf(f.path)}\n${f.text}`] as const),
+          ...earlier.texts.map(e => [place('earlier', e.run), e.body] as const).reverse(),
         ]),
         text, files: preview.files.map(({ path, edit }) => ({ path, edit })), folders: preview.folders.map(f => f.path), skipped: preview.skipped ?? [],
         noChanges: mayChange(preview) ? '' : 'It may change nothing.', earlier: earlier.messages,
@@ -337,7 +338,7 @@ export class AgentRuns implements Agents {
       if (full ||= body.length > room) { leave(`Left out: earlier messages can have ${EARLIER.all.toLocaleString('en')} characters together. Leave out a newer one to make room.`); continue; }
       room -= body.length;
       from.push(...origin);
-      texts.unshift({ date: minute(run.started), body });
+      texts.unshift({ run: run.id, date: minute(run.started), body });
       messages.push({ ...item, included: true, reply: !!run.reply, notes, size: body.length, message: cuts.join(' ') });
     }
     return { texts, left: messages.filter(m => !m.included).length, messages, from };
@@ -561,8 +562,13 @@ function told(entry: Entry) {
   return (state === 'conflict' || state === 'stopped') && entry.steps.some(s => s.state === 'done') ? 'made, at least in part' : TOLD[state];
 }
 
-/** Without control, direction and other invisible characters, which could hide text from the user. The joiners in emoji and some scripts stay. */
-const visible = (text: string) => text.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}\p{Cs}]/gu, '').trim();
+/** Without the characters that do not show, which could hide text from the user, and without halves of characters. What emoji and some scripts need stays. */
+function visible(text: string) {
+  const lines = text.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/\p{Cs}/gu, '');
+  let clean = '', from = 0;
+  for (const { index, length } of hiddenCharacters(lines)) { clean += lines.slice(from, index); from = index + length; }
+  return (clean + lines.slice(from)).trim();
+}
 /** At most this long, and never through the middle of a character. */
 const cut = (text: string, length: number) => text.length > length ? text.slice(0, length).replace(/[\ud800-\udbff]$/, '') : text;
 const minute = (time: number) => new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');

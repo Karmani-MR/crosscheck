@@ -111,8 +111,8 @@ export interface EarlierMessage {
   readonly message: string;
 }
 
-/** `path` is the note or the folder, whose name counts too, and empty for the other parts. 'role' is the agent's name and job. */
-export interface HiddenIn { part: 'task' | 'instructions' | 'role' | 'folder' | 'note'; path: string; kind: HiddenKind; count: number }
+/** `path` is the note or the folder, whose name counts too, for 'earlier' the ID of the run, as in `Plan.earlier`, and empty for the other parts. 'role' is the agent's name and job. */
+export interface HiddenIn { part: 'task' | 'instructions' | 'role' | 'folder' | 'note' | 'earlier'; path: string; kind: HiddenKind; count: number }
 
 export interface AgentRun {
   id: string;
