@@ -322,7 +322,8 @@ export class LiveStore implements Store {
     this.changed(file);
     this.savePrefs(provider, { model: ask.model });
     void this.setSettings({ provider: provider.id });
-    if (active.fresh) await this.nameChat(file, ask.question);
+    // The title goes out with every later message, so it must not bring back what the user took out of this one.
+    if (active.fresh && ask.packet.includes(ask.question.trim())) await this.nameChat(file, ask.question);
     void this.finishRun(active, provider, turn, ask);
     return begun;
   }

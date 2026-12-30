@@ -1053,6 +1053,26 @@ assert.match(o.read(paddle), /^# How long is a paddle\?$/m);
 await ask(paddle, 'And a short one?');
 assert.ok(existsSync(path.join(o.vault, paddle)));
 
+step('a word taken out of the first message does not come back as the name of the chat');
+owned = await good('newChat');
+const insolvent = { path: owned, provider: 'codex', model: '', question: 'Is ZEBRAFISH Ltd insolvent?' };
+await good('send', { ...insolvent, packet: (await good('preview', insolvent)).text.replaceAll('ZEBRAFISH', '[client]'), seen: true });
+await until('its answer', () => state(owned, 't1') === 'answered');
+assert.ok(!lastRun().prompt.includes('ZEBRAFISH') && lastRun().prompt.includes('Is [client] Ltd insolvent?'));
+assert.match(o.read(owned), /^# New chat$/m);
+assert.ok(!(await call('get')).pages.some(p => /ZEBRAFISH/i.test(p.path + p.title)));
+for (const [turn, question] of [['t2', 'What should I check next?'], ['t3', 'Anything else?']]) {
+  const next = { path: owned, provider: 'codex', model: '', question };
+  await good('send', { ...next, packet: (await good('preview', next)).text, seen: true });
+  await until('its answer', () => state(owned, turn) === 'answered');
+  assert.ok(lastRun().prompt.includes(question) && !lastRun().prompt.includes('ZEBRAFISH'));
+}
+// An edit elsewhere in the text leaves the question as it was typed.
+owned = await good('newChat');
+const cheapest = { path: owned, provider: 'codex', model: '', question: 'Which rack is cheapest?' };
+await good('send', { ...cheapest, packet: `Be brief.\n\n${(await good('preview', cheapest)).text}`, seen: true });
+await until('its answer', () => existsSync(path.join(o.vault, at('Which rack is cheapest'))) && state(at('Which rack is cheapest'), 't1') === 'answered');
+
 step('the question is sent even when the chat cannot be renamed');
 owned = await good('newChat');
 await o.page.evaluate(() => { const m = window.app.fileManager; window.realRename = m.renameFile; m.renameFile = () => Promise.reject(new Error('no')); });
