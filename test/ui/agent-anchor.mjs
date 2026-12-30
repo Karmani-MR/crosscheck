@@ -29,6 +29,7 @@ try {
     for (const n of ['a', 'b', 'c', 'd']) await vault.create(`Repro/${n}.md`, `${n} line\n`);
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
 
+  await o.allowNotes();
   await E(g => g.turnOn(true));
   const settings = { job: 'Test', instructions: '', model: '', enabled: true, folders: [{ path: 'Repro', edit: true, create: true }] };
   const aId = (await E((g, s) => g.saveAgent({ ...s, name: 'Alpha' }), settings)).value;

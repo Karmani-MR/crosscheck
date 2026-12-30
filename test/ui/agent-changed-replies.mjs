@@ -107,6 +107,7 @@ try {
     window.desk = tab.view;
     tab.view.go({ kind: 'task', id: made.value });
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  await o.allowNotes();
   await size(sizes[0]);
   await task.fill('Remove the old fleet list.');
   await choose('Fleet', 'Dock', 'Tides');

@@ -64,6 +64,7 @@ try {
       window.agentTabs.push(leaf);
     }
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  await o.allowNotes();
 
   let sample = 0;
   for (const name of ['approve', 'leave-out', 'undo']) {

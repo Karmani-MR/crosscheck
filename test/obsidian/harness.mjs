@@ -148,6 +148,14 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
 
   return {
     page, errors, version, vault: folder,
+    /** An agent gets no note until the note settings allow its AI. The finder needs a moment to have read the notes. */
+    allowNotes: async (choice = { scope: 'whole', excluded: [] }) => {
+      await page.evaluate(([id, choice]) => {
+        const { notes } = window.app.plugins.plugins[id].store;
+        if (!notes.choose(choice).ok || !notes.allow('codex', true).ok) throw new Error('Note choices were not saved');
+      }, [manifest.id, choice]);
+      await wait(1700);
+    },
     read: name => readFileSync(path.join(folder, name), 'utf8'),
     shot: async (name, from = page) => { mkdirSync(path.join(root, 'artifacts'), { recursive: true }); await from.screenshot({ path: path.join(root, 'artifacts', `${name}.png`) }); },
     /** Newer versions open settings in a window of their own. Returns the page that shows them. */

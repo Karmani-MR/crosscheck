@@ -86,6 +86,7 @@ try {
       folders: [{ path: 'Shop', edit: true, create: false }, { path: 'Guide', edit: false, create: false }],
     });
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  await o.allowNotes();
   assert.ok(agent.ok, agent.message);
 
   // 1. Hostile reply and hostile task payloads.

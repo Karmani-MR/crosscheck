@@ -28,6 +28,7 @@ try {
     return store.agents.saveAgent({ name: 'Editor', job: 'Edit the guide', instructions: '', enabled: true, model: '',
       folders: [{ path: 'Trips', edit: true, create: true }] });
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  await o.allowNotes({ scope: 'folders', folders: ['Trips'], excluded: [] });
   assert.ok(made.ok, made.message);
   const editor = desk.locator('[data-place="task:' + made.value + '"]:visible');
   const openTab = async () => {

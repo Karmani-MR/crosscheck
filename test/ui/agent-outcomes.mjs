@@ -77,6 +77,7 @@ try {
     return store.agents.saveAgent({ name: 'Trip planner', job: 'Prepare the kayak trips', instructions: '', enabled: true, model: '',
       folders: [{ path: 'Shop', edit: true, create: false }, { path: 'Guide', edit: false, create: false }] });
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs'), notes]);
+  await o.allowNotes();
   assert.ok(agent.ok, agent.message);
   const changed = await run('Add the high tide time to the launch plan.', 'I added the 9 am tide to the launch plan.',
     [append('Launch.md', 'High tide at 9 am.')]);

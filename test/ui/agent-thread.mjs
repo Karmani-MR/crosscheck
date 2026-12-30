@@ -61,6 +61,7 @@ try {
     await vault.create('Guide/Packing list.md','Bring a hat.\n');
     await vault.create('Guide/Front desk.md','Open at nine.\n');
   },[manifest.id,path.join(root,'test/fixtures/fake-tool.mjs')]);
+  await o.allowNotes();
   assert.ok((await engine('turnOn',true)).ok);
   const settings = {job:'Update the guide',instructions:'',model:'',enabled:true,folders:[{path:'Guide',edit:true,create:true}]};
   const a = await engine('saveAgent',{...settings,name:'Guide editor'});

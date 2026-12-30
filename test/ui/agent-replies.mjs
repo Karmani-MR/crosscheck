@@ -45,6 +45,7 @@ try {
     return store.agents.saveAgent({ name: 'Reader', job: 'Answer questions', instructions: '', enabled: true, model: '',
       folders: [{ path: 'Guide', edit: false, create: false }] });
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  await o.allowNotes();
   assert.ok(agent.ok, agent.message);
   const tasks = ['Check the map.', 'Count the paddles.', 'List the stops.', 'Check the wind.',
     'Review the\u200b route.', 'Is the dock open?'];

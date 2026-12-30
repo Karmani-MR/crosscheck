@@ -20,7 +20,8 @@ try {
     if (!result.ok) throw new Error(result.message);
     app.commands.executeCommandById('crosscheck:open-agents');
   }, [manifest.id, keycap]);
-  await pane('button').first().click();
+  await o.allowNotes();
+  await pane('[data-action="new-agent"]').click();
   await add.click();
   await page.locator('.prompt-input').fill('AGENTS.md');
   await page.locator('.suggestion-note').filter({ hasText: /Unavailable:.*reserved/i }).first().waitFor();

@@ -126,6 +126,7 @@ try {
     window.desk = leaf.view;
     leaf.view.containerEl.style.width = '345px';
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  await o.allowNotes();
   await action('prepare').click();
   await action('agent-tools').click();
   await desk.locator('[data-field="task"]:visible').fill('Check the guide.');

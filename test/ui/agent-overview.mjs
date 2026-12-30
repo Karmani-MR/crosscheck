@@ -41,6 +41,7 @@ try {
     const undo = agents.undo.bind(agents);
     agents.undo = (...args) => { window.undoAttempts++; return undo(...args); };
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  await o.allowNotes();
   const done = await start('Add the launch time.', undefined, [{ kind: 'append', file: 'Launch.md', text: 'High tide at 9.' }]);
   await settled(done);
   await page.evaluate(() => {
