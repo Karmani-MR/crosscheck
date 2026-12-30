@@ -55,8 +55,9 @@ test('forget reports a failed trash instead of claiming success', async () => {
   const f = fakes(); f.vault.trash = async () => { throw new Error('no trash'); };
   const b = await open(f); const w = writeMemory(b, ctx); w.setText('Fact.'); await w.approve();
   const id = (await b.usable(ctx)).memories[0]!.id;
-  assert.match(await forgetQuestion(b, id, 'Fact.', 'system').run(), /could not/);
-  assert.equal((await b.usable(ctx)).memories.length, 1);
+  // Changed by the stop-first rule (review of 96f1ee85): Forget stops the memory even when the trash fails, and says the note is still there.
+  assert.match(await forgetQuestion(b, id, 'Fact.', 'system').run(), /couldn't move its note to the trash/);
+  assert.equal((await b.usable(ctx)).memories.length, 0);
 });
 
 test('re-approval list: one row per memory, each press approves only its own', async () => {

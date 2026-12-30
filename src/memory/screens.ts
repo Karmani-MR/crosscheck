@@ -54,7 +54,7 @@ export class Card {
     this.settled = true;
     let r;
     try { r = await this.book.approve(this.draft.id, this.ctx); }
-    catch (e) { this.book.restore(this.draft); this.settled = false; const m = e instanceof Error ? e.message : ''; return { problem: m === IN_FLIGHT ? IN_FLIGHT : m === 'unconfirmed' ? "Crosscheck couldn't confirm this memory was saved, so it isn't used yet. Approve it again from the memory list." : 'Crosscheck could not save this as a memory. Try again.', remains: [] }; }
+    catch (e) { this.book.restore(this.draft); this.settled = false; const m = e instanceof Error ? e.message : ''; return { problem: m === IN_FLIGHT ? IN_FLIGHT : m === 'unconfirmed' ? "Crosscheck couldn't confirm this memory was saved, so it isn't used for now. If it isn't in the memory list after a restart, approve it again." : 'Crosscheck could not save this as a memory. Try again.', remains: [] }; }
     if (!r.ok) { if (!['already-settled', 'memory-gone'].includes(r.why)) { this.settled = false; this.draft = this.book.edit(this.draft.id, this.draft.text, this.ctx) ?? this.draft; } return { problem: REFUSED[r.why] ?? r.why, remains: [] }; }
     return { problem: '', remains: r.remains };
   }
@@ -86,7 +86,14 @@ export function forgetQuestion(book: MemoryBook, id: string, name: string, delet
   return {
     title: 'Forget this memory?', text: `"${name}" moves to ${p.where}. Crosscheck stops using it and removes it from its records.`,
     items: p.remains, more: 'Crosscheck can\'t remove these. If an AI or note suggests it again, you\'ll be told you forgot it.', action: 'Forget',
-    run: async () => { try { const r = await book.forget(id, deleted); if (!r) return 'That memory is already gone.'; done?.(); return r.notFound ? 'No note was found, so nothing was moved. Crosscheck has stopped using this memory.' : ''; } catch (e) { return e instanceof Error && e.message === 'records-unreadable' ? REFUSED['records-unreadable']! : 'Crosscheck could not move the note to the trash, so nothing was forgotten.'; } },
+    run: async () => {
+      try {
+        const r = await book.forget(id, deleted); if (!r) return 'That memory is already gone.'; done?.();
+        if (r.unsaved) return "Crosscheck has stopped using this memory, but couldn't save that yet. If it shows up again after a restart, press Forget again.";
+        if (r.trashFailed) return "Crosscheck has stopped using this memory, but couldn't move its note to the trash yet. You can delete the note yourself.";
+        return r.notFound ? 'No note was found, so nothing was moved. Crosscheck has stopped using this memory.' : '';
+      } catch (e) { return e instanceof Error && e.message === 'records-unreadable' ? REFUSED['records-unreadable']! : 'Crosscheck could not forget this memory. Nothing was changed.'; }
+    },
   };
 }
 
@@ -98,7 +105,7 @@ export async function reapprovalList(book: MemoryBook, ctx: Context) {
     if (n.why === 'source-changed' && n.id) {
       const id = n.id; let done = false;
       rows.push({ path: n.path, text: null as string | null, source: '', warnings: [] as string[], why: REFUSED['source-changed']!, approve: null as null | (() => Promise<string>),
-        keep: async () => { if (done) return REFUSED['already-settled']!; done = true; try { return (await book.keepAfterSourceChanged(id, ctx)) ? '' : 'That memory is gone.'; } catch { done = false; return REFUSED['records-unreadable']!; } },
+        keep: async () => { if (done) return REFUSED['already-settled']!; done = true; try { return (await book.keepAfterSourceChanged(id, ctx)) ? '' : 'That memory is gone.'; } catch (e) { done = false; return failWords(e); } },
         forgetId: id as string | null });
       continue;
     }
@@ -112,7 +119,7 @@ export async function reapprovalList(book: MemoryBook, ctx: Context) {
             const r = await book.keepAfterSourceRemoved(id, ctx);
             if (r === 'kept' || r === 'source-back') return '';
             done = false; return r === 'excluded' ? REFUSED['source-excluded']! : 'That memory is gone.';
-          } catch { done = false; return REFUSED['records-unreadable']!; }
+          } catch (e) { done = false; return failWords(e); }
         },
         forgetId: id as string | null });
       continue;
@@ -122,8 +129,17 @@ export async function reapprovalList(book: MemoryBook, ctx: Context) {
     let done = false; const id = n.id, shown = card?.text ?? '';
     rows.push({
       path: n.path, text: card?.text ?? null, source: card ? `${card.sourceLabel}${card.untrusted ? ' (untrusted)' : ''}` : '', warnings: card?.warnings ?? [], why: card?.refused ? (REFUSED[card.refused] ?? card.refused) : REFUSED[n.why] ?? n.why,
-      keep: null, forgetId: n.id, approve: card && !card.refused ? async () => { if (done) return REFUSED['already-settled']!; done = true; try { const r = await book.reapprove(id, shown, ctx); if (!r.ok) done = false; return r.ok ? '' : REFUSED[r.why!] ?? r.why!; } catch { done = false; return REFUSED['records-unreadable']!; } } : null,
+      keep: null, forgetId: n.id, approve: card && !card.refused ? async () => { if (done) return REFUSED['already-settled']!; done = true; try { const r = await book.reapprove(id, shown, ctx); if (!r.ok) done = false; return r.ok ? '' : REFUSED[r.why!] ?? r.why!; } catch (e) { done = false; return failWords(e); } } : null,
     });
   }
   return rows;
+}
+
+/** Plain words for a save that failed in the memory list. */
+function failWords(e: unknown) {
+  const m = e instanceof Error ? e.message : '';
+  if (m === IN_FLIGHT) return IN_FLIGHT;
+  if (m === 'unconfirmed') return REFUSED['unconfirmed']!;
+  if (m === 'records-unreadable') return REFUSED['records-unreadable']!;
+  return 'Crosscheck could not save this change. Nothing was changed; try again.';
 }

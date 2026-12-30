@@ -290,12 +290,11 @@ test('B1 [ATTACK]: timed-out vault.write in correction approve() lands AFTER sub
     await assert.rejects(() => b.approve(corr.id, env.ctx), /write-failed/);
 
     // Queue immediately moved on! User clicks Forget!
-    // Changed by the in-flight rule: while the timed-out write is still going, Forget refuses and changes nothing.
-    const { IN_FLIGHT } = await import(pathToFileURL(path.join(REPO, 'src/memory/steady.ts')).href);
-    await assert.rejects(() => b.forget(d.id, 'local'), (e: Error) => e.message === IN_FLIGHT);
-    // Now wait for the timed-out vault.write from the failed approve() to land; then Forget works and nothing comes back.
+    // Changed by the stop-first rule (review of 96f1ee85): Forget stops the memory at once; the note is trashed once the late write has landed.
+    const fr = await b.forget(d.id, 'local');
+    assert.equal(fr?.trashFailed, true);
+    assert.equal((await b.usable(env.ctx)).memories.length, 0, 'stopped at once');
     await new Promise(r => setTimeout(r, 140));
-    assert.ok(await b.forget(d.id, 'local'));
     assert.equal(m.notes.has(memPath), false, 'forget() trashed the note');
     await new Promise(r => setTimeout(r, 50));
     const recreated = m.notes.has(memPath);

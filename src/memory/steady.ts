@@ -24,13 +24,15 @@ export class InFlight extends Error { constructor() { super(IN_FLIGHT); } }
  * So nothing late can land over a newer change or bring back a trashed note, and no rewrite tricks are needed.
  */
 class Changes {
-  private busy = new Set<string>();
+  private busy = new Map<string, Promise<unknown>>();
   constructor(private ms: number) {}
+  /** Resolves once nothing for this file is still under way. */
+  async settled(name: string) { while (this.busy.has(name)) await this.busy.get(name)!.catch(() => {}); }
   run(name: string, what: string, call: () => Promise<void>): Promise<void> {
     if (this.busy.has(name)) return Promise.reject(new InFlight());
     const p = call();
     return limit(p, this.ms, `${what} ${name}`).catch(e => {
-      if (e instanceof TimedOut) { this.busy.add(name); const done = () => { this.busy.delete(name); }; p.then(done, done); }
+      if (e instanceof TimedOut) { const done = () => { this.busy.delete(name); }; this.busy.set(name, p.then(done, done)); }
       throw e;
     });
   }
@@ -44,6 +46,7 @@ export function steadyVault(v: VaultIO, ms = FILE_LIMIT_MS): VaultIO {
     // Not tried again: a lost answer may mean it was moved. Forget checks the note afterwards.
     trash: (p, where) => c.run(p, 'trash', () => v.trash(p, where)),
     list: f => twice(() => v.list(f), ms, `list ${f}`),
+    settled: p => c.settled(p),
   };
   if (v.exists) { const ex = v.exists.bind(v); out.exists = p => twice(() => ex(p), ms, `exists ${p}`); }
   return out;

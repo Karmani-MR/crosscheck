@@ -3,14 +3,23 @@ import { createHmac, randomBytes } from 'node:crypto';
 import type { RecordFile } from './types';
 
 export interface PrivateIO { read(name: string): Promise<string | null>; write(name: string, text: string): Promise<void> }
-const RECORDS = 'memory-records.json', KEY = 'memory-key';
+const RECORDS = 'memory-records.json', KEY = 'memory-key', STOPPED = 'memory-stopped.json';
 /** The longest the anchor search runs before it lets the window draw again. */
 const SLICE_MS = 8;
 /** The rough place is stored in steps of this many characters, never the exact offset. */
 export const PLACE_STEP = 256;
 
 export class Records {
-  private constructor(private io: PrivateIO, private key: Buffer, public file: RecordFile, public readonly broken: boolean) {}
+  private constructor(private io: PrivateIO, private key: Buffer, public file: RecordFile, public readonly broken: boolean, private stopped: Set<string>) {}
+  /**
+   * Marc forgot this memory. It is dropped here at once; the id is also written to a small separate file, so it stays stopped
+   * after a restart even if the records file can't be written right now. Throws if that write fails; the drop here stands either way.
+   */
+  async stop(id: string) {
+    this.file.memories = this.file.memories.filter(m => m.id !== id);
+    this.stopped.add(id);
+    await this.io.write(STOPPED, JSON.stringify([...this.stopped]));
+  }
   static async open(io: PrivateIO, vaultPath: string, folder: string) {
     let k = await io.read(KEY), broken = false;
     if (k === null) { k = randomBytes(32).toString('hex'); await io.write(KEY, k); }
@@ -25,7 +34,12 @@ export class Records {
     if (broken) file = { version: 1, vaultPath, folder, memories: [], forgotten: [] };
     // Test builds of 92b8dd25 stored a rolling hash of the words; it is dropped here and gone from the file at the next save.
     for (const m of file.memories) if (m.anchor && 'roll' in m.anchor) delete (m.anchor as { roll?: number }).roll;
-    return new Records(io, Buffer.from(k.trim(), 'hex'), file, broken);
+    // Forgotten memories stay forgotten, whatever the records file still says. An unreadable list stops everything.
+    const sraw = await io.read(STOPPED); let stopped = new Set<string>();
+    if (sraw !== null) { try { const a = JSON.parse(sraw); if (Array.isArray(a) && a.every(x => typeof x === 'string')) stopped = new Set(a); else broken = true; } catch { broken = true; } }
+    if (broken) file = { version: 1, vaultPath, folder, memories: [], forgotten: [] };
+    file.memories = file.memories.filter(m => !stopped.has(m.id));
+    return new Records(io, Buffer.from(k.trim(), 'hex'), file, broken, stopped);
   }
   /** Keyed hash, so a short fact can't be guessed from it. */
   hash(text: string) { return createHmac('sha256', this.key).update(normalize(text)).digest('hex'); }
