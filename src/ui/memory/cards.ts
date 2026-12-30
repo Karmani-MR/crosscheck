@@ -60,7 +60,9 @@ export class ReapproveModal extends Modal {
     for (const row of await reapprovalList(this.book, this.ctx)) {
       const li = list.createEl('li');
       li.createDiv({ text: row.text ?? row.path });
-      const status = li.createDiv({ cls: 'crosscheck-faint', text: row.approve ? '' : String(row.why) });
+      if (row.source) li.createDiv({ cls: 'crosscheck-source', text: `Source: ${row.source}` });
+      for (const w of row.warnings) li.createDiv({ cls: 'crosscheck-faint', text: w });
+      const status = li.createDiv({ cls: 'crosscheck-faint', text: String(row.why ?? '') });
       if (!row.approve) continue;
       const run = row.approve;
       const b = button(li, { text: 'Approve this one', run: () => { b.disabled = true; void run().then(p => { status.setText(p || 'Approved'); if (p) b.disabled = false; }); } });

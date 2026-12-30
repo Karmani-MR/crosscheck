@@ -38,6 +38,15 @@ export function sourceLabel(s: Source) {
   if (s.origin === 'ai' || s.origin === 'website') return `From your note ${basename(s.path)} (written by ${s.origin === 'ai' ? 'an AI' : 'a website'})`;
   return `From your note ${basename(s.path)}; Crosscheck can't tell who wrote it`;
 }
+/** The kind of source only, for the sent text. Names stay on screen. */
+export function sentSource(s: Source) {
+  if (s.kind === 'typed') return 'you wrote this';
+  if (s.kind === 'chat') return `from ${s.ai ? s.ai.replace(/[^\w .-]/g, '').slice(0, 30) : 'an AI'}'s answer`;
+  if (s.origin === 'marc') return 'from your note';
+  if (s.origin === 'ai') return 'from a note written by an AI';
+  if (s.origin === 'website') return 'from a note from a website';
+  return 'from a note, author unknown';
+}
 export const isUntrusted = (s: Source) => s.kind === 'chat' || (s.kind === 'note' && s.origin !== 'marc');
 /** Typed memories have no source to warn about. */
 const sourceKey = (s: Source) => s.kind === 'typed' ? null : `${s.kind}:${s.path}:${s.ai ?? ''}`;
@@ -92,6 +101,10 @@ export class MemoryBook {
     if (d.refused) return { ok: false, why: d.refused };
     const old = d.replaces ? this.records.file.memories.find(m => m.id === d.replaces) : undefined;
     if (d.replaces && !old) { this.drafts.delete(draftId); return { ok: false, why: 'memory-gone' }; }
+    if (old) {
+      const now = await this.vault.read(this.currentPath(old));
+      if (now === null || this.records.hash(noteBody(now)) !== old.hash) return { ok: false, why: 'note-changed' };
+    }
     this.drafts.delete(draftId);
     const approved = this.now().toISOString();
     const rec: MemoryRecord = old
@@ -114,7 +127,7 @@ export class MemoryBook {
     const rec = this.records.file.memories.find(m => m.id === id); if (!rec) return null;
     if (this.records.broken) throw new Error('records-unreadable');
     const preview = this.forgetPreview(deleted);
-    await this.vault.trash(rec.path, deleted === 'local' ? 'local' : 'system');
+    if (await this.vault.read(rec.path) !== null) await this.vault.trash(rec.path, deleted === 'local' ? 'local' : 'system');
     for (const [k, d] of this.drafts) if (d.replaces === id) this.drafts.delete(k);
     this.records.file.memories = this.records.file.memories.filter(m => m.id !== id);
     const key = sourceKey(rec.source);
@@ -136,6 +149,12 @@ export class MemoryBook {
     if (!m) return false; delete m.paused; await this.records.save(); return true;
   }
 
+  /** Folders to protect in the agent file gate and leave out of the note search: the current one and every recorded one. */
+  protectedPaths() {
+    const set = new Set([this.folder]);
+    for (const m of this.records.file.memories) set.add(m.path.split('/').slice(0, -1).join('/'));
+    return [...set].filter(Boolean);
+  }
   private currentPath(m: MemoryRecord) { return `${this.folder}/${m.path.split('/').pop()}`; }
   /** The card for re-approval after a move, rename or new computer: the note's current text, with the same checks. */
   async reapprovalCard(id: string, ctx: Context) {
@@ -156,7 +175,7 @@ export class MemoryBook {
   }
 
   /** Memories that may be used now, and those that need Marc first. A note without a matching record is never used. */
-  async usable() {
+  async usable(ctx: Pick<Context, 'excluded'>) {
     const fileMoved = this.records.moved(this.vaultPath, this.folder);
     type Why = 'changed' | 'moved' | 'paused' | 'missing' | 'no-record' | 'records-unreadable';
     const memories: Memory[] = [], needsApproval: { id: string | null; path: string; why: Why }[] = [];
@@ -165,6 +184,7 @@ export class MemoryBook {
       known.add(this.currentPath(rec));
       if ((rec.confirmedIn ? rec.confirmedIn !== this.here : fileMoved) || !rec.path.startsWith(this.folder + '/')) { needsApproval.push({ id: rec.id, path: this.currentPath(rec), why: 'moved' }); continue; }
       if (rec.paused) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
+      if (rec.source.kind !== 'typed' && (ctx.excluded(rec.source.path) || await this.vault.read(rec.source.path) === null)) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
       const note = await this.vault.read(rec.path);
       if (note === null) { needsApproval.push({ id: rec.id, path: rec.path, why: 'missing' }); continue; }
       const text = noteBody(note);

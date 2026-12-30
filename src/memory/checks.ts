@@ -9,7 +9,10 @@ export const hasHiddenCharacters = (text: string) => HIDDEN.test(crlf(text)) || 
 /** Second line of defence when text is placed in the sent block. */
 export const flatten = (text: string) => text.replace(new RegExp(HIDDEN.source, 'gu'), '').replace(/[\u0000-\u001F\u007F-\u009F]+/g, ' ').replace(/\s+/g, ' ').trim();
 
-const SECRET = [
+import { hideKeys } from '../context/private';
+
+/** Shared with vault context: either list finding a key refuses the memory. */
+export const SECRET_PATTERNS: RegExp[] = [
   /\b(sk|pk|rk)[-_][A-Za-z0-9_-]{16,}/, /\bgh[pousr]_[A-Za-z0-9]{20,}/, /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
   /\bAKIA[0-9A-Z]{16}\b/, /\bAIza[0-9A-Za-z_-]{30,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\b(password|passwd|passphrase|passcode|pwd|api[ _-]?key|secret|token|pin)('s|s)?\s*(is\b|:|=)\s*\S{4,}/i,
@@ -17,9 +20,14 @@ const SECRET = [
   /\bbearer\s+[A-Za-z0-9._~+/=-]{12,}/i, /\b[0-9a-f]{32,}\b/i,
   /(?<![A-Za-z0-9+_])(?=[A-Za-z0-9+_]*\d)(?=[A-Za-z0-9+_]*[A-Za-z])[A-Za-z0-9+_]{40,}={0,2}(?![A-Za-z0-9+_])/,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./,
+  /\b(passwort|kennwort|contrase\u00f1a|mot de passe|wifi key|wi-fi key|wlan key|network key|pw|pass|recovery phrase|seed phrase|mnemonic|recovery code|backup code|private key|secret key|access key)\s*(is\b|:|=)\s*\S{3,}/i,
+  /\bpin\s*(is\b|:|=)?\s*\d{4,8}\b/i,
+  /\b[A-Z][A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD|PASS)[A-Z0-9_]*\s*[=:]\s*\S{6,}/,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@]+@/i,
+  /\b(hf_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xai-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16})/,
 ];
 /** Wording that looks like a key or password. It can never be approved. */
-export const looksLikeSecret = (text: string) => SECRET.some(r => r.test(text));
+export const looksLikeSecret = (text: string) => SECRET_PATTERNS.some(r => r.test(text)) || hideKeys(text).keys > 0;
 
 const PERSONAL = [
   /\b\d{1,5}\s+[A-Z][a-z]+(\s[A-Z][a-z]+)*\s(St|Street|Ave|Avenue|Rd|Road|Blvd|Lane|Ln|Dr|Drive|Ct|Court|Way|Pl|Place)\b\.?/,

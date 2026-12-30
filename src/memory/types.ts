@@ -20,5 +20,5 @@ export interface MemoryRecord {
 export interface ForgottenRecord { sourceHash: string; forgotten: string }
 export interface RecordFile { version: 1; vaultPath: string; folder: string; memories: MemoryRecord[]; forgotten: ForgottenRecord[] }
 export interface Memory { id: string; path: string; text: string; record: MemoryRecord }
-export interface Picked { id: string; path: string; text: string; sourceLabel: string; approved: string; untrusted: boolean; reason: string }
+export interface Picked { id: string; path: string; text: string; sourceLabel: string; /** What the AI is told about the source: the kind only, never a note name. */ sentSource: string; approved: string; untrusted: boolean; reason: string }
 export interface LeftOut { id: string; path: string; why: 'too-long' | 'personal-details' | 'changed' | 'needs-approval' }

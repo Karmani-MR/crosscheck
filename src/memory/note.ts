@@ -2,7 +2,7 @@
 export const PREFIX = 'crosscheck-memory';
 export function renderNote(text: string, sourceLabel: string, approved: string) {
   const q = (s: string) => JSON.stringify(s);
-  return `---\n${PREFIX}: true\n${PREFIX}-source: ${q(sourceLabel)}\n${PREFIX}-approved: ${q(approved)}\n---\n${text.trim()}\n`;
+  return `---\n${PREFIX}: true\ncrosscheck-context: false\n${PREFIX}-source: ${q(sourceLabel)}\n${PREFIX}-approved: ${q(approved)}\n---\n${text.trim()}\n`;
 }
 /** The fact itself, without properties. */
 export function noteBody(note: string) {
@@ -11,3 +11,5 @@ export function noteBody(note: string) {
 }
 /** A file name from an id only, so old wording never stays in a name after a correction. */
 export const noteName = (id: string) => `Memory ${id}.md`;
+/** For the agent file gate and the note search: any note marked as a memory is refused, wherever it is. */
+export const isMemoryNote = (text: string) => /^---\r?\n[\s\S]*?^crosscheck-memory\s*:/m.test(text.slice(0, 4096));

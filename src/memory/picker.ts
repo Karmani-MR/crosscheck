@@ -1,13 +1,17 @@
 // Which approved memories go with a question. Local, fixed rules, no AI call.
 import { memoryLine } from './block';
 import { hasPersonalDetails } from './checks';
-import { isUntrusted, sourceLabel } from './lifecycle';
+import { isUntrusted, sentSource, sourceLabel } from './lifecycle';
 import type { AiId, LeftOut, Memory, Picked } from './types';
 
 /** Fixed share of vault context's 24,000 characters, counted as sent. */
 export const MEMORY_SHARE = 6000;
 /** AIs whose memory switch can't be turned on in this version. */
-export const isLockedOff = (ai: AiId) => /perplexity|sonar/i.test(ai);
+const PPLX = /perplexity|sonar|pplx/i;
+/** What Crosscheck knows about an AI beyond its id: its address, its model, and whether it is a program Marc added. */
+export interface AiInfo { address?: string; model?: string; program?: boolean }
+/** Perplexity, by id, address or model, and programs Marc added himself (Crosscheck can't limit what they do) stay off. */
+export const isLockedOff = (ai: AiId, info?: AiInfo) => PPLX.test(ai) || PPLX.test(info?.address ?? '') || PPLX.test(info?.model ?? '') || info?.program === true;
 
 // The whole question must be about Marc himself. Anything else is not broad.
 const LEAD = String.raw`^\s*(?:(?:hey|hi|ok|okay|so)[,\s]+)?(?:please[,\s]+)?(?:can you\s+|could you\s+)?`;
@@ -26,7 +30,7 @@ const STOP = new Set('about after again also and any are been before being both 
 const words = (t: string) => new Set((t.toLowerCase().match(/[a-z0-9][a-z0-9'-]{2,}/g) ?? []).filter(w => !STOP.has(w)));
 
 export interface PickInput {
-  question: string; memories: Memory[]; ai: AiId;
+  question: string; memories: Memory[]; ai: AiId; aiInfo?: AiInfo;
   /** Each AI's own memory switch. Permission for notes doesn't count. */
   memoryOn: (ai: AiId) => boolean;
   /** Ids Marc removed or added above Send. */
@@ -36,7 +40,7 @@ export interface PickResult { picked: Picked[]; leftOut: LeftOut[]; used: number
 
 export function pick(i: PickInput): PickResult {
   const none = { picked: [], leftOut: [], used: 0 };
-  if (isLockedOff(i.ai) || i.memoryOn(i.ai) !== true) return none;
+  if (isLockedOff(i.ai, i.aiInfo) || i.memoryOn(i.ai) !== true) return none;
   const broad = isBroadAboutMe(i.question), q = words(i.question);
   const seen = new Set<string>();
   const candidates = i.memories
@@ -48,17 +52,17 @@ export function pick(i: PickInput): PickResult {
   let used = 0;
   for (const { m, hits } of candidates) {
     if (hasPersonalDetails(m.text) && !i.added?.has(m.id)) { leftOut.push({ id: m.id, path: m.path, why: 'personal-details' }); continue; }
-    const label = sourceLabel(m.record.source), cost = memoryLine({ text: m.text, sourceLabel: label, approved: m.record.approved }).length + 1;
+    const label = sourceLabel(m.record.source), sent = sentSource(m.record.source), cost = memoryLine({ text: m.text, sentSource: sent, approved: m.record.approved }).length + 1;
     if (used + cost > MEMORY_SHARE) { leftOut.push({ id: m.id, path: m.path, why: 'too-long' }); continue; }
     used += cost;
     const reason = i.added?.has(m.id) ? 'You added it' : hits.length ? `Matches "${hits.slice(0, 3).join('", "')}"` : 'Broad question about you';
-    picked.push({ id: m.id, path: m.path, text: m.text, sourceLabel: label, approved: m.record.approved, untrusted: isUntrusted(m.record.source), reason });
+    picked.push({ id: m.id, path: m.path, text: m.text, sourceLabel: label, sentSource: sent, approved: m.record.approved, untrusted: isUntrusted(m.record.source), reason });
   }
   return { picked, leftOut, used };
 }
 
 /** Agents get only the memories Marc picked for that agent or run, never by folder access or matching. */
-export function pickForAgent(i: { memories: Memory[]; chosen: Set<string>; ai: AiId; memoryOn: (ai: AiId) => boolean }): PickResult {
-  if (isLockedOff(i.ai) || i.memoryOn(i.ai) !== true) return { picked: [], leftOut: [], used: 0 };
+export function pickForAgent(i: { memories: Memory[]; chosen: Set<string>; ai: AiId; aiInfo?: AiInfo; memoryOn: (ai: AiId) => boolean }): PickResult {
+  if (isLockedOff(i.ai, i.aiInfo) || i.memoryOn(i.ai) !== true) return { picked: [], leftOut: [], used: 0 };
   return pick({ question: '', memories: i.memories.filter(m => i.chosen.has(m.id)), ai: i.ai, memoryOn: () => true, added: i.chosen });
 }

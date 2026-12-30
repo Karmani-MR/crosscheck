@@ -18,7 +18,7 @@ test('write a memory: empty refused, then one press saves one, a second press do
   card.setText('Studies economics.');
   const [first, second] = await Promise.all([card.approve(), card.approve()]);
   assert.equal(first.problem, ''); assert.match(second.problem, /already/);
-  assert.equal((await b.usable()).memories.length, 1);
+  assert.equal((await b.usable(ctx)).memories.length, 1);
 });
 
 test('Remember this on a chat answer keeps the AI as source; on a note of unknown origin says so', async () => {
@@ -42,7 +42,7 @@ test('a key is refused on the card and the text can be fixed', async () => {
 
 test('correct shows where old wording remains; forget names the trash and what remains', async () => {
   const b = await open(); const w = writeMemory(b, ctx); w.setText('Lives in Springfield.'); await w.approve();
-  const id = (await b.usable()).memories[0]!.id;
+  const id = (await b.usable(ctx)).memories[0]!.id;
   const c = correctMemory(b, ctx, id, 'Lives in Springfield.') as Card; c.setText('Lives in Shelbyville.');
   const r = await c.approve(); assert.equal(r.problem, ''); assert.ok(r.remains.length > 0);
   const q = forgetQuestion(b, id, 'Lives in Shelbyville.', 'none');
@@ -53,9 +53,9 @@ test('correct shows where old wording remains; forget names the trash and what r
 test('forget reports a failed trash instead of claiming success', async () => {
   const f = fakes(); f.vault.trash = async () => { throw new Error('no trash'); };
   const b = await open(f); const w = writeMemory(b, ctx); w.setText('Fact.'); await w.approve();
-  const id = (await b.usable()).memories[0]!.id;
+  const id = (await b.usable(ctx)).memories[0]!.id;
   assert.match(await forgetQuestion(b, id, 'Fact.', 'system').run(), /could not/);
-  assert.equal((await b.usable()).memories.length, 1);
+  assert.equal((await b.usable(ctx)).memories.length, 1);
 });
 
 test('re-approval list: one row per memory, each press approves only its own', async () => {
@@ -64,7 +64,7 @@ test('re-approval list: one row per memory, each press approves only its own', a
   const moved = await open(f, '/v2'); const rows = await reapprovalList(moved, ctx);
   assert.equal(rows.length, 2);
   assert.equal(await rows[0]!.approve!(), ''); assert.match(await rows[0]!.approve!(), /already/);
-  assert.equal((await moved.usable()).memories.length, 1);
+  assert.equal((await moved.usable(ctx)).memories.length, 1);
 });
 
 import { pick, memoryGroup, memoryPart, mayRemember, type Memory } from '../../src/memory';
@@ -99,4 +99,11 @@ test('a failed save says so and the card can be tried again', async () => {
 test('ordinary sentences about passwords are not refused', () => {
   for (const t of ['Changed my password yesterday.', 'Reset my PIN today.']) assert.equal(refusal(t), null, t);
   assert.equal(refusal('my password hunter2.'), 'secret');
+});
+test('a memory changed outside Crosscheck can be approved again in the list, with its source shown', async () => {
+  const f = fakes(); const b = await open(f); const w = writeMemory(b, ctx); w.setText('Old.'); await w.approve();
+  const m = (await b.usable(ctx)).memories[0]!; f.files.set(m.path, f.files.get(m.path)!.replace('Old.', 'New.'));
+  const rows = await reapprovalList(b, ctx);
+  assert.equal(rows[0]!.text, 'New.'); assert.equal(rows[0]!.source, 'You wrote this');
+  assert.equal(await rows[0]!.approve!(), ''); assert.equal((await b.usable(ctx)).memories[0]!.text, 'New.');
 });
