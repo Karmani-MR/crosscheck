@@ -272,7 +272,14 @@ try {
   await desk.locator('.crosscheck-history summary').scrollIntoViewIfNeeded();
   await desk.locator('.crosscheck-history summary').click();
   await wait(800);
-  await desk.locator('[data-option="' + rBehind.id + '"] button').click();
+  const addBackBtn = desk.locator('[data-option="' + rBehind.id + '"] button');
+  await addBackBtn.scrollIntoViewIfNeeded();
+  const scrolledOutBeforeAddBack = await preview.evaluate(el => {
+    const r = el.getBoundingClientRect(), d = el.closest('.crosscheck-desk').getBoundingClientRect();
+    return r.top >= d.bottom || r.bottom <= d.top;
+  });
+  assert.equal(scrolledOutBeforeAddBack, true, 'Exact text should be scrolled out of view before Add back');
+  await addBackBtn.click();
   assert.equal((await start.innerText()).trim(), 'Check the text');
   assert.ok((await preview.inputValue()).includes('Quote from Behind: boat code 42.'));
   assert.equal((await runs()).find(x => x.id === rBehind.id).leftOut, false);
@@ -310,37 +317,55 @@ try {
   assert.ok(!(await preview.inputValue()).includes('Quote from Behind: boat code 42.'));
   const expectedAfterSwap = await preview.inputValue();
   await wait(800);
-  writeFileSync(script, JSON.stringify({ reply: 'Sent without Behind.', operations: [], delayMs: 0 }));
+  const crossTabReply = 'Unique cross-tab reply token 9173.';
+  writeFileSync(script, JSON.stringify({ reply: crossTabReply, operations: [], delayMs: 0 }));
   await start.click();
   await until(async () => callsCount() === beforeSwap + 1, 'send after behind swap');
   assert.equal(lastPrompt(), expectedAfterSwap);
   await until(async () => !['working', 'changing'].includes((await runs())[0].state), 'post swap run done');
+  const crossTabRun = (await runs())[0];
+  assert.equal(crossTabRun.reply, crossTabReply);
 
-  // 5. Cross-tab keepOut disarms and updates an already-checked tab on the same agent.
-  await taskBox.fill('Check cross-tab keepOut.');
-  await desk.locator('[data-earlier]:visible').first().waitFor();
-  const targetEarlierId = await desk.locator('[data-earlier]:visible').first().getAttribute('data-earlier');
-  await wait(800);
-  await start.click();
-  assert.equal((await start.innerText()).trim(), 'Run Planner');
-  const tab1Before = await preview.inputValue();
-  assert.ok(tab1Before.includes('<earlier-'));
-
-  await page.evaluate(async ([agentId, runId]) => {
+  // 5. Cross-tab keepOut disarms and updates an already-checked tab without any layout change.
+  // Open tab 2 first and settle layout before arming tab 1 so layout-change cannot mask a missed notification.
+  await page.evaluate(async agentId => {
     const { workspace } = window.app;
     window.tab1 = workspace.getLeavesOfType('crosscheck-agents')[0];
     window.tab2 = workspace.getLeaf('tab');
     await window.tab2.setViewState({ type: 'crosscheck-agents', active: true });
     window.tab2.view.go({ kind: 'task', id: agentId });
-    window.tab2.view.agents.keepOut(runId, true);
-  }, [agent.value, targetEarlierId]);
-  await wait(300);
-  await page.evaluate(() => window.app.workspace.setActiveLeaf(window.tab1, { focus: true }));
-  await wait(300);
-  assert.equal((await start.innerText()).trim(), 'Check the text');
-  assert.notEqual(await preview.inputValue(), tab1Before);
+    workspace.setActiveLeaf(window.tab1, { focus: true });
+  }, agent.value);
+  await desk.waitFor();
+  await wait(450);
 
-  // 6. Silent invisible-character disk edit opens marked preview; tab switch forgets the check.
+  await taskBox.fill('Check cross-tab keepOut.');
+  await desk.locator('[data-earlier="' + crossTabRun.id + '"]:visible').waitFor();
+  await wait(800);
+  await start.click();
+  assert.equal((await start.innerText()).trim(), 'Run Planner');
+  const tab1Before = await preview.inputValue();
+  assert.ok(tab1Before.includes(crossTabReply), 'Tab 1 preview must contain the target non-empty reply before keepOut');
+
+  const beforeCrossTab = callsCount();
+  const layoutCount = await page.evaluate(runId => {
+    let changes = 0;
+    const ref = window.app.workspace.on('layout-change', () => { changes++; });
+    try {
+      const done = window.tab2.view.agents.keepOut(runId, true);
+      if (!done.ok) throw Error(done.message);
+      return changes;
+    } finally {
+      window.app.workspace.offref(ref);
+    }
+  }, crossTabRun.id);
+  assert.equal(layoutCount, 0, 'Cross-tab keepOut test must not trigger layout-change');
+  // Immediate check on tab 1 without switching tabs or triggering layout events.
+  assert.equal((await start.innerText()).trim(), 'Check the text', 'Cross-tab keepOut must immediately disarm tab 1');
+  assert.ok(!(await preview.inputValue()).includes(crossTabReply), 'Cross-tab keepOut must immediately drop the reply from tab 1 preview');
+  assert.equal(callsCount(), beforeCrossTab, 'Cross-tab keepOut must not send anything');
+
+  // 6. Silent invisible-character disk edit opens marked preview (armed); tab switch forgets the check.
   await action('add-notes').click();
   await desk.locator('[data-note="Shop/Launch.md"]').click();
   await action('add-notes').click();
@@ -356,6 +381,7 @@ try {
   assert.equal(callsCount(), beforeInv);
   assert.equal(await preview.isVisible(), true);
   assert.match(await preview.inputValue(), /the\[U\+200B\] east ramp/);
+  assert.equal((await start.innerText()).trim(), 'Run Planner', 'Refusal opens marked preview and arms Run before tab switch');
   await page.evaluate(() => window.app.workspace.setActiveLeaf(window.otherTab, { focus: true }));
   await desk.waitFor({ state: 'hidden' });
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -364,19 +390,35 @@ try {
   await wait(300);
   assert.equal((await start.innerText()).trim(), 'Check the text');
 
-  // 7. Failed keepOut save keeps leftOut true, shows error, and keeps the run out of the exact text.
+  // 7. Failed keepOut save on both Leave out and Add back.
+  const leaveOutTarget = rMixed;
+  assert.ok(leaveOutTarget.reply.length > 0, 'Target for failed Leave out must have a non-empty reply');
+  assert.ok((await preview.inputValue()).includes(leaveOutTarget.reply), 'Target reply must be in preview before failed Leave out');
+  assert.ok(crossTabReply.length > 0 && !(await preview.inputValue()).includes(crossTabReply), 'Left-out target reply must be absent before failed Add back');
   chmodSync(stateDir, 0o500);
   try {
+    // 7a. Failed Leave out: message is dropped from this task, alert warns it could not be saved, leftOut stays true in memory.
+    await wait(800);
+    await desk.locator('[data-earlier="' + leaveOutTarget.id + '"] button').click();
+    await wait(300);
+    const leaveErr = await desk.locator('.crosscheck-plan [role="alert"]:visible').innerText();
+    assert.match(leaveErr, /This message is out now, but that could not be saved, so it can be back after a restart\./);
+    assert.equal((await start.innerText()).trim(), 'Check the text');
+    assert.equal((await runs()).find(x => x.id === leaveOutTarget.id).leftOut, true);
+    assert.ok(!(await preview.inputValue()).includes(leaveOutTarget.reply));
+
+    // 7b. Failed Add back: stays out alert shown, leftOut stays true, reply stays out of exact text.
     await wait(800);
     await desk.locator('.crosscheck-history summary').click();
     await wait(800);
-    await desk.locator('[data-option="' + targetEarlierId + '"] button').click();
+    await desk.locator('[data-option="' + crossTabRun.id + '"] button').click();
     await wait(300);
-    const errText = await desk.locator('.crosscheck-plan [role="alert"]:visible').innerText();
-    assert.ok(errText.length > 0, 'Failed keepOut save must show an alert');
-    const excludedRun = (await runs()).find(x => x.id === targetEarlierId);
+    const addErr = await desk.locator('.crosscheck-plan [role="alert"]:visible').innerText();
+    assert.match(addErr, /This message stays out, because the change could not be saved\./);
+    const excludedRun = (await runs()).find(x => x.id === crossTabRun.id);
     assert.equal(excludedRun.leftOut, true);
-    if (excludedRun.reply) assert.ok(!(await preview.inputValue()).includes(excludedRun.reply));
+    assert.equal(excludedRun.reply, crossTabReply);
+    assert.ok(!(await preview.inputValue()).includes(crossTabReply));
   } finally {
     chmodSync(stateDir, 0o700);
   }
