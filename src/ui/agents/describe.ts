@@ -6,12 +6,15 @@ import { button, fill, inFront, inUse, list, named, plural } from '../dom';
 import { Mic } from '../mic';
 import { label, remedy, usable } from '../providers';
 import type { Desk, NamesKept, Wish } from './desk';
+import { keepWords, takeOwn } from './owned';
 import { reveal } from './lines';
 
 /** All that this needs from the form it belongs to. It does not know where the fields are, or what they look like. */
 export interface DraftForm {
   /** Where a closed tab keeps its unsent words. */
   key: string;
+  /** Which form this is, if a closed tab left its fields. */
+  own?: object;
   /** What Save would use now. */
   draft(): Readonly<AgentDraft>;
   /** The only way into the form. `folders` comes only from a press on one folder. */
@@ -84,6 +87,7 @@ type Offer = FolderIdea & { named?: boolean };
 export class Describe extends Component {
   readonly el = createDiv({ cls: 'crosscheck-describe' });
   private wish: Wish;
+  private readonly hear = (words: string) => this.said(words);
   private waiting: Wish[];
   private log: HTMLElement;
   private asked: HTMLElement;
@@ -149,7 +153,8 @@ export class Describe extends Component {
     const { el } = this, { wishes } = desk.drafts;
     this.waiting = wishes.get(form.key) ?? [];
     wishes.set(form.key, this.waiting);
-    const wish = this.wish = this.waiting.pop() ?? { text: '', provider: '' };
+    const wish = this.wish = takeOwn<Wish>(this.waiting, form.own, own => ({ own, text: '', provider: '' }));
+    wish.hear = this.hear;
     const names: NamesKept | undefined = wish.names, words = this.words();
     this.notHis = names?.notHis ?? new Set();
     this.seen = names?.seen ?? new Map<string, Set<string>>();
@@ -291,10 +296,12 @@ export class Describe extends Component {
     const over = this.form.over();
     const words = this.words();
     this.wish.names = { notHis: this.notHis, seen: this.seen, form: JSON.stringify(words) };
-    if (!over && (this.wish.text || this.wish.provider || this.seen.size || PARTS.some(p => words[p].trim()))) this.waiting.push(this.wish);
+    // Also while words are still being written down for it, in this tab or one that was closed before.
+    const ours = (this.help.voice.speech?.about as { wish?: Wish } | undefined)?.wish === this.wish, waits = ours && this.help.voice.step !== 'idle';
+    if (!over && (waits || this.wish.text || this.wish.provider || this.seen.size || PARTS.some(p => words[p].trim()))) this.waiting.push(this.wish);
     if (over) this.guardNext();
     // Words for a form that was saved or cancelled have nowhere to go.
-    if (over && this.help.voice.speech?.about === this) this.help.voice.cancel();
+    if (over && ours) this.help.voice.cancel();
   }
 
   /** Save and Cancel bring another page under the pointer, where Undo of a run works at once. The rest of that double click is not for it. */
@@ -307,6 +314,8 @@ export class Describe extends Component {
   }
 
   focus() { this.text.focus(); }
+
+  get own() { return this.wish.own; }
 
   /** For the form to call when anything in its draft changed: typed, a folder added by hand, or another draft loaded. */
   changed() { if (!this.closed) this.draw('edit'); }
@@ -327,9 +336,7 @@ export class Describe extends Component {
   private said(words: string) {
     const add = (text: string) => [text.trimEnd(), words].filter(Boolean).join(' '), { text } = this, was = text.value;
     if (this.closed) {
-      const left = this.waiting.pop() ?? { text: '', provider: this.wish.provider, asked: this.wish.asked };
-      this.waiting.push({ ...left, text: add(left.text) });
-      new Notice('What you said is kept, and will be there when you open this agent form again.');
+      if (keepWords(this.waiting, this.wish, this.hear, words)) new Notice('What you said is kept, and will be there when you open this agent form again.');
       return;
     }
     if (was && text.doc.activeElement === text) {

@@ -1694,11 +1694,13 @@ try {
     await has(/Filled in/);
     await at('[data-cc="mic"]').click();
     await reopenAll(0);
-    await t(() => { window.t.voice.hear('Include lunch'); window.t.models['own-00000004'] = 'auto'; window.t.open(); });
+    // The form was opened again, so the words are for that tab, and not for one opened after it.
+    await t(() => { window.t.voice.hear('Include lunch'); window.t.models['own-00000004'] = 'auto'; window.t.tell(); window.t.open(); });
     await make(2);
-    assert.equal(await field('wish', 1).inputValue(), 'Include lunch');
-    await has(/This conversation was with Router \(added\), but it cannot write drafts/, 1);
-    assert.equal(await field('draft-ai', 1).inputValue(), '');
+    assert.equal(await field('wish').inputValue(), 'Include lunch');
+    assert.equal(await field('wish', 1).inputValue(), '');
+    await has(/This conversation was with Router \(added\), but it cannot write drafts/);
+    assert.equal(await field('draft-ai').inputValue(), '');
     assert.deepEqual(await askedOf(), ['own-00000004']);
   });
 
@@ -1921,6 +1923,31 @@ try {
     await waits('HELD');
     await press('keep-mine');
     assert.equal(await reopen(), '');
+  });
+
+  await check('Words still being written down go to the form that recorded them, not to the one closed after it', async () => {
+    await fresh();
+    await t(() => window.t.open());
+    for (const [view, provider, words] of [[0, 'codex', 'Alpha draft'], [1, 'claude', 'Beta draft']]) {
+      await page.evaluate(view => window.t.views[view].go({ kind: 'new', id: '' }), view);
+      await field('draft-ai', view).selectOption(provider);
+      await field('wish', view).fill(words);
+    }
+    const mic = page.locator('.workspace-leaf').first().locator('.crosscheck-describe [data-cc=mic]:visible');
+    await mic.click();
+    await page.waitForTimeout(700);
+    await mic.click();
+    for (const view of [0, 1]) await page.evaluate(view => window.t.close(view), view);
+    await t(() => window.t.voice.hear('Alpha dictation'));
+    const reopened = [];
+    // The closed leaves are gone from the page, so the new ones are the first and second again.
+    for (const view of [2, 3]) {
+      await t(() => window.t.open());
+      await page.evaluate(view => window.t.views[view].go({ kind: 'new', id: '' }), view);
+      reopened.push([await field('draft-ai', view - 2).inputValue(), await field('wish', view - 2).inputValue()]);
+    }
+    assert.deepEqual(reopened.sort(), [['claude', 'Beta draft'], ['codex', 'Alpha draft Alpha dictation']]);
+    assert.equal(await t(() => window.t.asked.length), 0);
   });
 
   await check('Words of a closed tab go to the AI that was asked, or to none', async () => {

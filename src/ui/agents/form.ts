@@ -27,6 +27,7 @@ export class AgentForm extends Pane {
   private start!: string;
   private waiting: FormDraft[];
   private older?: FormDraft;
+  private own?: object;
   private stale!: HTMLElement;
   private finished = false;
   private name!: HTMLInputElement;
@@ -42,11 +43,12 @@ export class AgentForm extends Pane {
     forms.set(key, this.waiting);
     this.loadSaved(this.current());
     const closed = this.waiting.pop();
+    this.own = closed?.own;
     if (closed?.version === this.version) this.draft = closed.fields;
     else this.older = closed;
     if (kind === 'new' && desk.help) {
       const inUse = () => !!this.el.doc.activeElement?.closest('.modal-container') || !!this.el.find('.crosscheck-agent-form')?.contains(this.el.doc.activeElement);
-      this.talk = this.addChild(new Describe(desk, desk.help, { key, draft: () => this.draft, fill: change => this.fill(change), inUse, over: () => this.finished }));
+      this.talk = this.addChild(new Describe(desk, desk.help, { key, own: this.own, draft: () => this.draft, fill: change => this.fill(change), inUse, over: () => this.finished }));
       this.el.append(this.talk.el);
     }
     this.register(() => {
@@ -56,7 +58,7 @@ export class AgentForm extends Pane {
   }
 
   private keepEdits() {
-    if (JSON.stringify(this.draft) !== this.start) this.waiting.push({ version: this.version, fields: structuredClone(this.draft) });
+    if (JSON.stringify(this.draft) !== this.start) this.waiting.push({ version: this.version, fields: structuredClone(this.draft), own: this.talk?.own ?? this.own });
   }
 
   private current() { return this.desk.agents.get().agents.find(a => a.id === this.place.id); }
