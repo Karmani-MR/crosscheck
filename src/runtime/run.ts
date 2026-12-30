@@ -130,7 +130,10 @@ export async function run(input: RunInput): Promise<Outcome> {
   try {
     closed = whileOpen(remove);
     // On record before it exists, so that no crash leaves one behind that nobody knows of.
-    input.leftovers?.add(0, folder);
+    if (input.leftovers && !input.leftovers.add(0, folder)) {
+      const where = input.leftovers.record ? ` Look for ${input.leftovers.record} in this computer's temporary folder.` : '';
+      return { status: 'failed', message: `Crosscheck could not make a note of its temporary file, so it wrote and sent nothing.${where}`, notSent: true, partial: '', mayStillBeRunning: false };
+    }
     mkdirSync(folder, { mode: 0o700 });
     // An empty folder, so tools do not pick up instruction files from the vault, or read their own output.
     const cwd = path.join(folder, 'work'), asked = path.join(folder, 'question'), out = path.join(folder, 'answer');

@@ -1,6 +1,6 @@
 // What a draft leaves on the disk, and that what is sent is what was shown. With a home and a temp folder of its own, so nothing of the user is read.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import base, { type TestContext } from 'node:test';
@@ -26,10 +26,24 @@ const isFolder = (f: string) => { try { readdirSync(f); return true; } catch { r
 type Mode = 'good' | 'broken' | 'failing' | 'hang';
 const answer = { name: `Trips ${MARKER}`, job: MARKER, instructions: `- Keep ${MARKER}.`, note: MARKER, suggestedFolders: [] };
 
-async function setup(mode: Mode) {
+/** What holds the text while a run is under way: one private folder, on record. */
+function tracked(record: string) {
+  const [folder, ...others] = readdirSync(temp).filter(name => name.startsWith('crosscheck-run-'));
+  assert.ok(folder && !others.length);
+  const dir = join(temp, folder);
+  if (process.platform !== 'win32') assert.deepEqual([statSync(dir).mode & 0o77, statSync(join(dir, 'question')).mode & 0o77], [0, 0]);
+  assert.ok((JSON.parse(readFileSync(record, 'utf8')) as { folder?: string }[]).some(e => e.folder === dir), 'on record');
+  assert.deepEqual(traces().filter(f => !f.startsWith(dir)), [], 'and the text is nowhere else');
+  return dir;
+}
+
+async function setup(mode: Mode, watch?: () => void) {
   // Only now, because the runtime reads the home folder once, when it loads.
   const { AgentDrafter } = await import('../src/app/agent-drafter'), { AgentRuns } = await import('../src/app/agents');
   const { providers } = await import('../src/providers'), { run } = await import('../src/runtime/run');
+  const { crashFile } = await import('../src/app/crash-file'), { Leftovers } = await import('../src/runtime/leftovers');
+  const leftovers = new Leftovers(crashFile('crosscheck', vault));
+  const listed = join(temp, crashFile('crosscheck', vault).name!);
   const tool = join(seen, `tool-${mode}`), record = join(seen, `${mode}.json`);
   rmSync(record, { force: true });
   writeFileSync(tool, `#!${process.execPath}
@@ -48,13 +62,13 @@ const all = []; process.stdin.on('data', c => all.push(c)).on('end', () => {
   value(agents.turnOn(true));
   const drafter = new AgentDrafter({ mayName: () => true, watchNames: () => () => true,
     ai: id => { const provider = providers.find(p => p.id === id); return provider && { provider, file: tool, model: '' }; },
-    ask: input => run({ ...input, graceMs: 200 }), explain: o => o.message, closed: () => false, runs: agents,
+    ask: input => run({ ...input, graceMs: 200, leftovers, stillAllowed: () => { watch?.(); return input.stillAllowed?.(); } }), explain: o => o.message, closed: () => false, runs: agents,
   });
   const begun = async () => { for (let i = 0; i < 1000; i++) { try { return JSON.parse(readFileSync(record, 'utf8')) as { bytes: string; files: Record<string, string>; args: string[] }; } catch { await new Promise(r => setTimeout(r, 10)); } } throw new Error('Never asked'); };
   const saved = () => readFileSync(join(home, 'agents.json'), 'utf8');
   const now = { name: '', job: MARKER, instructions: `- One\u200b\n- ${MARKER}` };
   const plan = value(drafter.prepare({ provider: 'codex', wish: `Tidy ${MARKER} \u202e`, now, folders: ['Trips', 'Zwölf\u034f'], last: { user: MARKER, note: `${MARKER}\u200d` } }));
-  return { agents, drafter, plan, begun, saved };
+  return { agents, drafter, plan, begun, saved, leftovers, listed, tool, record };
 }
 
 test('The very bytes on screen are sent, and the run folder holds only the format of the answer', async () => {
@@ -69,13 +83,127 @@ test('The very bytes on screen are sent, and the run folder holds only the forma
 for (const mode of ['good', 'broken', 'failing', 'hang'] as const) test(`Nothing of a draft is left on the disk: ${mode === 'hang' ? 'stopped, as Stop and a closed tab do' : mode}`, async () => {
   const { agents, drafter, plan, begun, saved } = await setup(mode), before = saved(), control = new AbortController(), done = drafter.write(plan, control);
   await begun();
-  // Also while it runs: the text only ever goes through a pipe.
-  if (mode === 'hang') { assert.deepEqual(traces(), []); control.abort(); }
+  if (mode === 'hang') control.abort();
   assert.equal((await done).ok, mode === 'good');
   assert.deepEqual(traces(), []);
   assert.deepEqual(readdirSync(temp), [], 'and the run folder is gone');
   assert.equal(saved(), before, 'agents, their folders and the switch are as they were');
   assert.deepEqual([agents.get().on, agents.get().agents, agents.get().runs], [true, [], []]);
+});
+
+// The question is on the disk while the program runs. Whatever ends the run, or the app, it has to go.
+for (const end of ['Success', 'Error', 'Stop', 'Closed tab', 'Turning agents off', 'Unload'] as const) test(`${end}: the question is tracked while it runs, and gone afterwards`, async t => {
+  // Unload is for good in a process, so it gets one of its own, below.
+  if (end === 'Unload') return lifecycle('unload', t);
+  let while_ = '';
+  let listed = '';
+  const made = await setup(end === 'Success' ? 'good' : end === 'Error' ? 'failing' : 'hang', () => { while_ = tracked(listed); });
+  listed = made.listed;
+  const { agents, drafter, plan, begun } = made, control = new AbortController(), done = drafter.write(plan, control);
+  await begun();
+  // A closed tab aborts the same way Stop does.
+  if (end === 'Stop' || end === 'Closed tab') control.abort();
+  if (end === 'Turning agents off') agents.turnOn(false);
+  assert.equal((await done).ok, end === 'Success');
+  assert.ok(while_, 'it was looked at while it was there');
+  assert.deepEqual([traces(), readdirSync(temp)], [[], []], 'neither folder nor record is left');
+});
+
+test('Hard kill: the question stays private and on record, and the next start removes it', t => lifecycle('kill', t));
+
+/** The drafter's own run in another process, which ends the hard way with the question written. */
+async function lifecycle(how: 'unload' | 'kill', _: TestContext) {
+  const { crashFile } = await import('../src/app/crash-file'), { Leftovers } = await import('../src/runtime/leftovers');
+  const { spawnSync } = await import('node:child_process');
+  const store = crashFile('crosscheck', vault), script = join(seen, `${how}.mts`), tool = join(seen, 'tool-hang');
+  const load = (name: string) => JSON.stringify(join(process.cwd(), name));
+  writeFileSync(script, `
+import { run } from ${load('src/runtime/run.ts')};
+import { stopAllNow } from ${load('src/runtime/process.ts')};
+import { crashFile } from ${load('src/app/crash-file.ts')};
+import { Leftovers } from ${load('src/runtime/leftovers.ts')};
+import { providers } from ${load('src/providers/index.ts')};
+// The loader keeps files of its own in the temp folder it starts with. The run gets the one that is searched.
+Object.assign(process.env, { TMPDIR: ${JSON.stringify(temp)}, TMP: ${JSON.stringify(temp)}, TEMP: ${JSON.stringify(temp)} });
+const end = () => { if (${JSON.stringify(how)} === 'kill') process.kill(process.pid, 'SIGKILL'); else { stopAllNow(); process.exit(0); } };
+run({ provider: providers.find(p => p.id === 'codex')!, file: ${JSON.stringify(tool)}, prompt: ${JSON.stringify(MARKER)}, timeoutSeconds: 30,
+  leftovers: new Leftovers(crashFile('crosscheck', ${JSON.stringify(vault)})), stillAllowed: () => { end(); return 'ended'; } });
+`);
+  const done = spawnSync(process.execPath, ['--import', 'tsx', script], { timeout: 30000, stdio: 'ignore', env: { ...process.env, TMPDIR: seen, TMP: seen, TEMP: seen } });
+  if (how === 'unload') {
+    assert.equal(done.status, 0);
+    assert.deepEqual([traces(), readdirSync(temp)], [[], []]);
+    return;
+  }
+  assert.equal(done.signal, 'SIGKILL');
+  const left = tracked(join(temp, store.name!));
+  assert.equal(readFileSync(join(left, 'question'), 'utf8'), MARKER);
+  await new Leftovers(store).clean();
+  assert.deepEqual([traces(), readdirSync(temp)], [[], []]);
+}
+
+base('A file that cannot be removed stays on record until a later start can remove it', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  let listed = '', folder = '';
+  const made = await setup('hang', () => { folder = tracked(listed); });
+  listed = made.listed;
+  const control = new AbortController(), done = made.drafter.write(made.plan, control);
+  await made.begun();
+  chmodSync(folder, 0o500);
+  try {
+    control.abort();
+    assert.equal((await done).ok, false);
+    for (let start = 0; start < 2; start++) {
+      assert.equal(readFileSync(join(folder, 'question'), 'utf8'), made.plan.text);
+      assert.deepEqual((JSON.parse(readFileSync(listed, 'utf8')) as { folder: string }[]).map(e => e.folder), [folder]);
+      await made.leftovers.clean();
+    }
+  } finally { chmodSync(folder, 0o700); }
+  await made.leftovers.clean();
+  assert.deepEqual([traces(), readdirSync(temp)], [[], []]);
+});
+
+for (const how of ['a folder is in its place', 'it is damaged', 'it cannot be written'] as const) base(`No record, no question: ${how}`, { skip: how === 'it cannot be written' && (process.platform === 'win32' || process.getuid?.() === 0) }, async () => {
+  const { drafter, plan, listed, record } = await setup('good');
+  if (how === 'a folder is in its place') mkdirSync(listed);
+  if (how === 'it is damaged') writeFileSync(listed, '[{"pid":0,', { mode: 0o600 });
+  if (how === 'it cannot be written') chmodSync(temp, 0o500);
+  try {
+    const refused = await drafter.write(plan, new AbortController());
+    assert.ok(!refused.ok && /could not make a note of its temporary file, so it wrote and sent nothing/.test(refused.message), refused.ok ? 'sent' : refused.message);
+    assert.ok(!existsSync(record), 'the program never got it');
+    assert.deepEqual(traces(), []);
+    assert.deepEqual(readdirSync(temp).filter(name => name.startsWith('crosscheck-run-')), []);
+    // What is there may name other runs' folders, so it is left exactly as it is.
+    if (how === 'it is damaged') assert.equal(readFileSync(listed, 'utf8'), '[{"pid":0,');
+  } finally { chmodSync(temp, 0o700); rmSync(listed, { recursive: true, force: true }); }
+});
+
+test('An unreadable record does not cost other runs their entries', async () => {
+  const { crashFile } = await import('../src/app/crash-file'), { Leftovers } = await import('../src/runtime/leftovers');
+  const store = crashFile('crosscheck', vault), listed = join(temp, store.name!), leftovers = new Leftovers(store);
+  const [one, two, three] = ['one', 'two', 'three'].map(name => join(temp, `crosscheck-run-${name}`)) as [string, string, string];
+  const folders = () => store.load().map(e => e.folder);
+  for (const folder of [one, two]) { mkdirSync(folder); assert.ok(leftovers.add(0, folder)); }
+  const whole = readFileSync(listed, 'utf8');
+  for (const damaged of ['{', '{}', '[null]']) {
+    writeFileSync(listed, damaged);
+    assert.equal(leftovers.add(0, three), false);
+    leftovers.remove(one);
+    assert.equal(await leftovers.clean(), 0);
+    assert.equal(readFileSync(listed, 'utf8'), damaged);
+    assert.deepEqual([existsSync(one), existsSync(two)], [true, true]);
+  }
+  writeFileSync(listed, whole);
+  // A run that starts while the cleanup is asking about processes stays on record. The number is one of a program that has ended.
+  const { spawnSync } = await import('node:child_process');
+  assert.ok(leftovers.add(spawnSync(process.execPath, ['-e', '']).pid, one));
+  const cleaning = leftovers.clean();
+  mkdirSync(three);
+  assert.ok(leftovers.add(0, three));
+  await cleaning;
+  if (process.platform !== 'win32') assert.deepEqual(folders(), [three]);
+  await leftovers.clean();
+  assert.deepEqual([traces(), readdirSync(temp)], [[], []]);
 });
 
 test('The address path is shown but not copied to a prompt, failed chat, record or log', async () => {
