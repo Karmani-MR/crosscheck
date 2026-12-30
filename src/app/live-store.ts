@@ -24,6 +24,8 @@ import { asAsked, buildPacket, copyText } from './packet';
 import type { Choices } from './note-shelf';
 import type { VaultNotes } from './notes';
 import { neverWhy } from './notes-words';
+import { checkSent, hasMemoryBlock, withMemory, type MemoryHook, type Prepared as MemoryPrepared } from '../memory/wire';
+import type { AiInfo } from '../context/locked';
 import { sentNotes } from './sent-notes';
 import { mayNameForDraft, watchNamesForDraft } from './shared-notes';
 import type { Ask, LiveRun, Packet, PageSummary, PageView, ProviderView, Recipient, Result, Settings, Snapshot, Store, TaskNote } from './store';
@@ -83,6 +85,8 @@ export class LiveStore implements Store {
   /** Set once by main.ts, before anything else can ask for it. */
   notes?: VaultNotes;
   noteChoices?: Choices;
+  /** Shared memory, once it is set up. Chats and agents ask the same one. */
+  memory?: MemoryHook;
   readonly drafter: AgentDrafter;
   private answers: Answers;
   /** Names of notes being made. Obsidian would write a second one over the first. */
@@ -296,7 +300,17 @@ export class LiveStore implements Store {
     const { parsed } = await this.parse(raw, true);
     if (!parsed.ok) return no(parsed.why);
     const added = await sentNotes(this.notes, ask, provider.id, file);
-    return added.ok ? ok(buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure, context: added.value.context })) : added;
+    if (!added.ok) return added;
+    await this.memory?.refresh();
+    const mem = this.memoryFor(ask.question, provider.id, ask.model);
+    return ok(buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure, context: withMemory(added.value.context, mem) }));
+  }
+
+  /** The one memory function, for this AI and model. A lock that can't be read counts as locked. */
+  memoryFor(question: string, ai: string, model: string): MemoryPrepared {
+    let info: AiInfo;
+    try { info = { ...this.noteChoices?.about(ai), model }; } catch { info = { program: true, model }; }
+    return this.memory?.prepare({ question, ai, info }) ?? { block: '', picked: [], lead: (l: string | undefined) => l, still: () => '' };
   }
 
   recipient({ provider: id, model }: Pick<Ask, 'provider' | 'model'>): Recipient | undefined {
@@ -329,8 +343,12 @@ export class LiveStore implements Store {
     if (early) return no(early);
     const added = await sentNotes(this.notes, ask, provider.id, file);
     if (!added.ok) return added;
+    // Memory as it is now, not as it was shown: the text must hold exactly this block, seen, or none.
+    const mem = this.memoryFor(ask.question, provider.id, ask.model), memWhy = checkSent(ask.packet, mem, !!ask.seen);
+    if (memWhy) return no(memWhy);
+    const memStill = () => hasMemoryBlock(ask.packet) ? mem.still() : '';
     // Asked before the question is saved, after that, and by the runtime right before the text leaves. Nothing is waited for between the last time and that.
-    const stopped = () => moved() || ask.still?.() || added.value.still();
+    const stopped = () => moved() || ask.still?.() || added.value.still() || memStill();
     if (this.closed) return no('Crosscheck is closing.');
     if (this.runOn(file)) return no('This chat is already waiting for an answer.');
 
@@ -347,7 +365,7 @@ export class LiveStore implements Store {
       const why = stopped(), parsed = engine.parse(text, records);
       if (why) return { ok: false, why };
       if (!parsed.ok) return parsed;
-      const built = buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure, context: added.value.context });
+      const built = buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure, context: withMemory(added.value.context, mem) });
       if (built.mustShow && !ask.seen) return { ok: false, why: 'The last message was edited or its turn cannot be read. Look at the text of this one first.' };
       turn.question = asAsked(ask.question, built.text, ask.packet);
       const edit = engine.begin(text, turn, mark, records);

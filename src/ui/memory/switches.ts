@@ -1,0 +1,24 @@
+// Each AI's own memory switch, off unless Marc turns it on. Locked-off AIs can't be turned on in this version.
+import { Modal, Setting, type App } from 'obsidian';
+import type { LiveStore } from '../../app/live-store';
+import { isLockedOff } from '../../memory/picker';
+import type { MemorySettings } from '../../memory/settings';
+
+export class MemorySwitchesModal extends Modal {
+  constructor(app: App, private store: LiveStore, private settings: MemorySettings, private save: (next: MemorySettings) => Promise<void>) { super(app); }
+  onOpen() {
+    this.modalEl.addClass('crosscheck-modal');
+    this.setTitle('Which AIs may get memories');
+    this.contentEl.createEl('p', { cls: 'crosscheck-faint', text: 'An AI gets memories only when its switch is on. You still see every memory in the text before it is sent.' });
+    for (const p of this.store.get().providers) {
+      let info; try { info = this.store.noteChoices?.about(p.id); } catch { info = { program: true }; }
+      const locked = isLockedOff(p.id, info);
+      new Setting(this.contentEl).setName(p.name).setDesc(locked ? 'Crosscheck shares no memories with this AI in this version.' : '')
+        .addToggle(t => t.setValue(!locked && this.settings.memoryOn[p.id] === true).setDisabled(locked).onChange(async v => {
+          const next = { memoryOn: { ...this.settings.memoryOn, [p.id]: v } };
+          try { await this.save(next); this.settings = next; } catch { t.setValue(!v); }
+        }));
+    }
+  }
+  onClose() { this.contentEl.empty(); }
+}

@@ -4,6 +4,7 @@ import { refreshNotes, startNotes } from './app/shared-notes';
 import { LiveStore } from './app/live-store';
 import { VaultNotes } from './app/notes';
 import { registerUi } from './ui';
+import { registerMemory } from './ui/memory/register';
 
 export default class CrosscheckPlugin extends Plugin {
   store!: LiveStore;
@@ -19,5 +20,6 @@ export default class CrosscheckPlugin extends Plugin {
     // On reload the layout can already be ready before the saved choices arrive.
     refreshNotes(this.app);
     registerUi(this, this.store, this.store.agents, undefined, notes, this.store.drafter);
+    registerMemory(this, this.store);
   }
 }

@@ -1,3 +1,4 @@
+import type { MemoryHook } from '../memory/wire';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { CHANGE_SCHEMA, parseReply, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl, type Review } from '../agent-files';
@@ -49,7 +50,7 @@ export interface Around {
 /** `revision` is new after every change but turning it on or off. `tool` is the path set for Codex when it was saved. */
 interface Agent { id: string; revision: string; name: string; job: string; instructions: string; model: string; enabled: boolean; tool: string; grants: Grant[] }
 /** `unusable` says that notes were chosen and none of them is in the text. */
-interface Job { agent: Agent; task: string; text: string; preview: Preview; expected: ReturnType<typeof expectedFor>; earlier: string[]; addBack: AddBack; unusable: string }
+interface Job { agent: Agent; task: string; text: string; memory: string; memoryStill: () => string; preview: Preview; expected: ReturnType<typeof expectedFor>; earlier: string[]; addBack: AddBack; unusable: string }
 /** Runs that are out of date and that the user added back, each as it was on screen. */
 type AddBack = { run: string; changed: string }[];
 type Watched = ReturnType<FileGate['watch']>;
@@ -228,7 +229,8 @@ export class AgentRuns implements Agents {
       const ids = [...new Set(ask.earlier)], addBack = (ask.addBack ?? []).map(({ run, changed }) => ({ run, changed })), look = this.look(agent), earlier = this.earlier(agent, ids, addBack, look);
       if (!earlier) return no('Choose only earlier messages of this agent.');
       if (look.blocked) return no(look.blocked);
-      const { text, at } = agentText(agent, task, gate.packet(preview, this.control(agent)), earlier);
+      const mem = this.memoryFor(task, agent.model);
+      const { text, at } = agentText(agent, task, gate.packet(preview, this.control(agent)), earlier, mem.block);
       const named = [...this.written(earlier.texts.map(e => e.run))];
       const expected = expectedFor(preview, [...earlier.behind.map(n => n.path), ...named.filter(path => !look.gone.has(path))],
         earlier.from.map(f => f.path), named.filter(path => look.gone.has(path)));
@@ -244,7 +246,7 @@ export class AgentRuns implements Agents {
         noChanges: mayChange(preview) ? '' : 'It may change nothing.',
         earlier: earlier.messages.map(m => ({ ...m, at: at.get(m.run) ?? null })), omitted: this.omitted(agent, ids, look),
       };
-      this.plans.set(plan, { agent, task, text, preview, expected, earlier: ids, addBack, unusable });
+      this.plans.set(plan, { agent, task, text, memory: mem.block, memoryStill: mem.still, preview, expected, earlier: ids, addBack, unusable });
       return ok(plan);
     } catch (error) { return no(why(error)); }
   }
@@ -296,11 +298,12 @@ export class AgentRuns implements Agents {
    * At Run: whether everything is still as it was on screen, with every note read again and every permission asked again. What it reads is watched from here on.
    * Gives the earlier messages, or nothing if something changed. It can also throw.
    */
-  private recheck({ agent, task, text, preview, earlier: ids, addBack }: Job, gate: FileGate, watched: Watched) {
+  private recheck({ agent, task, text, preview, earlier: ids, addBack, memory }: Job, gate: FileGate, watched: Watched) {
     // Also the folders that no chosen note is in.
     gate.preview(agent.grants, [], []);
     const first = this.look(agent), earlier = this.earlier(agent, ids, addBack, first);
-    if (first.blocked || !earlier || agentText(agent, task, gate.packet(preview, this.control(agent), watched), earlier).text !== text) return undefined;
+    // Memory as it is now must give the same block that was shown, or nothing runs.
+    if (first.blocked || !earlier || this.memoryFor(task, agent.model).block !== memory || agentText(agent, task, gate.packet(preview, this.control(agent), watched), earlier, memory).text !== text) return undefined;
     // Once more for those that go, because only their notes may be watched. A change between the two reads shows here.
     const look = this.look(agent, watched), again = this.earlier(agent, earlier.texts.map(e => e.run), addBack, look);
     return !look.blocked && again && again.texts.length === earlier.texts.length ? { ...earlier, gone: look.gone } : undefined;
@@ -310,6 +313,12 @@ export class AgentRuns implements Agents {
    * Right before Codex starts, after the sign-in check, which can take seconds. The last thing before the start, so nothing may be waited for in it or after it.
    * Anything else that goes into a text adds its own check to this list. No permission is asked again here: the watch knows of any change since Run, also one that was taken back.
    */
+  /** Shared memory: the same function chats use, with the task as the question. Agents run on Codex. Never for the drafter. */
+  memory?: MemoryHook;
+  private memoryFor(task: string, model: string) {
+    return this.memory?.prepare({ question: task, ai: 'codex', info: { model } }) ?? { block: '', picked: [], lead: (l: string | undefined) => l, still: () => '' };
+  }
+
   private lastChecks(job: Job, gate: FileGate, watched: Watched, gone: Set<string>, run: SavedRun): LastCheck[] {
     const { agent } = job, folders = new Map<string, string>(), since = changedSince(job);
     const out = (id: string) => { const run = this.runs.find(r => r.id === id); return !run || keptOut(run); };
@@ -319,6 +328,8 @@ export class AgentRuns implements Agents {
       () => !run.took!.some(out) && run.from!.every(folder => this.reads(agent, folder, folders)) && [...gone].every(path => gate.absent(agent.grants, path)) || since,
       // What the watch says stays out of the record: it could tell what was found in a note.
       () => watched.changed(gone) === undefined || since,
+      // A memory forgotten, paused or changed since Run.
+      () => !job.memoryStill() || job.memoryStill(),
     ];
   }
 

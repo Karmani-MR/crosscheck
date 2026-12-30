@@ -13,6 +13,8 @@ const sessions = new WeakMap<App, Session>();
 
 /** Undefined until layout, after unload or in a vault without a local file adapter. */
 export const sharedNotes = (app: App) => sessions.get(app)?.opened?.notes;
+/** For shared memory's last check of a gone source. Undefined until layout. */
+export const sharedFinder = (app: App) => sessions.get(app)?.opened?.finder;
 
 /**
  * Whether the name of this folder may go to the AI that drafts an agent. The agent being written has no folders yet, so this is

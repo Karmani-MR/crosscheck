@@ -1,0 +1,82 @@
+// Shared memory in Obsidian: one book, one wire that chats and agents both ask, and commands. No new panel.
+// Everything goes through the one shared notes connector; until it is ready, no memory is used or stored.
+import { MarkdownView, Notice, Plugin, parseYaml, type App } from 'obsidian';
+import { sharedFinder, sharedNotes } from '../../app/shared-notes';
+import type { LiveStore } from '../../app/live-store';
+import { MemoryBook, type Context, type PrivateIO, type VaultIO } from '../../memory';
+import { memoryContext } from '../../memory/context-adapter';
+import { DEFAULT_MEMORY_SETTINGS, memorySwitch, type MemorySettings } from '../../memory/settings';
+import { rememberSelection, writeMemory, type Card } from '../../memory/screens';
+import { MemoryWire } from '../../memory/wire';
+import { MemoryCardModal, ReapproveModal } from './cards';
+
+const SETTINGS = 'memory-settings.json';
+/** For Marc, when the connector isn't ready or a question about exclusions arrived after startup. */
+export const MEMORY_NOT_READY = "Memory isn't ready: Crosscheck can't check your notes yet. If a question about exclusions arrived after Obsidian started, answer it or restart Obsidian. No memory is used until then.";
+
+/** The connector, asked fresh on every call, failing closed while there is none. */
+function liveContext(app: App): Context {
+  const notes = {
+    standing: (p: string) => sharedNotes(app)?.standing(p) ?? 'unreadable',
+    openForUser: async (p: string) => sharedNotes(app)?.openForUser(p),
+    stillForUser: (p: string, print: string) => sharedNotes(app) ? sharedNotes(app)!.stillForUser(p, print) : 'not-ready',
+    ensureQuestionsCurrent: () => sharedNotes(app)?.ensureQuestionsCurrent() ?? false,
+    refresh: () => { sharedNotes(app)?.refresh(); },
+  };
+  const finder = { safe: () => sharedFinder(app)?.safe() ?? false };
+  return memoryContext(notes as never, finder, { excluded: p => notes.standing(p) !== 'yes', ownerNames: [], parseYaml }) as Context;
+}
+
+function privateFiles(plugin: Plugin): PrivateIO {
+  const { adapter } = plugin.app.vault, dir = `${plugin.manifest.dir}/memory`;
+  return {
+    read: async n => (await adapter.exists(`${dir}/${n}`)) ? adapter.read(`${dir}/${n}`) : null,
+    write: async (n, t) => { if (!(await adapter.exists(dir))) await adapter.mkdir(dir); await adapter.write(`${dir}/${n}`, t); },
+  };
+}
+
+function vaultFiles(app: App): VaultIO {
+  const { vault } = app, { adapter } = vault;
+  return {
+    read: async p => (await adapter.exists(p)) ? adapter.read(p) : null,
+    write: async (p, t) => { const dir = p.slice(0, p.lastIndexOf('/')); if (dir && !(await adapter.exists(dir))) await adapter.mkdir(dir); await adapter.write(p, t); },
+    trash: async (p, where) => { const f = vault.getAbstractFileByPath(p); if (!f) throw new Error('not found'); await vault.trash(f, where === 'system'); },
+    list: async f => (await adapter.exists(f)) ? (await adapter.list(f)).files : [],
+  };
+}
+
+/** The one line in main. */
+export function registerMemory(plugin: Plugin, store: LiveStore) {
+  const { app } = plugin;
+  app.workspace.onLayoutReady(async () => {
+    try {
+      const priv = privateFiles(plugin), ctx = liveContext(app);
+      let settings: MemorySettings = DEFAULT_MEMORY_SETTINGS;
+      try { const raw = await priv.read(SETTINGS); if (raw) settings = JSON.parse(raw); } catch { settings = DEFAULT_MEMORY_SETTINGS; }
+      const book = await MemoryBook.open({ vault: vaultFiles(app), priv, vaultPath: (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.() ?? '', chatFolder: store.get().settings.folder });
+      const on = (ai: string) => memorySwitch(settings, ai2 => { try { return store.noteChoices?.about(ai2); } catch { return { program: true }; } })(ai);
+      const wire = new MemoryWire(book, ctx, on);
+      store.memory = wire; store.agents.memory = wire;
+      await wire.refresh();
+      const ready = () => { if (!sharedNotes(app) || !sharedNotes(app)!.ensureQuestionsCurrent()) { new Notice(MEMORY_NOT_READY); return false; } return true; };
+      let first = true;
+      const show = (card: Card) => { new MemoryCardModal(app, card, first, () => void wire.refresh()).open(); first = false; };
+      plugin.addCommand({ id: 'memory-remember-selection', name: 'Memory: remember selection', callback: async () => {
+        if (!ready()) return;
+        const view = app.workspace.getActiveViewOfType(MarkdownView), path = view?.file?.path, selection = view?.editor.getSelection() ?? '';
+        if (!path) { new Notice('Open a note and select the text to remember first.'); return; }
+        const card = await rememberSelection(book, ctx, { selection, path });
+        if (typeof card === 'string') new Notice(card); else show(card);
+      } });
+      plugin.addCommand({ id: 'memory-write', name: 'Memory: write a memory', callback: () => { if (ready()) show(writeMemory(book, ctx)); } });
+      plugin.addCommand({ id: 'memory-review', name: 'Memory: review memories', callback: () => { if (ready()) new ReapproveModal(app, book, ctx, 'system').open(); } });
+      plugin.addCommand({ id: 'memory-ai-switches', name: 'Memory: choose which AIs may get memories', callback: async () => {
+        const { MemorySwitchesModal } = await import('./switches');
+        new MemorySwitchesModal(app, store, settings, async (next: MemorySettings) => { await priv.write(SETTINGS, JSON.stringify(next)); settings = next; await wire.refresh(); }).open();
+      } });
+      // A deleted or renamed source pauses its memories at once.
+      plugin.registerEvent(app.vault.on('delete', f => { void book.sourceRemoved(f.path).then(() => wire.refresh()); }));
+      plugin.registerEvent(app.vault.on('rename', (_f, old) => { void book.sourceRemoved(old).then(() => wire.refresh()); }));
+    } catch { new Notice('Memory could not start, so no memory is used.'); }
+  });
+}
