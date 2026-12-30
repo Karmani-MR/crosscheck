@@ -1139,6 +1139,27 @@ try {
     }
   });
 
+  for (const action of ['cancel', 'save']) await check(`After a double click on ${action}, both presses of the next double click arrive`, async () => {
+    for (const before of [0, 1]) {
+      await fresh(900);
+      await make();
+      if (action === 'save') {
+        await ask('Sort it in Trips', say({}));
+        await has(/Check the form/);
+        await decide('Trips');
+        await rest();
+      }
+      await at(`[data-action="${action}"]`).dblclick();
+      await at('.crosscheck-agent-form').waitFor({ state: 'detached' });
+      // What the guard takes away never comes back up to the document.
+      await page.evaluate(() => { window.came = []; for (const type of ['mousedown', 'click']) document.addEventListener(type, e => window.came.push(`${type} ${e.detail}`)); });
+      const { x, y } = await page.locator('.crosscheck-pane:visible').first().boundingBox(), spot = [x + 3, y + 3], one = ['mousedown 1', 'click 1'];
+      if (before) await page.mouse.click(...spot);
+      await page.mouse.dblclick(...spot);
+      assert.deepEqual(await page.evaluate(() => window.came), [...before ? one : [], ...one, 'mousedown 2', 'click 2']);
+    }
+  });
+
   await check('A double click still marks a word, and still works on one control', async () => {
     await make();
     await field('wish').fill('Sortable');
