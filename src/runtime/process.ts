@@ -43,6 +43,14 @@ export function signalTree(pid: number | undefined, signal: NodeJS.Signals) {
   } catch { /* already gone */ }
 }
 
+/** Call when it is known to be gone, in case Obsidian dropped that news. Its number must not be stopped later. */
+export const ended = (child: ChildProcess) => { running.delete(child); };
+
+/** Whether no program has this number any more. */
+export function isGone(pid: number): boolean {
+  try { process.kill(pid, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+}
+
 /** What `work` gives, or undefined as soon as the user stops it. */
 export function unlessStopped<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
   if (!signal) return work;

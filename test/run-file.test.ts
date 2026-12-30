@@ -1,0 +1,161 @@
+// The file that takes a tool's output: nothing Obsidian drops may be missing from an answer, and nothing may stay behind.
+import assert from 'node:assert/strict';
+import childProcess, { spawnSync } from 'node:child_process';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test, { after, type TestContext } from 'node:test';
+import { claude } from '../src/providers/claude';
+import { codex } from '../src/providers/codex';
+import { ownAi } from '../src/providers/own';
+import { perplexity } from '../src/providers/perplexity';
+import type { Outcome } from '../src/providers/types';
+import { crashFile } from '../src/app/crash-file';
+import { Leftovers } from '../src/runtime/leftovers';
+import { stopAllNow } from '../src/runtime/process';
+import { run, type RunInput } from '../src/runtime/run';
+
+const box = mkdtempSync(path.join(tmpdir(), 'run-file-test-'));
+after(() => rmSync(box, { recursive: true, force: true }));
+// Only this file's runs make their folders here.
+const temporary = path.join(box, 'tmp');
+mkdirSync(temporary);
+process.env.TMPDIR = temporary;
+const posixOnly = { skip: process.platform === 'win32' && 'needs a POSIX system' };
+const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+const until = async (test: () => boolean) => { for (let i = 0; i < 200 && !test(); i++) await wait(50); assert.ok(test()); };
+const alive = (pid: number) => /^\s*[^Z\s]/.test(spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout);
+const folders = () => readdirSync(temporary).filter(name => name.startsWith('crosscheck-run-'));
+const go = (mode: string, more: Partial<RunInput> = {}, extra = {}) => run({
+  provider: codex, prompt: 'hello', file: path.resolve('test/fixtures/fake-cli.mjs'), timeoutSeconds: 20, graceMs: 150,
+  host: { env: { PATH: process.env.PATH, FAKE_MODE: mode, ...extra }, home: box, shellPath: async () => '' }, ...more,
+});
+const mine = (...args: string[]) => ownAi('own-00000001', { kind: 'program', name: 'Mine', file: path.resolve('test/fixtures/fake-program.mjs'), args });
+const text = (outcome: Outcome) => { assert.equal(outcome.status, 'answered', JSON.stringify(outcome).slice(0, 300)); return (outcome as { text: string }).text; };
+
+/** Drops events of the programs that start, as Electron can when an Obsidian window closes (electron/electron#52964). The sign-in check keeps its own. */
+function drop(t: TestContext, what: 'output' | 'end') {
+  const { spawn } = childProcess;
+  childProcess.spawn = ((...args: Parameters<typeof spawn>) => {
+    const child = spawn(...args), { stdout } = child, emit = child.emit.bind(child);
+    if ((args[1] as string[])[1] === 'status') return child;
+    if (what === 'end') child.emit = ((name: string, ...rest: unknown[]) => !['exit', 'close'].includes(name) && emit(name, ...rest)) as typeof child.emit;
+    else if (stdout) {
+      const say = stdout.emit.bind(stdout);
+      let n = 0;
+      stdout.emit = ((name: string, ...rest: unknown[]) => !(name === 'data' && ++n % 3 === 2) && say(name, ...rest)) as typeof stdout.emit;
+    }
+    return child;
+  }) as typeof spawn;
+  syncBuiltinESMExports();
+  t.after(() => { childProcess.spawn = spawn; syncBuiltinESMExports(); });
+}
+
+test('No piece of an answer can get lost on its way through Obsidian', posixOnly, async t => {
+  drop(t, 'output');
+  const words = Array.from({ length: 40 }, (_, i) => `Kayak ${i}.`);
+  assert.equal(text(await go('pieces', { provider: perplexity })), words.join('\n\n'));
+  assert.equal(text(await go('grows', { provider: perplexity })), words.join(' '));
+  assert.equal(text(await go('one line')), Array.from({ length: 40000 }, (_, i) => `kayak${i}`).join(' '));
+});
+
+test('A run ends when its program has, also if Obsidian never hears of it', posixOnly, async t => {
+  drop(t, 'end');
+  const quick = async (outcome: Promise<Outcome>) => { const got = await Promise.race([outcome, wait(5000)]); assert.ok(got, 'still waiting'); return got as Exclude<Outcome, { status: 'answered' }>; };
+  // Its own closing event says that the answer is whole.
+  assert.equal(text(await quick(go('no-newline'))), 'Yes');
+  const cut = await quick(go('no-end'));
+  assert.deepEqual([cut.status, cut.partial], ['failed', 'half an ans']);
+  assert.match(cut.message, /before finishing its answer/);
+  // Only how it ended could say that for an added program.
+  const own = await quick(go('', { provider: mine('big', '5') }));
+  assert.deepEqual([own.status, own.partial], ['failed', 'ééééé']);
+  assert.match(own.message, /may be incomplete\.$/);
+  assert.deepEqual(folders(), []);
+});
+
+test('A normal answer carries no mark, from every kind of tool', posixOnly, async () => {
+  for (const [mode, provider] of [['no-newline', codex], ['grows', perplexity], ['afterthought', claude], ['', mine('big', '5')]] as const) {
+    const outcome = await go(mode, { provider });
+    assert.ok(text(outcome));
+    assert.ok(!('doubt' in outcome) && !('message' in outcome), provider.name);
+  }
+});
+
+test('A file that can not be read to its end is not a whole answer, and one bad moment does not matter', posixOnly, async t => {
+  const { readSync } = fs;
+  const failing = (test: () => boolean) => { fs.readSync = ((...args: Parameters<typeof readSync>) => { if (test()) throw new Error('EIO'); return readSync(...args); }) as typeof readSync; syncBuiltinESMExports(); };
+  t.after(() => { fs.readSync = readSync; syncBuiltinESMExports(); });
+  let seen = 0;
+  failing(() => ++seen === 2);
+  assert.match(text(await go('grows', { provider: perplexity })), /Kayak 39\.$/);
+  let heard = false;
+  failing(() => heard);
+  for (const provider of [perplexity, mine('slow')]) {
+    heard = provider !== perplexity;
+    const outcome = await go('grows', { provider, timeoutSeconds: 1, onEvent: event => { heard ||= event.type === 'end'; } }) as { status: string; message: string; partial: string };
+    assert.notEqual(outcome.status, 'answered');
+    if (provider === perplexity) { assert.match(outcome.message, /may be incomplete\.$/); assert.match(outcome.partial, /Kayak 39\.$/); }
+  }
+});
+
+test('A character that arrives in two looks at the file stays whole', posixOnly, async () => {
+  assert.equal(text(await go('pause')), 'Boat 🌊 ready');
+});
+
+test('What was printed is private, out of reach of the tool, and gone after every ending', posixOnly, async () => {
+  for (const how of ['stop', 'time limit', 'killed'] as const) {
+    const pids = path.join(box, how), control = new AbortController();
+    const running = go('half', { signal: control.signal, timeoutSeconds: how === 'time limit' ? 1.5 : 20 }, { FAKE_PIDS: pids });
+    await until(() => existsSync(pids) && readFileSync(pids, 'utf8') !== '');
+    const [folder] = folders(), inside = path.join(temporary, folder!);
+    assert.deepEqual([statSync(inside).mode & 0o777, statSync(path.join(inside, 'answer')).mode & 0o777], [0o700, 0o600]);
+    assert.deepEqual(readdirSync(path.join(inside, 'work')), []);
+    await wait(300);
+    if (how === 'stop') control.abort();
+    if (how === 'killed') process.kill(Number(readFileSync(pids, 'utf8')), 'SIGKILL');
+    const outcome = await running as { status: string; partial: string };
+    assert.deepEqual([outcome.status, outcome.partial], [{ stop: 'stopped', 'time limit': 'timed-out', killed: 'failed' }[how], 'so far']);
+    assert.deepEqual(folders(), [], how);
+  }
+  for (const mode of ['no-newline', 'no-end', 'crash', 'long', 'lines', 'lingers']) { await go(mode); assert.deepEqual(folders(), [], mode); }
+});
+
+test('After a crash the next start removes the file, and never one of another open vault', posixOnly, async () => {
+  // Windows only takes this ending.
+  const tool = path.join(box, 'codex.exe');
+  symlinkSync(path.resolve('test/fixtures/fake-cli.mjs'), tool);
+  const pids = path.join(box, 'other'), control = new AbortController();
+  const other = go('half', { signal: control.signal, leftovers: new Leftovers(crashFile('crosscheck', '/other')) }, { FAKE_PIDS: pids });
+  await until(() => existsSync(pids) && readFileSync(pids, 'utf8') !== '');
+  const open = folders();
+  assert.equal(open.length, 1);
+  for (const [system, when] of [['linux', 'before'], ['linux', 'after'], ['win32', 'before'], ['win32', 'after']] as const) {
+    const left = path.join(box, `${system} ${when}`);
+    const { signal } = spawnSync(process.execPath, ['--import', 'tsx', 'test/fixtures/crash.mts', '/mine', tool, system, when], { env: { ...process.env, FAKE_MODE: 'half', FAKE_PIDS: left }, stdio: 'ignore', timeout: 30000 });
+    assert.equal(signal, 'SIGKILL');
+    assert.equal(folders().length, 2, `${system} ${when}: the crash left its folder`);
+    const pid = when === 'after' ? (await until(() => existsSync(left) && readFileSync(left, 'utf8') !== ''), Number(readFileSync(left, 'utf8'))) : 0;
+    const stopped = await new Leftovers(crashFile('crosscheck', '/mine')).clean();
+    assert.deepEqual(folders(), open, `${system} ${when}`);
+    // On Windows nothing is stopped, because nothing can tell whether the number still means this program.
+    assert.equal(stopped, system === 'linux' && when === 'after' ? 1 : 0);
+    if (pid) { if (system === 'win32') { assert.ok(alive(pid)); process.kill(pid, 'SIGKILL'); } else await until(() => !alive(pid)); }
+  }
+  assert.ok(alive(Number(readFileSync(pids, 'utf8'))));
+  control.abort();
+  assert.equal((await other).status, 'stopped');
+  assert.deepEqual(folders(), []);
+});
+
+// Closing is for good, so this comes last.
+test('Closing the plugin stops no program that ended without Obsidian hearing of it', posixOnly, async t => {
+  drop(t, 'end');
+  text(await go('no-newline'));
+  // By now its number may belong to another program.
+  const { kill } = process, stopped: number[] = [];
+  process.kill = (pid => { stopped.push(pid); return true; }) as typeof kill;
+  try { stopAllNow(); } finally { process.kill = kill; }
+  assert.deepEqual(stopped, []);
+});
