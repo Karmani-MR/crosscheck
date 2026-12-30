@@ -13,7 +13,7 @@ import { perplexity } from '../src/providers/perplexity';
 import type { Outcome } from '../src/providers/types';
 import { crashFile } from '../src/app/crash-file';
 import { Leftovers } from '../src/runtime/leftovers';
-import { stopAllNow } from '../src/runtime/process';
+import { exec, stopAllNow } from '../src/runtime/process';
 import { run, type RunInput } from '../src/runtime/run';
 
 const box = mkdtempSync(path.join(tmpdir(), 'run-file-test-'));
@@ -35,12 +35,12 @@ const mine = (...args: string[]) => ownAi('own-00000001', { kind: 'program', nam
 const text = (outcome: Outcome) => { assert.equal(outcome.status, 'answered', JSON.stringify(outcome).slice(0, 300)); return (outcome as { text: string }).text; };
 
 /** Drops events of the programs that start, as Electron can when an Obsidian window closes (electron/electron#52964). The sign-in check keeps its own. */
-function drop(t: TestContext, what: 'output' | 'end') {
+function drop(t: TestContext, lost: 'output' | string[]) {
   const { spawn } = childProcess;
   childProcess.spawn = ((...args: Parameters<typeof spawn>) => {
     const child = spawn(...args), { stdout } = child, emit = child.emit.bind(child);
     if ((args[1] as string[])[1] === 'status') return child;
-    if (what === 'end') child.emit = ((name: string, ...rest: unknown[]) => !['exit', 'close'].includes(name) && emit(name, ...rest)) as typeof child.emit;
+    if (lost !== 'output') child.emit = ((name: string, ...rest: unknown[]) => !lost.includes(name) && emit(name, ...rest)) as typeof child.emit;
     else if (stdout) {
       const say = stdout.emit.bind(stdout);
       let n = 0;
@@ -49,7 +49,9 @@ function drop(t: TestContext, what: 'output' | 'end') {
     return child;
   }) as typeof spawn;
   syncBuiltinESMExports();
-  t.after(() => { childProcess.spawn = spawn; syncBuiltinESMExports(); });
+  const stop = () => { childProcess.spawn = spawn; syncBuiltinESMExports(); };
+  t.after(stop);
+  return stop;
 }
 
 test('No piece of an answer can get lost on its way through Obsidian', posixOnly, async t => {
@@ -60,8 +62,18 @@ test('No piece of an answer can get lost on its way through Obsidian', posixOnly
   assert.equal(text(await go('one line')), Array.from({ length: 40000 }, (_, i) => `kayak${i}`).join(' '));
 });
 
+test('A long question arrives whole, without waiting for Obsidian', posixOnly, async t => {
+  const { spawn } = childProcess, prompt = 'Kayak 🌊 '.repeat(20000);
+  let piped = true;
+  childProcess.spawn = ((...args: Parameters<typeof spawn>) => { const child = spawn(...args); if ((args[1] as string[])[1] !== 'status') piped = !!child.stdin; return child; }) as typeof spawn;
+  syncBuiltinESMExports();
+  t.after(() => { childProcess.spawn = spawn; syncBuiltinESMExports(); });
+  assert.equal(JSON.parse(text(await go('echo', { prompt }))).prompt, prompt);
+  assert.equal(piped, false);
+});
+
 test('A run ends when its program has, also if Obsidian never hears of it', posixOnly, async t => {
-  drop(t, 'end');
+  drop(t, ['exit', 'close']);
   const quick = async (outcome: Promise<Outcome>) => { const got = await Promise.race([outcome, wait(5000)]); assert.ok(got, 'still waiting'); return got as Exclude<Outcome, { status: 'answered' }>; };
   // Its own closing event says that the answer is whole.
   assert.equal(text(await quick(go('no-newline'))), 'Yes');
@@ -91,13 +103,27 @@ test('A file that can not be read to its end is not a whole answer, and one bad 
   failing(() => ++seen === 2);
   assert.match(text(await go('grows', { provider: perplexity })), /Kayak 39\.$/);
   let heard = false;
-  failing(() => heard);
+  fs.readSync = ((...args: Parameters<typeof readSync>) => (args as unknown[])[4] ? 0 : readSync(args[0], args[1], 0, 3, 0)) as typeof readSync;
+  syncBuiltinESMExports();
+  assert.match((await go('', { provider: mine('big', '5') }) as { message: string }).message, /could not be read to its end/);
   for (const provider of [perplexity, mine('slow')]) {
     heard = provider !== perplexity;
+    failing(() => heard);
     const outcome = await go('grows', { provider, timeoutSeconds: 1, onEvent: event => { heard ||= event.type === 'end'; } }) as { status: string; message: string; partial: string };
     assert.notEqual(outcome.status, 'answered');
     if (provider === perplexity) { assert.match(outcome.message, /may be incomplete\.$/); assert.match(outcome.partial, /Kayak 39\.$/); }
   }
+});
+
+test('A lot of output at the end is read in steps, so that Obsidian can go on', posixOnly, async t => {
+  const { readSync } = fs;
+  let turn = 0, most = 0;
+  fs.readSync = ((...args: Parameters<typeof readSync>) => { const n = readSync(...args); most = Math.max(most, turn += n); return n; }) as typeof readSync;
+  syncBuiltinESMExports();
+  const next = setInterval(() => { turn = 0; }, 0);
+  t.after(() => { clearInterval(next); fs.readSync = readSync; syncBuiltinESMExports(); });
+  assert.equal(text(await go('much')), 'Yes');
+  assert.ok(most < 4 * 1024 * 1024, `${most} bytes at once`);
 });
 
 test('A character that arrives in two looks at the file stays whole', posixOnly, async () => {
@@ -110,7 +136,7 @@ test('What was printed is private, out of reach of the tool, and gone after ever
     const running = go('half', { signal: control.signal, timeoutSeconds: how === 'time limit' ? 1.5 : 20 }, { FAKE_PIDS: pids });
     await until(() => existsSync(pids) && readFileSync(pids, 'utf8') !== '');
     const [folder] = folders(), inside = path.join(temporary, folder!);
-    assert.deepEqual([statSync(inside).mode & 0o777, statSync(path.join(inside, 'answer')).mode & 0o777], [0o700, 0o600]);
+    assert.deepEqual(['.', 'question', 'answer'].map(name => statSync(path.join(inside, name)).mode & 0o777), [0o700, 0o600, 0o600]);
     assert.deepEqual(readdirSync(path.join(inside, 'work')), []);
     await wait(300);
     if (how === 'stop') control.abort();
@@ -150,10 +176,17 @@ test('After a crash the next start removes the file, and never one of another op
 });
 
 // Closing is for good, so this comes last.
-test('Closing the plugin stops no program that ended without Obsidian hearing of it', posixOnly, async t => {
-  drop(t, 'end');
-  text(await go('no-newline'));
-  // By now its number may belong to another program.
+test('Closing the plugin stops no program that has ended, whatever Obsidian did not hear of', posixOnly, async t => {
+  for (const lost of [['exit'], ['close'], ['exit', 'close']]) {
+    const stop = drop(t, lost);
+    text(await go('no-newline'));
+    await go('', { provider: mine('big', '5') });
+    // The sign-in, the version and the models are asked like this.
+    await exec('/bin/sh', ['-c', 'exit 0'], {}, box, 200);
+    stop();
+  }
+  await wait(1300);
+  // By now their numbers may belong to other programs.
   const { kill } = process, stopped: number[] = [];
   process.kill = (pid => { stopped.push(pid); return true; }) as typeof kill;
   try { stopAllNow(); } finally { process.kill = kill; }

@@ -11,7 +11,7 @@ if (mode === 'slow-sign-in' && args[1] === 'status') { writeFileSync(process.env
 if (args[0] === '--version') { console.log('codex-cli 0.0.0 stand-in'); process.exit(0); }
 if (args[0] === 'login' || args[1] === 'status') { console.log(mode === 'signed-out' ? 'Not logged in' : 'Logged in'); process.exit(mode === 'signed-out' ? 1 : 0); }
 let prompt = '';
-if (mode !== 'no-read') for await (const chunk of process.stdin) prompt += chunk;
+if (mode !== 'no-read') for await (const chunk of process.stdin.setEncoding('utf8')) prompt += chunk;
 emit({ type: 'thread.started', thread_id: 'fake-1' });
 if (mode === 'echo') { answer(JSON.stringify({ prompt, args })); done(); }
 if (mode === 'reconnect') { emit({ type: 'error', message: 'Reconnecting... 1/5' }); answer('fine'); done(); }
@@ -49,6 +49,7 @@ if (mode === 'pieces' || mode === 'grows') {
   done();
 }
 if (mode === 'one line') { answer(Array.from({ length: 40000 }, (_, i) => `kayak${i}`).join(' ')); done(); }
+if (mode === 'much') { process.stdout.write('{"type":"x"}\n'.repeat(2 << 20)); answer('Yes'); done(); }
 if (mode === 'pause') {
   // Stops for longer than the time between two looks, in the middle of a character.
   const bytes = Buffer.from(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Boat 🌊 ready' } }) + '\n'), cut = bytes.indexOf(0xf0) + 2;

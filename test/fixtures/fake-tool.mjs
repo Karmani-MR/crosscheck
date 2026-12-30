@@ -9,6 +9,7 @@
 //   operations         answers as an agent. In each one, `file` and `folder` are names, and get the IDs from the prompt
 //   reply, proposals   replace the built-in wording
 //   delayMs, gate      wait this long, or until the gate file exists, before answering
+//   pieces, grows      answers with this many short lines, one every 25 ms, each in a block of its own or in one that grows (only as Perplexity)
 //   activity           names this many things it is doing, one after another (only as Codex)
 //   noModels           fails to list its models
 //   modelsGate         wait for this file before returning the Perplexity list
@@ -155,7 +156,13 @@ const result = script.operations ? { operations: script.operations.map(o => ({
   file: null, folder: null, name: null, text: null, removeProperties: [], ...o,
   ...(o.file && { file: idOf(o.file, name => `id="([^"]+)" name="${name}"`) }), ...(o.folder && { folder: idOf(o.folder, name => `^- (\\S+): ${name}$`) }),
 })) } : answer();
-if (mode === 'broken') {
+if (script.pieces) {
+  const lines = Array.from({ length: script.pieces }, (_, i) => `Kayak line ${i + 1}.`);
+  for (let i = 0; i < lines.length; i++) {
+    print({ type: 'item.updated', item: { id: script.grows ? 'answer' : `b${i}`, kind: 'answer_markdown', markdown: script.grows ? lines.slice(0, i + 1).join(' ') : lines[i] } });
+    await new Promise(r => setTimeout(r, 25));
+  }
+} else if (mode === 'broken') {
   say('This answer ignored the format. { "reply": "cut off');
 } else if (flavor === 'codex') {
   // Codex is held to the schema, so the whole answer is one JSON object.
