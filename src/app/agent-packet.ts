@@ -7,7 +7,7 @@ const RULES = `Answer with one JSON object and nothing else: {"operations":[...]
 - create: folder is the ID of a folder, name is a new file name that ends in .md, text is the note.
 - move: file is the ID of a note, folder and name say where it goes. No text.
 - delete: file is the ID of a note.
-Use only IDs from below. A note with edit="no" is only for reading. Prefer small changes. Moves, deletions and removed lines wait for the user's approval.`;
+Use only IDs from below. A note with edit="no" is only for reading. Do every part of the task, and keep each change small. If the task asks for a move or a deletion, propose it: it is carried out only after the user approves it. Removed lines wait for the user's approval too.`;
 
 /** The complete text of a run. It holds only what the gate allows out: IDs, names and texts, never paths. */
 export function agentText(agent: { name: string; job: string; instructions: string }, task: string, { files, folders }: ReturnType<FileGate['packet']>): string {
