@@ -1,3 +1,4 @@
+import type { HiddenKind } from '../hidden';
 import type { ItemId, Page, ProposalId, TurnId } from '../page/model';
 import type { OwnSetup } from '../providers/own';
 
@@ -168,4 +169,8 @@ export interface Packet {
   missingTurns: number;
   /** The user edited the last message, or it can't be read, and this one is built from the whole page again. It must be seen before it is sent. */
   mustShow: boolean;
+  /** Characters in `text` that do not show or that turn it around, and where, such as "your question". They are sent as they are. */
+  invisible: readonly HiddenAt[];
 }
+
+export interface HiddenAt { place: string; kind: HiddenKind; count: number }

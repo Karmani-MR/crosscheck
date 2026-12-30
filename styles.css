@@ -333,6 +333,9 @@
 .crosscheck-view .crosscheck-mic.is-listening { background: var(--crosscheck-blue); color: var(--crosscheck-on-blue); }
 .crosscheck-foot { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 7px; color: var(--text-muted); font-size: var(--font-ui-smaller); line-height: 1.5; }
 .crosscheck-summary:empty { display: none; }
+.crosscheck-hidden { margin-top: 8px; padding-inline-start: 10px; border-inline-start: 2px solid var(--crosscheck-amber); font-size: var(--font-ui-small); line-height: 1.5; overflow-wrap: anywhere; }
+.crosscheck-hidden-list:empty { display: none; }
+.crosscheck-hidden-spots { max-height: 7.5em; margin: 0 0 8px; padding: 0; overflow-y: auto; list-style: none; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); line-height: 1.6; overflow-wrap: anywhere; }
 
 /* Voice. The bars follow the real volume, so a dead microphone shows. */
 

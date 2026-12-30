@@ -75,9 +75,11 @@ test('exactly the same address in the same note does not wait, and ordinary text
 test('finding addresses stays quick in a long note', () => {
   for (const text of ['a'.repeat(131072), 'a.'.repeat(65536), 'a-'.repeat(65536), `https://a.example/${')'.repeat(131000)}`, `[x](https://a.example/${'('.repeat(131000)}`,
     `](${' '.repeat(131000)}`, 'https://'.repeat(16384), '<a:'.repeat(43000), `${'a:'.repeat(65536)}`, 'www.'.repeat(32768), `${'x'.repeat(60)}.`.repeat(2100), '](<'.repeat(43000)]) {
-    const before = performance.now();
+    // Processor time, because other work on the computer is not its fault.
+    const before = process.cpuUsage();
     addresses(text);
-    assert.ok(performance.now() - before < 1000, `${text.slice(0, 20)} took ${Math.round(performance.now() - before)} ms`);
+    const ms = Math.round(process.cpuUsage(before).user / 1000);
+    assert.ok(ms < 1000, `${text.slice(0, 20)} took ${ms} ms`);
   }
 });
 
