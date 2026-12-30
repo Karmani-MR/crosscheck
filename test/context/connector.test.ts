@@ -112,9 +112,8 @@ test('an added AI is locked off by its address, its model or for being a program
   const cases: [string, ReturnType<Rules['about']>, string | undefined, boolean][] = [
     ['a local server', { address }, model, true],
     ['a server that takes no model name', { address: 'http://127.0.0.1:1234' }, '', false],
-    ['a model that somebody else chooses', { address: 'https://openrouter.ai/api/v1' }, 'openrouter/auto', false],
-    ['a preset', { address: 'https://openrouter.ai/api/v1' }, '@preset/mine', false],
-    ['just auto', { address: 'https://api.example.com/v1' }, 'Auto', false],
+    ...['openrouter/auto', ' OpenRouter/auto-beta', 'openrouter/fusion', '@preset/mine', 'openai/gpt-4@Preset/email-copywriter', 'openai/gpt-4:ONLINE', 'example/model:free:online', 'Auto', ' auto '].map(name => [`the model name "${name}"`, { address: 'https://openrouter.ai/api/v1' }, name, false] as [string, { address: string }, string, boolean]),
+    ['a free model', { address: 'https://openrouter.ai/api/v1' }, 'example/model:free', true],
     ['a single model with auto in its name', { address: 'https://openrouter.ai/api/v1' }, 'example/autobahn-2', true],
     ['Perplexity by its address', { address: 'https://api.perplexity.ai' }, model, false],
     ['Perplexity by its model', { address: 'https://openrouter.ai/api/v1' }, 'perplexity/sonar-pro', false],
