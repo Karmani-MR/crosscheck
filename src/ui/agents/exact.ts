@@ -27,7 +27,7 @@ export class ExactText {
     named(this.text, 'The exact text');
     this.text.hide();
     const row = byRun.createDiv();
-    this.reminder = row.createSpan({ text: "You haven't opened the exact text. " });
+    this.reminder = row.createSpan({ text: 'Check the exact text before you run. ' });
     this.toggle = button(row, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-text', run: () => {
       const open = this.toggle.getAttribute('aria-expanded') !== 'true';
       if (open) this.open();
@@ -41,11 +41,12 @@ export class ExactText {
     this.name = agent.name;
     if (this.current !== plan?.text || inputs !== this.inputs) {
       this.inputs = inputs;
-      this.opened = !!plan && this.text.isShown();
+      // An expanded box can be far off screen. A change always needs a fresh check.
+      this.opened = false;
       this.current = plan?.text;
       this.text.value = plan?.invisible.length ? markedText(plan.text) : plan?.text ?? '';
     }
-    this.show(this.opened && this.toggle.getAttribute('aria-expanded') === 'true');
+    this.show(!!plan && this.toggle.getAttribute('aria-expanded') === 'true');
   }
 
   /** A press that opens the preview cannot also launch a run. */
