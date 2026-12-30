@@ -16,7 +16,7 @@ export const REFUSED: Record<string, string> = {
   changed: 'Changed outside Crosscheck. Approve the new wording to use it.',
   moved: 'Needs approval again.',
   paused: 'Its source note was deleted. Choose whether to keep it.',
-  'source-excluded': 'Its source note is left out of what Crosscheck may use, so it can\'t be kept while the note is left out.',
+  'source-excluded': 'Its source note is left out of what Crosscheck may use, so this memory is paused. Allow the note again, or write the fact yourself as a new memory.',
   'no-record': 'This note was not approved in Crosscheck, so it is not used.',
   'records-unreadable': 'Crosscheck could not read its memory records, so it changes nothing until they are fixed.',
 };
@@ -67,12 +67,12 @@ export function correctMemory(book: MemoryBook, ctx: Context, id: string, curren
 }
 
 /** The confirmation before Forget: where the note goes and what can't be removed. */
-export function forgetQuestion(book: MemoryBook, id: string, name: string, deleted: DeletedFiles) {
+export function forgetQuestion(book: MemoryBook, id: string, name: string, deleted: DeletedFiles, done?: () => void) {
   const p = book.forgetPreview(deleted);
   return {
     title: 'Forget this memory?', text: `"${name}" moves to ${p.where}. Crosscheck stops using it and removes it from its records.`,
     items: p.remains, more: 'Crosscheck can\'t remove these. If an AI or note suggests it again, you\'ll be told you forgot it.', action: 'Forget',
-    run: async () => { try { return (await book.forget(id, deleted)) ? '' : 'That memory is already gone.'; } catch (e) { return e instanceof Error && e.message === 'records-unreadable' ? REFUSED['records-unreadable']! : 'Crosscheck could not move the note to the trash, so nothing was forgotten.'; } },
+    run: async () => { try { const r = await book.forget(id, deleted); if (!r) return 'That memory is already gone.'; done?.(); return r.notFound ? 'No note was found, so nothing was moved. Crosscheck has stopped using this memory.' : ''; } catch (e) { return e instanceof Error && e.message === 'records-unreadable' ? REFUSED['records-unreadable']! : 'Crosscheck could not move the note to the trash, so nothing was forgotten.'; } },
   };
 }
 
@@ -83,8 +83,16 @@ export async function reapprovalList(book: MemoryBook, ctx: Context) {
   for (const n of needsApproval) {
     if (n.why === 'paused' && n.id) {
       const id = n.id; let done = false;
-      rows.push({ path: n.path, text: null as string | null, source: '', warnings: [] as string[], why: REFUSED[n.why] ?? n.why, approve: null as null | (() => Promise<string>),
-        keep: async () => { if (done) return REFUSED['already-settled']!; done = true; const ok = await book.keepAfterSourceRemoved(id); if (!ok) done = false; return ok ? '' : 'Its source note still exists, so there is nothing to keep it without.'; },
+      const why = (await book.sourceIsBack(id)) ? 'Its source note is back. Keep using it?' : REFUSED[n.why] ?? n.why;
+      rows.push({ path: n.path, text: null as string | null, source: '', warnings: [] as string[], why, approve: null as null | (() => Promise<string>),
+        keep: async () => {
+          if (done) return REFUSED['already-settled']!; done = true;
+          try {
+            const r = await book.keepAfterSourceRemoved(id, ctx);
+            if (r === 'kept' || r === 'source-back') return '';
+            done = false; return r === 'excluded' ? REFUSED['source-excluded']! : 'That memory is gone.';
+          } catch { done = false; return REFUSED['records-unreadable']!; }
+        },
         forgetId: id as string | null });
       continue;
     }

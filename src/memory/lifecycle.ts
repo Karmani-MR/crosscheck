@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { refusal, mentionsOtherPeople, type Refusal } from './checks';
 import { MEMORY_SUBFOLDER, memoryFolder } from './paths';
-import { noteBody, noteName, renderNote } from './note';
+import { foreignProperties, noteBody, noteName, optedOut, renderNote } from './note';
 import { Records, normalize, type PrivateIO } from './records';
 import type { Memory, MemoryRecord, Source } from './types';
 
@@ -103,16 +103,18 @@ export class MemoryBook {
     if (d.refused) return { ok: false, why: d.refused };
     const old = d.replaces ? this.records.file.memories.find(m => m.id === d.replaces) : undefined;
     if (d.replaces && !old) { this.drafts.delete(draftId); return { ok: false, why: 'memory-gone' }; }
+    let keep: string[] = [];
     if (old) {
       const now = await this.vault.read(this.currentPath(old));
       if (now === null || this.records.hash(noteBody(now)) !== old.hash) return { ok: false, why: 'note-changed' };
+      keep = foreignProperties(now);
     }
     this.drafts.delete(draftId);
     const approved = this.now().toISOString();
     const rec: MemoryRecord = old
       ? { ...old, path: this.currentPath(old), hash: this.records.hash(d.text), approved, confirmedIn: this.here }
       : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here };
-    try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved)); }
+    try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved, keep)); }
     catch { this.drafts.set(d.id, d); throw new Error('write-failed'); }
     this.records.file.memories = [...this.records.file.memories.filter(m => m.id !== rec.id), rec];
     await this.records.save();
@@ -122,20 +124,21 @@ export class MemoryBook {
   /** What the confirmation says before Forget. */
   forgetPreview(deleted: DeletedFiles) {
     const where = deleted === 'local' ? "your vault's .trash folder" : 'the system trash';
-    return { where, remains: [...WHAT_REMAINS, `The note itself, in ${where}, until you empty it.`] };
+    return { notFound: false, where, remains: [...WHAT_REMAINS, `The note itself, in ${where}, until you empty it.`] };
   }
   /** After Marc confirms: the note goes to the trash, never deleted outright; the record and open corrections go. */
   async forget(id: string, deleted: DeletedFiles) {
     const rec = this.records.file.memories.find(m => m.id === id); if (!rec) return null;
     if (this.records.broken) throw new Error('records-unreadable');
     const preview = this.forgetPreview(deleted);
-    if (await this.vault.read(rec.path) !== null) await this.vault.trash(rec.path, deleted === 'local' ? 'local' : 'system');
+    let moved = false;
+    for (const p of [this.currentPath(rec), rec.path]) if (!moved && await this.vault.read(p) !== null) { await this.vault.trash(p, deleted === 'local' ? 'local' : 'system'); moved = true; }
     for (const [k, d] of this.drafts) if (d.replaces === id) this.drafts.delete(k);
     this.records.file.memories = this.records.file.memories.filter(m => m.id !== id);
     const key = sourceKey(rec.source);
     if (key) this.records.file.forgotten.push({ sourceHash: this.records.hash(key), forgotten: this.now().toISOString() });
     await this.records.save();
-    return preview;
+    return moved ? preview : { ...preview, notFound: true };
   }
 
   /** A source note or chat was deleted or excluded: those memories pause until Marc decides. */
@@ -146,13 +149,18 @@ export class MemoryBook {
     if (hit.length) await this.records.save();
     return hit.map(m => m.id);
   }
-  async keepAfterSourceRemoved(id: string) {
+  /** Marc's answer "keep it". A left-out source can't be kept; a source that's back just unpauses; a gone one is kept without it. */
+  async keepAfterSourceRemoved(id: string, ctx: Pick<Context, 'excluded'>): Promise<'kept' | 'source-back' | 'excluded' | 'missing'> {
     const m = this.records.file.memories.find(r => r.id === id);
-    if (!m || m.source.kind === 'typed') return false;
-    // Only after the source is really gone, never ahead of time.
-    if (await this.exists(m.source.path)) return false;
-    delete m.paused; m.keptWithoutSource = true; await this.records.save(); return true;
+    if (!m || m.source.kind === 'typed') return 'missing';
+    if (ctx.excluded(m.source.path)) return 'excluded';
+    const back = await this.exists(m.source.path);
+    delete m.paused; if (!back) m.keptWithoutSource = true;
+    await this.records.save(); return back ? 'source-back' : 'kept';
   }
+  /** Whether a paused memory's source is back, for the row's wording. */
+  async sourceIsBack(id: string) { const m = this.records.file.memories.find(r => r.id === id); return !!m && m.source.kind !== 'typed' && await this.exists(m.source.path); }
+
 
   /** Folders to protect in the agent file gate and leave out of the note search: the current one and every recorded one. */
   protectedPaths() {
@@ -189,11 +197,11 @@ export class MemoryBook {
     for (const rec of this.records.file.memories) {
       known.add(this.currentPath(rec));
       if ((rec.confirmedIn ? rec.confirmedIn !== this.here : fileMoved) || !rec.path.startsWith(this.folder + '/')) { needsApproval.push({ id: rec.id, path: this.currentPath(rec), why: 'moved' }); continue; }
-      if (rec.paused) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
       if (rec.source.kind !== 'typed') {
-        // A left-out source always pauses; Marc can keep a memory whose source was deleted.
-        if (ctx.excluded(rec.source.path)) { needsApproval.push({ id: rec.id, path: rec.path, why: 'source-excluded' }); continue; }
-        if (!rec.keptWithoutSource && !(await this.exists(rec.source.path))) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
+        // Checked every time: a left-out or opted-out source always pauses; a gone one pauses until Marc keeps it.
+        const src = ctx.excluded(rec.source.path) ? null : await this.vault.read(rec.source.path);
+        if (ctx.excluded(rec.source.path) || (src !== null && optedOut(src))) { needsApproval.push({ id: rec.id, path: rec.path, why: 'source-excluded' }); continue; }
+        if (src === null && (rec.paused || !rec.keptWithoutSource)) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
       }
       const note = await this.vault.read(rec.path);
       if (note === null) { needsApproval.push({ id: rec.id, path: rec.path, why: 'missing' }); continue; }

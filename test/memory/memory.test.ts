@@ -126,7 +126,7 @@ test('a removed source pauses its memories until Marc decides', async () => {
   f.files.delete('Life/Gear.md');
   assert.deepEqual(await b.sourceRemoved('Life/Gear.md'), [m.id]);
   assert.equal((await b.usable(ctx)).memories.length, 0);
-  await b.keepAfterSourceRemoved(m.id); assert.equal((await b.usable(ctx)).memories.length, 1);
+  await b.keepAfterSourceRemoved(m.id, ctx); assert.equal((await b.usable(ctx)).memories.length, 1);
 });
 
 test('a moved vault or another computer: all need approval again, one press each', async () => {
@@ -414,7 +414,7 @@ test('keep after a really deleted source works; an excluded source always pauses
   const m = await remember(b, 'Owns a kayak.', { kind: 'note', path: 'Life/Gear.md', origin: 'marc' });
   f.files.delete('Life/Gear.md'); await b.sourceRemoved('Life/Gear.md');
   assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['paused']);
-  await b.keepAfterSourceRemoved(m.id); assert.equal((await b.usable(ctx)).memories.length, 1);
+  await b.keepAfterSourceRemoved(m.id, ctx); assert.equal((await b.usable(ctx)).memories.length, 1);
   assert.deepEqual((await b.usable({ excluded: () => true })).needsApproval.map(n => n.why), ['source-excluded']);
 });
 test('isMemoryNote: BOM and quoted key count; a later rule in the body does not', () => {

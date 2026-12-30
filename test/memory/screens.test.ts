@@ -84,9 +84,9 @@ test('Remember this on a note goes through vault context policy', () => {
     mayUse: (p, text) => p.startsWith('Private/') ? { use: 'no', why: 'excluded' } : /sk-/.test(text) ? { use: 'keys-hidden', print: 'x', text: '[key]', hidden: 1 } : { use: 'yes', print: 'x', text, hidden: 0 },
   };
   const who = { kind: 'chat' as const, ai: 'claude' };
-  assert.deepEqual(mayRemember(policy, who, 'Life/Gear.md', 'Owns a kayak.'), { ok: true });
-  assert.deepEqual(mayRemember(policy, who, 'Private/Diary.md', 'x'), { ok: false, why: 'excluded-source' });
-  assert.deepEqual(mayRemember(policy, who, 'Life/Keys.md', 'sk-123'), { ok: false, why: 'secret' });
+  assert.deepEqual(mayRemember(policy, who, 'Life/Gear.md', 'Gear note', 'Owns a kayak.'), { ok: true });
+  assert.deepEqual(mayRemember(policy, who, 'Private/Diary.md', 'x', 'x'), { ok: false, why: 'excluded-source' });
+  assert.deepEqual(mayRemember(policy, who, 'Life/Keys.md', 'note', 'my api key: sk-abcdefghijklmnopqrstuvwx'), { ok: false, why: 'secret' });
 });
 
 test('a failed save says so and the card can be tried again', async () => {
@@ -112,9 +112,57 @@ test('paused rows offer Keep (one press) and Forget; keep only works once the so
   const f = fakes(); const b = await open(f); f.files.set('Life/Gear.md', 'gear');
   const c = rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md', origin: 'marc' }) as Card; await c.approve();
   const id = (await b.usable(ctx)).memories[0]!.id;
-  assert.equal(await b.keepAfterSourceRemoved(id), false, 'not ahead of time');
+  assert.equal(await b.keepAfterSourceRemoved(id, { excluded: () => true }), 'excluded');
   f.files.delete('Life/Gear.md');
   const rows = await reapprovalList(b, ctx);
   assert.equal(rows[0]!.forgetId, id); assert.equal(await rows[0]!.keep!(), ''); assert.match(await rows[0]!.keep!(), /already/);
   assert.equal((await b.usable(ctx)).memories.length, 1);
+});
+
+test('a source that comes back is used again; a gone one needs Keep', async () => {
+  const f = fakes(); const b = await open(f); f.files.set('N.md', 'n');
+  const c = rememberSelection(b, ctx, { selection: 'Fact from N.', path: 'N.md', origin: 'marc' }) as Card; await c.approve();
+  await b.sourceRemoved('N.md');
+  assert.equal((await b.usable(ctx)).memories.length, 1, 'source still there and allowed: used');
+  assert.deepEqual((await b.usable({ excluded: p => p === 'N.md' })).needsApproval.map(n => n.why), ['source-excluded']);
+  assert.equal((await b.usable(ctx)).memories.length, 1, 'allowed again: used');
+  f.files.delete('N.md');
+  const rows = await reapprovalList(b, ctx); assert.equal(rows[0]!.why, 'Its source note was deleted. Choose whether to keep it.');
+  f.files.set('N.md', 'n'); assert.equal((await b.usable(ctx)).memories.length, 1, 'restored: used');
+});
+
+// From the Privacy Reviewer's check of 7c07162.
+test('Remember this and usable() honour a note\'s own opt-out', async () => {
+  const policy = { mayRead: () => ({ use: 'yes' as const }), mayUse: (_p: string, text: string) => ({ use: 'yes' as const, print: 'x', text, hidden: 0 as const }) };
+  const opted = '---\ncrosscheck-context: false\n---\nOwns a kayak.';
+  assert.deepEqual(mayRemember(policy, { kind: 'chat', ai: 'claude' }, 'Life/Gear.md', opted, 'Owns a kayak.'), { ok: false, why: 'excluded-source' });
+  const f = fakes(); const b = await open(f); f.files.set('Life/Gear.md', 'Owns a kayak.');
+  const c = rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md', origin: 'marc' }) as Card; await c.approve();
+  f.files.set('Life/Gear.md', opted);
+  assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['source-excluded']);
+});
+test('Forget after a folder rename trashes the note at its current path; with no note it says so', async () => {
+  const f = fakes(); const trashed: string[] = []; f.vault.trash = async p => { trashed.push(p); f.files.delete(p); };
+  const b = await MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath: '/v', chatFolder: 'Crosscheck' });
+  const w = writeMemory(b, ctx); w.setText('Fact.'); await w.approve();
+  const old = [...f.files.keys()][0]!; const now = old.replace('Crosscheck/', 'Chats/'); f.files.set(now, f.files.get(old)!); f.files.delete(old);
+  const r = await MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath: '/v', chatFolder: 'Chats' });
+  const id = JSON.parse(f.io ? (await f.io.read('memory-records.json'))! : '').memories[0].id;
+  assert.equal(await forgetQuestion(r, id, 'Fact.', 'system').run(), ''); assert.deepEqual(trashed, [now]);
+  const w2 = writeMemory(r, ctx); w2.setText('Other.'); await w2.approve();
+  const id2 = (await r.usable(ctx)).memories[0]!.id; f.files.delete((await r.usable(ctx)).memories[0]!.path);
+  assert.match(await forgetQuestion(r, id2, 'Other.', 'system').run(), /No note was found, so nothing was moved/);
+});
+test('a correction keeps properties Marc added', async () => {
+  const f = fakes(); const b = await open(f); const w = writeMemory(b, ctx); w.setText('Fact one.'); await w.approve();
+  const m = (await b.usable(ctx)).memories[0]!;
+  f.files.set(m.path, f.files.get(m.path)!.replace('---\n', '---\ntags: [mine]\n'));
+  const c = correctMemory(b, ctx, m.id, 'Fact one.') as Card; c.setText('Fact two.'); assert.equal((await c.approve()).problem, '');
+  assert.match(f.files.get(m.path)!, /tags: \[mine\]/); assert.match(f.files.get(m.path)!, /Fact two\./);
+});
+
+test('Forget from a row reports done so the row can go', async () => {
+  const f = fakes(); const b = await open(f); const w = writeMemory(b, ctx); w.setText('Fact.'); await w.approve();
+  const id = (await b.usable(ctx)).memories[0]!.id; let gone = false;
+  assert.equal(await forgetQuestion(b, id, 'Fact.', 'system', () => { gone = true; }).run(), ''); assert.equal(gone, true);
 });
