@@ -1,7 +1,7 @@
 // The file that takes a tool's output: nothing Obsidian drops may be missing from an answer, and nothing may stay behind.
 import assert from 'node:assert/strict';
 import childProcess, { spawnSync } from 'node:child_process';
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,7 +13,7 @@ import { perplexity } from '../src/providers/perplexity';
 import type { Outcome } from '../src/providers/types';
 import { crashFile } from '../src/app/crash-file';
 import { Leftovers, type Entry } from '../src/runtime/leftovers';
-import { exec, stopAllNow } from '../src/runtime/process';
+import { exec, isGone, stopAllNow } from '../src/runtime/process';
 import { run, type RunInput } from '../src/runtime/run';
 
 const box = mkdtempSync(path.join(tmpdir(), 'run-file-test-'));
@@ -52,6 +52,32 @@ function drop(t: TestContext, lost: 'output' | string[]) {
   const stop = () => { childProcess.spawn = spawn; syncBuiltinESMExports(); };
   t.after(stop);
   return stop;
+}
+
+/** Holds back the news that a program ended. */
+function late(t: TestContext, ms: number) {
+  const { spawn } = childProcess, news = { told: false };
+  childProcess.spawn = ((...args: Parameters<typeof spawn>) => {
+    const child = spawn(...args), emit = child.emit.bind(child);
+    news.told = false;
+    child.emit = ((name: string, ...rest: unknown[]) => {
+      if (name !== 'exit' && name !== 'close') return emit(name, ...rest);
+      setTimeout(() => { news.told = true; emit(name, ...rest); }, ms);
+      return true;
+    }) as typeof child.emit;
+    return child;
+  }) as typeof spawn;
+  syncBuiltinESMExports();
+  t.after(() => { childProcess.spawn = spawn; syncBuiltinESMExports(); });
+  return news;
+}
+
+/** Every number that got a signal during `work`, and whether its program had ended before. */
+async function signals(work: () => unknown) {
+  const { kill } = process, sent: { pid: number; gone: boolean }[] = [];
+  process.kill = ((pid, signal) => { if (signal !== 0) sent.push({ pid, gone: isGone(Math.abs(pid)) }); return kill(pid, signal); }) as typeof kill;
+  try { await work(); } finally { process.kill = kill; }
+  return sent;
 }
 
 test('No piece of an answer can get lost on its way through Obsidian', posixOnly, async t => {
@@ -211,20 +237,88 @@ test('A refusal right before the start starts nothing and leaves no file with th
   assert.deepEqual([started, waited, folders(), kept.at(-1)], [1, false, [], []]);
 });
 
+test('A slow disk only makes it slower: every look uses what it read', posixOnly, async t => {
+  const news = late(t, 300), { readSync } = fs, still = new Int32Array(new SharedArrayBuffer(4));
+  let looks: { at: number; told: boolean }[] = [];
+  fs.readSync = ((...args: Parameters<typeof readSync>) => {
+    const n = readSync(...args);
+    // Only the output is read in pieces of this size.
+    if (n && (args[1] as Buffer).length === 64 * 1024) { looks.push({ at: (args as unknown[])[4] as number, told: news.told }); Atomics.wait(still, 0, 0, 60); }
+    return n;
+  }) as typeof readSync;
+  syncBuiltinESMExports();
+  t.after(() => { fs.readSync = readSync; syncBuiltinESMExports(); });
+  const words = Array.from({ length: 40 }, (_, i) => `Kayak ${i}.`).join(' '), line = Array.from({ length: 40000 }, (_, i) => `kayak${i}`).join(' ');
+  for (const [mode, provider, whole] of [
+    ['no-newline', codex, 'Yes'], ['grows', perplexity, words], ['one line', codex, line], ['', mine('big', '5'), 'é'.repeat(5)], ['', mine('big', '400000'), 'é'.repeat(400000)],
+  ] as const) {
+    looks = [];
+    const outcome = await Promise.race([go(mode, { provider }), wait(15000)]);
+    assert.ok(outcome, `${mode} never ended`);
+    assert.ok(text(outcome as Outcome) === whole, `${mode || provider.name} is not whole`);
+    assert.equal(new Set(looks.map(l => l.at)).size, looks.length, 'read twice');
+    // The long ones are read in part while the tool counts as running, and in part after that.
+    assert.ok(looks.some(l => !l.told));
+    if (whole.length > 100000) assert.ok(looks.some(l => l.told), `${looks.length} looks`);
+  }
+});
+
+test('News that comes late stops nothing: the number may be another program\'s by then', posixOnly, async t => {
+  late(t, 1500);
+  let code: number | null = null;
+  const sent = await signals(async () => {
+    code = (await exec('/bin/sh', ['-c', 'exit 3'], {}, box, 5000)).code;
+    // This one is over for Crosscheck before the news comes.
+    text(await go('lingers'));
+    await wait(2000);
+  });
+  assert.equal(code, 3);
+  assert.ok(sent.some(s => !s.gone), 'the one that lingers is stopped');
+  assert.deepEqual(sent.filter(s => s.gone), []);
+});
+
+test('Helpers of a program that has just ended are still stopped', posixOnly, async t => {
+  const note = path.join(box, 'helper'), script = ['-c', `sleep 60 >/dev/null 2>&1 & echo $! >'${note}'; echo hi`];
+  const mineToo = ownAi('own-00000001', { kind: 'program', name: 'Mine', file: '/bin/sh', args: script });
+  for (const lost of [[], ['exit'], ['close'], ['exit', 'close']]) {
+    const stop = drop(t, lost);
+    for (const [who, work] of [['check', () => exec('/bin/sh', script, { PATH: process.env.PATH }, box, 700)], ['run', () => go('', { provider: mineToo, file: '/bin/sh' })]] as const) {
+      // A check hears of its end only by one of the two.
+      if (who === 'check' && lost.length === 2) continue;
+      await work();
+      const helper = Number(readFileSync(note, 'utf8'));
+      try { await until(() => !alive(helper)); } catch { process.kill(helper, 'SIGKILL'); assert.fail(`${who}, lost: ${lost.join(' and ') || 'nothing'}`); }
+    }
+    stop();
+  }
+});
+
+test('A program that can not be started leaves nothing on record', posixOnly, async () => {
+  const store = crashFile('crosscheck', '/absent');
+  const file = path.join(box, 'no-start');
+  writeFileSync(file, '#!/absent/program\n', { mode: 0o755 });
+  const outcome = await go('', { provider: ownAi('own-00000001', { kind: 'program', name: 'Mine', file, args: [] }), leftovers: new Leftovers(store) }) as { message: string };
+  assert.match(outcome.message, /could not start/);
+  await wait(300);
+  assert.deepEqual(store.load(), []);
+  assert.deepEqual(folders(), []);
+});
+
 // Closing is for good, so this comes last.
 test('Closing the plugin stops no program that has ended, whatever Obsidian did not hear of', posixOnly, async t => {
-  for (const lost of [['exit'], ['close'], ['exit', 'close']]) {
+  const three = async (lost: string[]) => {
     const stop = drop(t, lost);
     text(await go('no-newline'));
     await go('', { provider: mine('big', '5') });
     // The sign-in, the version and the models are asked like this.
     await exec('/bin/sh', ['-c', 'exit 0'], {}, box, 200);
     stop();
-  }
+  };
+  await three(['exit', 'close']);
+  // With both lost, only the look once a second can tell.
   await wait(1300);
-  // By now their numbers may belong to other programs.
-  const { kill } = process, stopped: number[] = [];
-  process.kill = (pid => { stopped.push(pid); return true; }) as typeof kill;
-  try { stopAllNow(); } finally { process.kill = kill; }
-  assert.deepEqual(stopped, []);
+  await three(['close']);
+  // Last and without a pause: one of the two is enough at once.
+  await three(['exit']);
+  assert.deepEqual(await signals(stopAllNow), []);
 });

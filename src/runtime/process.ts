@@ -26,7 +26,8 @@ export function start(file: string, args: string[], env: NodeJS.ProcessEnv, cwd:
     const over = () => { running.delete(child); clearInterval(look); };
     // Obsidian can drop the news that it ended (electron/electron#52964). Its number may belong to another program later, and must not be stopped then.
     const look = setInterval(() => { if (isGone(child.pid!)) over(); }, 1000);
-    child.on('exit', over);
+    // Just after the others that listen: they may still reach the helpers it left behind.
+    for (const name of ['exit', 'close']) child.on(name, () => { queueMicrotask(over); });
   }
   return child;
 }
@@ -50,6 +51,11 @@ export function signalTree(pid: number | undefined, signal: NodeJS.Signals) {
 export function refusal(stillAllowed?: () => string | undefined): string | undefined {
   // The error's own text can hold a part of a note.
   try { return stillAllowed?.(); } catch { return 'Crosscheck could not check whether this may still be sent, so nothing was sent.'; }
+}
+
+/** Stops a program that is still on the list. News that it ended can come late, and by then its number may belong to another one. */
+export function stopRunning(child: ChildProcess, signal: NodeJS.Signals) {
+  if (running.has(child)) signalTree(child.pid, signal);
 }
 
 /** Whether no program has this number any more. */
@@ -76,15 +82,14 @@ export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: 
     catch (error) { resolve({ code: null, stdout: '', stderr: String(error) }); return; }
     let done = false;
     const ended = new Promise<void>(end => { child.on('exit', () => end()); child.on('error', () => end()); });
-    const kill = () => { signalTree(child.pid, 'SIGKILL'); };
+    const kill = () => { stopRunning(child, 'SIGKILL'); };
     const stopped = () => finish(null);
     const finish = (code: number | null) => {
       if (done) return;
       done = true;
       signal?.removeEventListener('abort', stopped);
       clearTimeout(timer);
-      // Once it has exited, its number may belong to another program.
-      if (running.has(child)) kill();
+      kill();
       resolve({ code, ...out, ended });
     };
     const timer = setTimeout(() => { out.stderr += '\nTimed out.'; finish(null); }, ms);

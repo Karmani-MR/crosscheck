@@ -100,6 +100,19 @@ test('A line deleted outside Obsidian counts while an open tab still shows it', 
   assert.equal(out(look(s, id), runId, CHANGED).changed, entry.changed);
 });
 
+test('Added back while a tab still shows the old text: one more change in that tab takes it out, catching up does not', async t => {
+  const { s, id, runId } = await quoted(t);
+  let drafts = [before];
+  s.host.drafts = path => path === monday ? drafts : [];
+  s.write(monday, without);
+  const ask = { earlier: [runId], addBack: [{ run: runId, changed: out(look(s, id), runId, CHANGED).changed }] }, shown = look(s, id, ask);
+  assert.match(shown.text, /SECRET4200/);
+  drafts = ['# Monday\n'];
+  refused(s.agents.run(shown), /earlier message was changed/);
+  drafts = [without];
+  assert.match(look(s, id, ask).text, /SECRET4200/);
+});
+
 test('With several tabs, one that differs is enough, whichever it is', async t => {
   const { s, id, runId } = await quoted(t);
   for (const drafts of [[before, without], [without, before], [before, before, '']]) {
@@ -284,6 +297,53 @@ test('Added back after a removal, it is out again after one more, and an approva
   assert.notEqual(out(look(s, id, ask), runId, AGENT).changed, changed);
 });
 
+test('Through a second message too: added back after a removal, one more removal takes it out again', async t => {
+  const { s, id, runId: first } = await quoted(t);
+  const { run: { id: second } } = await again(s, id, () => says(`As I said: ${quote}`), { earlier: [first] });
+  await again(s, id, replace(without), { notes: [monday], earlier: [] });
+  await approve(s);
+  const { changed } = out(look(s, id), second, /that one is out of date/), ask = { earlier: [second], addBack: [{ run: second, changed }] }, shown = look(s, id, ask);
+  assert.match(shown.text, /SECRET4200/);
+  await again(s, id, replace('# Monday\n'), { notes: [monday], earlier: [] });
+  await approve(s);
+  refused(s.agents.run(shown), /earlier message was changed/);
+  out(look(s, id, ask), second, /that one is out of date/);
+});
+
+test('A removed line that the agent writes again brings the message back only in its old place', async t => {
+  const { s, id, runId } = await quoted(t);
+  const write = async (text: string) => { await again(s, id, replace(text, 'Done.'), { notes: [monday], earlier: [] }); if (s.last().state === 'needs-you') await approve(s); assert.equal(s.read(monday), text); };
+  await write(without);
+  out(look(s, id), runId, AGENT);
+  await write(`# Monday\n- ${code}\n- Check for closures.\n`);
+  assert.ok(!s.agents.latest(id).includes(runId));
+  await write(before);
+  assert.ok(s.agents.latest(id).includes(runId));
+});
+
+test('A property the agent adds keeps the message in, one it removes keeps it out', async t => {
+  const s = setup(t, () => says(quote)), note = (...lines: string[]) => ['---', 'title: Demo', ...lines, '---', '# Monday', '- Stay.', ''].join('\n');
+  s.write(monday, note(`door: ${code}`));
+  const { id, runId } = await s.go();
+  const write = async (text: string, more = {}) => { await again(s, id, p => says('Done.', op('replace', { file: ids(p).file, text, ...more })), { notes: [monday], earlier: [] }); if (s.last().state === 'needs-you') await approve(s); };
+  await write(note(`door: ${code}`, 'tags:', '  - work'));
+  assert.match(s.read(monday), /- work/);
+  assert.ok(s.agents.latest(id).includes(runId));
+  await write(note('tags:', '  - work'), { removeProperties: ['door'] });
+  assert.doesNotMatch(s.read(monday), /SECRET4200/);
+  assert.deepEqual(s.agents.latest(id), []);
+  out(look(s, id), runId, AGENT);
+});
+
+test('A line removed from a note the agent wrote itself keeps the message that wrote it out', async t => {
+  const { s, id, runId } = await quoted(t, p => says(quote, op('create', { folder: ids(p).folder, name: 'Draft.md', text: `# Draft\n- ${code}\n- Stay.\n` })));
+  assert.deepEqual(s.agents.latest(id), [runId]);
+  await again(s, id, p => says('Removed.', op('replace', { file: / id="([^"]+)" name="Draft\.md"/.exec(p)![1]!, text: '# Draft\n- Stay.\n' })), { notes: ['Shop/Draft.md'], earlier: [] });
+  await approve(s);
+  assert.deepEqual(s.agents.latest(id), []);
+  out(look(s, id), runId, /The agent removed or replaced lines in Shop\/Draft\.md/);
+});
+
 test('Once Undo has put removed lines back, the messages go along again', async t => {
   const { s, id, runId } = await quoted(t);
   const { run: { id: remover } } = await again(s, id, replace(without, `I would remove this: ${quote}`), { notes: [monday], earlier: [] });
@@ -333,7 +393,7 @@ for (const [what, change, reason, back] of [
 
 test('Lines count as kept only if each one is there as it was, as often and in the same order', () => {
   for (const [a, b] of [['', ''], ['', 'a'], ['a\nb', 'a\nb'], ['a\nb\n', 'a\r\nb  \r\nc'], ['a\nb', 'x\na\n\nx\nb'], ['a\n\n\nb', 'a\nb'], ['a\na', 'a\nb\na']] as const) assert.equal(losesLines(a, b), false, JSON.stringify([a, b]));
-  for (const [a, b] of [['a', ''], ['a\nb', 'a'], ['a', 'a b'], ['a\na', 'a'], ['a\nb', 'b\na'], ['  a', 'a'], ['a', 'A']] as const) assert.equal(losesLines(a, b), true, JSON.stringify([a, b]));
+  for (const [a, b] of [['a', ''], ['a\nb', 'a'], ['a', 'a b'], ['a\na', 'a'], ['a\nb', 'b\na'], ['  a', 'a'], ['a', 'A'], ['\ufeffa', 'a'], ['a\u200b', 'a'], ['a\rb', 'a']] as const) assert.equal(losesLines(a, b), true, JSON.stringify([a, b]));
 });
 
 // A change nobody knows the end of, beside one that is known

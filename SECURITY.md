@@ -30,7 +30,7 @@ A way around any of these is a security problem:
 - It sends nothing by itself, and never repeats a run on its own.
 - The microphone is turned on only by your press. Voice never sends a question or accepts a change.
 - A recording is kept in a temporary file that only your user account can read, until it is written down or thrown away. Crosscheck hands it only to the program `yap` on your computer. After a crash, the file can stay until Crosscheck next starts.
-- The question and what a tool or program prints lie in private temporary files while it runs, and are deleted afterwards. After a crash, the files can stay until Crosscheck next starts in the same vault. A program left running by the crash is stopped then, only if its number and its start time, to within 3 seconds, match what Crosscheck noted.
+- The question and what a tool or program prints lie in private temporary files while it runs, and are deleted afterwards. After a crash, or if they can't be deleted, the files can stay until Crosscheck next starts in the same vault. A program left running by the crash is stopped then, only if its number and its start time, to within 3 seconds, match what Crosscheck noted.
 - It stops what it started, or says that cloud work may still be running. The exception is a known limit: on Windows, a tool left running by a crash of Obsidian is not stopped.
 
 ## What it does not guarantee
