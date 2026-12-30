@@ -49,8 +49,9 @@ try{
   rig.reset();const {A}=rig;let n=0;
   // The first paint fails; a second press before 300 ms goes through. The old retry must never hide the new Cancel button.
   A.fail=()=>A.voice.step==='listening'&&++n!==2;
-  A.mic.button.click();
  });
+ // This start is a real pointer down/up too, since a click-only press within 300 ms of Talk appearing is held back by design.
+ {const b=await p.evaluate(()=>{const r=rig.A.mic.button.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}});await p.mouse.click(b.x,b.y);}
  await p.waitForFunction(()=>rig.A.throws===1&&rig.A.voice.step==='idle');
  // A real pointer down/up: a click with no down of its own is held for 300 ms after Talk appears, by the build lead's rule.
  const box=await p.evaluate(()=>{const r=rig.A.mic.button.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}});
@@ -58,19 +59,20 @@ try{
  const early=await p.evaluate(()=>rig.snapshot());console.log('New press',early);
  await wait(550);
  const late=await p.evaluate(()=>rig.snapshot());console.log('After old redraw deadline',late);
- const closing=await p.evaluate(async()=>{
-   rig.reset();const {A,B}=rig;
+ // The presses in this part are real pointer down/up at each button's centre, since a click-only press within 300 ms of Talk appearing is held back by design.
+ const centre=who=>p.evaluate(w=>{const r=rig[w].mic.button.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}},who);
+ await p.evaluate(()=>{
+   rig.reset();const {B}=rig;
    rig.plug.engine.missing=true;
    B.fail=()=>!!B.voice.problem;
    window.app.workspace.setActiveLeaf(B.leaf,{focus:true});
-   await new Promise(r=>setTimeout(r,120));B.mic.button.click();
-   await new Promise(r=>setTimeout(r,40));
-   const before=B.draws;B.leaf.detach();rig.plug.engine.missing=false;
-   window.app.workspace.setActiveLeaf(A.leaf,{focus:true});
-   await new Promise(r=>setTimeout(r,100));A.mic.button.click();
-   await new Promise(r=>setTimeout(r,450));
-   const result={before,after:B.draws,...rig.snapshot()};A.voice.cancel();return result;
  });
+ await wait(120);{const c=await centre('B');await p.mouse.click(c.x,c.y);}
+ await wait(40);
+ await p.evaluate(()=>{const {A,B}=rig;window.__before=B.draws;B.leaf.detach();rig.plug.engine.missing=false;window.app.workspace.setActiveLeaf(A.leaf,{focus:true});});
+ await wait(100);{const c=await centre('A');await p.mouse.click(c.x,c.y);}
+ await wait(450);
+ const closing=await p.evaluate(()=>{const {A,B}=rig;const result={before:window.__before,after:B.draws,...rig.snapshot()};A.voice.cancel();return result;});
  console.log('B closed before its retry, A recording',closing);
  const results=[];
  function check(test,why){if(!test)results.push(why)}

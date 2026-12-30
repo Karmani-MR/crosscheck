@@ -63,6 +63,13 @@ export class Mic extends Component {
       fallback: () => this.reset(),
       later: (run, ms) => { const id = this.line.win.setTimeout(run, ms); this.register(() => this.line.win.clearTimeout(id)); },
     });
+    // The hold follows the recording itself, not the screen: this runs apart from drawing, so a draw that fails can't skip it.
+    let busy = this.busy;
+    this.register(this.host.voice.subscribe(() => {
+      const now = this.busy;
+      if (now && !busy) this.gate.began(); else if (!now && busy) this.gate.ended();
+      busy = now;
+    }, this.speech.about));
     this.register(this.host.voice.subscribe(draw, this.speech.about));
     this.register(() => this.stopClock?.());
     this.draw();
@@ -104,8 +111,6 @@ export class Mic extends Component {
     // A press that began on Stop never starts a recording. The stale look stays until a redraw succeeds; the guard handles a failed one.
     if (action === 'finish') void voice.finish();
     else if (action === 'start') void voice.start(this.speech);
-    // A click with no press of its own, held back just after Talk appeared, says so; nothing is queued.
-    else if (action === 'ignore' && !this.by(event)[0] && voice.step === 'idle') new Notice('Microphone is off. Press Talk again to start.');
     else if (action === 'redraw') { try { this.draw(); } catch { this.reset(); } }
   }
 

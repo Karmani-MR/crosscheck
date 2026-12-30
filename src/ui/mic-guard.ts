@@ -60,10 +60,15 @@ export function pressGate(settle = 300, clock: () => number = () => performance.
   type Down = { look: Look; epoch: number };
   const downs = new Map<string, Down>();
   const name = (input: Input, id: number) => `${input}:${id}`;
-  let epoch = 0, showsTalk = true, talkSince = -Infinity;
+  let epoch = 0, showsTalk = true, talkSince = -Infinity, active = false;
+  const end = () => { if (!showsTalk) { epoch++; talkSince = clock(); } showsTalk = true; };
   return {
     /** The button's look after each draw. Turning into Talk starts a new epoch. */
-    drawn(look: Look) { if (look !== 'stop' && !showsTalk) { epoch++; talkSince = clock(); } showsTalk = look !== 'stop'; },
+    drawn(look: Look) { if (look === 'stop') showsTalk = false; else if (!showsTalk && !active) end(); },
+    /** A recording attempt began, whether or not the screen showed it. */
+    began() { active = true; showsTalk = false; },
+    /** A recording attempt ended, by any means, even if Stop was never painted. Starts the hold once; idle repaints don't extend it. */
+    ended() { active = false; end(); },
     down(input: Input, look: Look, id: number) { downs.set(name(input, id), { look, epoch }); },
     /** That gesture is over, with no click from it. */
     abandon(input: Input, id: number) { downs.delete(name(input, id)); },

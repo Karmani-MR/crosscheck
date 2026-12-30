@@ -124,3 +124,20 @@ test('a press that began on a disabled Talk, released after the words came back,
   const k = afterStop(); k.down('key', 'off', 2);
   assert.equal(k.decide('talk', false, 0, 'key', 2), 'ignore');
 });
+test('a recording that ended before Stop was ever painted still holds a click-only press', () => {
+  let t = 0; const g = pressGate(300, () => t);
+  g.began(); t = 10; g.ended(); g.drawn('talk');
+  t = 26; assert.equal(g.decide('talk', false, 0), 'ignore');
+  t = 320; assert.equal(g.decide('talk', false, 0), 'start');
+});
+test('idle repaints never extend the hold', () => {
+  let t = 0; const g = pressGate(300, () => t);
+  g.began(); g.drawn('stop'); t = 10; g.ended(); g.drawn('talk');
+  t = 200; g.drawn('talk'); t = 311; g.drawn('talk');
+  assert.equal(g.decide('talk', false, 0), 'start');
+});
+test('the hold counts from the real end, not from a Talk look while the words are written', () => {
+  let t = 0; const g = pressGate(300, () => t);
+  g.began(); g.drawn('stop'); t = 10; g.drawn('off'); t = 900; g.ended(); g.drawn('talk');
+  t = 950; assert.equal(g.decide('talk', false, 0), 'ignore');
+});
