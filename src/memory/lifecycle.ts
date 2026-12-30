@@ -68,6 +68,8 @@ export class MemoryBook {
     this.drafts.set(d.id, this.checks(d, ctx));
     return d;
   }
+  /** Put a card back after a failed save, so Marc can try again. */
+  restore(d: Draft) { this.drafts.set(d.id, d); }
   /** Change the wording on the card before approving. Checks run again. */
   edit(id: string, text: string, ctx: Context) {
     const d = this.drafts.get(id); if (!d) return null;
@@ -95,7 +97,8 @@ export class MemoryBook {
     const rec: MemoryRecord = old
       ? { ...old, path: this.currentPath(old), hash: this.records.hash(d.text), approved, confirmedIn: this.here }
       : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here };
-    await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved));
+    try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved)); }
+    catch { this.drafts.set(d.id, d); throw new Error('write-failed'); }
     this.records.file.memories = [...this.records.file.memories.filter(m => m.id !== rec.id), rec];
     await this.records.save();
     return { ok: true, memory: { id: rec.id, path: rec.path, text: normalize(d.text), record: rec }, remains: old ? WHAT_REMAINS : [] };

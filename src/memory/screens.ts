@@ -12,6 +12,10 @@ export const REFUSED: Record<string, string> = {
   'memory-gone': 'The memory this corrects was forgotten, so there is nothing to correct.',
   'changed-since-shown': 'The note changed after you looked. Look again before approving.',
   missing: 'The note is missing.',
+  changed: 'The note was changed outside Crosscheck. Correct it to approve the new wording.',
+  moved: 'Needs approval again.',
+  paused: 'Its source note was deleted or left out. Choose whether to keep it.',
+  'no-record': 'This note was not approved in Crosscheck, so it is not used.',
   'records-unreadable': 'Crosscheck could not read its memory records, so it changes nothing until they are fixed.',
 };
 
@@ -36,7 +40,9 @@ export class Card {
     if (this.settled) return { problem: REFUSED['already-settled']!, remains: [] };
     if (this.draft.refused) return { problem: REFUSED[this.draft.refused] ?? this.draft.refused, remains: [] };
     this.settled = true;
-    const r = await this.book.approve(this.draft.id, this.ctx);
+    let r;
+    try { r = await this.book.approve(this.draft.id, this.ctx); }
+    catch { this.book.restore(this.draft); this.settled = false; return { problem: 'Crosscheck could not save the note, so nothing was saved. Try again.', remains: [] }; }
     if (!r.ok) { if (!['already-settled', 'memory-gone'].includes(r.why)) { this.settled = false; this.draft = this.book.edit(this.draft.id, this.draft.text, this.ctx) ?? this.draft; } return { problem: REFUSED[r.why] ?? r.why, remains: [] }; }
     return { problem: '', remains: r.remains };
   }
@@ -64,7 +70,7 @@ export function forgetQuestion(book: MemoryBook, id: string, name: string, delet
   return {
     title: 'Forget this memory?', text: `"${name}" moves to ${p.where}. Crosscheck stops using it and removes it from its records.`,
     items: p.remains, more: 'Crosscheck can\'t remove these. If an AI or note suggests it again, you\'ll be told you forgot it.', action: 'Forget',
-    run: async () => { try { return (await book.forget(id, deleted)) ? '' : 'That memory is already gone.'; } catch { return 'Crosscheck could not move the note to the trash, so nothing was forgotten.'; } },
+    run: async () => { try { return (await book.forget(id, deleted)) ? '' : 'That memory is already gone.'; } catch (e) { return e instanceof Error && e.message === 'records-unreadable' ? REFUSED['records-unreadable']! : 'Crosscheck could not move the note to the trash, so nothing was forgotten.'; } },
   };
 }
 
@@ -73,11 +79,11 @@ export async function reapprovalList(book: MemoryBook, ctx: Context) {
   const { needsApproval } = await book.usable();
   const rows = [];
   for (const n of needsApproval) {
-    if (n.why !== 'moved' || !n.id) { rows.push({ path: n.path, text: null as string | null, why: n.why, approve: null as null | (() => Promise<string>) }); continue; }
+    if (n.why !== 'moved' || !n.id) { rows.push({ path: n.path, text: null as string | null, why: REFUSED[n.why] ?? n.why, approve: null as null | (() => Promise<string>) }); continue; }
     const card = await book.reapprovalCard(n.id, ctx);
     let done = false; const id = n.id, shown = card?.text ?? '';
     rows.push({
-      path: n.path, text: card?.text ?? null, why: card?.refused ? (REFUSED[card.refused] ?? card.refused) : n.why,
+      path: n.path, text: card?.text ?? null, why: card?.refused ? (REFUSED[card.refused] ?? card.refused) : REFUSED[n.why] ?? n.why,
       approve: card && !card.refused ? async () => { if (done) return REFUSED['already-settled']!; done = true; const r = await book.reapprove(id, shown, ctx); if (!r.ok) done = false; return r.ok ? '' : REFUSED[r.why!] ?? r.why!; } : null,
     });
   }

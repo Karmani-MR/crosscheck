@@ -13,7 +13,7 @@ const SECRET = [
   /\b(sk|pk|rk)[-_][A-Za-z0-9_-]{16,}/, /\bgh[pousr]_[A-Za-z0-9]{20,}/, /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
   /\bAKIA[0-9A-Z]{16}\b/, /\bAIza[0-9A-Za-z_-]{30,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\b(password|passwd|passphrase|passcode|pwd|api[ _-]?key|secret|token|pin)('s|s)?\s*(is\b|:|=)\s*\S{4,}/i,
-  /\b(password|passwd|passphrase|passcode|pwd|api[ _-]?key|token|pin)('s|s)?\s+(?=\S*[\d\W_])(?!manager\b)\S{5,}/i,
+  /\b(password|passwd|passphrase|passcode|pwd|api[ _-]?key|token|pin)('s|s)?\s+(?!manager\b)(?=[^\s.,;:!?]*[\d_@#$%^&*+=~-])[^\s.,;:!?]{5,}/i,
   /\bbearer\s+[A-Za-z0-9._~+/=-]{12,}/i, /\b[0-9a-f]{32,}\b/i,
   /(?<![A-Za-z0-9+_])(?=[A-Za-z0-9+_]*\d)(?=[A-Za-z0-9+_]*[A-Za-z])[A-Za-z0-9+_]{40,}={0,2}(?![A-Za-z0-9+_])/,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./,

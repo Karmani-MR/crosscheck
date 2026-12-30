@@ -1,7 +1,7 @@
 // Memory screens' logic, without Obsidian. Made-up notes only.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MemoryBook, rememberSelection, writeMemory, correctMemory, forgetQuestion, reapprovalList, Card, type VaultIO, type PrivateIO } from '../../src/memory';
+import { refusal, MemoryBook, rememberSelection, writeMemory, correctMemory, forgetQuestion, reapprovalList, Card, type VaultIO, type PrivateIO } from '../../src/memory';
 
 function fakes() {
   const files = new Map<string, string>(), priv = new Map<string, string>();
@@ -67,12 +67,36 @@ test('re-approval list: one row per memory, each press approves only its own', a
   assert.equal((await moved.usable()).memories.length, 1);
 });
 
-import { pick, memoryGroup, memoryPart, type Memory } from '../../src/memory';
+import { pick, memoryGroup, memoryPart, mayRemember, type Memory } from '../../src/memory';
+import type { Policy } from '../../src/context/contract';
 test('vault-context adapter: Memory group lists included and left-out; no picks means no Memory part', () => {
   const m = (id: string, text: string): Memory => ({ id, path: `Crosscheck/Memory/Memory ${id}.md`, text, record: { id, path: '', hash: '', source: { kind: 'typed', path: '', origin: 'marc' }, scope: null, approved: '2026-12-01' } });
   const r = pick({ question: 'tell me everything you know about me', memories: [m('a', 'Studies economics.'), m('b', 'Lives at 12 Maple Street.')], ai: 'claude', memoryOn: () => true });
   const g = memoryGroup(r, { open() {}, remove() {}, add() {} });
-  assert.deepEqual(g.rows.map(x => x.state), ['included', 'left-out']); assert.match(g.say, /1 memory included, 1 left out/);
+  assert.deepEqual(g.rows.map(x => x.state), ['included', 'left-out']); assert.match(g.say ?? '', /1 memory included, 1 left out/);
   assert.match(memoryPart(r)!.block, /Studies economics/); assert.ok(!memoryPart(r)!.block.includes('Maple'));
   assert.equal(memoryPart({ picked: [], leftOut: [], used: 0 }), null);
+});
+
+test('Remember this on a note goes through vault context policy', () => {
+  const policy: Policy = {
+    mayRead: p => p.startsWith('Private/') ? { use: 'no', why: 'excluded' } : { use: 'yes' },
+    mayUse: (p, text) => p.startsWith('Private/') ? { use: 'no', why: 'excluded' } : /sk-/.test(text) ? { use: 'keys-hidden', print: 'x', text: '[key]', hidden: 1 } : { use: 'yes', print: 'x', text, hidden: 0 },
+  };
+  const who = { kind: 'chat' as const, ai: 'claude' };
+  assert.deepEqual(mayRemember(policy, who, 'Life/Gear.md', 'Owns a kayak.'), { ok: true });
+  assert.deepEqual(mayRemember(policy, who, 'Private/Diary.md', 'x'), { ok: false, why: 'excluded-source' });
+  assert.deepEqual(mayRemember(policy, who, 'Life/Keys.md', 'sk-123'), { ok: false, why: 'secret' });
+});
+
+test('a failed save says so and the card can be tried again', async () => {
+  const f = fakes(); const real = f.vault.write; let fail = true;
+  f.vault.write = async (p, x) => { if (fail) throw new Error(p); return real(p, x); };
+  const b = await open(f); const c = writeMemory(b, ctx); c.setText('Fact.');
+  assert.match((await c.approve()).problem, /could not save/);
+  fail = false; assert.equal((await c.approve()).problem, '');
+});
+test('ordinary sentences about passwords are not refused', () => {
+  for (const t of ['Changed my password yesterday.', 'Reset my PIN today.']) assert.equal(refusal(t), null, t);
+  assert.equal(refusal('my password hunter2.'), 'secret');
 });
