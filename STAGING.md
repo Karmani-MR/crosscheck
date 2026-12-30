@@ -10,6 +10,7 @@
 | 1 | Vault connector | 17693afe9e911063baf13f2a4c2694053a7e6a6c | d7d966c241ba9fbc167cb673446ad7eae18d0693 |
 | 2 | Note settings, merged with base 84fd560a73fb43d9238ca0a072db96465547fbc1 plus the connector | ad5c10e1f41ddfffdaec3bd883c4bc9ff03a0cf7 | 32504cea548bc439fd11888745024b76c4f9439e |
 | 2b | Test-only commits after note settings (0bdf6903, 9ccdd74b, 15d2967e) | 15d2967e49c39532354d296592a17f9d7bea7895 | f7820e39a7994b6895b9baaf194234e01d39db72 |
+| 2c | Test-only window-test patches: `notes.patch` (SHA-256 89d7e29d) and `notes-holes` (205a3a36); no production change, not run here | patch files, no source commit | 36ac4172b41fa3dd0f4b0a65b694ba7536091f16 (added after step 4) |
 | 3 | Describe an agent, merged with base 3af2d72a05288f20d42d0d6a8f72dfee35eb4f2e | d2a94f8c588e0487f1f0722989631e8d10a5fa47 | 97da00ac085746ba94c678307520933f009e06f3 |
 | 4 | Talk and dictation (Talk is not wired to anything) | be3d504c05911bfc7cedc870b6dc8288cec05ce3 | 021b7c7f78da2d2a94b6e2c8f00a1d37a4a85d09 |
 
@@ -19,7 +20,6 @@
 - Settings commits e24df1e and 24a67c9c.
 - The later lock commit f8ab5df and its address decoding. Open notes say to add them before any release.
 - Live text.
-- Two test-only patches for the window tests: `notes.patch` (89d7e29d) and the `notes-holes` patch (205a3a36). The test lead reports that `notes.mjs` and `notes-holes.mjs` fail without them. They were not available here, so expect those two window tests to fail on this build.
 - The older Talk line (50cf6efc and 1d9e7b06 and their ancestors, "read answers aloud"). Only what be3d504c holds is here.
 
 ## Test result
