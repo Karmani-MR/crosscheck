@@ -11,6 +11,7 @@ import { Mic } from './mic';
 import { NotesAbove } from './notes-above';
 import { modelOptions, OTHER, showModel, typedModel } from './model-menu';
 import { label, remedy, usable } from './providers';
+import { untouched } from '../page/title';
 
 /** `notes`: where they stand in `from`. `kept`: every note whose text is in it, and without it nobody knows. */
 interface Edit { text: string; from: string; notes?: readonly NoteAt[]; kept?: Kept[]; /** The memory block in `from`, '' for none. */ memory?: string }
@@ -53,6 +54,7 @@ export class Composer extends Component {
   private wayIn = button(this.el, { text: 'Settle', icon: 'arrow-down', key: 'Escape', keyName: 'Esc', cls: 'crosscheck-way-in', run: () => this.enterStrip() });
   private run = this.el.createDiv({ cls: 'crosscheck-run' });
   private help = this.el.createDiv({ cls: 'crosscheck-help' });
+  private setup = this.el.createDiv({ cls: 'crosscheck-faint', attr: { 'data-cc': 'context-setup' } });
   private error = this.el.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
   private packetBox = this.el.createDiv({ cls: 'crosscheck-packet' });
   private notice = this.packetBox.createDiv({ cls: 'crosscheck-look', attr: { 'data-cc': 'notice', role: 'group', tabindex: '-1' } });
@@ -193,7 +195,9 @@ export class Composer extends Component {
     this.startClock();
     this.register(this.el.onWindowMigrated(() => this.startClock()));
     this.register(() => this.stopClock?.());
-    this.register(this.host.store.subscribe(() => this.drawProviders()));
+    this.register(this.host.store.subscribe(() => { this.drawProviders(); this.drawSetup(); }));
+    if (this.host.store.notes) this.register(this.host.store.notes.subscribe(() => this.drawSetup()));
+    this.drawSetup();
     this.register(this.host.voice.subscribe(() => this.drawSend()));
     this.drawProviders();
   }
@@ -201,6 +205,7 @@ export class Composer extends Component {
   /** The page changed. Nothing the user typed is touched. */
   set(view: PageView) {
     this.view = view;
+    this.drawSetup();
     const { run } = view, { store } = this.host;
     this.run.toggle(!!run);
     fill(this.run, run && [run.turn, run.provider, run.model, run.activity, run.stopping], () => {
@@ -218,6 +223,32 @@ export class Composer extends Component {
     this.tick();
     this.drawPacket();
     this.changed();
+  }
+
+  private drawSetup() {
+    const { store } = this.host, page = this.view?.page;
+    const fresh = !!page && !this.view?.run && untouched(page);
+    const offer = fresh ? store.contextOffer?.() : undefined;
+    const notice = fresh ? store.contextNotice : '';
+    this.setup.toggle(!!offer || !!notice);
+    fill(this.setup, [offer, notice], () => {
+      if (!offer && !notice) return;
+      this.setup.createSpan({ text: (notice || 'Let Codex and Claude use relevant notes from your whole vault and approved memories?')
+        + ' Exclusions apply. Search stays local. Only the text you review and send goes to the chosen AI. ' });
+      if (!offer) return;
+      const turn = this.setup.createEl('button', { text: 'Turn on', attr: { 'data-cc': 'turn-on-context', type: 'button' } });
+      turn.addEventListener('keydown', event => { if (event.repeat) event.preventDefault(); });
+      turn.addEventListener('click', async event => {
+        if (turn.disabled || event.detail > 1 || !turn.isConnected || !this.setup.contains(turn)
+          || !this.onScreen || !this.view?.page || !untouched(this.view.page) || !store.enableContext) return;
+        turn.disabled = true;
+        const result = await store.enableContext(offer);
+        if (!this.el.isConnected) return;
+        if (!result.ok) this.warn(result.message);
+        this.drawSetup();
+        this.changed();
+      });
+    });
   }
 
   /** How many changes the newest answer still has to settle. */
@@ -661,6 +692,9 @@ export class Composer extends Component {
     const lack = this.above?.lacks(known, edit?.kept);
     const other = edit && !same(shown, text) ? 'This is the text as you edited it. Check it, then send.'
       : !edit && !same(shown ?? seen?.text ?? text, text) ? changedSince(whatChanged(seen, { ...ask, text, notes }))
+      : ask.provider === 'perplexity' && (ask.notes?.length || notes.length || packet.memory || edit?.memory)
+        && (shown === undefined || this.openedFor !== this.whom(to))
+        ? 'Review the exact text below before sending it to Perplexity. Then press Send again.'
       : unseen ? unseen.why : !edit && news && !lack ? news
       : !edit && packet.mustShow && shown === undefined && !seen ? this.mustShow : '';
     // The line below Send can be scrolled away, so the count stands in the notice too, and first.
@@ -773,7 +807,8 @@ function confirmedState(text: string, ask: Ask, to: string, packet: Packet, note
 }
 
 /** Everything that decides who gets a question and how. */
-const whom = ({ provider, model, file, memory, where, own }: Recipient) => JSON.stringify([provider, model, file, memory, where, own]);
+const whom = ({ provider, model, file, memory, where, own, moved, resolvedFile }: Recipient) =>
+  JSON.stringify([provider, model, file, memory, where, own, moved, resolvedFile]);
 /** The same part in the text field, where every line ending is one character. */
 const inField = <T extends { from: number; to: number }>(part: T, text: string) => { const at = (place: number) => plainEnds(text.slice(0, place)).length; return { ...part, from: at(part.from), to: at(part.to) }; };
 const firstChange = (before: string, now: string) => { let at = 0; while (at < now.length && before[at] === now[at]) at++; return at; };

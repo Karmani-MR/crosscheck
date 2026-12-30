@@ -32,6 +32,26 @@ function fixture() {
     edit(value: string) { view.packetText.value = value; view.draft.edit = { from: text, text: value, notes: [note], kept: [] }; } };
 }
 
+for (const source of ['note', 'memory']) test(`Perplexity needs the current preview even when the ${source} was read separately`, async () => {
+  const f = fixture();
+  f.to.provider = 'perplexity';
+  f.view.draft.seen.provider = f.to.provider;
+  if (source === 'memory') f.note.name = 'memory "Demo"';
+  f.view.ask = () => ({ question: 'question', ...f.to, notes: source === 'memory' ? [] : [{ path: 'Demo.md', print: 'v1', text: f.text }] });
+  f.view.read.add(f.view.noteKey(f.to, f.note));
+  f.view.previewOpen = false;
+  await f.press();
+  assert.equal(f.sent.length, 0);
+  assert.match(f.warnings.at(-1)!, /exact text below/);
+  f.view.previewOpen = true;
+  f.view.openedFor = 'a different recipient';
+  await f.press();
+  assert.equal(f.sent.length, 0);
+  assert.match(f.warnings.at(-1)!, /exact text below/);
+  await f.press();
+  assert.deepEqual(f.sent, [f.text]);
+});
+
 test('confirming a warning never fills a gap in a 500-line note', async () => {
   const f = fixture();
   f.look(0, 100);

@@ -290,6 +290,33 @@ test('Changing a permission back never revives a launch, including agent folders
   assert.ok(still('nothing'));
 });
 
+test('chat consent cannot expose folder names when drafting an agent, including the final check', async t => {
+  const s = setup(t);
+  const info = { program: false, chatNotesConsent: true };
+  s.store.noteChoices!.about = () => info;
+  s.start(); s.layout();
+  await s.finder().ready();
+  const policy = sharedNotes(s.app)!;
+  const seen: string[] = [];
+  const name = policy.mayName.bind(policy), watch = policy.watch.bind(policy);
+  policy.mayName = (folder, who) => { seen.push(who.kind); return name(folder, who); };
+  policy.watch = who => { seen.push(who.kind); return watch(who); };
+  for (const model of ['', 'other']) {
+    assert.equal(mayNameForDraft(s.app, 'Shop', 'perplexity', model, 'draft'), false);
+    assert.equal(watchNamesForDraft(s.app, 'perplexity', model, 'draft')(['Shop']), false);
+  }
+  assert.deepEqual(seen, ['draft', 'draft', 'draft', 'draft']);
+  for (const wrong of [undefined, 'chat'] as unknown as 'draft'[]) {
+    assert.equal(mayNameForDraft(s.app, 'Shop', 'codex', '', wrong), false);
+    assert.equal(watchNamesForDraft(s.app, 'codex', '', wrong)(['Shop']), false);
+  }
+  assert.ok(mayNameForDraft(s.app, 'Shop', 'codex', '', 'draft'));
+  const pending = watchNamesForDraft(s.app, 'codex', '', 'draft');
+  s.state.allowed = false;
+  refreshNotes(s.app);
+  assert.equal(pending(['Shop']), false);
+});
+
 test('A drafting AI gets the names the real connector lets it have, and no other', async t => {
   const s = setup(t), codex = providers.find(p => p.id === 'codex')!;
   Object.assign(s.shelf.files, { 'PublicKayak/Plan.md': 'Plan', 'PrivateKayak/Plan.md': 'Plan', 'QuietKayak/Plan.md': '---\ncrosscheck-context: false\n---\nPlan' });
@@ -299,8 +326,8 @@ test('A drafting AI gets the names the real connector lets it have, and no other
   s.store.noteChoices!.allowed = ai => ai === 'codex';
   const sent: string[] = [];
   const drafter = new AgentDrafter({
-    mayName: (folder, ai, model) => mayNameForDraft(s.app, folder, ai, model),
-    watchNames: (ai, model) => watchNamesForDraft(s.app, ai, model),
+    mayName: (folder, ai, model) => mayNameForDraft(s.app, folder, ai, model, 'draft'),
+    watchNames: (ai, model) => watchNamesForDraft(s.app, ai, model, 'draft'),
     ai: id => ({ provider: providers.find(p => p.id === id)!, model: '' }), closed: () => false, explain: o => o.message,
     runs: { holdForDraft: () => ({ ok: true as const, value: () => {} }) },
     ask: async input => {
@@ -346,8 +373,8 @@ for (const when of ['before Ask', 'during sign-in']) test(`A note closed outside
   const close = () => { s.shelf.files['Work/a.md'] = '---\ncrosscheck-context: false\n---\nPlan'; };
   const sent: string[] = [];
   const drafter = new AgentDrafter({
-    mayName: (folder, ai, model) => mayNameForDraft(s.app, folder, ai, model),
-    watchNames: (ai, model) => watchNamesForDraft(s.app, ai, model),
+    mayName: (folder, ai, model) => mayNameForDraft(s.app, folder, ai, model, 'draft'),
+    watchNames: (ai, model) => watchNamesForDraft(s.app, ai, model, 'draft'),
     ai: () => ({ provider: codex, model: '' }), closed: () => false, explain: o => o.message,
     runs: { holdForDraft: () => ({ ok: true as const, value: () => {} }) },
     ask: async input => {
@@ -369,7 +396,7 @@ for (const when of ['before Ask', 'during sign-in']) test(`A note closed outside
   assert.deepEqual(shown.folders, ['Work']);
   if (when === 'before Ask') close();
   // What was read before still says yes. Only the disk knows.
-  assert.ok(mayNameForDraft(s.app, 'Work', 'codex', ''));
+  assert.ok(mayNameForDraft(s.app, 'Work', 'codex', '', 'draft'));
   const refused = await drafter.write(shown, new AbortController());
   assert.ok(!refused.ok && /folder names .* changed\. Nothing was sent/.test(refused.message), refused.ok ? 'sent' : refused.message);
   assert.deepEqual(sent, []);

@@ -763,6 +763,19 @@
 .crosscheck-provider .setting-item-info { margin: 0; }
 .crosscheck-provider .setting-item-control { flex-wrap: wrap; justify-content: start; }
 .crosscheck-provider .setting-item-control input { flex: 1 1 200px; width: auto; }
+.crosscheck-absent { padding: 12px 0; border-top: 1px solid var(--background-modifier-border); }
+.crosscheck-advanced, .crosscheck-own-form, .crosscheck-test, .crosscheck-remove { min-width: 0; overflow-wrap: anywhere; }
+.crosscheck-absent > summary, .crosscheck-advanced > summary { cursor: pointer; color: var(--text-muted); font-size: var(--font-ui-small); }
+.crosscheck-provider .crosscheck-advanced { order: 1; }
+.crosscheck-provider .crosscheck-advanced[open] { flex-basis: 100%; }
+.crosscheck-provider .crosscheck-advanced input { width: 100%; margin-top: 8px; }
+.crosscheck-test, .crosscheck-remove { padding: 12px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); font-size: var(--font-ui-small); }
+:is(.crosscheck-test, .crosscheck-remove) > div { margin-top: 6px; }
+.crosscheck-test pre { white-space: pre-wrap; padding: 8px; background: var(--background-secondary); }
+.crosscheck-own-form .setting-item, .crosscheck-test .setting-item-control { flex-wrap: wrap; gap: 8px; }
+.crosscheck-own-form .setting-item-info { flex: 1 1 auto; min-width: 0; }
+.crosscheck-own-form .setting-item-control { min-width: 0; max-width: 100%; flex-wrap: wrap; }
+.crosscheck-own-form :is(input, textarea, select) { min-width: 0; max-width: 100%; }
 /* Older versions of Obsidian show a switch that cannot be used like any other. */
 .crosscheck-settings [data-permission='never'] .checkbox-container { opacity: 0.4; }
 

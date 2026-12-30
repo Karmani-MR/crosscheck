@@ -10,7 +10,7 @@ import type { Ask, Detail, Findings, Found } from './index';
  * `model` is the one that would get it. An AI the user added gets nothing without it, because its model can be one of Perplexity's.
  */
 /** An agent gets only its `folders`. `whole` (only ever `true`) is the one way to say that it has the whole vault, within his note settings. */
-export interface Who { kind: 'chat' | 'agent' | 'call'; ai: string; model?: string; folders?: string[]; whole?: true }
+export interface Who { kind: 'chat' | 'agent' | 'call' | 'draft'; ai: string; model?: string; folders?: string[]; whole?: true }
 
 /** 'not-chosen': nothing chosen yet. 'confirm': an exclusion no longer names what it did. 'checking': the vault just changed, and he can try again in a moment; no error. 'ai': this AI may not get notes.
  * 'plugin-folder': Crosscheck cannot read its own folder in the vault, so it cannot tell which questions are open. He has none to answer then, and each new try looks again.

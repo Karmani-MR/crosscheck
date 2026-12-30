@@ -1,6 +1,6 @@
 import type { Refusal } from '../context/contract';
 import { RESTART } from '../context/sentences';
-import { isLockedOff } from '../context/locked';
+import { isContextLockedOff, isLockedOff } from '../context/locked';
 import { hideKeys, type Detail } from '../context/private';
 import type { OwnSetup, ProviderView } from './store';
 
@@ -20,6 +20,9 @@ export function pendingIdentity(providers: ProviderView[], ai: string) {
 
 /** Why this AI gets no notes in this version, whatever the user chooses. Empty if he can allow it. Without a model it is only about the AI itself. */
 export function neverWhy(ai: View, model = '') {
+  if (/^(muse|antigravity)$/i.test(ai.id)) return `${ai.name} is available for chat only in this pilot. It gets no vault notes or shared memories.`;
+  // Eligibility for a switch is not consent. The connector requires both.
+  if (ai.id === 'perplexity' && !ai.own && !isContextLockedOff(ai.id, { model }, 'chat-notes', true)) return '';
   // Any name that is not locked itself.
   const itself = isLockedOff(ai.id, { ...about(ai), model: 'any' });
   if (!itself && (!model || !isLockedOff(ai.id, { ...about(ai), model }))) return '';

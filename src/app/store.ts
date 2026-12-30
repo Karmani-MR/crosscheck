@@ -5,12 +5,16 @@ import type { ItemId, Page, ProposalId, TurnId } from '../page/model';
 import type { OwnSetup } from '../providers/own';
 
 export type { OwnSetup };
+export const TEST_PROMPT = 'Reply with the single word: ready';
 
 /**
  * Everything the UI may know or do. UI code imports this and the page model,
  * never the runtime or the vault, and from the providers only the starting points.
  */
 export interface Store {
+  contextOffer?(): string | undefined;
+  enableContext?(shown: string): Promise<Result<void>>;
+  readonly contextNotice?: string;
   /** Missing where notes cannot be used at all. */
   readonly notes?: Notes;
   get(): Snapshot;
@@ -120,6 +124,8 @@ export interface ProviderView {
   /** Path typed by the user, and the model last chosen. */
   file: string;
   model: string;
+  /** Canonical Perplexity executable verified by a successful check, including when found on PATH. */
+  resolvedFile?: string;
 }
 /** `group` is a heading in the list. */
 export interface ModelChoice { id: string; name: string; group?: string }
@@ -166,6 +172,7 @@ export interface Ask { path: string; provider: string; model: string; question: 
 
 /** Who gets a question and how, as it was set at one moment. The settings are only read again to see that it is still so. */
 export interface Recipient {
+  readonly moved?: number;
   readonly provider: string;
   readonly name: string;
   /** The model that is asked. Empty for the AI's own choice. */
@@ -173,6 +180,7 @@ export interface Recipient {
   /** The model in the settings. The question can have another one. */
   readonly set: string;
   readonly file: string;
+  readonly resolvedFile?: string;
   readonly memory: boolean;
   /** Its address. */
   readonly where: string;

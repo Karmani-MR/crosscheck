@@ -6,8 +6,10 @@ import { NEW_CHAT, autoNamed, titleFrom, titleOf, untouched } from '../page/titl
 import type { ItemId, Page, ProposalId, RunMark, TurnId } from '../page/model';
 import { partText } from '../page/reply';
 import { providers } from '../providers';
-import { checkSetup, ownAi, readOwn, type AnyAi, type OwnAi, type OwnSetup } from '../providers/own';
-import { answeredBy, MAX_MODEL_LENGTH, type Model, type Outcome } from '../providers/types';
+import { readyFirst } from './order';
+import { TEST_PROMPT } from './store';
+import { addressed, checkTyped, ownAi, readOwn, type AnyAi, type OwnAi, type OwnSetup } from '../providers/own';
+import { answeredBy, looksLikeKey, MAX_MODEL_LENGTH, type Model, type Outcome } from '../providers/types';
 import { Leftovers } from '../runtime/leftovers';
 import { NO_STORE, type Vault } from '../runtime/key';
 import { findProgram, forgetShell } from '../runtime/locate';
@@ -16,6 +18,7 @@ import { check, listModels, modelProblem, run, type RunInput } from '../runtime/
 import { stay } from '../notice';
 import { obsidianFiles, templateFolders } from '../agent-files/obsidian';
 import { privateFolder } from './agent-log';
+import { firstProfile } from './first-profile';
 import { AgentDrafter } from './agent-drafter';
 import { AgentRuns } from './agents';
 import { Answers, isAnswer } from './answers';
@@ -26,7 +29,7 @@ import type { VaultNotes } from './notes';
 import { neverWhy } from './notes-words';
 import { checkSent, hasMemoryText, MEMORY_CHANGED, withMemory, type MemoryHook, type Prepared as MemoryPrepared } from '../memory/wire';
 import type { AiInfo } from '../context/locked';
-import { sentNotes } from './sent-notes';
+import { checkPerplexityNotes, sentNotes } from './sent-notes';
 import { mayNameForDraft, watchNamesForDraft } from './shared-notes';
 import type { Ask, LiveRun, Packet, PageSummary, PageView, ProviderView, Recipient, Result, Settings, Snapshot, Store, TaskNote } from './store';
 
@@ -40,10 +43,13 @@ const DEFAULTS: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers'
 const UNREAD = 'The note could not be read. Try again.';
 const CHANGED = 'The note changed at the same moment. Try again.';
 const NOT_REVOKED = 'The AI setting was not changed. Check your note permissions and save them again first.';
+const CONTEXT_SCOPE = 'When enabled, Codex and Claude use relevant notes from your whole vault and approved memories.';
+const needsVerifiedTool = (ask: Ask & { packet: string }) =>
+  ask.provider === 'perplexity' && !!(ask.notes?.length || ask.memory || hasMemoryText(ask.packet));
 const EMPTY: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
 
 /** `typed` are model names that were not in the tool's own list. */
-interface Prefs { file?: string; model?: string; answeredAt?: number; typed?: string[]; memory?: boolean; /** Model names from the last check of a service online. */ listed?: string[] }
+interface Prefs { file?: string; moved?: number; model?: string; answeredAt?: number; typed?: string[]; memory?: boolean; /** Model names from the last check of a service online. */ listed?: string[] }
 /** `page` is as it was when asked. `fresh`: this is the first question of a chat nobody has named. `waiting` names the file of its question. `lost`: the note is still there, but that question is not. */
 interface Active { file: TFile; mark: RunMark; live: LiveRun; control: AbortController; page: Page; waiting: string; lost: boolean; fresh: boolean }
 interface Watcher { path: string; turn: number; changed(view: PageView): void }
@@ -87,6 +93,57 @@ export class LiveStore implements Store {
   noteChoices?: Choices;
   /** Shared memory, once it is set up. Chats and agents ask the same one. */
   memory?: MemoryHook;
+  freshProfile = false;
+  memoryDefaults?: { setupOffer(): string | undefined; enableDefaults(offer: string): Result<void> | Promise<Result<void>> };
+  defaultsChanged() { this.emit(); }
+  contextNotice = '';
+  private settingUp = false;
+
+  contextOffer() {
+    if (this.closed || this.freshProfile || this.settingUp || this.contextNotice || !this.ready) return;
+    try {
+      const notes = this.notes?.wholeVaultOffer?.(), memory = this.memoryDefaults?.setupOffer();
+      if (notes && memory) return JSON.stringify([notes, memory]);
+    } catch { /* Unknown choices cannot be filled in. */ }
+    return;
+  }
+
+  async enableContext(shown: string): Promise<Result<void>> {
+    const memory = this.memoryDefaults;
+    if (!shown || !memory || !this.notes?.enableWholeVault || this.contextOffer() !== shown)
+      return no('Your settings changed. Check them again before turning on context.');
+    this.settingUp = true;
+    this.emit();
+    try {
+      const [noteOffer, memoryOffer] = JSON.parse(shown);
+      const result = this.notes.enableWholeVault(noteOffer);
+      if (!result.ok) return no('Notes could not be enabled. Memory was not changed. Check your settings.');
+      this.contextNotice = 'Notes setup finished. Check Settings to confirm memory access.';
+      const enabled = await memory.enableDefaults(memoryOffer);
+      if (!enabled.ok) return no(this.contextNotice);
+      this.contextNotice = CONTEXT_SCOPE;
+      return ok(undefined);
+    } catch { return no('Setup could not be verified. Check notes and memory in Settings.'); }
+    finally { this.settingUp = false; this.emit(); }
+  }
+
+  startContext() {
+    if (!this.freshProfile) return;
+    const start = () => {
+      // The internal flag precedes the public snapshot by one microtask.
+      // The offer reads the snapshot; do not consume the one startup try early.
+      if (!this.get().ready || this.closed) return;
+      stop();
+      const offer = this.notes?.wholeVaultOffer?.();
+      this.contextNotice = offer && this.notes?.enableWholeVault?.(offer).ok
+        ? CONTEXT_SCOPE
+        : 'Whole-vault notes could not be enabled. Check Notes for AIs in Settings.';
+      this.emit();
+    };
+    const stop = this.subscribe(start);
+    this.plugin.register(stop);
+    start();
+  }
   readonly drafter: AgentDrafter;
   private answers: Answers;
   /** Names of notes being made. Obsidian would write a second one over the first. */
@@ -126,8 +183,8 @@ export class LiveStore implements Store {
       ai: id => { const provider = this.provider(id); return provider && { provider, file: this.prefs(provider).file, model: this.prefs(provider).model ?? '' }; },
       ask: input => this.ask(input), explain, closed: () => this.closed, runs: this.agents,
       // Without the connector, no name goes.
-      mayName: (folder, ai, model) => mayNameForDraft(this.plugin.app, folder, ai, model),
-      watchNames: (ai, model) => watchNamesForDraft(this.plugin.app, ai, model),
+      mayName: (folder, ai, model) => mayNameForDraft(this.plugin.app, folder, ai, model, 'draft'),
+      watchNames: (ai, model) => watchNamesForDraft(this.plugin.app, ai, model, 'draft'),
     });
   }
 
@@ -139,7 +196,10 @@ export class LiveStore implements Store {
     this.plugin.registerEvent(workspace.on('quit', () => this.stop_()));
     this.plugin.registerDomEvent(window, 'beforeunload', () => this.stop_());
     this.plugin.register(() => this.stop_());
-    this.settings = { ...DEFAULTS, ...await this.plugin.loadData() as Partial<Settings> | null };
+    const data = await this.plugin.loadData() as Partial<Settings> | null;
+    this.settings = { ...DEFAULTS, ...data };
+    this.freshProfile = vault.adapter instanceof FileSystemAdapter && process.platform !== 'win32'
+      && firstProfile(vault.adapter.getBasePath(), this.plugin.manifest.dir ?? '', data, key => this.local(key), providers.map(p => p.id));
     this.device = this.local<string>('device') ?? '';
     if (!this.device) {
       this.device = Math.random().toString(36).slice(2, 8);
@@ -316,13 +376,16 @@ export class LiveStore implements Store {
   recipient({ provider: id, model }: Pick<Ask, 'provider' | 'model'>): Recipient | undefined {
     const ai = this.provider(id);
     if (!ai) return;
-    const { file = '', model: set = '', memory = false } = this.prefs(ai);
-    return { provider: id, name: ai.name, model: ai.model === 'none' ? '' : model.trim(), set, file, memory, where: ai.where, own: ai.kind === 'built-in' ? undefined : ai.setup, ai };
+    const { file = '', model: set = '', memory = false, moved = 0 } = this.prefs(ai);
+    if (!Number.isSafeInteger(moved) || moved < 0) return;
+    const view = this.views.get(id);
+    const resolvedFile = view?.file === file ? view.resolvedFile : undefined;
+    return { provider: id, name: ai.name, model: ai.model === 'none' ? '' : model.trim(), set, file, resolvedFile, memory, moved, where: ai.where, own: ai.kind === 'built-in' ? undefined : ai.setup, ai };
   }
 
   async send(input: Ask & { packet: string; seen?: boolean }, to: Recipient): Promise<Result<TurnId>> {
     const file = this.file(input.path), provider = this.provider(input.provider);
-    const ask = { ...input, model: to.model };
+    const ask = { ...input, notes: input.notes?.slice(), model: to.model };
     if (!file) return no('This chat no longer exists.');
     if (!provider) return no('Choose an AI first.');
     if (!ask.question.trim()) return no('Write a question first.');
@@ -333,10 +396,12 @@ export class LiveStore implements Store {
     if (this.closed) return no('Crosscheck is closing.');
     if (this.runOn(file)) return no('This chat is already waiting for an answer.');
     // Who gets the text is settled at the press. Nothing below may read it again to send, only to see that it is still so.
+    const bound = needsVerifiedTool(ask);
+    if (bound && !to.resolvedFile) return no('Check Perplexity in settings before sending notes or memories. Nothing was sent.');
     let { set } = to;
     const moved = () => {
       const now = this.recipient(ask);
-      return now?.ai === to.ai && now.file === to.file && now.set === set && now.memory === to.memory ? ''
+      return now?.ai === to.ai && now.file === to.file && now.moved === to.moved && (!bound || now.resolvedFile === to.resolvedFile) && now.set === set && now.memory === to.memory ? ''
         : `The settings of ${to.name} changed after you pressed Send, so your question was not sent.`;
     };
     const early = moved();
@@ -371,6 +436,8 @@ export class LiveStore implements Store {
       if (why) return { ok: false, why };
       if (!parsed.ok) return parsed;
       const built = buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure, context: withMemory(added.value.context, mem) });
+      const noteWhy = checkPerplexityNotes(ask, built.text, built.memory);
+      if (noteWhy) return { ok: false, why: noteWhy };
       // The memory block at its own slot: exactly today's, seen, or none from Crosscheck.
       const memWhy = checkSent(ask.packet, built.text, mem, !!ask.seen);
       if (memWhy) return { ok: false, why: memWhy };
@@ -418,13 +485,14 @@ export class LiveStore implements Store {
   }
 
   /** `unsent`: why nobody is asked after all. */
-  private async finishRun(active: Active, provider: AnyAi, { file: tool, memory }: Recipient, turn: NewTurn, ask: Ask & { packet: string }, stopped: () => string, unsent = '') {
+  private async finishRun(active: Active, provider: AnyAi, { file: tool, resolvedFile, memory }: Recipient, turn: NewTurn, ask: Ask & { packet: string }, stopped: () => string, unsent = '') {
     if (this.closed) return;
     const { live, mark, control } = active;
     // A tool can name what it is doing thousands of times a second.
     let due = 0;
     const outcome: Outcome = unsent ? { status: 'failed', message: unsent, partial: '', mayStillBeRunning: false } : await this.ask({
       provider, prompt: ask.packet, schema: REPLY_SCHEMA, model: ask.model || undefined, memory, file: tool,
+      expectedFile: needsVerifiedTool(ask) ? resolvedFile ?? '' : undefined,
       timeoutSeconds: RUN_SECONDS, signal: control.signal, stillAllowed: () => stopped() || undefined,
       onEvent: event => {
         if (event.type !== 'activity') return;
@@ -570,12 +638,17 @@ export class LiveStore implements Store {
     if (['missing', 'broken'].includes(this.views.get(provider.id)?.state ?? '')) forgetShell();
     this.modelLists.delete(provider.id);
     this.show(provider, 'checking', 'Looking for it...');
-    const health = await check(provider, this.prefs(provider).file, undefined, pressed ? { vault: this.vault } : undefined);
-    if (!newest() || this.closed) return;
+    const file = this.prefs(provider).file ?? '';
+    const health = await check(provider, file, undefined, pressed ? { vault: this.vault } : undefined);
+    if (!newest() || this.closed || file !== (this.prefs(provider).file ?? '')) return;
+    const verified = health.state === 'signed-in' && health.resolvedFile || null;
+    if (provider.kind === 'built-in' && provider.manualCheck && 'models' in health && health.models) {
+      this.modelLists.set(provider.id, { loading: Promise.resolve(health.models), ready: health.models });
+    }
     if ('models' in health && health.models && provider.kind === 'server' && provider.key) this.savePrefs(provider, { listed: health.models.map(m => m.id).slice(0, 1000) });
     const { answeredAt } = this.prefs(provider);
-    if ((health.state === 'signed-in' || (provider.kind !== 'built-in' && health.state === 'unknown')) && answeredAt) this.show(provider, 'answered', `Last answered ${minute(new Date(answeredAt))}.`);
-    else this.show(provider, health.state, health.message);
+    if ((health.state === 'signed-in' || (provider.kind !== 'built-in' && health.state === 'unknown')) && answeredAt) this.show(provider, 'answered', `Last answered ${minute(new Date(answeredAt))}.`, verified);
+    else this.show(provider, health.state, health.message, verified);
   }
 
   async testProvider(id: string) {
@@ -585,7 +658,7 @@ export class LiveStore implements Store {
     this.show(provider, 'testing', 'Waiting for an answer...');
     const { file, model, memory } = this.prefs(provider);
     this.learn(provider, file, await this.ask({
-      provider, prompt: 'Reply with the single word: ready', model: model || undefined, memory, file,
+      provider, prompt: TEST_PROMPT, model: model || undefined, memory, file,
       timeoutSeconds: TEST_SECONDS,
     }));
   }
@@ -618,7 +691,9 @@ export class LiveStore implements Store {
     if (!provider) return Promise.resolve([]);
     let list = this.modelLists.get(id);
     if (!list) {
-      const loading = listModels(provider, this.prefs(provider).file).then(found => {
+      // Restoring a chat redraws the picker. That is not permission to start a manual-check CLI.
+      const models = provider.kind === 'built-in' && provider.manualCheck ? Promise.resolve<Model[]>([]) : listModels(provider, this.prefs(provider).file);
+      const loading = models.then(found => {
         return [...found, ...(this.prefs(provider).listed ?? []).map(id => ({ id, name: id }))];
       }, () => []);
       this.modelLists.set(id, list = { loading });
@@ -639,6 +714,7 @@ export class LiveStore implements Store {
   }
 
   setProvider(id: string, change: { file?: string; model?: string; memory?: boolean }) {
+    if (looksLikeKey(change.file ?? '') || looksLikeKey(change.model ?? '')) { stay(() => 'This looks like a key. Nothing was saved.'); return; }
     const provider = this.provider(id);
     if (!provider) return;
     if (change.model) void this.remember(provider, change.model);
@@ -653,7 +729,7 @@ export class LiveStore implements Store {
     const before = id === undefined ? undefined : this.own.find(ai => ai.id === id);
     if (id !== undefined && !before) return no('This AI was removed.');
     if (before && this.busy(before)) return no(`${before.name} is still answering. Wait, or stop it first.`);
-    const checked = checkSetup(setup, this.own.filter(ai => ai !== before).map(ai => ai.setup.name));
+    const checked = checkTyped(setup, this.own, before);
     if (!checked.ok) return checked;
     const now = checked.value;
     if (now.kind === 'online' && 'secret' in now.key && !this.vault) return no(NO_STORE);
@@ -670,26 +746,73 @@ export class LiveStore implements Store {
     if (name && modelProblem(ai, name)) return no(modelProblem(ai, name));
     // While the program was looked for, it may have been asked something, removed, or given a twin.
     if (this.closed || (before && (!this.own.includes(before) || this.busy(before))) || this.own.some(it => it !== before && it.name.toLowerCase() === ai.name.toLowerCase())) return no('Something changed at the same moment. Try again.');
-    if (before && (JSON.stringify(before.setup) !== JSON.stringify(ai.setup) || (this.prefs(before).model ?? '') !== name)) {
-      const revoke = JSON.stringify(before.setup) !== JSON.stringify(ai.setup) || !!neverWhy({ id: ai.id, name: ai.name, own: ai.setup }, name);
+    const saved = this.writeOwn(ai, before, name);
+    if (!saved.ok) return saved;
+    void this.look(ai);
+    this.notes?.touch();
+    return ok(ai.id);
+  }
+
+  /** A null model removes the AI. Both actions must account for every saved row, even ones readOwn rejected. */
+  private writeOwn(ai: OwnAi, before: OwnAi | undefined, name: string | null): Result {
+    const prefsKey = `provider-${ai.id}`;
+    const rows = (all: OwnAi[]) => all.map(({ id, setup }) => ({ id, setup }));
+    let oldList: unknown, oldPrefs: Prefs | null;
+    try {
+      oldList = this.local('own-ais') ?? null;
+      oldPrefs = this.local<Prefs>(prefsKey) ?? null;
+      if (JSON.stringify(oldList ?? []) !== JSON.stringify(rows(this.own)))
+        return no('The saved AI list changed or contains settings Crosscheck cannot read. Check it before trying again.');
+    } catch { return no('Could not read the saved AI settings. Nothing was changed.'); }
+    if (before && (JSON.stringify(before.setup) !== JSON.stringify(ai.setup) || (oldPrefs?.model ?? '') !== name)) {
+      const revoke = name === null || JSON.stringify(before.setup) !== JSON.stringify(ai.setup) || !!neverWhy({ id: ai.id, name: ai.name, own: ai.setup }, name);
       if (this.notes?.beforeProvider(ai.id, revoke) === false) return no(NOT_REVOKED);
     }
-    this.own = before ? this.own.map(it => it === before ? ai : it) : [...this.own, ai];
-    this.saveLocal('own-ais', this.own.map(({ id, setup }) => ({ id, setup })));
-    this.savePrefs(ai, { model: name, answeredAt: undefined, listed: undefined }, true);
-    this.notes?.touch();
-    void this.look(ai);
-    return ok(ai.id);
+    const next = name === null ? this.own.filter(it => it !== ai) :
+      before ? this.own.map(it => it === before ? ai : it) : [...this.own, ai];
+    // Write the destination last. A failed first write must never publish a new address.
+    // Note permissions revoked above stay revoked, including on rollback.
+    const changes: [string, unknown, unknown][] = [
+      [prefsKey, oldPrefs, name === null ? null : { ...oldPrefs, model: name, answeredAt: undefined, listed: undefined }],
+      ['own-ais', oldList, rows(next)],
+    ];
+    const matches = (key: string, value: unknown) => JSON.stringify(this.local(key) ?? null) === JSON.stringify(value);
+    let attempted = 0;
+    try {
+      for (const [key, previous, value] of changes) {
+        if (!matches(key, previous)) throw new Error();
+        attempted++;
+        this.saveLocal(key, value);
+        if (!matches(key, value)) throw new Error();
+      }
+      // A second window may have changed the first slot while the second was written.
+      if (!changes.every(([key, , value]) => matches(key, value))) throw new Error();
+    } catch {
+      let restored = true;
+      for (const [key, previous, value] of changes.slice(0, attempted).reverse()) {
+        // No atomic compare-and-swap here. Leave unexpected data alone, even if we cannot read it.
+        try {
+          const current = JSON.stringify(this.local(key) ?? null);
+          if (current === JSON.stringify(previous)) continue;
+          // An empty object is an incomplete write: neither a list nor any saved preferences.
+          if (current !== JSON.stringify(value) && current !== '{}') { restored = false; continue; }
+        } catch { restored = false; continue; }
+        try { this.saveLocal(key, previous); } catch { /* A write can throw after it took effect. */ }
+        try { if (!matches(key, previous)) restored = false; } catch { restored = false; }
+      }
+      return no(restored ? 'Could not save the AI settings. Check local storage and try again.' :
+        'Could not verify or restore the AI settings. Check local storage and the saved AI before using it.');
+    }
+    this.own = next;
+    return ok(undefined);
   }
 
   removeOwn(id: string): Result {
     const ai = this.own.find(it => it.id === id);
     if (!ai) return ok(undefined);
     if (this.busy(ai)) return no(`${ai.name} is still answering. Wait, or stop it first.`);
-    if (this.notes?.beforeProvider(id, true) === false) return no(NOT_REVOKED);
-    this.own = this.own.filter(it => it !== ai);
-    this.saveLocal('own-ais', this.own.map(({ id, setup }) => ({ id, setup })));
-    this.saveLocal(`provider-${id}`, null);
+    const saved = this.writeOwn(ai, ai, null);
+    if (!saved.ok) return saved;
     this.notes?.touch();
     // A check of it may still be under way.
     this.probe(ai);
@@ -708,12 +831,15 @@ export class LiveStore implements Store {
     await this.plugin.saveData(this.settings);
   }
 
-  private show(provider: AnyAi, state: ProviderView['state'], message: string) {
+  private show(provider: AnyAi, state: ProviderView['state'], message: string, verified?: string | null) {
     const { file = '', model = '', answeredAt, memory = false } = this.prefs(provider);
     const { id, name, where, limits, adds, model: modelUse } = provider;
+    // A redraw or test is not a new verification. A failed check or a different setting clears the old one.
+    const prior = this.views.get(id);
+    const resolvedFile = verified === undefined && prior?.file === file ? prior.resolvedFile : verified ?? undefined;
     const { signInCommand, installUrl } = provider.kind === 'built-in' ? provider : { signInCommand: '', installUrl: '' };
     this.views.set(id, {
-      id, name, where, limits, modelUse, signInCommand, installUrl, state, message, answeredAt, file, model,
+      id, name, where, limits, modelUse, signInCommand, installUrl, state, message, answeredAt, file, resolvedFile, model,
       ...(provider.kind === 'built-in' ? { memory: { ...provider.memory, used: memory }, adds: memory ? `${adds} It may also use its own memory, which Crosscheck cannot show.` : adds } : { own: provider.setup, adds }),
     });
     this.emit();
@@ -723,9 +849,15 @@ export class LiveStore implements Store {
   private prefs(provider: AnyAi) { return this.local<Prefs>(`provider-${provider.id}`) ?? {}; }
   private savePrefs(provider: AnyAi, change: Prefs, checked = false) {
     const before = this.prefs(provider), next = { ...before, ...change };
+    if ((before.file ?? '') !== (next.file ?? '')) {
+      const n = before.moved === undefined ? 0 : before.moved;
+      if (!Number.isSafeInteger(n) || n < 0 || n >= Number.MAX_SAFE_INTEGER) { stay(() => NOT_REVOKED); return; }
+      next.moved = n + 1;
+    }
     // Notifications are batched: two changes in one turn can look like none.
     if (!checked && ((before.model ?? '') !== (next.model ?? '') || (before.file ?? '') !== (next.file ?? ''))) {
-      const revoke = !!neverWhy({ id: provider.id, name: provider.name, own: provider.kind === 'built-in' ? undefined : provider.setup }, next.model);
+      const revoke = (provider.id === 'perplexity' && (before.file ?? '') !== (next.file ?? '')) ||
+        !!neverWhy({ id: provider.id, name: provider.name, own: provider.kind === 'built-in' ? undefined : provider.setup }, next.model);
       if (this.notes?.beforeProvider(provider.id, revoke) === false) { stay(() => NOT_REVOKED); return; }
     }
     this.saveLocal(`provider-${provider.id}`, next);
@@ -955,8 +1087,7 @@ export class LiveStore implements Store {
   // Task notes
 
   private addressee(file: TFile) {
-    const to = String(this.app.metadataCache.getFileCache(file)?.frontmatter?.to ?? '').trim().toLowerCase();
-    return this.all.find(p => p.id === to || p.name.toLowerCase() === to || (p.kind !== 'built-in' && p.setup.name.toLowerCase() === to));
+    return addressed(String(this.app.metadataCache.getFileCache(file)?.frontmatter?.to ?? ''), this.own);
   }
 
   /** Pending notes no page has been started from yet. The "From" line at the top of a page's goal is the record. */
@@ -982,7 +1113,7 @@ export class LiveStore implements Store {
 
   private refreshSnapshot() {
     this.snapshot = {
-      ready: this.ready, providers: this.all.map(p => this.views.get(p.id)!), tasks: this.tasks(), settings: this.settings,
+      ready: this.ready, providers: readyFirst(this.all.map(p => this.views.get(p.id)!)), tasks: this.tasks(), settings: this.settings,
       orphans: this.orphans().map(({ file, mark, live }) => ({ id: mark.until, path: file.path, title: file.basename, provider: this.provider(live.provider)!.name, stopping: live.stopping })),
       pages: [...this.pages.values()].sort((a, b) => b.changed - a.changed),
     };

@@ -1,4 +1,4 @@
-import { isModelName, reportedModel, type Ai } from './types';
+import { isModelName, looksLikeKey, reportedModel, type Ai } from './types';
 import { providers } from './index';
 
 /** What the user typed. It stays in this computer's local storage: in a synced or shared vault it could make Crosscheck run a program. */
@@ -27,13 +27,16 @@ const no = (message: string): { ok: false; message: string } => ({ ok: false, me
 /** Every added AI carries "(added)", which its own name cannot hold. So none can pass for a built-in one, whatever letters it uses. */
 export const shownName = (name: string) => `${name} (added)`;
 
-/** `others` are the names already in use. The path of a program is checked by whoever can look at the disk. */
+/** `others` are the names that cannot be used. The path of a program is checked by whoever can look at the disk. */
 export function checkSetup(setup: OwnSetup, others: string[] = []): Checked<OwnSetup> {
+  const fields = setup.kind === 'program' ? [setup.file, setup.args.join(' ')] : [setup.url];
+  if (setup.kind === 'online') fields.push('secret' in setup.key ? setup.key.secret : setup.key.env);
+  if ([setup.name, ...fields].some(value => typeof value !== 'string' || looksLikeKey(value))) return no('This looks like a key. Choose a saved key or use the name of an environment variable instead.');
   const name = setup.name.trim().replace(/ +/g, ' ');
   if (!name) return no('Give it a name.');
   if (name.length > LONGEST_NAME) return no(`Keep the name under ${LONGEST_NAME + 1} characters.`);
   if (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .+_-]*$/u.test(name)) return no('Use only letters, numbers, spaces and . + _ - in the name, and start it with a letter or number.');
-  if ([...providers.map(p => p.name), ...others].some(other => other.toLowerCase() === name.toLowerCase())) return no('There is already an AI with that name.');
+  if (others.some(other => other.toLowerCase() === name.toLowerCase())) return no('There is already an AI with that name.');
   if (setup.kind === 'program') {
     if (setup.args.some(arg => arg.includes('\0'))) return no('An argument has a character that is not allowed.');
     return { ok: true, value: { kind: 'program', name, file: setup.file, args: setup.args } };
@@ -46,6 +49,21 @@ export function checkSetup(setup: OwnSetup, others: string[] = []): Checked<OwnS
   if (!url.ok) return url;
   const key = checkKeyPlace(setup.key);
   return key.ok ? { ok: true, value: { kind: 'online', name, url: url.value, key: key.value } } : key;
+}
+
+/**
+ * For what is typed in the form. `before` is the one being changed. It keeps its name,
+ * even when a later version of Crosscheck brings a built-in AI that is called the same.
+ */
+export function checkTyped(setup: OwnSetup, own: readonly OwnAi[], before?: OwnAi): Checked<OwnSetup> {
+  const same = before && setup.name.trim().toLowerCase() === before.setup.name.toLowerCase();
+  return checkSetup(setup, [...(same ? [] : providers.flatMap(p => [p.id, p.name])), ...own.filter(ai => ai !== before).map(ai => ai.setup.name)]);
+}
+
+/** Who a task note is for. An added AI comes first under its own name, so a built-in one that arrives later cannot take over its notes. */
+export function addressed(to: string, own: readonly OwnAi[]): AnyAi | undefined {
+  const name = to.trim().toLowerCase(), is = (it: string) => it.toLowerCase() === name;
+  return own.find(ai => is(ai.setup.name)) ?? [...providers, ...own].find(ai => is(ai.id) || is(ai.name));
 }
 
 /** Only capitals, so that a key pasted here by mistake is refused and not saved. The message never repeats what was typed. */
@@ -148,6 +166,10 @@ export const starters: Starter[] = [
   { label: 'OpenAI (online, needs a key)', setup: { kind: 'online', name: 'OpenAI', url: 'https://api.openai.com/v1', key: { secret: '' } } },
   { label: 'Google Gemini (online, needs a key)', setup: { kind: 'online', name: 'Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai', key: { secret: '' } } },
   { label: 'OpenRouter (online, needs a key)', setup: { kind: 'online', name: 'OpenRouter', url: 'https://openrouter.ai/api/v1', key: { secret: '' } } },
+  { label: 'Meta (online, needs a key)', setup: { kind: 'online', name: 'Meta', url: 'https://api.meta.ai/v1', key: { secret: '' } } },
+  { label: 'Mistral (online, needs a key)', setup: { kind: 'online', name: 'Mistral', url: 'https://api.mistral.ai/v1', key: { secret: '' } } },
+  { label: 'Groq (online, needs a key)', setup: { kind: 'online', name: 'Groq', url: 'https://api.groq.com/openai/v1', key: { secret: '' } } },
+  { label: 'DeepSeek (online, needs a key)', setup: { kind: 'online', name: 'DeepSeek', url: 'https://api.deepseek.com', key: { secret: '' } } },
   { label: 'Another server on this computer', setup: { kind: 'server', name: '', url: 'http://localhost:' } },
   { label: 'Another online service', setup: { kind: 'online', name: '', url: 'https://', key: { secret: '' } } },
   { label: 'Another program', setup: { kind: 'program', name: '', file: '', args: [] } },

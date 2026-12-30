@@ -17,7 +17,7 @@ export function whileOpen(stop: () => void): () => void {
 }
 
 /** Every process starts here: fixed file and argument list, never a shell string. `files` are two open ones: what it reads, and what takes its output. */
-export function start(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, files?: [number, number]): ChildProcess {
+export function start(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, files?: [number | 'pipe', number]): ChildProcess {
   if (closing) throw new Error('Crosscheck is closing.');
   // On macOS and Linux each run leads its own process group, so stopping it reaches its helpers too.
   const child = spawn(file, args, { cwd, env, shell: false, detached: posix, windowsHide: true, stdio: [...files ?? ['pipe', 'pipe'] as const, 'pipe'] });
