@@ -878,3 +878,63 @@
 @container crosscheck (max-width: 360px) {
   .crosscheck-describe { padding: 12px 10px; }
 }
+
+/* ===== UI polish: Settings, Add an AI, model menu. Looks only: nothing is moved or hidden. ===== */
+
+/* One bordered card per AI. */
+.crosscheck-settings .setting-item.crosscheck-provider { border: 1px solid var(--background-modifier-border); gap: 12px; }
+.crosscheck-settings .crosscheck-provider .setting-item-name { font-size: var(--font-ui-medium); font-weight: var(--font-semibold); }
+.crosscheck-settings .crosscheck-provider .crosscheck-provider-state { margin: 4px 0 6px; color: var(--text-normal); }
+/* Ready AIs stand out where they are: a green edge and tint, as well as the dot and its words. */
+.crosscheck-settings .setting-item.crosscheck-provider:is([data-state='answered'], [data-state='signed-in']) {
+  border-color: color-mix(in srgb, var(--color-green) 55%, var(--background-modifier-border));
+  background-image: linear-gradient(color-mix(in srgb, var(--color-green) 6%, transparent), color-mix(in srgb, var(--color-green) 6%, transparent));
+}
+/* The memory switch belongs to the AI above it. */
+.crosscheck-settings .setting-item[data-memory] { margin-inline-start: 20px; border: 1px solid var(--background-modifier-border); }
+
+/* Add an AI: an open slot until pressed, then the starting choice stands out. */
+.crosscheck-own-form > .setting-item:only-child { border: 1px dashed var(--background-modifier-border-hover); }
+.crosscheck-own-form > .setting-item-heading + .setting-item:has(select) {
+  flex-direction: column;
+  align-items: stretch;
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 55%, var(--background-modifier-border));
+}
+.crosscheck-own-form > .setting-item-heading + .setting-item:has(select) select { width: 100%; max-width: 100%; }
+.crosscheck-own-form textarea { max-width: 100%; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
+
+/* The model, as a badge. A long exact name is shown in full where there is room. */
+.crosscheck-bar .crosscheck-model-box { flex: 0 1 auto; }
+.crosscheck-bar .crosscheck-model-box > :is(select, input) {
+  width: auto;
+  max-width: 100%;
+  field-sizing: content;
+  height: 28px;
+  padding-inline: 10px 24px;
+  border: 1px solid var(--background-modifier-border-hover);
+  border-radius: 999px;
+  background-color: var(--background-secondary);
+  box-shadow: none;
+  color: var(--text-normal);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+}
+.crosscheck-bar .crosscheck-model-box > input { padding-inline-end: 10px; }
+.crosscheck-bar .crosscheck-model-box > :is(select, input):focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
+
+/* On an answer: the model that gave it. It wraps and is never cut. */
+.crosscheck-view .crosscheck-turn-head { flex-wrap: wrap; align-items: center; row-gap: 2px; height: auto; min-height: 24px; }
+.crosscheck-turn-head .crosscheck-model {
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid var(--background-modifier-border-hover);
+  border-radius: 10px;
+  background: var(--background-secondary);
+  font: var(--font-ui-smaller)/18px var(--font-monospace);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+/* In the narrow side pane the model badge goes to the next line rather than being cut short. */
+.crosscheck-assistant .crosscheck-bar { display: flex; flex-wrap: wrap; }
+.crosscheck-assistant .crosscheck-bar > select { flex: 0 1 auto; }
