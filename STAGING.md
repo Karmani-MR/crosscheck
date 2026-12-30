@@ -47,11 +47,18 @@ provider lock: team PASS, Privacy pending
 - Live text.
 - The older Talk line (50cf6efc and 1d9e7b06 and their ancestors, "read answers aloud"). Only what be3d504c holds is here.
 
+## Fixes after the Privacy review of 903690db (unreviewed)
+
+The Privacy Reviewer blocked 903690db. Both findings are fixed here; neither fix has been reviewed.
+
+- 9acb34e683aac86addf359703831c8c5de67b90e: folder names for a drafting AI are checked against the disk as the last step before sending, for the model actually sent. A note closed outside Obsidian now stops the send, and the next text is without the name.
+- 57c738719eefc00c78d22b15ccf679bceeda9dc5: a temporary folder is put on record and read back before any question is written into it. Without that, nothing is written or sent. An unreadable record is never overwritten, so runs are refused until the file named in the message is removed. The README discloses when such a file can remain. The old assertion that draft text only goes through a pipe is replaced by lifecycle tests: success, error, Stop, closed tab, turning agents off, unload, hard kill and restart, failed removal, record unavailable.
+
 ## Test result
 
-`tsc` and the build pass. One unit test really fails: `test/agent-draft-traces.test.ts`, "stopped, as Stop and a closed tab do". It expects a draft question never to be in a file. The runner from e4360b9 keeps the question in a private temporary file while the program runs, and that runner was kept as required. Because the test stops half way, two tests after it in the same file fail too; each passes when run alone. The test is unchanged.
+`tsc` and the build pass. `npm test` at 57c73871 has 1674 tests: 1672 pass, 0 fail, 1 skipped, 1 todo.
 
-With the shared memory merge, the provider lock and the test-only commits (27cbb09c is unreviewed), `npm test` has 1659 tests: 1654 pass, 3 fail, 1 skipped, 1 todo. The 3 failures are the ones above. 0dd13f4b (team PASS) changes how some shared memory tests set up, not what they assert: the setup order in four files, the real temporary folder path in one, and in `Y4` a held save in place of a 20 ms timer. `Y4` now presses Forget during Keep's confirming save; it no longer covers Forget pressed earlier in Keep; `earlier-in-keep-bdf766da-proof.test.ts` covers that.
+0dd13f4b (team PASS) changes how some shared memory tests set up, not what they assert: the setup order in four files, the real temporary folder path in one, and in `Y4` a held save in place of a 20 ms timer. `Y4` now presses Forget during Keep's confirming save; it no longer covers Forget pressed earlier in Keep; `earlier-in-keep-bdf766da-proof.test.ts` covers that. 27cbb09c (test only) is unreviewed.
 
 ## Choices made while merging (unreviewed)
 
