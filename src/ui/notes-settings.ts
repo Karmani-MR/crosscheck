@@ -143,7 +143,7 @@ export class NotesSettings {
         const row = this.row(parts.top, 'cleared').setDesc(cleared === MISSING
           ? 'Crosscheck can’t find your earlier choices. No notes are used. Add your exclusions again or confirm that you have none.'
           : `Your choices were cleared, and no notes are used. The old file is kept in Crosscheck's folder on this computer, as "${cleared}".`);
-        row.addButton(b => b.setButtonText('I have no exclusions').onClick(() => { if (!this.draft.exclude.trim()) this.say(notes.acknowledgeNone()); else this.field.focus(); }));
+        row.addButton(b => b.setButtonText('I have no exclusions').onClick(() => { if (!this.draft.exclude.trim()) this.say(notes.acknowledgeNone()); else { this.fold.open = true; this.field.focus(); } }));
       }
       if (!problem && ready && !unknown) return;
       const setting = this.row(parts.top, 'state'), wrong = problem || (ready ? "Crosscheck can't check your exclusions right now, so it gives out no notes." : '');

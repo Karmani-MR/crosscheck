@@ -99,8 +99,8 @@ export class Actions {
     if (!open) await leaf.setViewState({ type: AGENTS_VIEW, active: true });
     await workspace.revealLeaf(leaf);
     workspace.setActiveLeaf(leaf, { focus: true });
-    // Its thread, where a task is typed. Nothing is prepared or run.
-    if (id && leaf.view instanceof CrosscheckAgentsView) leaf.view.go({ kind: 'task', id });
+    // With an id, its thread, where a task is typed. Without one, a tab that was already open goes back to all agents. Nothing is prepared or run.
+    if (leaf.view instanceof CrosscheckAgentsView && (id || open)) leaf.view.go(id ? { kind: 'task', id } : undefined);
   }
 
   async openList() {

@@ -20,7 +20,7 @@ const bundle = await build({
 writeFileSync(path.join(dir, 'code.mjs'), bundle.outputFiles[0]!.text);
 const { CrosscheckSettings } = await import(pathToFileURL(path.join(dir, 'code.mjs')).href);
 
-function show(on: boolean, excluded: string[] = []) {
+function show(on: boolean, excluded: string[] = [], cleared = '') {
   const changes: string[] = [], opened: (string | undefined)[] = [], heard = new Set<() => void>();
   const subscribe = (f: () => void) => { heard.add(f); return () => { heard.delete(f); }; };
   const view = {
@@ -31,7 +31,7 @@ function show(on: boolean, excluded: string[] = []) {
   const store = { get: () => ({ providers: [], settings: { folder: 'Chats', answers: 'Answers', taskFolder: '' } }), subscribe, keysAreSafe: false,
     setSettings: () => changes.push('setSettings'), setProvider: () => changes.push('setProvider') };
   const notes = {
-    get: () => ({ choice: { scope: '', folders: [], excluded, chats: false, leftOut: false }, always: [], problem: '', ready: true, cut: false, guarded: [], cleared: '' }),
+    get: () => ({ choice: { scope: '', folders: [], excluded, chats: false, leftOut: false }, always: [], problem: '', ready: true, cut: false, guarded: [], cleared }),
     questions: () => [], subscribe, name: () => '', setName: () => changes.push('setName'), choose: () => changes.push('choose'), allow: () => changes.push('allow'), never: () => '', permission: () => 'off',
   };
   const tab = new CrosscheckSettings({}, {}, store, agents, notes, (id?: string) => opened.push(id));
@@ -78,5 +78,24 @@ test('a half-typed exclusion is not folded away when the settings are opened aga
   assert.equal(fold.open, true);
   assert.match(fold.children[0].textContent, /typed text is not excluded yet/);
   s.tab.hide();
+  assert.deepEqual(s.changes, []);
+});
+
+test('"Never use" starts closed with nothing excluded, too', () => {
+  const s = show(false), [fold] = s.all('[data-cc="notes-optional"]');
+  assert.match(fold.textContent, /Never use/);
+  assert.equal(!!fold.open, false);
+});
+
+test('"I have no exclusions" opens the folded field when something is typed in it, and confirms nothing', () => {
+  const s = show(false, [], 'old-choices.json'), [fold] = s.all('[data-cc="notes-optional"]');
+  const field = s.all('[data-key="exclude"] input')[0];
+  field.value = 'Priv';
+  for (const l of field.listeners) if (l.type === 'input') l.run({});
+  fold.open = false;
+  const button = s.all('button').find(b => b.textContent === 'I have no exclusions');
+  assert.ok(button);
+  button.click();
+  assert.equal(fold.open, true);
   assert.deepEqual(s.changes, []);
 });
