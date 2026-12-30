@@ -1,3 +1,4 @@
+import type { HiddenKind } from '../hidden';
 import type { Result } from './store';
 
 /**
@@ -77,7 +78,12 @@ export interface Plan {
   readonly folders: readonly string[];
   /** Chosen notes that are not included, and why. Show them before Run. */
   readonly skipped: readonly { path: string; message: string }[];
+  /** Characters in `text` that do not show or that turn it around. They are sent as they are. Show this before Run. */
+  readonly invisible: readonly HiddenIn[];
 }
+
+/** `path` is the note or the folder, whose name counts too, and empty for the other parts. 'role' is the agent's name and job. */
+export interface HiddenIn { part: 'task' | 'instructions' | 'role' | 'folder' | 'note'; path: string; kind: HiddenKind; count: number }
 
 export interface AgentRun {
   id: string;

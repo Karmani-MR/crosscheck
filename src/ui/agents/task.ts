@@ -2,6 +2,7 @@ import type { AgentView, AgentsView, Plan } from '../../app/agents-contract';
 import { button, fill, list, named, plural } from '../dom';
 import { ConfirmModal } from '../modals';
 import { Pane, type Desk } from './desk';
+import { ExactText, explainMarks } from './exact';
 import { ActionGuard } from './guard';
 import { live } from './run';
 
@@ -18,8 +19,7 @@ export class TaskPane extends Pane {
   private notes!: HTMLElement;
   private chosen!: HTMLElement;
   private sent!: HTMLElement;
-  private text!: HTMLTextAreaElement;
-  private showText!: HTMLButtonElement;
+  private exact!: ExactText;
   private start!: HTMLButtonElement;
   private where!: HTMLElement;
   private error!: HTMLElement;
@@ -53,15 +53,13 @@ export class TaskPane extends Pane {
 
     el.createEl('h3', { cls: 'crosscheck-heading', text: 'What is sent' });
     this.sent = el.createDiv({ cls: 'crosscheck-sent' });
-    this.showText = button(el, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-text', run: () => this.toggleText() });
-    this.showText.setAttr('aria-expanded', 'false');
-    this.text = el.createEl('textarea', { cls: 'crosscheck-exact-text', attr: { readonly: '', spellcheck: 'false' } });
-    named(this.text, 'The exact text');
-    this.text.hide();
+    const bar = createDiv({ cls: 'crosscheck-run-bar' });
+    const info = bar.createDiv({ cls: 'crosscheck-faint' });
+    this.where = info.createDiv();
+    this.start = button(bar, { text: 'Check the text', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
+    this.exact = new ExactText(el, info, this.start, () => this.guard.hold());
     this.error = el.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
-    const bar = el.createDiv({ cls: 'crosscheck-run-bar' });
-    this.where = bar.createDiv({ cls: 'crosscheck-faint' });
-    this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
+    el.append(bar);
     // A note that is open can't be used, so opening or closing one changes what can be sent. So does a note that comes, goes or gets another name.
     const { workspace, vault } = this.desk.app, again = () => this.later();
     this.registerEvent(workspace.on('layout-change', again));
@@ -77,7 +75,6 @@ export class TaskPane extends Pane {
     const changed = JSON.stringify(agent) !== JSON.stringify(this.agent);
     this.agent = agent;
     fill(this.head, agent, () => this.drawHead(agent));
-    this.start.lastElementChild!.setText(`Run ${agent.name}`);
     this.where.setText(`${where}. ${adds}`.replace('..', '.'));
     const locked = runs.some(live);
     if (this.locked !== locked) this.guard.hold();
@@ -153,27 +150,18 @@ export class TaskPane extends Pane {
     this.plan = made.ok ? made.value : undefined;
     this.problem = made.ok ? '' : made.message;
     const { plan, problem } = this;
-    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped], problem, !task.trim()], () => {
+    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped, plan.invisible], problem, !task.trim()], () => {
       const line = (text: string) => { this.sent.createDiv({ text }); };
       if (!plan) { line(task.trim() ? problem : 'Write a task and choose its notes. Then you see here what is sent.'); return; }
       const names = (edit: boolean) => plan.files.filter(f => f.edit === edit).map(f => f.path);
       line(`Your task, the job and instructions of the agent${plan.files.length ? `, and ${plural(plan.files.length, 'whole note')}` : ''}.`);
+      explainMarks(this.sent, plan);
       if (names(true).length) line(`It may change ${list(names(true))}.`);
       if (names(false).length) line(`It may only read ${list(names(false))}.`);
       if (plan.folders.length) line(`It may make new notes in ${list([...plan.folders])}.`);
       for (const { path, message } of plan.skipped) this.sent.createDiv({ cls: 'crosscheck-skipped', text: `Not sent: ${path}. ${message}` });
     });
-    this.showText.toggle(!!plan);
-    if (this.text.value !== (plan?.text ?? '')) this.text.value = plan?.text ?? '';
-    this.text.toggle(!!plan && this.showText.getAttribute('aria-expanded') === 'true');
-    this.guard.hold();
-  }
-
-  private toggleText() {
-    const open = this.showText.getAttribute('aria-expanded') !== 'true';
-    this.showText.setAttr('aria-expanded', String(open));
-    this.showText.lastElementChild!.setText(open ? 'Hide the exact text' : 'Show the exact text');
-    this.text.toggle(open);
+    this.exact.draw(plan, this.agent!, task, notes);
     this.guard.hold();
   }
 
@@ -185,6 +173,7 @@ export class TaskPane extends Pane {
     }
     const { plan } = this;
     if (!plan) { this.error.setText(this.problem); if (!this.draft.task.trim()) this.task.focus(); return; }
+    if (!this.exact.checked(plan)) return;
     const done = this.desk.agents.run(plan);
     if (done.ok) { this.error.setText(''); this.desk.go({ kind: 'run', id: done.value }); return; }
     // The plan may be used up or out of date, so what is on screen is made again.

@@ -1,0 +1,91 @@
+// A real Obsidian, with a counter in place of launching an agent. Run all cases even on the old form.
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+
+const o = await open({ dark: true }), { page } = o;
+const desk = page.locator('.crosscheck-desk:visible');
+const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
+const start = action('run'), task = desk.locator('[data-field="task"]:visible'), text = desk.locator('.crosscheck-exact-text');
+const failures = [];
+try {
+  console.log('Obsidian', o.version);
+  const made = await page.evaluate(async ([id, file]) => {
+    const { vault, plugins } = window.app, store = plugins.plugins[id].store;
+    await store.setProvider('codex', { file });
+    await vault.createFolder('Guide');
+    await vault.create('Guide/Map.md', 'Original map.\n');
+    const agents = store.agents;
+    agents.turnOn(true);
+    window.attempts = 0;
+    agents.run = () => { window.attempts++; return { ok: false, message: 'Recorded by the test.' }; };
+    return agents.saveAgent({ name: 'Editor', job: 'Edit the guide', instructions: '', enabled: true, model: '',
+      folders: [{ path: 'Guide', edit: true, create: true }] });
+  }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  assert.ok(made.ok);
+  await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
+  await desk.locator('[data-place="task:' + made.value + '"]:visible').click();
+  const attempts = () => page.evaluate(() => window.attempts);
+  const check = async (name, gesture) => {
+    await wait(1100);
+    const before = await attempts();
+    await gesture();
+    const n = await attempts() - before, open = await text.isVisible();
+    console.log(name, 'launch attempts:', n, 'preview open:', open);
+    if (n || !open) failures.push(name);
+  };
+  const close = async () => {
+    if (!await text.isVisible()) await action('show-text').click();
+    await action('show-text').click();
+  };
+  await task.fill('Find the dock.');
+  await check('Double click', () => start.dblclick());
+  await o.shot('check-double');
+  await close();
+  await task.fill('Find the pier.');
+  await check('Held Enter', async () => {
+    await start.focus();
+    await page.keyboard.down('Enter');
+    await wait(850);
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+  });
+  await close();
+  await task.fill('Find the boathouse.');
+  await check('Task changed', () => start.click());
+  await check('Press during the guard', async () => {
+    await close();
+    await task.fill('Find the jetty.');
+    await wait(1100);
+    await start.click();
+    await wait(350);
+    await start.evaluate(el => el.click());
+    await wait(400);
+  });
+  await close();
+  if (await action('add-notes').count()) await action('add-notes').click();
+  await desk.locator('[data-note="Guide/Map.md"]:visible').click();
+  if (await action('add-notes').count()) await action('add-notes').click();
+  await check('Notes changed', () => start.click());
+  await close();
+  await page.evaluate(async () => {
+    const { vault, workspace } = window.app;
+    await vault.modify(vault.getFileByPath('Guide/Map.md'), 'Updated map.\n');
+    workspace.trigger('layout-change');
+  });
+  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Updated map.'));
+  await check('Note text changed', () => start.click());
+  for (const change of ['Rights', 'Job']) {
+    await close();
+    const saved = await page.evaluate(([id, change]) => {
+      const agents = window.app.plugins.plugins[id].store.agents, a = agents.get().agents[0];
+      const edit = change === 'Rights' ? { folders: [{path: 'Guide', edit: false, create: false}] } : { job: 'Read the guide' };
+      return agents.saveAgent({ ...a, ...edit }, a.id);
+    }, [manifest.id, change]);
+    assert.ok(saved.ok, saved.message);
+    await check(change + ' changed', () => start.click());
+  }
+  assert.deepEqual(o.errors, []);
+  assert.deepEqual(failures, []);
+  console.log('passed');
+} finally { await o.close(); }

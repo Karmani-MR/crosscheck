@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { CHANGE_SCHEMA, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl } from '../agent-files';
+import { countHidden } from '../hidden';
 import { codex } from '../providers/codex';
 import { isModelName, type Outcome } from '../providers/types';
 import type { RunInput } from '../runtime/run';
 import { AgentLog, readFile, saveFile, type SavedRun } from './agent-log';
 import { agentText } from './agent-packet';
-import type { AgentChange, AgentDraft, AgentRun, Agents, AgentsView, Plan } from './agents-contract';
+import type { AgentChange, AgentDraft, AgentRun, Agents, AgentsView, HiddenIn, Plan } from './agents-contract';
 import type { Result } from './store';
 
 const RUN_SECONDS = 600;
@@ -192,7 +193,12 @@ export class AgentRuns implements Agents {
       const preview = gate.preview(agent.grants, ask.notes);
       if (!preview.files.length && !preview.folders.length) return no(preview.skipped?.length ? `None of the chosen notes can be used. ${preview.skipped[0]!.message}` : 'Choose at least one note.');
       const text = agentText(agent, task, gate.packet(preview, this.control(agent)));
+      const place = (part: HiddenIn['part'], path = '') => ({ part, path }), nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
       const plan: Plan = {
+        invisible: countHidden([
+          [place('task'), task], [place('instructions'), agent.instructions], [place('role'), `${agent.name}. ${agent.job}`],
+          ...preview.folders.map(f => [place('folder', f.path), nameOf(f.path)] as const), ...preview.files.map(f => [place('note', f.path), `${nameOf(f.path)}\n${f.text}`] as const),
+        ]),
         text, files: preview.files.map(({ path, edit }) => ({ path, edit })), folders: preview.folders.map(f => f.path), skipped: preview.skipped ?? [],
       };
       this.plans.set(plan, { agent, task, text, preview });
