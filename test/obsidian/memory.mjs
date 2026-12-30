@@ -3,7 +3,7 @@
 // unseen or forgotten-between-showing-and-sending memories are never sent.
 // Run with: node test/obsidian/memory.mjs   (Linux and xvfb, see harness.mjs)
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, cpSync } from 'node:fs';
+import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { manifest, open, root, wait } from './harness.mjs';
@@ -261,6 +261,44 @@ await check('An agent Run right after a memory note is edited on disk, before Ob
   await wait(2000);
   const sentNow = runs().slice(before).map(x => x.prompt);
   assert.ok(!sentNow.some(pr => /harbor reports|river reports/.test(pr)), `the edited memory did not go: ${JSON.stringify(r)}`);
+});
+
+
+// Review of a67a2f6d (Privacy Reviewer): the question said the file stays; the approved copy is put back while it is open; Forget trashes nothing.
+const findNote = fact => { const walk = d => readdirSync(d, { withFileTypes: true }).flatMap(e => e.name.startsWith('.') ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]); return walk(vault).find(f => f.endsWith('.md') && readFileSync(f, 'utf8').includes(fact)); };
+const watchTrash = () => page.evaluate(() => { const v = window.app.vault; window.__trashed = []; if (!window.__realTrash) window.__realTrash = v.trash.bind(v); v.trash = async f => { window.__trashed.push(f.path); throw new Error('held by the test'); }; });
+const trashed = () => page.evaluate(() => window.__trashed.length);
+const unwatchTrash = () => page.evaluate(() => { window.app.vault.trash = window.__realTrash; });
+for (const way of ['review list', 'Forget picker']) await check(`${way}: the question says the changed file stays; the approved copy comes back before the press; nothing is trashed`, async () => {
+  const fact = `Sam likes made-up ${way === 'review list' ? 'lanterns' : 'compasses'}.`;
+  await writeMemory(fact);
+  await until('note written', () => !!findNote(fact));
+  const file = findNote(fact), approved = readFileSync(file, 'utf8');
+  await watchTrash();
+  try {
+    if (way === 'review list') {
+      await command('memory-review');
+      const row = page.locator('.modal [data-cc="memories-in-use"] li', { hasText: fact });
+      await row.waitFor();
+      writeFileSync(file, '# Groceries\nMade-up shopping list.\n');
+      await row.locator('button', { hasText: 'Forget' }).click();
+    } else {
+      writeFileSync(file, '# Groceries\nMade-up shopping list.\n');
+      await wait(500);
+      await command('memory-forget');
+      await page.locator('.prompt-input').fill('Groceries');
+      await page.locator('.suggestion-item', { hasText: path.basename(file, '.md') }).first().waitFor();
+      await page.keyboard.press('Enter');
+    }
+    const confirm = page.locator('.modal', { hasText: 'stays where it is' }).last();
+    await confirm.waitFor();
+    writeFileSync(file, approved);
+    await wait(300);
+    await confirm.locator('button', { hasText: 'Forget' }).last().click();
+    await wait(1500);
+    assert.equal(await trashed(), 0, 'no trash call at all');
+    assert.equal(readFileSync(file, 'utf8'), approved, 'left exactly as it is');
+  } finally { await unwatchTrash(); for (let i = 0; i < 3; i++) await page.keyboard.press('Escape'); }
 });
 
 assert.deepEqual(o.errors, [], 'no errors in the window');

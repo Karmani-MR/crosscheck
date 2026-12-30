@@ -1,6 +1,7 @@
 // Privacy review of ea180b10: Forget trashed a replaced file; the last check skipped the opt-out. Made-up notes only.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { MemoryBook, type VaultIO, type PrivateIO, type Source } from '../../src/memory';
 import { MemoryWire } from '../../src/memory/wire';
 
@@ -282,7 +283,8 @@ test('the review list\'s Forget asks the same state: a changed or missing note i
   f = (await book.forgetState(id))!; assert.equal(f.state, 'missing');
   assert.ok(/nothing is moved/.test(forgetQuestion(book, id, 'x', 'local', undefined, f.state).text));
   const cards = (await import('node:fs')).readFileSync('src/ui/memory/cards.ts', 'utf8');
-  assert.ok(/forgetState\(id\)/.test(cards) && /f\.state\)\)/.test(cards), 'the review list words its question from forgetState');
+  // Changed by the bound-question rule (Privacy review of a67a2f6d): the whole state goes on to Forget, not only its wording.
+  assert.ok(/forgetState\(id\)/.test(cards) && /done, f\)\)/.test(cards), 'the review list words its question from forgetState');
 });
 
 test('re-approval uses the same YAML reader: no "approved" that leaves the note asked about again', async () => {
@@ -307,4 +309,82 @@ test('re-approval uses the same YAML reader: no "approved" that leaves the note 
   const card2 = (await book.reapprovalCard(d.id, ctx))!;
   assert.equal((await book.reapprove(d.id, card2.text, ctx)).ok, true);
   assert.equal((await book.usable(ctx)).memories.length, 1, 'repaired, so not asked again');
+});
+
+// Review of a67a2f6d (Privacy Reviewer, real Obsidian): Forget does no more than its question said, on both paths.
+for (const path of ['review list', 'Forget picker'] as const) test(`${path}: the question said the file stays; the approved copy comes back before the press; nothing is trashed, also not by a retry`, async () => {
+  const { forgetQuestion } = await import('../../src/memory/screens');
+  const { book, files, trashed, path: at, id, settle } = await setup({ failTrash: 0 });
+  const approved = files.get(at)!;
+  files.set(at, UNRELATED);
+  // Both paths word the question from forgetState and pass it on, as cards.ts and forget.ts do.
+  const f = path === 'review list' ? (await book.forgetState(id))! : { ...(await book.forgetList())[0]!, ...(await book.forgetState(id))! };
+  assert.equal(f.state, 'changed');
+  const q = forgetQuestion(book, id, 'x', 'local', undefined, f);
+  assert.ok(/stays where it is/.test(q.text));
+  files.set(at, approved);
+  await q.run(); settle(); await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(trashed, [], 'no trash at all');
+  assert.equal(files.get(at), approved);
+  assert.equal(book.records.file.memories.some(m => m.id === id), false, 'it is forgotten all the same');
+});
+
+test('the question said the approved note moves; its words change before the press: that copy is not trashed', async () => {
+  const { forgetQuestion } = await import('../../src/memory/screens');
+  const { book, files, trashed, path, id } = await setup();
+  const f = (await book.forgetState(id))!; assert.equal(f.state, 'approved');
+  const q = forgetQuestion(book, id, 'x', 'local', undefined, f);
+  // Corrected in another window to other approved words, after the question was shown.
+  const c = book.correct(id, 'Sam likes made-up boats.', ctx)!; assert.equal((await book.approve(c.id, ctx)).ok, true);
+  await q.run();
+  assert.deepEqual(trashed, []); assert.ok(files.get(path)!.includes('boats'));
+});
+
+test('the picker and the review list pass what the question said on to Forget', () => {
+  const read = (f: string) => readFileSync(f, 'utf8');
+  assert.ok(/forgetQuestion\(book, id, name, deleted, done, f\)/.test(read('src/ui/memory/cards.ts')));
+  assert.ok(/shown: f/.test(read('src/ui/memory/forget.ts')) && /this\.m\.shown/.test(read('src/ui/memory/forget.ts')));
+  assert.ok(/book\.forget\(id, deleted, shown\)/.test(read('src/memory/screens.ts')));
+});
+
+// Same round, build lead's reviewer (read): each as a permanent test.
+test('a re-approval that does not save does not make its words count for a later Forget', async () => {
+  const files = new Map<string, string>(), priv = new Map<string, string>(), trashed: string[] = [];
+  let failPriv = false;
+  const vault: VaultIO = { read: async p => files.get(p) ?? null, write: async (p, t) => { files.set(p, t); }, trash: async p => { trashed.push(p); files.delete(p); }, list: async f => [...files.keys()].filter(k => k.startsWith(f + '/')) };
+  const io: PrivateIO = { read: async n => priv.get(n) ?? null, write: async (n, t) => { if (failPriv) throw new Error('disk full'); priv.set(n, t); } };
+  const book = await MemoryBook.open({ vault, priv: io, vaultPath: '/vaults/test', chatFolder: 'Crosscheck' });
+  const d = book.draft('Sam likes made-up kites.', typed, ctx); await book.approve(d.id, ctx);
+  const path = book.records.file.memories[0]!.path;
+  files.set(path, files.get(path)!.replace('Sam likes made-up kites.', 'Sam likes made-up boats.'));
+  const card = (await book.reapprovalCard(d.id, ctx))!;
+  failPriv = true;
+  const r = await book.reapprove(d.id, card.text, ctx).catch(() => ({ ok: false }));
+  assert.equal(r.ok, false);
+  failPriv = false;
+  await book.forget(d.id, 'system');
+  assert.deepEqual(trashed, [], 'the edited file was never approved, so it stays');
+});
+
+test('a replacement at the new place and the approved copy at the old: Marc is told both', async () => {
+  const { forgetQuestion } = await import('../../src/memory/screens');
+  const { book, id } = await movedBook(true);
+  const said = await forgetQuestion(book, id, 'x', 'local', undefined, (await book.forgetState(id))!).run();
+  assert.ok(/moved its approved note to the trash/.test(said) && /left where it is/.test(said), said);
+});
+
+test('a file that cannot be read is not "missing": the question does not promise that nothing moves, and nothing does', async () => {
+  const { forgetQuestion } = await import('../../src/memory/screens');
+  const { book, files, path, id, trashed } = await setup();
+  const vault = (book as unknown as { vault: VaultIO }).vault, read = vault.read;
+  vault.read = async p => { if (p === path) throw new Error('busy'); return read(p); };
+  const f = (await book.forgetState(id))!;
+  assert.equal(f.state, 'changed');
+  vault.read = read;
+  await forgetQuestion(book, id, 'x', 'local', undefined, f).run();
+  assert.deepEqual(trashed, []); assert.ok(files.has(path));
+});
+
+test('the picker words its question from the fresh state, not the label it listed', () => {
+  assert.ok(/text: f\.state === 'approved' \? f\.words/.test(readFileSync('src/ui/memory/forget.ts', 'utf8')));
 });

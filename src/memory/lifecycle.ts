@@ -25,6 +25,8 @@ export interface VaultIO {
   settled?(path: string): Promise<void>;
 }
 /** A trash or write refused because the file is no longer the copy Marc approved. */
+/** What Forget's question told Marc; Forget does no more than that. */
+export interface ForgetShown { state: 'approved' | 'changed' | 'missing'; hash?: string }
 export const NOT_MINE = 'not-the-approved-copy';
 export type DeletedFiles = 'system' | 'local' | 'none';
 export interface Context { excluded: (path: string) => boolean; ownerNames: string[]; /** Obsidian's parseYaml, for vault context's property check. */ parseYaml?: (text: string) => unknown;
@@ -130,16 +132,19 @@ export class MemoryBook {
    * What Forget will do with the files, judged exactly as Forget judges them: 'approved' if one of them is the approved copy (it is trashed),
    * 'changed' if files are there but none is (they stay), 'missing' if none is there. Asked again right before the question is shown.
    */
-  async forgetState(id: string): Promise<{ state: 'approved' | 'changed' | 'missing'; name: string; words: string } | null> {
+  async forgetState(id: string): Promise<ForgetShown & { name: string; words: string } | null> {
     const rec = this.records.file.memories.find(m => m.id === id); if (!rec) return null;
     const mine = this.forgetMine(rec);
     let state: 'approved' | 'changed' | 'missing' = 'missing', name = '', words = '';
     for (const p of this.forgetPaths(rec)) {
       let note: string | null = null;
-      try { note = await this.vault.read(p); } catch { note = null; }
+      // A file that can't be read is not "missing": Forget would try it again, so the question can't promise nothing moves. It counts as changed.
+      let unreadable = false;
+      try { note = await this.vault.read(p); } catch { note = null; unreadable = true; }
+      if (unreadable) { if (state === 'missing') { state = 'changed'; name = p.slice(p.lastIndexOf('/') + 1); } continue; }
       if (note === null) continue;
       const here = p.slice(p.lastIndexOf('/') + 1);
-      if (mine(note)) return { state: 'approved', name: here, words: noteBody(note) };
+      if (mine(note)) return { state: 'approved', hash: this.records.hash(noteBody(note)), name: here, words: noteBody(note) };
       if (state === 'missing') { state = 'changed'; name = here; words = noteBody(note).split('\n')[0]!.slice(0, 80); }
     }
     if (state === 'missing') { const at = this.currentPath(rec); name = at.slice(at.lastIndexOf('/') + 1); }
@@ -155,7 +160,11 @@ export class MemoryBook {
     }
     return out;
   }
-  forget(id: string, deleted: DeletedFiles) { this.halted.add(id); this.drafts.delete(id); return this.serial(() => this._forget(id, deleted)); }
+  /**
+   * `shown`: what the question Marc confirmed said. If it said the file stays (changed) or that there is none (missing), nothing is trashed,
+   * also not by a late retry, whatever is on disk by then. If it said the approved note moves, only a copy with exactly those words moves.
+   */
+  forget(id: string, deleted: DeletedFiles, shown?: ForgetShown) { this.halted.add(id); this.drafts.delete(id); return this.serial(() => this._forget(id, deleted, shown)); }
   sourceRemoved(path: string) {
     const ids = path ? this.records.file.memories.filter(m => m.source.kind !== 'typed' && m.source.path === path).map(m => m.id) : [];
     for (const id of ids) this.pausing.set(id, (this.pausing.get(id) ?? 0) + 1);
@@ -309,7 +318,7 @@ export class MemoryBook {
     return { notFound: false, where, remains: [...WHAT_REMAINS, `The note itself, in ${where}, until you empty it.`] };
   }
   /** After Marc confirms: the note goes to the trash, never deleted outright; the record and open corrections go. */
-  private async _forget(id: string, deleted: DeletedFiles) {
+  private async _forget(id: string, deleted: DeletedFiles, shown?: ForgetShown) {
     const rec = this.records.file.memories.find(m => m.id === id); if (!rec) return null;
     if (this.records.broken) throw new Error('records-unreadable');
     const preview = this.forgetPreview(deleted);
@@ -323,7 +332,9 @@ export class MemoryBook {
     let moved = false, trashFailed = false, leftInPlace = false;
     const where = deleted === 'local' ? 'local' : 'system';
     // Only the exact copy Marc approved is trashed. A replaced or changed file at that path is left where it is, and he is told.
-    const isMine = this.forgetMine(rec);
+    const mineAny = this.forgetMine(rec);
+    const isMine = (note: string | null) => shown === undefined ? mineAny(note)
+      : shown.state === 'approved' && shown.hash !== undefined && note !== null && mineAny(note) && this.records.hash(noteBody(note)) === shown.hash;
     const mine = async (p: string) => isMine(await this.vault.read(p));
     for (const p of paths) {
       try {
@@ -341,7 +352,7 @@ export class MemoryBook {
     }
     // Only if nothing at all could be written might it come back after a restart; Marc is told.
     const unsaved = !stopSaved && !recSaved && !moved;
-    const out = { ...preview, trashFailed, unsaved, leftInPlace };
+    const out = { ...preview, trashFailed, unsaved, leftInPlace, moved };
     return moved || trashFailed || leftInPlace ? out : { ...out, notFound: true, remains: WHAT_REMAINS };
   }
 
@@ -412,7 +423,6 @@ export class MemoryBook {
     const before = this.records.one(m.id);
     m.path = this.currentPath(m); m.hash = this.records.hash(card.text); m.approved = this.now().toISOString(); m.confirmedIn = this.here;
     if (!g.gone) delete m.keptWithoutSource;
-    this.noteApproved(m.id, m.hash);
     if (repair) {
       // The repair writes only over the copy Marc was just shown, read again right before writing.
       const shownCopy = (now: string | null) => now === note;
@@ -422,7 +432,9 @@ export class MemoryBook {
       try { await this.vault.write(m.path, fixed, shownCopy); }
       catch (e) { this.records.restore(m.id, before); if (e instanceof Error && e.message === NOT_MINE) return { ok: false, why: 'changed-since-shown' }; throw e instanceof Error && e.message === IN_FLIGHT ? e : new Error('write-failed'); }
     }
-    if (await this.records.change(m.id, before, () => !this.halted.has(m.id)) === 'undone') return { ok: false, why: 'missing' }; return { ok: true };
+    if (await this.records.change(m.id, before, () => !this.halted.has(m.id)) === 'undone') return { ok: false, why: 'missing' };
+    // Only now, with the re-approval saved, do these words count as approved for Forget.
+    this.noteApproved(m.id, m.hash); return { ok: true };
   }
 
   /** Memories that may be used now, and those that need Marc first. A note without a matching record is never used. */

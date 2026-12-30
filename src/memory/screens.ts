@@ -1,6 +1,6 @@
 import { IN_FLIGHT } from './steady';
 // What the memory screens show and do, kept apart from Obsidian so it can be tested in the cloud.
-import type { Context, DeletedFiles, Draft, MemoryBook } from './lifecycle';
+import type { ForgetShown, Context, DeletedFiles, Draft, MemoryBook } from './lifecycle';
 import type { Origin, Source } from './types';
 import { mayRemember } from './context-adapter';
 
@@ -83,7 +83,10 @@ export function correctMemory(book: MemoryBook, ctx: Context, id: string, curren
 }
 
 /** The confirmation before Forget: where the note goes and what can't be removed. */
-export function forgetQuestion(book: MemoryBook, id: string, name: string, deleted: DeletedFiles, done?: () => void, state: 'approved' | 'changed' | 'missing' = 'approved') {
+export function forgetQuestion(book: MemoryBook, id: string, name: string, deleted: DeletedFiles, done?: () => void, shownAs: ForgetShown | ForgetShown['state'] = 'approved') {
+  // Forget is bound to what this question says: it is passed on, and Forget does no more than it.
+  const shown: ForgetShown | undefined = typeof shownAs === 'string' ? (shownAs === 'approved' ? undefined : { state: shownAs }) : shownAs;
+  const state = shown?.state ?? 'approved';
   const p = book.forgetPreview(deleted);
   const text = state === 'changed'
     ? `The file of "${name}" was changed or replaced since you approved it, so it stays where it is and is not moved to the trash. Crosscheck stops using this memory and removes it from its records.`
@@ -94,8 +97,9 @@ export function forgetQuestion(book: MemoryBook, id: string, name: string, delet
     items: state === 'approved' ? p.remains : p.remains.filter(r => !r.startsWith('The note itself')), more: 'Crosscheck can\'t remove these. If an AI or note suggests it again, you\'ll be told you forgot it.', action: 'Forget',
     run: async () => {
       try {
-        const r = await book.forget(id, deleted); if (!r) return 'That memory is already gone.'; done?.();
+        const r = await book.forget(id, deleted, shown); if (!r) return 'That memory is already gone.'; done?.();
         if (r.unsaved) return "Crosscheck has stopped using this memory, but couldn't save that yet. If it shows up again after a restart, press Forget again.";
+        if (r.leftInPlace && r.moved) return "Crosscheck has stopped using this memory and moved its approved note to the trash. Another file at its place was changed or replaced since you approved it, so that one was left where it is.";
         if (r.leftInPlace) return "Crosscheck has stopped using this memory. The file at its place was changed or replaced since you approved it, so it was left where it is, not moved to the trash.";
         if (r.trashFailed) return "Crosscheck has stopped using this memory, but couldn't move its note to the trash yet. You can delete the note yourself.";
         return r.notFound ? 'No note was found, so nothing was moved. Crosscheck has stopped using this memory.' : '';
