@@ -91,14 +91,12 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     if (!view.on) { this.overview.pause(); return; }
     const previous = this.active && view.runs.find(r => r.id === this.active);
     this.active = view.runs.find(live)?.id;
-    const hadStop = this.frame.doc.activeElement?.getAttribute('data-action') === 'stop' && this.frame.contains(this.frame.doc.activeElement);
     const problems = [view.problem, ...view.historyProblems].filter(Boolean);
     fill(this.problems, problems, () => { for (const text of problems) this.problems.createDiv({ cls: 'crosscheck-error crosscheck-desk-problem', text }); });
     this.arrange(view);
     this.hold();
     if (previous && !live(previous)) {
       this.say(`${previous.agent}: ${RUN_STATES[previous.state]}. ${previous.message}`);
-      if (hadStop && !this.place) this.overview.focus();
     }
   }
 

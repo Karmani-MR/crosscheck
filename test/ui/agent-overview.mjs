@@ -84,9 +84,22 @@ try {
   assert.equal(await page.evaluate(() => window.undoAttempts), 0);
   await shot('released');
   await wait(800);
+  // Another tab can settle the same run immediately. Change only the view, not the saved record.
+  check(await undo.evaluate((button, id) => {
+    const overview = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.overview;
+    const data = window.overviewAgents.get();
+    button.focus();
+    overview.draw({ ...data, runs: data.runs.map(r => r.id === id ? { ...r, version: r.version + 1, changes: [] } : r) });
+    const kept = document.activeElement.dataset.place === 'run:' + id;
+    overview.draw(data);
+    return kept;
+  }, done), 'Immediate Undo lost focus instead of returning to the same task');
   await undo.dblclick();
   await page.waitForFunction(() => window.overviewAgents.get().runs.some(r => r.changes.some(c => c.state === 'undone')));
   assert.equal(await page.evaluate(() => window.undoAttempts), 1);
+  await undo.waitFor({ state: 'hidden' });
+  check(await title(done).evaluate(el => el === document.activeElement), 'Undo lost focus instead of returning to the same task');
+  await shot('undo-focus');
 
   const next = path.join(dir, 'second'), focused = await start('Count the blue kayaks.', next);
   await desk.evaluate(el => { el.style.height = '260px'; });
@@ -101,6 +114,20 @@ try {
   await desk.evaluate(el => { el.style.height = ''; });
   await shot('focus');
 
+  // A new finish pushes the second row off the page without opening the rest of the history.
+  const gate3 = path.join(dir, 'page'), newest = await start('Count the spare paddles.', gate3);
+  const history = list.locator('.crosscheck-past [data-place]:visible');
+  assert.equal(await history.count(), 2);
+  await history.nth(1).focus();
+  const older = await history.nth(1).getAttribute('data-place');
+  writeFileSync(gate3, '');
+  await settled(newest);
+  await list.locator('.crosscheck-running').waitFor({ state: 'hidden' });
+  assert.equal(await history.count(), 2);
+  assert.notEqual(await history.nth(1).getAttribute('data-place'), older);
+  check(await history.nth(1).evaluate(el => el === document.activeElement), 'Focus did not follow the second history slot');
+  await shot('history-focus');
+
   const last = await start('Check the tide.', path.join(dir, 'third'));
   const heading = await list.locator('h1').boundingBox();
   await page.mouse.move(heading.x + 2, heading.y + 2);
@@ -112,6 +139,21 @@ try {
   assert.equal(await page.evaluate(() => window.overviewAgents.get().runs[0].state), 'stopped');
   await page.mouse.up();
   await list.locator('.crosscheck-running').waitFor({ state: 'hidden', timeout: 2000 });
+  check(await title(last).evaluate(el => el === document.activeElement), 'Stop did not return to the same task');
+  const fallback = await list.evaluate(el => {
+    const overview = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.overview;
+    const data = window.overviewAgents.get();
+    overview.draw({ ...data, runs: [] });
+    const heading = document.activeElement === el.querySelector('h1');
+    const outside = document.body.createEl('button');
+    outside.focus();
+    overview.draw(data);
+    const kept = document.activeElement === outside;
+    outside.remove();
+    return { heading, kept };
+  });
+  check(fallback.heading, 'An empty section did not return focus to the page heading');
+  check(fallback.kept, 'A redraw took focus from outside the overview');
   assert.deepEqual(o.errors, []);
   assert.deepEqual(failures, []);
   console.log('Passed both themes, held Undo, focus and Stop');

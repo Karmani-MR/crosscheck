@@ -122,7 +122,8 @@ try {
   await action('stop').focus();
   await page.keyboard.press('Enter');
   await until(async () => (await status()).state === 'stopped');
-  assert.equal(await page.evaluate(() => document.activeElement.tagName), 'H1');
+  await desk.locator('.crosscheck-desk-list .crosscheck-running').waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.place), 'run:' + (await status()).id);
   await press('more-runs');
   assert.equal(await desk.locator('.crosscheck-past:visible').count(), 5);
   await desk.locator('[data-place="run:' + mixed + '"]:visible').click();

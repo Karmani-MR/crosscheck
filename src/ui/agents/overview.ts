@@ -129,10 +129,25 @@ export class Overview extends Pane {
     }, 500);
   }
 
+  /** A control can disappear, a run can move sections, or a row can fall off the page. */
+  private rememberFocus() {
+    const { doc } = this.el, focused = doc.activeElement;
+    if (!focused || !this.el.contains(focused)) return;
+    const row = focused.closest<HTMLElement>('.crosscheck-pending, .crosscheck-past, .crosscheck-running, .crosscheck-person');
+    const place = row?.find('[data-place]')?.dataset.place;
+    const group = row?.parentElement, slot = group && row ? Array.from(group.children).indexOf(row) : -1;
+    return () => {
+      // Leave a surviving control, or focus moved elsewhere, alone.
+      if (doc.activeElement !== doc.body && (doc.activeElement !== focused || focused.getClientRects().length)) return;
+      const same = place && this.el.findAll('[data-place]').find(el => el.dataset.place === place && el.isShown());
+      const next = group?.children[slot]?.querySelector<HTMLElement>('[data-place]');
+      (same || (next?.isShown() ? next : this.title)).focus({ preventScroll: true });
+    };
+  }
+
   draw(view: AgentsView) {
     if (this.release || this.settle !== undefined) { this.pending = true; return true; }
-    const focused = this.el.doc.activeElement;
-    const place = this.running.contains(focused) && focused?.getAttribute('data-place');
+    const restore = this.rememberFocus();
     const active = view.runs.find(live), blocked = !!active;
     const held: Shown[] = [], finished: Past[] = [];
     for (const run of view.runs) {
@@ -149,10 +164,6 @@ export class Overview extends Pane {
     this.waiting(held);
     this.notice.toggle(blocked && !!(held.length || finished.some(r => r.run.changes.some(c => c.canUndo))));
     this.history(finished);
-    if (place && place !== 'run:' + active?.id) {
-      const title = this.el.findAll('.crosscheck-pending [data-place], .crosscheck-past [data-place]').find(el => el.dataset.place === place);
-      (title ?? this.title).focus({ preventScroll: true });
-    }
     this.people.show(view.agents.length);
     const agents = new Map<string, PersonInfo>(view.agents.map(a => [a.id, {
       id: a.id, name: a.name, job: a.problem || a.job, status: statusOf(a), archived: false,
@@ -176,6 +187,7 @@ export class Overview extends Pane {
     this.agents.set(people);
     this.archive.show(past.length);
     this.past.set(past);
+    restore?.();
     return true;
   }
 }
