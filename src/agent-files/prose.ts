@@ -183,7 +183,10 @@ export function prepare(before: string | null, action: 'append' | 'replace' | 'c
   bodyChanges(old.body, body, reasons, replacements, resolve);
   // One click on an address can send what is in it, whatever its label says. Only what this very note already holds needs no look.
   const known = addresses(before ?? '');
-  for (const address of addresses(text)) if (!known.has(address)) reasons.add('Check the web address: ' + markedText(address));
+  for (const address of addresses(text)) if (!known.has(address)) {
+    // A mail address has an @ and no scheme or path before it.
+    reasons.add((/^[^:]+@[^/:?#@]*$/.test(address) ? 'Check the e-mail address: ' : 'Check the web address: ') + markedText(address));
+  }
   if (!text.trim()) reasons.add('Empty the note.');
   return { text, reasons: [...reasons], allowProperties, replacements };
 }

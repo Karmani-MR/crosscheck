@@ -80,27 +80,40 @@ export function plain(line: string, resolve?: Resolve) {
   return prose.test(rest);
 }
 
-// Where an address begins: any scheme before //, the ones that need no //, a site without a scheme, and whatever a link leads to.
+// Where an address begins. Wider than what Obsidian makes a link of, on purpose: its editor knows some 200 schemes, also
+// without slashes, and reading view makes a link of www. in the middle of a word. A list of spellings has failed before.
+const closing = '*_~=\\x60\'"’”)\\]}|.,;:!?>';
 const start = new RegExp([
-  // 10:15/11:15 is a time.
-  '(?<![a-z0-9+.-])(?!\\d+:\\d)[a-z0-9+.-]+:(?:\\/\\/|(?=[^\\s:]*[@/?]))', '(?<![a-z0-9+.-])(?:mailto|tel|sms|obsidian):(?=\\S)',
-  '(?<![\\p{L}\\p{N}@/.-])(?:www\\.(?=[\\p{L}\\p{N}])|[\\p{L}\\p{N}-]{1,63}(?:\\.[\\p{L}\\p{N}-]{1,63}){0,8}\\.\\p{L}{2,63}(?::\\d+)?[/?#](?=\\S))',
+  // Any word with a colon, unless a space follows it, or a few closing signs as in **Owner:** Ana. 10:15 is no word, a date with a time is
+  // left alone, and :: makes a Dataview field.
+  `(?<![a-z0-9+.-])(?=[0-9+.-]*[a-z])(?!\\d{4}-\\d\\d-\\d\\dt\\d\\d:\\d)[a-z0-9+.-]+:(?!:)(?![${closing}]{0,4}(?:[\\s<]|$))`,
+  // www. and www2. wherever they stand.
+  'www\\d{0,3}\\.(?=[^\\s.,;:!?\'"’”)\\]}|*~\\x60>])',
+  // A site with a path, after any sign.
+  '(?<![\\p{L}\\p{N}.-])[\\p{L}\\p{N}.-]+\\.\\p{L}{2,63}(?::\\d+)?\\/(?=\\S)',
+  // A site with a query or a part, without a scheme.
+  '(?<![\\p{L}\\p{N}@/.-])[\\p{L}\\p{N}-]{1,63}(?:\\.[\\p{L}\\p{N}-]{1,63}){0,8}\\.\\p{L}{2,63}(?::\\d+)?[?#](?=\\S)',
   '(?<![^\\s("\'])\\/\\/(?=[\\p{L}\\p{N}])',
   '(?<=\\]\\([ \\t]{0,9}<?|\\]:[ \\t]{0,9}<?|<)(?:[a-z][a-z0-9+.-]{0,63}:|\\/\\/)(?=\\S)',
 ].join('|'), 'giu');
+// A mail address: what stands before an @, and a domain after it. Both are linked without mailto:. The editor takes
+// almost any sign into the part before the @, curly quotes and dashes too.
+const mail = /@(?<=([^\s@<>()\[\]:;,"\\\x60]+)@)[\p{L}\p{N}_.-]*[\p{L}\p{N}]/gu;
 const wraps: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+const tail = /[-_.]+/y;
+const opener: Record<string, string> = { '’': '‘', '”': '“', '»': '«', '」': '「', '）': '（' };
 
 /**
  * Every web address in a text, however it is written, exactly as it stands there.
  * Finding too much only means that a change waits. Two different addresses must never come out as the same one.
  */
 export function addresses(text: string) {
-  const found = new Set<string>();
+  const found = new Set<string>(), spans: [number, number][] = [];
   let end = 0;
   for (const { index, 0: opening } of text.matchAll(start)) {
     // An address inside an address belongs to it.
     if (index < end) continue;
-    const before = text.slice(Math.max(0, index - 12), index);
+    const before = text.slice(Math.max(0, index - 16), index);
     let stop = index + opening.length;
     if (before.endsWith('<')) {
       while (stop < text.length && !/[>\n]/.test(text[stop]!)) stop++;
@@ -112,20 +125,51 @@ export function addresses(text: string) {
       }
     } else {
       while (stop < text.length && !/[\s<]/.test(text[stop]!) && !text.startsWith('](', stop)) stop++;
-      // The end of a sentence, a quotation or bold text is not part of the address.
-      const run = text.slice(index, stop), open: Record<string, number> = {};
+      // The end of a sentence, a quotation or bold text is not part of the address. Only what Obsidian was seen to
+      // leave out may be cut here: a sign it opens with the address would otherwise hide behind a known one.
+      // So a sign closes only one that stands in front, one for one, and only a few points are cut.
+      const run = text.slice(index, stop), open: Record<string, number> = {}, front = marks(before);
       for (const [close, opens] of Object.entries(wraps)) open[close] = run.split(close).length - run.split(opens).length;
-      for (;;) {
+      for (let points = 3; ;) {
         const last = text[stop - 1]!;
-        if (/[.,;:!?'"|’”»…。，、；：！？）」]/.test(last) || (/[*_~=]/.test(last) && last === before.at(-1))) stop--;
-        else if ((open[last] ?? 0) > 0) { open[last]!--; stop--; }
+        // After other signs, reading view drops a last ; alone and keeps them.
+        if (points && (/[.,:!?]/.test(last) || (last === ';' && !/[;.,:!?)\]}'"’”]/.test(text[stop - 2]!)))) { points--; stop--; }
+        else if ((open[last] ?? 0) > 0 && (last === ')' || take(front, wraps[last]!))) { open[last]!--; stop--; }
+        // A closing sign takes its opening one; only the signs that look alike on both sides take themselves.
+        else if (take(front, opener[last] ?? ('*_~=\x60\'"'.includes(last) ? last : ''))) stop--;
         else break;
       }
     }
     end = stop;
-    found.add(text.slice(index, stop));
+    spans.push([index, stop]);
+    // With an @ in front, the editor can open a later part of the address instead: that makes it another one.
+    found.add(text.slice(before.endsWith('@') ? index - 1 : index, stop));
+  }
+  let span = 0;
+  for (const { index, 0: domain, 1: box } of text.matchAll(mail)) {
+    if (!domain.includes('.')) continue;
+    let from = index - box!.length;
+    let to = index + domain.length;
+    // Bold or a highlight around the address is left out, as the editor does. A quote mark in front is part of what a
+    // click opens there, so it counts.
+    const behind = marks([...text.slice(to, to + 16).replace(/[.,:;!?]/g, '')].reverse().join('')).filter(sign => '*_~='.includes(sign));
+    while (take(behind, text[from]!)) from++;
+    // Reading view links dashes, underscores and points after a domain with the address. A sentence's point is not one.
+    tail.lastIndex = to;
+    const more = tail.exec(text)?.[0] ?? '';
+    if (from === index - box!.length && !/^\.{0,3}$/.test(more)) to += more.length;
+    while (span < spans.length && spans[span]![1] < to) span++;
+    if (!(span < spans.length && spans[span]![0] <= from)) found.add(text.slice(from, to));
   }
   return found;
+}
+
+/** The signs for bold, code or a quotation that stand right before a place. */
+const marks = (before: string) => [...(/[*_~=\x60'"‘“«„「（[{]*$/.exec(before)![0])];
+function take(signs: string[], sign: string) {
+  const at = signs.indexOf(sign);
+  if (at >= 0) signs.splice(at, 1);
+  return at >= 0;
 }
 
 const rows = (s: string) => (s.match(/[^\n]*\n|[^\n]+$/g) ?? []).map(raw => {

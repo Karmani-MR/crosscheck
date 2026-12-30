@@ -68,7 +68,7 @@ test('exactly the same address in the same note does not wait, and ordinary text
   assert.deepEqual(asks(old, 'append', `[the shop](${same})`), []);
   for (const text of [same, `<${same}>`, `[boat 7, fleet of the shop](${same})`, `See ${same}.`, `(${same})`, `**${same}**`]) assert.deepEqual(prepare(old, 'append', `- ${text}`, []).reasons, [], text);
   assert.deepEqual(asks(old, 'replace', old.replace('See', 'Ask')), []);
-  for (const text of ['Call Ana at 10:15', 'Owner: Ana', 'and/or', '12/29/2026', 'Open Monday.md today', 'Ratio 1:2', 'Pay 3.5/4 now', 'Call Ana, e.g. today', '10:15/11:15', 'Mail ana@shop.example'])
+  for (const text of ['Call Ana at 10:15', 'Owner: Ana', 'and/or', '12/29/2026', 'Open Monday.md today', 'Ratio 1:2', 'Pay 3.5/4 now', 'Call Ana, e.g. today', '10:15/11:15'])
     assert.deepEqual(prepare(old, 'append', text, []).reasons, [], text);
 });
 
