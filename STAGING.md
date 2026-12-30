@@ -27,9 +27,15 @@
 - Closing a New Agent form while the microphone is starting or listening cancels: nothing is transcribed and no sound file is made. Unit tests with the real form and `Voice` on a stand-in page: `test/agent-dictation-close.test.ts` (758922b0). No app code changed for this. Not tried in a window or with a real microphone. Standalone agent-describe-ride4 does not have this cancel.
 - The note an AI wrote after your last message is now sent back only to that same AI, model and address, and only while it still gets every folder name it had then. Otherwise the note is left out and the line under the button says so. A folder counts only under its exact path. Describe code = 8b9b6717: team review PASS, privacy review pending. This build as a whole stays UNVERIFIED. Your own last words still go along. This is stricter than before: another AI, or the same one after a folder was renamed or excluded, no longer gets the note.
 
+## Shared memory
+
+shared memory: library only, not wired, team PASS, Privacy pending
+
+Merged from 3a29cfdd0c0bc959de662180513c111d472de1bd (full history). It only adds `src/memory/`, `src/ui/memory/` and `test/memory/`. The older 0881057e, which was blocked, is in that history; only the reviewed head counts.
+
 ## What is not in it
 
-- Shared memory (0881057e is blocked).
+- Shared memory in the app: the library is in the source but nothing uses it (see below).
 - Settings commits e24df1e and 24a67c9c.
 - The later lock commit f8ab5df and its address decoding. Open notes say to add them before any release.
 - Live text.
