@@ -73,6 +73,9 @@ export class TaskPane extends Pane {
     this.where = info.createDiv();
     this.start = button(bar, { text: 'Check the text', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
     this.exact = new ExactText(box, info, this.start, () => this.desk.hold());
+    const size = new ResizeObserver(() => this.exact.resized());
+    size.observe(el);
+    this.register(() => size.disconnect());
     this.error = box.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
     this.busy = box.createDiv({ cls: 'crosscheck-notice', attr: { role: 'status' } });
     box.append(bar);
@@ -244,6 +247,10 @@ export class TaskPane extends Pane {
     // The plan may be used up or out of date, so what is on screen is made again.
     this.refresh();
     this.error.setText(done.message);
+    if (this.plan && this.plan.text !== plan.text) {
+      this.exact.open();
+      this.error.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   private remove({ name }: AgentView, at: HTMLElement) {

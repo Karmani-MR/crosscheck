@@ -21,6 +21,7 @@ export class ExactText {
   private inputs = '';
   private name = '';
   private opened = false;
+  private marked = false;
 
   constructor(box: HTMLElement, byRun: HTMLElement, private start: HTMLButtonElement, private hold: () => void) {
     this.text = box.createEl('textarea', { cls: 'crosscheck-exact-text', attr: { readonly: '', spellcheck: 'false' } });
@@ -44,20 +45,30 @@ export class ExactText {
       // An expanded box can be far off screen. A change always needs a fresh check.
       this.opened = false;
       this.current = plan?.text;
-      this.text.value = plan?.invisible.length ? markedText(plan.text) : plan?.text ?? '';
+      this.marked = !!plan?.invisible.length;
+      this.text.value = plan && this.marked ? markedText(plan.text) : plan?.text ?? '';
     }
     this.show(!!plan && this.toggle.getAttribute('aria-expanded') === 'true');
   }
 
   /** A press that opens the preview cannot also launch a run. */
   checked(plan: Plan) {
-    if (this.current !== plan.text) return false;
+    if (this.current !== plan.text || !this.onScreen) return false;
     if (this.opened) return true;
     this.open();
     return false;
   }
 
-  private open() {
+  private get onScreen() { return this.start.isShown() && this.start.doc.visibilityState === 'visible'; }
+
+  resized() {
+    if (!this.marked || !this.opened || this.onScreen) return;
+    this.opened = false;
+    this.show(this.toggle.getAttribute('aria-expanded') === 'true');
+  }
+
+  open() {
+    if (!this.onScreen) return;
     this.opened = true;
     this.show(true);
     this.text.scrollIntoView({ block: 'center' });
