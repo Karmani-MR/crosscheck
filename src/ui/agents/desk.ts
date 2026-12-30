@@ -1,6 +1,8 @@
 import { Component, type App } from 'obsidian';
 import type { AgentDraft, Agents, AgentsView } from '../../app/agents-contract';
-import type { ModelChoice } from '../../app/store';
+import type { Drafter } from '../../app/agent-drafter';
+import type { ModelChoice, Store } from '../../app/store';
+import type { Voice } from '../../voice/voice';
 
 /** What is open beside the list. `id` is an agent, or a run. */
 export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run' | 'archive'; id: string }
@@ -13,7 +15,11 @@ export interface TaskDraft {
   /** Runs started from this draft can still be waiting for approval to delete a chosen note. */
   pending?: { id: string; notes: string[] }[];
 }
-export interface AgentDrafts { tasks: Map<string, TaskDraft[]>; forms: Map<string, FormDraft[]> }
+export interface AgentDrafts { tasks: Map<string, TaskDraft[]>; forms: Map<string, FormDraft[]>; wishes: Map<string, Wish[]> }
+/** What the user was about to tell an AI about an agent, and which AI he picked for it. `asked` is the last one that answered. */
+export interface Wish { text: string; provider: string; asked?: string; names?: NamesKept }
+/** Which folder names in the form are not the user's own, and who has seen which. `form` is the words they belong to. */
+export interface NamesKept { notHis: Set<string>; seen: Map<string, Set<string>>; form: string }
 export interface FormDraft { version: number; fields: AgentDraft }
 
 /** What the parts of the tab may ask of it. */
@@ -22,6 +28,8 @@ export interface Desk {
   agents: Agents;
   models(): Promise<ModelChoice[]>;
   drafts: AgentDrafts;
+  /** What it takes to let an AI write a draft of an agent. */
+  help?: { store: Store; voice: Voice; drafter: Drafter };
   /** Shows a place and puts the focus there. Without one, whatever fits best. */
   go(place?: Place): void;
   /** Tells a screen reader, without moving focus. */

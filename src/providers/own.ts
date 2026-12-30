@@ -81,12 +81,12 @@ const folder = (url: URL) => url.pathname.replace(/\/+$/, '').replace(/\/chat\/c
 export function ownAi(id: OwnAi['id'], setup: OwnSetup): OwnAi {
   const base = { id, setup, name: shownName(setup.name), runsIn: 'local', structure: 'prompt', adds: 'It may add instructions of its own.' } as const;
   if (setup.kind === 'online') return {
-    ...base, kind: 'server', url: setup.url, key: setup.key, model: 'needed', where: `Online, at ${new URL(setup.url).host}`,
+    ...base, kind: 'server', url: setup.url, key: setup.key, model: 'needed', where: `Online, at ${setup.url}`,
     adds: 'It may add instructions of its own. Each question may cost money.',
     limits: 'Crosscheck cannot limit what this service does with the text, or how long it keeps it.',
   };
   if (setup.kind === 'server') return {
-    ...base, kind: 'server', url: setup.url, model: 'needed', where: `On this computer, at ${new URL(setup.url).host}`,
+    ...base, kind: 'server', url: setup.url, model: 'needed', where: `On this computer, at ${setup.url}`,
     limits: 'Crosscheck cannot limit what this server does with the text. Some servers pass it on to a model online.',
   };
   return {

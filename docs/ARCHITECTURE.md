@@ -49,6 +49,10 @@ Each run in `runs.json` holds what is needed to decide whether it may go into a 
 
 `src/app/agent-fresh.ts` compares each `print` with the note as it is now, both in the file and in each open editor that holds something else. If one of them differs, only a chain of writes in the gate's records can explain it: made by the same agent, done and not undone, by the run itself or after it began. A note the run itself wrote is compared with what it wrote too. The texts in those records also show whether every line from then is still there, in the same order. If a line was removed or replaced, also with approval, or no such chain explains the difference, the run is out of date, and so is every run that took it along. A run without `sent` or `took`, from before they were kept, is always out of date. `Plan.omitted` names the recent ones. `addBack` lets one in for one text only, and only while its notes are exactly as they were on screen.
 
+## One draft of an agent
+
+`agent-draft.ts` holds the text, the reply format and the check of the answer, without Obsidian. `agent-drafter.ts` runs it like a chat's question, with the same limits on tools and with memory off. Its `noDrafts` is the only rule for which AI may write a draft: none that `locked.ts` locks. The page asks it, `prepare` asks it before it looks at any text, and `write` asks it again. A draft and a run of an agent never overlap: `Agents.holdForDraft` sees to that. `src/ui/agents/describe.ts` is the conversation. It knows the form only through `DraftForm`, and `fill` there is its one way in. The form draws itself again around the conversation, which stays in the page, so the cursor in it is not lost. Suggested folders are a type of their own, `FolderIdea`, because every folder in an `AgentDraft` becomes a right when it is saved.
+
 ## Run states
 
 A turn on disk is waiting, answered, failed, stopped, interrupted or pasted. A waiting turn that this app is not running is marked interrupted if this device started it, or once its time limit has passed. Until then it may be running on another computer. Nothing is ever retried automatically.
@@ -75,4 +79,5 @@ View types are `crosscheck-page`, `crosscheck-list`, `crosscheck-assistant` and 
 ## Testing
 
 - `npm test`: unit and property tests.
+- `node test/ui/drafting.mjs`: the conversation that drafts an agent, in a headless Chrome with a stand-in for Obsidian and the AI. `CHROME` is the path of the browser.
 - `npm run test:obsidian`: a real Obsidian on Linux with `xvfb`: 1.16.2, or the version in `OBSIDIAN_VERSION`. It uses a throwaway copy of the fictional vault in `test/obsidian/vault`. `test/obsidian/harness.mjs` builds the plugin privately for each run, so runs do not disturb each other.

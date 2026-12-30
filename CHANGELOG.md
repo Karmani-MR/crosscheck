@@ -9,6 +9,10 @@
 - If an agent wants to change a note that is only for reading, that one change is skipped and says why. The rest of the run goes on.
 - When the history of changes has no room for a run, the run no longer starts, so nothing is sent for it.
 - Replies are kept in the private folder on your computer, unencrypted, and are never cleared by themselves.
+- Say in your own words what a new agent should do, typed or spoken, and Codex, Claude or an AI you added writes the name, job and instructions into the form. You check them, ask for changes and press **Save**.
+- If you let that AI see your folder names, it can suggest folders. Each one waits for your press. Another AI gets the ones it wrote into the form only at a second press, as far as Crosscheck finds them.
+- Perplexity, programs you added and AIs you added whose model cannot be told cannot write drafts. The page says so, and never chooses another AI for you.
+- Drafts have been tested only with a stand-in for the AI.
 
 ## 0.3.0 (2026-12-29)
 

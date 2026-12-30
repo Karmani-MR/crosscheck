@@ -173,7 +173,9 @@ try {
   step('make an agent, by keyboard');
   await pane('[data-action="new-agent"]').focus();
   await keys.press('Enter');
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'name');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'wish');
+  // The conversation comes first. Without it, the form is filled in as before.
+  await pane('[data-field="name"]').focus();
   await keys.type('Editor');
   await keys.press('Tab');
   await keys.type('Keep the shop notes up to date');
@@ -191,7 +193,7 @@ try {
   }
   await pane('summary').click();
   assert.match(await text(), /Web search, commands and cloud are not available yet/);
-  assert.equal(await pane(':is(input[type="checkbox"], .checkbox-container)').count(), 0, 'no switches for what is not there');
+  assert.equal(await pane('.crosscheck-agent-form :is(input[type="checkbox"], .checkbox-container)').count(), 0, 'no switches for what is not there');
   step('choose a Codex model for this agent only');
   await model().locator('option[value="stand-in-small"]').waitFor({ state: 'attached' });
   assert.deepEqual(await model().locator('option').allTextContents(), ['The default of Codex', 'Stand-in large', 'Stand-in small', 'Another model…']);

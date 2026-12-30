@@ -18,6 +18,6 @@ export default class CrosscheckPlugin extends Plugin {
     notes.start();
     // On reload the layout can already be ready before the saved choices arrive.
     refreshNotes(this.app);
-    registerUi(this, this.store, this.store.agents, undefined, notes);
+    registerUi(this, this.store, this.store.agents, undefined, notes, this.store.drafter);
   }
 }

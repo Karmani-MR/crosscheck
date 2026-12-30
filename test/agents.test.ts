@@ -407,3 +407,18 @@ test('What does not show goes out letter by letter', async t => {
   assert.equal(readFileSync(s.sent, 'utf8'), plan.text);
   assert.ok(plan.text.includes('A\u202eb\u{e0041}'));
 });
+
+test('A draft and a run never overlap, in either order', async t => {
+  const s = setup(t), id = s.on(), plan = () => value(s.agents.prepare({ agent: id, task: 'Add owners.', notes: [monday] }));
+  const done = value(s.agents.holdForDraft(new AbortController()));
+  refused(s.agents.run(plan()), /writing a draft/);
+  assert.equal(s.asked(), 0);
+  done();
+  value(s.agents.run(plan()));
+  refused(s.agents.holdForDraft(new AbortController()), /An agent is working/);
+  await s.begun(); s.release(); await s.over();
+  const control = new AbortController();
+  value(s.agents.holdForDraft(control));
+  s.agents.turnOn(false);
+  assert.equal(control.signal.aborted, true);
+});

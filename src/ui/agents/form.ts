@@ -3,6 +3,7 @@ import type { AgentDraft, AgentView } from '../../app/agents-contract';
 import type { ModelChoice } from '../../app/store';
 import { button, named } from '../dom';
 import { modelOptions, OTHER, showModel, typedModel } from '../model-menu';
+import { Describe, type DraftForm } from './describe';
 import { Pane, type Desk, type FormDraft, type Place } from './desk';
 import { disclosure, icon } from './progress';
 
@@ -32,6 +33,7 @@ export class AgentForm extends Pane {
   private folders!: HTMLElement;
   private error!: HTMLElement;
   private summary!: HTMLElement;
+  private talk?: Describe;
 
   constructor(desk: Desk, private place: Place) {
     super(desk);
@@ -42,6 +44,11 @@ export class AgentForm extends Pane {
     const closed = this.waiting.pop();
     if (closed?.version === this.version) this.draft = closed.fields;
     else this.older = closed;
+    if (kind === 'new' && desk.help) {
+      const inUse = () => !!this.el.doc.activeElement?.closest('.modal-container') || !!this.el.find('.crosscheck-agent-form')?.contains(this.el.doc.activeElement);
+      this.talk = this.addChild(new Describe(desk, desk.help, { key, draft: () => this.draft, fill: change => this.fill(change), inUse, over: () => this.finished }));
+      this.el.append(this.talk.el);
+    }
     this.register(() => {
       if (this.older) this.waiting.push(this.older);
       if (this.draw()) this.keepEdits();
@@ -63,11 +70,21 @@ export class AgentForm extends Pane {
 
   onload() { this.render(); }
 
+  /** Puts in what the conversation wrote, or one folder the user pressed there. */
+  private fill(change: Parameters<DraftForm['fill']>[0]) {
+    const more = () => this.el.find('.crosscheck-agent-form details'), open = more().hasAttribute('open') || change.instructions !== undefined;
+    this.draft = structuredClone({ ...this.draft, ...change });
+    this.render();
+    more().toggleAttribute('open', open);
+  }
+
   private render() {
     const { el, draft, place: { kind } } = this;
-    el.empty();
+    // The conversation stays where it is, or the user would lose his place in it.
+    for (const child of [...el.children]) if (child !== this.talk?.el) child.remove();
+    el.prepend(createEl('h1', { text: kind === 'edit' ? `Change ${draft.name}` : 'New agent' }));
     const form = el.createDiv({ cls: 'crosscheck-agent-form' });
-    form.createEl('h1', { text: kind === 'edit' ? `Change ${draft.name}` : 'New agent' });
+    for (const event of ['input', 'change']) form.addEventListener(event, () => this.talk?.changed());
     if (this.older) {
       const older = this.older;
       const offer = form.createDiv({ cls: 'crosscheck-notice', text: 'An older draft was left in a closed tab. The saved version was loaded instead.' });
@@ -119,7 +136,7 @@ export class AgentForm extends Pane {
     this.stale?.toggle(this.place.kind === 'edit' && !!saved && this.version !== saved.version);
     return !this.finished && (this.place.kind === 'new' || !!saved);
   }
-  focus() { this.name.focus(); }
+  focus() { (this.talk ?? this.name).focus(); }
 
   private describe() {
     const { enabled, instructions, model } = this.draft;
@@ -174,7 +191,8 @@ export class AgentForm extends Pane {
     new FolderPicker(this.desk.app, free, refused, path => {
       const reason = refused.get(path);
       if (reason) { this.wrong('Cannot add ' + path + '. ' + reason); return; }
-      folders.push({ path, edit: false, create: false });
+      // Not the list from before: an answer may have come while the picker was open.
+      this.draft.folders.push({ path, edit: false, create: false });
       this.drawFolders();
       // The picker gives the focus back to the button when it closes.
       this.el.win.setTimeout(() => {
@@ -188,6 +206,7 @@ export class AgentForm extends Pane {
     const { folders } = this.draft;
     this.folders.empty();
     this.error?.hide();
+    this.talk?.changed();
     for (const folder of folders) {
       const row = this.folders.createDiv({ cls: 'crosscheck-folder', attr: { 'data-folder': folder.path } });
       icon(row, 'folder');

@@ -16,6 +16,7 @@ import { check, listModels, modelProblem, run, type RunInput } from '../runtime/
 import { stay } from '../notice';
 import { obsidianFiles, templateFolders } from '../agent-files/obsidian';
 import { privateFolder } from './agent-log';
+import { AgentDrafter } from './agent-drafter';
 import { AgentRuns } from './agents';
 import { Answers, isAnswer } from './answers';
 import { crashFile } from './crash-file';
@@ -24,6 +25,7 @@ import type { Choices } from './note-shelf';
 import type { VaultNotes } from './notes';
 import { neverWhy } from './notes-words';
 import { sentNotes } from './sent-notes';
+import { sharedNotes } from './shared-notes';
 import type { Ask, LiveRun, Packet, PageSummary, PageView, ProviderView, Recipient, Result, Settings, Snapshot, Store, TaskNote } from './store';
 
 const RUN_SECONDS = 600;
@@ -81,6 +83,7 @@ export class LiveStore implements Store {
   /** Set once by main.ts, before anything else can ask for it. */
   notes?: VaultNotes;
   noteChoices?: Choices;
+  readonly drafter: AgentDrafter;
   private answers: Answers;
   /** Names of notes being made. Obsidian would write a second one over the first. */
   private taken = new Set<string>();
@@ -114,6 +117,12 @@ export class LiveStore implements Store {
         return { folders, notes };
       },
       closed: () => this.closed,
+    });
+    this.drafter = new AgentDrafter({
+      ai: id => { const provider = this.provider(id); return provider && { provider, file: this.prefs(provider).file, model: this.prefs(provider).model ?? '' }; },
+      ask: input => this.ask(input), explain, closed: () => this.closed, runs: this.agents,
+      // The same question the agents ask before a folder's name goes out. Without the connector, no name goes.
+      mayName: (folder, ai, model) => sharedNotes(this.plugin.app)?.mayName(folder, { kind: 'agent', ai, ...(model && { model }) }).use === 'yes',
     });
   }
 
