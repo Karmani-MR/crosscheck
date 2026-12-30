@@ -11,7 +11,9 @@ export interface Notes extends Pick<Connector, 'mayRead' | 'find' | 'open' | 'op
    * `ready`: false while Obsidian still loads the vault. `problem`: why no notes are used at all, as a sentence. `cut`: more notes were marked than are allowed.
    * `guarded`: what stays out besides his own exclusions.
    */
-  get(): { choice: Choice; always: Marked[]; ready: boolean; problem: string; cut: boolean; guarded: string[]; cleared: string };
+  get(): { choice: Choice; always: Marked[]; ready: boolean; problem: string; cut: boolean; guarded: string[]; cleared: string;
+    /** Settings only: checked switches while access is closed. Use permission() for actual access. */
+    pendingAis?: string[] };
   /** The exclusions he has to look at, as of now, also while notes are off. It answers at once. */
   questions(): Question[];
   subscribe(changed: () => void): () => void;

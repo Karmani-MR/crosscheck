@@ -72,8 +72,8 @@ export class NotesSettings {
     // tells us to keep the draft, even if its target is an icon inside the button.
     const inside = (event: PointerEvent) => {
       const path = event.composedPath();
-      const closing = path.some(node => (node as Element).matches?.('.modal-close-button, .titlebar-button.mod-close'));
-      return !closing && path.includes(this.el);
+      const keepDraft = path.some(node => (node as Element).matches?.('.modal-close-button, .titlebar-button.mod-close, [data-cc="notes-retry"]'));
+      return !keepDraft && path.includes(this.el);
     };
     const down = (event: PointerEvent) => {
       this.cancelBlur();
@@ -120,7 +120,7 @@ export class NotesSettings {
 
   private draw() {
     if (!this.open) return;
-    const { notes, parts } = this, { choice, always, problem, ready, cut, guarded, cleared } = notes.get();
+    const { notes, parts } = this, { choice, always, problem, ready, cut, guarded, cleared, pendingAis } = notes.get();
     const active = this.el.doc.activeElement, at = (active?.closest('[data-key]') as HTMLElement | null)?.dataset.key;
     let asked: Question[] = [], unknown = false;
     try { asked = notes.questions(); } catch { unknown = true; }
@@ -128,7 +128,8 @@ export class NotesSettings {
     if (this.leaving && !choice.excluded.includes(this.leaving) && !asked.some(it => it.entry === this.leaving)) this.leaving = '';
 
     if (problem !== UNREADABLE) this.clearing = false;
-    fill(parts.top, [problem, ready, unknown, this.clearing, cleared], () => {
+    const pendingNames = pendingAis && ais.filter(it => pendingAis.includes(it.id)).map(it => it.name);
+    fill(parts.top, [problem, ready, unknown, this.clearing, cleared, pendingAis && [pendingAis, pendingNames, choice, always]], () => {
       if (cleared) {
         const row = this.row(parts.top, 'cleared').setDesc(cleared === MISSING
           ? 'Crosscheck can’t find your earlier choices. No notes are used. Add your exclusions again or confirm that you have none.'
@@ -139,7 +140,18 @@ export class NotesSettings {
       const setting = this.row(parts.top, 'state'), wrong = problem || (ready ? "Crosscheck can't check your exclusions right now, so it gives out no notes." : '');
       if (wrong) setting.descEl.createDiv({ cls: 'crosscheck-error', text: wrong, attr: { role: 'alert', 'data-cc': 'notes-problem' } });
       else setting.setDesc('Still reading your notes.');
-      if (problem === UNSAVED || problem === UNSAVED_BEFORE) setting.addButton(b => b.setButtonText('Save again').setCta().onClick(() => { if (this.finish()) this.say(notes.saveAgain()); }));
+      if (problem === UNSAVED || problem === UNSAVED_BEFORE) setting.addButton(b => {
+        setting.descEl.createDiv({ text: pendingNames?.length
+          ? `Save again will allow notes for ${list(pendingNames)}. Change the switches below first if needed.`
+          : 'No AI will be allowed to get notes after Save again.', attr: { 'data-cc': 'pending-permissions' } });
+        b.buttonEl.dataset.cc = 'notes-retry';
+        b.setButtonText('Save again').setCta().onClick(() => {
+          this.cancelBlur();
+          if (!this.open || !b.buttonEl.isConnected) return;
+          if (this.draft.exclude.trim()) { this.field.focus(); return; }
+          this.say(notes.saveAgain());
+        });
+      });
       if (problem === INACCESSIBLE) setting.addButton(b => b.setButtonText('Try again').onClick(() => this.say(notes.retryLoad())));
       if (problem === UNREADABLE) this.startAgain(setting);
     });
@@ -160,12 +172,15 @@ export class NotesSettings {
       this.scope(choice, some || !!problem);
       if (choice.scope === 'folders') this.folders(choice.folders);
     });
-    fill(parts.ais, ais, () => {
-      new Setting(parts.ais).setName('Which AIs may get notes').setDesc(`Off until you turn it on. ${CAN_MISS}`).setHeading();
+    fill(parts.ais, [ais, pendingAis], () => {
+      const status = pendingAis ? 'No AI gets notes now. The switches show which AIs you will allow if Save again succeeds.' : 'Off until you turn it on.';
+      new Setting(parts.ais).setName('Which AIs may get notes').setDesc(`${status} ${CAN_MISS}`).setHeading();
       for (const { id, name, own, model, on, never } of ais) {
-        const desc = never || [own && OTHERS, own && !model && 'It gets notes only with a model you choose under the question.'].filter(Boolean).join(' ');
-        const setting = this.toggle(parts.ais, `ai:${id}`, name, desc, on && !never, to => { if (this.finish() || !to) this.say(notes.allow(id, to)); this.draw(); }, !!never);
-        setting.settingEl.dataset.permission = never ? 'never' : on ? 'on' : 'off';
+        const checked = !never && (pendingAis ? pendingAis.includes(id) : on);
+        const desc = never || [pendingAis && checked && 'Off now. Will be allowed after Save again.', own && OTHERS, own && !model && 'It gets notes only with a model you choose under the question.'].filter(Boolean).join(' ');
+        const setting = this.toggle(parts.ais, `ai:${id}`, name, desc, checked, to => { if (this.finish() || !to) this.say(notes.allow(id, to)); this.draw(); }, !!never);
+        setting.settingEl.dataset.permission = never ? 'never' : checked ? 'on' : 'off';
+        setting.settingEl.dataset.activePermission = never ? 'never' : on ? 'on' : 'off';
       }
     });
     fill(parts.excluded, [choice.excluded, guarded, cleared, this.leaving, asked.map(it => it.entry), this.busy, this.whole.has('excluded')], () => this.excluded(choice.excluded, guarded, asked, cleared));
@@ -216,9 +231,23 @@ export class NotesSettings {
 
   private toggle(parent: HTMLElement, key: string, name: string, desc: string, value: boolean, change: (on: boolean) => void, off = false) {
     return this.row(parent, key).setName(name).setDesc(desc).setDisabled(off).addToggle(toggle => {
-      // If it does not count, the switch must not say that it does.
-      toggle.setValue(value).setDisabled(off).onChange(on => { if (on === value) return; change(on); if (toggle.toggleEl.isConnected) toggle.setValue(value); });
-      named(toggle.toggleEl, name);
+      const el = toggle.toggleEl, ai = key.startsWith('ai:');
+      const input = ai ? el.querySelector?.<HTMLInputElement>('input[type="checkbox"]') : null;
+      // Older Obsidian also puts the label in the tab order, but only its
+      // native checkbox handles Space. Newer versions use the label itself.
+      const control = input && input.tabIndex >= 0 ? input : el;
+      if (control !== el) el.removeAttribute('tabindex');
+      const show = () => {
+        toggle.setValue(value);
+        if (!ai) return;
+        // Obsidian can paint an enabled switch without checking the native input.
+        if (input) input.checked = value;
+        control.setAttr('role', 'switch');
+        control.setAttr('aria-checked', String(value));
+      };
+      show();
+      toggle.setDisabled(off).onChange(on => { if (on === value) return; change(on); if (toggle.toggleEl.isConnected) show(); });
+      named(control, name);
     });
   }
 

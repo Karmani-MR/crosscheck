@@ -28,6 +28,26 @@ function setup(t: TestContext) {
 }
 const nothing = (rules: NoteRules) => { const { whole, folders } = rules.bounds(); assert.deepEqual([whole, folders], [false, []]); };
 
+test('the pending switch belongs only to its target and never authorizes a read', t => {
+  const { start, world } = setup(t), rules = start();
+  world.targets.custom = 'original';
+  rules.choose({ scope: 'whole', excluded: ['Private'] });
+  world.broken = true;
+  assert.throws(() => rules.allow('custom', true), { message: UNSAVED });
+  assert.equal(rules.pendingChoice('custom'), true);
+  assert.equal(rules.allowed('custom'), false);
+  nothing(rules);
+  delete world.targets.custom;
+  assert.equal(rules.pendingChoice('custom'), false);
+  world.targets.custom = 'new address';
+  assert.equal(rules.pendingChoice('custom'), false);
+  world.broken = false;
+  rules.saveAgain();
+  assert.equal(rules.allowed('custom'), false);
+  nothing(rules);
+  assert.deepEqual(rules.choice.excluded, ['Private']);
+});
+
 test('a late question blocks wider access before saving, not local revocations', t => {
   let stale = false, calls = 0;
   const { start, world } = setup(t), rules = start(() => { calls++; if (stale) throw new Error('restart'); });

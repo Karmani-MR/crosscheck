@@ -33,7 +33,7 @@ export const sameForm = (a: string, b: string) => formOf(a) === formOf(b);
 
 /** The last change could not be saved. Only Save again can restore access. */
 export const UNSAVED = 'This could not be saved, so no AI gets notes. What you chose is still here: save it again.';
-export const UNSAVED_BEFORE = 'Your last change here could not be saved before Obsidian closed, so no AI gets notes. Check what you chose below, then save it again.';
+export const UNSAVED_BEFORE = 'Your last change here could not be saved before Obsidian closed, so no AI gets notes. Crosscheck loaded the last saved choices, not your failed change. Check the permissions and exclusions below before you press Save again.';
 export const UNREADABLE = "Crosscheck can't read your choices for notes, so no notes are used.";
 export const INACCESSIBLE = "Crosscheck can't open its private folder on this computer. No notes are used.";
 export const MISSING = 'missing';
@@ -185,10 +185,13 @@ export class NoteRules {
     return structuredClone({ whole: scope === 'whole', folders: scope === 'folders' ? folders : [], excluded, chats });
   }
 
-  allowed(ai: string) {
+  private matches(choices: Saved | undefined, ai: string) {
     const target = this.host.target(ai);
-    return target !== undefined && !!this.saved && Object.hasOwn(this.saved.ais, ai) && this.saved.ais[ai] === digest(target);
+    return target !== undefined && !!choices && Object.hasOwn(choices.ais, ai) && choices.ais[ai] === digest(target);
   }
+  allowed(ai: string) { return this.matches(this.saved, ai); }
+  /** Settings preview only. Pending choices never authorize a read or send. */
+  pendingChoice(ai: string) { return this.matches(this.wanted, ai); }
 
   allow(ai: string, on: boolean) {
     const ais = { ...this.shown.ais }, target = this.host.target(ai);

@@ -110,7 +110,9 @@ export class VaultNotes implements Notes {
     if (!problem && failed && on) problem = NOT_STARTED;
     // Before the other plugins are loaded, nobody can tell which folders hold templates.
     if (!problem && ready) try { this.fixed(); guarded = templateFolders(app); } catch (error) { if (on) problem = `${FOR_NOW} ${(error as Error).message}`; }
-    return { choice, always: this.rules.always(), ready, problem, cut, guarded, cleared: this.rules.cleared };
+    const pendingAis = this.rules.pendingSave ? this.store.get().providers
+      .filter(({ id, model }) => this.rules.pendingChoice(id) && !this.never(id, model)).map(({ id }) => id) : undefined;
+    return { choice, always: this.rules.always(), ready, problem, cut, guarded, cleared: this.rules.cleared, pendingAis };
   }
   /** Fails if the finder cannot tell. */
   questions(): Question[] { return noteQuestions(this.plugin.app) ?? []; }

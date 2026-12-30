@@ -1,7 +1,7 @@
 // The settings for notes, in a real Obsidian with real choices in a real file and made-up questions in place of the finder's.
 // Run with: node test/ui/notes-settings.mjs [light]   (Linux and xvfb, see test/obsidian/harness.mjs)
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { open, wait } from '../obsidian/harness.mjs';
 
@@ -484,7 +484,9 @@ await test('if it cannot be saved nothing is open, and he can save again, also a
   await s.locator('[data-cc="notes-problem"]').waitFor();
   assert.equal(await s.locator('[data-cc="notes-problem"]').innerText(), 'This could not be saved, so no AI gets notes. What you chose is still here: save it again.');
   await key('excluded:Private').waitFor();
-  assert.deepEqual([(await bounds()).whole, await plugin(p => p.notes.rules.allowed('codex')), await key('ai:codex').getAttribute('data-permission')], [false, false, 'off']);
+  assert.deepEqual([(await bounds()).whole, await plugin(p => p.notes.rules.allowed('codex')), await key('ai:codex').getAttribute('data-active-permission')], [false, false, 'off']);
+  assert.equal(await key('ai:codex').getAttribute('data-permission'), 'on');
+  assert.match(await key('ai:codex').innerText(), /Off now/);
   assert.deepEqual(await key('state').getByRole('button').allTextContents(), ['Save again'], 'nothing is cleared that can be read');
   await shots('not-saved');
   await key('state').locator('button').click();
@@ -501,6 +503,35 @@ await test('if it cannot be saved nothing is open, and he can save again, also a
   await key('state').locator('button').click();
   await s.locator('[data-cc="notes-problem"]').waitFor({ state: 'detached' });
   assert.deepEqual([(await bounds()).whole, await plugin(p => p.notes.rules.allowed('codex'))], [true, true]);
+});
+
+await test('a pending switch cannot follow an added AI to another address or a blocked model', async () => {
+  await reset({ scope: 'whole', excluded: ['Private'] });
+  await plugin(p => {
+    const own = { kind: 'online', name: 'Demo', url: 'https://example.invalid/v1', key: { env: 'UNUSED' } };
+    p.fake.providers.push({ ...p.fake.providers[1], id: 'own-demo', name: 'Demo', own, model: 'one' });
+    p.fake.emit();
+  });
+  const row = key('ai:own-demo'), summary = s.locator('[data-cc="pending-permissions"]');
+  chmodSync(folder, 0o500);
+  try { await row.locator('.checkbox-container').click(); } finally { chmodSync(folder, 0o700); }
+  assert.equal(await row.getAttribute('data-permission'), 'on');
+  assert.match(await summary.innerText(), /Demo/);
+  await plugin(p => { p.fake.providers.find(it => it.id === 'own-demo').model = 'openrouter/auto'; p.fake.emit(); });
+  assert.equal(await row.getAttribute('data-permission'), 'never');
+  assert.doesNotMatch(await summary.innerText(), /Demo/);
+  await plugin(p => {
+    const demo = p.fake.providers.find(it => it.id === 'own-demo');
+    demo.model = 'one';
+    demo.own.url = 'https://other.invalid/v1';
+    p.fake.emit();
+  });
+  assert.equal(await row.getAttribute('data-permission'), 'off');
+  assert.doesNotMatch(await summary.innerText(), /Demo/);
+  await press(key('state'), 'Save again');
+  await summary.waitFor({ state: 'detached' });
+  assert.equal(await plugin(p => p.notes.rules.allowed('own-demo')), false);
+  assert.deepEqual(saved().excluded, ['Private']);
 });
 
 console.log(`Obsidian ${o.version}, ${look}. Settings in ${s === o.page ? 'the main window' : 'a window of their own'}.`);

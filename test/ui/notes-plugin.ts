@@ -41,7 +41,12 @@ class FakeNotes {
   ask(asked: Question[]) { this.asked = asked; this.emit(); }
   private view(id: string) { return this.store.get().providers.find(p => p.id === id); }
 
-  get() { const { choice, cut, problem, cleared } = this.rules; return { choice, cut, problem, cleared, always: this.rules.always(), ready: this.ready, guarded: this.guarded }; }
+  get() {
+    const { choice, cut, problem, cleared } = this.rules;
+    const pendingAis = this.rules.pendingSave ? this.store.get().providers
+      .filter(({ id, model }) => this.rules.pendingChoice(id) && !this.never(id, model)).map(({ id }) => id) : undefined;
+    return { choice, cut, problem, cleared, always: this.rules.always(), ready: this.ready, guarded: this.guarded, pendingAis };
+  }
   questions() { return structuredClone(this.asked); }
   subscribe(changed: () => void) { this.listeners.add(changed); return () => { this.listeners.delete(changed); }; }
   choose(change: Partial<Choice>) { this.calls.push(['choose', change]); return attempt(() => this.rules.choose(change)); }
