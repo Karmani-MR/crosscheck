@@ -90,10 +90,24 @@ for (const mode of [process.argv[2]]) {
     assert.ok(result.eventsLog[0].icon.includes('square'));
     const downs=result.eventsLog.filter(e=>e.type==='pointerdown');
     assert.equal(downs.length,mode==='double'?2:1);
-    assert.ok(downs.every(e=>e.icon.includes('square') && e.step==='idle' && e.t<300));
+    assert.ok(downs.every(e=>e.step==='idle' && e.t<300));
+    assert.ok(downs[0].icon.includes('square'));
+    assert.equal(downs[0].listening,true);
+    assert.match(downs[0].label,/^Stop/);
+    const restored=e=>{
+      assert.equal(e.step,'idle');
+      assert.equal(e.label,'Talk');
+      assert.ok(e.icon.includes('lucide-mic') && !e.icon.includes('square'));
+      assert.equal(e.listening,false);
+    };
+    // The first stale Stop repairs the button immediately, before the scheduled retry.
+    if(mode==='double') restored(downs[1]);
+    restored(result.eventsLog.at(-1));
     assert.equal(result.eventsLog.filter(e=>e.type==='click').length,mode==='double'?2:1);
     assert.equal(result.sent,0);assert.equal(result.counts.transcribed,0);
     assert.equal(result.counts.started,1,'stale Stop must not start another recording');
     assert.equal(result.counts.media,1);
+    assert.equal(result.counts.stopped,1);
+    assert.equal(result.counts.closed,1);
   }finally{await o.close()}
 }
