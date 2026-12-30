@@ -301,6 +301,31 @@ for (const way of ['review list', 'Forget picker']) await check(`${way}: the que
   } finally { await unwatchTrash(); for (let i = 0; i < 3; i++) await page.keyboard.press('Escape'); }
 });
 
+await check('review list: the row shows changed words; the original comes back before Forget is pressed; the question names the original, the one that moves', async () => {
+  const fact = 'Sam likes made-up oolong tea.';
+  await writeMemory(fact);
+  await until('note written', () => !!findNote(fact));
+  const file = findNote(fact), approved = readFileSync(file, 'utf8');
+  writeFileSync(file, approved.replace(fact, 'Sam likes made-up cocoa.'));
+  await wait(800);
+  await watchTrash();
+  try {
+    await command('memory-review');
+    const row = page.locator('.modal li', { hasText: 'cocoa' }).first();
+    await row.waitFor();
+    writeFileSync(file, approved);
+    await wait(300);
+    await row.locator('button', { hasText: 'Forget' }).click();
+    const confirm = page.locator('.modal', { hasText: 'Forget this memory?' }).last();
+    await confirm.waitFor();
+    const text = await confirm.innerText();
+    assert.ok(text.includes('oolong') && !text.includes('cocoa'), `the question names the file as it is now: ${text}`);
+    await confirm.locator('button', { hasText: 'Forget' }).last().click();
+    await wait(1500);
+    assert.ok(await trashed() >= 1, 'the original, which the question named, is what moves');
+  } finally { await unwatchTrash(); for (let i = 0; i < 3; i++) await page.keyboard.press('Escape'); }
+});
+
 assert.deepEqual(o.errors, [], 'no errors in the window');
 await o.close?.();
 rmSync(box, { recursive: true, force: true });

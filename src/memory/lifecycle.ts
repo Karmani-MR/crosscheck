@@ -336,7 +336,9 @@ export class MemoryBook {
     const isMine = (note: string | null) => shown === undefined ? mineAny(note)
       : shown.state === 'approved' && shown.hash !== undefined && note !== null && mineAny(note) && this.records.hash(noteBody(note)) === shown.hash;
     const mine = async (p: string) => isMine(await this.vault.read(p));
-    for (const p of paths) {
+    // The question said the file stays, or that there is none: no file is read, tried or trashed, so nothing can contradict it.
+    if (shown && shown.state !== 'approved') leftInPlace = shown.state === 'changed';
+    else for (const p of paths) {
       try {
         const note = await this.vault.read(p);
         if (note === null) continue;

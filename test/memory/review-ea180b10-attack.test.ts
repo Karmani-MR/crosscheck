@@ -342,7 +342,8 @@ test('the question said the approved note moves; its words change before the pre
 
 test('the picker and the review list pass what the question said on to Forget', () => {
   const read = (f: string) => readFileSync(f, 'utf8');
-  assert.ok(/forgetQuestion\(book, id, name, deleted, done, f\)/.test(read('src/ui/memory/cards.ts')));
+  // Changed by the fresh-words rule (Privacy review of 7ca4945c): the review list words its question from the file as it is now.
+  assert.ok(/forgetQuestion\(book, id, now \|\| name, deleted, done, f\)/.test(read('src/ui/memory/cards.ts')) && /f\.state === 'approved' \? f\.words/.test(read('src/ui/memory/cards.ts')));
   assert.ok(/shown: f/.test(read('src/ui/memory/forget.ts')) && /this\.m\.shown/.test(read('src/ui/memory/forget.ts')));
   assert.ok(/book\.forget\(id, deleted, shown\)/.test(read('src/memory/screens.ts')));
 });
@@ -387,4 +388,16 @@ test('a file that cannot be read is not "missing": the question does not promise
 
 test('the picker words its question from the fresh state, not the label it listed', () => {
   assert.ok(/text: f\.state === 'approved' \? f\.words/.test(readFileSync('src/ui/memory/forget.ts', 'utf8')));
+});
+
+test('the question said the file stays: Forget reads no file, so a read error cannot make it say "couldn\'t move its note to the trash"', async () => {
+  const { forgetQuestion } = await import('../../src/memory/screens');
+  const { book, files, path, id, trashed } = await setup();
+  files.set(path, UNRELATED);
+  const f = (await book.forgetState(id))!; assert.equal(f.state, 'changed');
+  const vault = (book as unknown as { vault: VaultIO }).vault; let reads = 0; const read = vault.read;
+  vault.read = async p => { if (p === path) { reads++; throw new Error('busy'); } return read(p); };
+  const said = await forgetQuestion(book, id, 'x', 'local', undefined, f).run();
+  assert.equal(reads, 0); assert.deepEqual(trashed, []);
+  assert.ok(/left where it is/.test(said) && !/couldn't move/.test(said), said);
 });

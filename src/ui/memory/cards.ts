@@ -47,7 +47,9 @@ export class MemoryCardModal extends Modal {
 /** The question is worded from what Forget will really do with the files, read right before it is shown. */
 export async function openForget(app: App, at: HTMLElement, book: MemoryBook, id: string, name: string, deleted: DeletedFiles, done?: () => void) {
   const f = await book.forgetState(id); if (!f) { new Notice('That memory is already gone.'); return; }
-  new ConfirmModal(app, at, forgetQuestion(book, id, name, deleted, done, f)).open();
+  // Worded from the file as it is now, never from the row's older text, so it names what Forget will act on.
+  const now = f.state === 'approved' ? f.words : `${f.name}${f.words ? `: ${f.words}` : ''}`;
+  new ConfirmModal(app, at, forgetQuestion(book, id, now || name, deleted, done, f)).open();
 }
 
 /** One screen for all memories that need approval again; one press per memory. */
