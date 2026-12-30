@@ -80,6 +80,54 @@ export function plain(line: string, resolve?: Resolve) {
   return prose.test(rest);
 }
 
+// Where an address begins: any scheme before //, the ones that need no //, a site without a scheme, and whatever a link leads to.
+const start = new RegExp([
+  // 10:15/11:15 is a time.
+  '(?<![a-z0-9+.-])(?!\\d+:\\d)[a-z0-9+.-]+:(?:\\/\\/|(?=[^\\s:]*[@/?]))', '(?<![a-z0-9+.-])(?:mailto|tel|sms|obsidian):(?=\\S)',
+  '(?<![\\p{L}\\p{N}@/.-])(?:www\\.(?=[\\p{L}\\p{N}])|[\\p{L}\\p{N}-]{1,63}(?:\\.[\\p{L}\\p{N}-]{1,63}){0,8}\\.\\p{L}{2,63}(?::\\d+)?[/?#](?=\\S))',
+  '(?<![^\\s("\'])\\/\\/(?=[\\p{L}\\p{N}])',
+  '(?<=\\]\\([ \\t]{0,9}<?|\\]:[ \\t]{0,9}<?|<)(?:[a-z][a-z0-9+.-]{0,63}:|\\/\\/)(?=\\S)',
+].join('|'), 'giu');
+const wraps: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+
+/**
+ * Every web address in a text, however it is written, exactly as it stands there.
+ * Finding too much only means that a change waits. Two different addresses must never come out as the same one.
+ */
+export function addresses(text: string) {
+  const found = new Set<string>();
+  let end = 0;
+  for (const { index, 0: opening } of text.matchAll(start)) {
+    // An address inside an address belongs to it.
+    if (index < end) continue;
+    const before = text.slice(Math.max(0, index - 12), index);
+    let stop = index + opening.length;
+    if (before.endsWith('<')) {
+      while (stop < text.length && !/[>\n]/.test(text[stop]!)) stop++;
+    } else if (/\]\([ \t]*$/.test(before)) {
+      for (let depth = 0; stop < text.length && !/\s/.test(text[stop]!); stop++) {
+        if (text[stop] === '\\' && /\S/.test(text[stop + 1] ?? ' ')) stop++;
+        else if (text[stop] === '(') depth++;
+        else if (text[stop] === ')' && --depth < 0) break;
+      }
+    } else {
+      while (stop < text.length && !/[\s<]/.test(text[stop]!) && !text.startsWith('](', stop)) stop++;
+      // The end of a sentence, a quotation or bold text is not part of the address.
+      const run = text.slice(index, stop), open: Record<string, number> = {};
+      for (const [close, opens] of Object.entries(wraps)) open[close] = run.split(close).length - run.split(opens).length;
+      for (;;) {
+        const last = text[stop - 1]!;
+        if (/[.,;:!?'"|’”»…。，、；：！？）」]/.test(last) || (/[*_~=]/.test(last) && last === before.at(-1))) stop--;
+        else if ((open[last] ?? 0) > 0) { open[last]!--; stop--; }
+        else break;
+      }
+    }
+    end = stop;
+    found.add(text.slice(index, stop));
+  }
+  return found;
+}
+
 const rows = (s: string) => (s.match(/[^\n]*\n|[^\n]+$/g) ?? []).map(raw => {
   const text = raw.replace(/\r?\n$/, '');
   return { text, end: raw.slice(text.length), blocks: '', other: '', changed: false };
