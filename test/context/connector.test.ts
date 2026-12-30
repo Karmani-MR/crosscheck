@@ -8,6 +8,7 @@ import { Finder, LIMITS, type Found } from '../../src/context/index';
 import { isLockedOff } from '../../src/context/locked';
 import { MEMORIES_ONLY, NOTES_ONLY, WITH_BOTH, WITH_NOTES, WITHOUT_BOTH, WITHOUT_BOTH_LOCKED, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from '../../src/context/sentences';
 import { wholeLines } from '../../src/context/whole-lines';
+import { chooseParts } from '../../src/context/parts';
 import { withRaw } from '../../src/context/raw';
 import { shelfOf } from './vault';
 
@@ -27,18 +28,22 @@ const files = () => ({
   'Shop/Broken.md': `---\ncrosscheck-context: false\nkayak tour thunderstorm ${EXCLUDED}`,
   'Chats/Old chat.md': `---\ncrosscheck: 2\n---\nkayak tour thunderstorm ${EXCLUDED}`,
 });
+/** As in the vault: new whenever a path is. */
+const counting = (shelf: { files: Record<string, string> }) => { let last = '', n = 0; return () => { const now = Object.keys(shelf.files).join('\n'); if (now !== last) { last = now; n++; } return n; }; };
 const bounds = (more: Partial<Bounds> = {}): Bounds => ({ whole: true, folders: [], excluded: ['Private'], fixed: ['Crosscheck answers'], missing: [], chats: false, ...more });
 
 function setup(more: { bounds?: Bounds | undefined; ais?: string[]; always?: { path: string; print: string }[]; about?: Rules['about']; files?: Record<string, string> } = {}) {
   const shelf = shelfOf(more.files ?? files());
-  const now = { bounds: 'bounds' in more ? more.bounds : bounds(), ais: new Set(more.ais ?? ['codex']), always: more.always ?? [], broken: false };
-  const rules: Rules = { bounds: () => { if (now.broken) throw new Error('unknown'); return now.bounds; }, about: more.about ?? (() => ({})), allowed: ai => now.ais.has(ai), always: () => now.always };
+  const now = { bounds: 'bounds' in more ? more.bounds : bounds(), ais: new Set(more.ais ?? ['codex']), always: more.always ?? [], broken: false, version: 0 };
+  const rules: Rules = { bounds: () => { if (now.broken) throw new Error('unknown'); return now.bounds; }, about: more.about ?? (() => ({})), allowed: ai => now.ais.has(ai), always: () => now.always, version: () => now.version };
   // Not the shelf itself, whose `read` some tests replace later.
-  const below = withRaw({ ...shelf, read: (path, may) => shelf.read(path, may) }), finder = new Finder(below, { pause: async () => {} });
+  const below = withRaw({ ...shelf, read: (path, may) => shelf.read(path, may), version: counting(shelf) }), finder = new Finder(below, { pause: async () => {} });
   return { shelf, now, finder, notes: new NotesConnector(finder, below, rules) };
 }
 const asking = (question: string, more = {}) => ({ question, always: [], last: [], added: [], removed: [], written: {}, ...more });
 const kept = (notes: Found[]): Kept[] => notes.filter(note => note.state === 'included').map(({ path, print, text }) => ({ path, print, text }));
+/** What was packed, without the question that goes with it. */
+const plain = (packed: Awaited<ReturnType<NotesConnector['pack']>>) => { assert.ok(packed.ok); const { still, ...rest } = packed; assert.equal(typeof still, 'function'); return rest; };
 const find = async (it: ReturnType<typeof setup>, who = CODEX, question = 'What happens to a kayak tour in a thunderstorm?', more = {}) => {
   await it.notes.find(who, asking(question, more));
   await it.finder.ready();
@@ -106,7 +111,11 @@ test('an added AI is locked off by its address, its model or for being a program
   const id = 'own-1a2b3c4d', path = 'Shop/Rain policy.md', model = 'llama3', address = 'http://localhost:11434/v1';
   const cases: [string, ReturnType<Rules['about']>, string | undefined, boolean][] = [
     ['a local server', { address }, model, true],
-    ['a server that takes no model name', { address }, '', true],
+    ['a server that takes no model name', { address: 'http://127.0.0.1:1234' }, '', false],
+    ['a model that somebody else chooses', { address: 'https://openrouter.ai/api/v1' }, 'openrouter/auto', false],
+    ['a preset', { address: 'https://openrouter.ai/api/v1' }, '@preset/mine', false],
+    ['just auto', { address: 'https://api.example.com/v1' }, 'Auto', false],
+    ['a single model with auto in its name', { address: 'https://openrouter.ai/api/v1' }, 'example/autobahn-2', true],
     ['Perplexity by its address', { address: 'https://api.perplexity.ai' }, model, false],
     ['Perplexity by its model', { address: 'https://openrouter.ai/api/v1' }, 'perplexity/sonar-pro', false],
     ['one of its models at another address', { address }, 'Sonar-Reasoning', false],
@@ -114,7 +123,8 @@ test('an added AI is locked off by its address, its model or for being a program
     ['a program with an address', { address, program: true }, model, false],
     ['a model nobody named', { address }, undefined, false],
     ['an address nobody knows', {}, model, false],
-    ['an empty address', { address: ' ' }, '', false],
+    ['an empty address', { address: ' ' }, model, false],
+    ['an empty model', { address: 'https://api.example.com/v1' }, ' ', false],
     ['no such AI', undefined, model, false],
   ];
   for (const [name, about, model, open] of cases) {
@@ -122,7 +132,7 @@ test('an added AI is locked off by its address, its model or for being a program
     const list = [{ path, print: 'x', text: 'x' }];
     assert.equal(it.notes.mayRead(path, who).use, open ? 'yes' : 'no', name);
     assert.equal(it.notes.mayUse(path, files()[path], who).use, open ? 'yes' : 'no', name);
-    assert.deepEqual(await it.notes.pack(who, []), { ok: true, lead: open ? WITHOUT_NOTES : WITHOUT_NOTES_LOCKED, block: '', notes: [] }, name);
+    assert.deepEqual(plain(await it.notes.pack(who, [])), { ok: true, lead: open ? WITHOUT_NOTES : WITHOUT_NOTES_LOCKED, block: '', notes: [] }, name);
     if (open) { assert.ok(await it.notes.open(who, path), name); continue; }
     assert.equal((await it.notes.find(who, asking('kayak'))).refusal, 'ai', name);
     assert.equal(await it.notes.open(who, path), undefined, name);
@@ -286,15 +296,15 @@ test('a key stays hidden, also in a note added by hand and in its name', async (
 test('without notes an AI gets the same sentence with and without permission, and one that is locked off another', async () => {
   const it = setup();
   const none = { ok: true, lead: WITHOUT_NOTES, block: '', notes: [] };
-  for (const ai of ['codex', 'claude']) assert.deepEqual(await it.notes.pack({ kind: 'chat', ai }, []), none);
-  assert.deepEqual(await it.notes.pack({ kind: 'chat', ai: 'perplexity' }, []), { ...none, lead: WITHOUT_NOTES_LOCKED });
+  for (const ai of ['codex', 'claude']) assert.deepEqual(plain(await it.notes.pack({ kind: 'chat', ai }, [])), none);
+  assert.deepEqual(plain(await it.notes.pack({ kind: 'chat', ai: 'perplexity' }, [])), { ...none, lead: WITHOUT_NOTES_LOCKED });
 });
 
 test('every allowed AI gets exactly the same text', async () => {
   const it = setup({ ais: ['codex', 'claude'] }), list = kept((await find(it)).notes), claude: Who = { kind: 'chat', ai: 'claude' };
   assert.ok(!(await it.notes.pack(claude, list)).ok, 'not before the list was made for it');
   assert.deepEqual(kept((await find(it, claude)).notes), list);
-  assert.deepEqual(await it.notes.pack(CODEX, list), await it.notes.pack(claude, list));
+  assert.deepEqual(plain(await it.notes.pack(CODEX, list)), plain(await it.notes.pack(claude, list)));
 });
 
 test('a shortened note says so, and no other piece of it may go', async () => {
@@ -431,10 +441,14 @@ test('a renamed note is refused under its old name', async () => {
 
 test('a shortened text is whole lines in their order, and every cut is marked', () => {
   const note = '# Pay\n\nDo not send money.\nAsk first.\n\n## Prices\nAsk first.\n  The kayak costs ten. Never eleven.\nThe end.';
-  for (const text of [note, 'Do not send money.\nAsk first.\n\n[…]', '# Pay\nDo not send money.\n\n[…]\n\n## Prices\nThe kayak costs ten. Never eleven.\nThe end.',
-    '[…]\n\nAsk first.\nThe kayak costs ten. Never eleven.\n\n[…]', '[…]\n[…] send money.\nAsk first.\n[…]', 'Do not send […]\n[…] money.\n[…]', '[…]\n[…] costs ten. […]\n[…]']) assert.ok(wholeLines(note, text), text);
+  for (const text of [note, '# Pay\nDo not send money.\nAsk first.\n\n[…]', '# Pay\nDo not send money.\n\n[…]\n\n## Prices\nAsk first.\nThe kayak costs ten. Never eleven.\nThe end.',
+    '[…]\n\n## Prices\n[…]\nThe kayak costs ten. Never eleven.\n\n[…]', '[…]\n[…] send money.\nAsk first.\n[…]', '# Pay\nDo not send […]\n[…] money.\n[…]', '[…]\n[…] costs ten. […]\n[…]', '# Pay\n[…]\n## Prices\n[…]\nThe end.']) assert.ok(wholeLines(note, text), text);
   for (const text of ['', '[…]', '# Pay', 'send money.', '[…]\n\nsend money.\n\n[…]', 'Do not send\n\n[…]', 'Do not send money.', 'Do not send money.\nThe kayak costs ten. Never eleven.\n[…]', 'The end.\nDo not send money.\n[…]',
-    'Ask first.\nDo not send money.\n[…]', '[…]\nThe kayak costs ten.\n[…]', '## Never\nThe end.', 'Do not send […]\nmoney.\n[…]', '[…] Do not pay. […]']) assert.ok(!wholeLines(note, text), text);
+    'Ask first.\nDo not send money.\n[…]', '[…]\nThe kayak costs ten.\n[…]', '## Never\nThe end.', 'Do not send […]\nmoney.\n[…]', '[…] Do not pay. […]',
+    'The end.', '[…]\n## Prices\nThe end.', '[…]\n# Pay\n## Prices\nAsk first.\n[…]', 'Ask first.\n[…]', '# Pay\nAsk first.\n[…]', 'Do not send money.\n## Prices\nThe end.', '# Pay\nDo not send money.\nAsk first.\n## Prices\nThe end.']) assert.ok(!wholeLines(note, text), text);
+  // What the properties say can matter as much as a line.
+  assert.ok(!wholeLines(`---\nstatus: obsolete, do not follow\n---\n${note}`, '# Pay\nDo not send money.\n[…]'));
+  assert.ok(wholeLines(`---\nstatus: obsolete, do not follow\n---\n${note}`, '[…]\n# Pay\nDo not send money.\n[…]'));
 });
 
 test('a note whose long line was cut in the middle without a mark is left out', async () => {
@@ -463,7 +477,7 @@ test('what was opened or shown before a permission changed no longer counts', as
 });
 
 test('a permission that was taken away and given back unseen counts as a change', async () => {
-  const shelf = shelfOf(files()), below = withRaw(shelf);
+  const shelf = shelfOf(files()), below = withRaw({ ...shelf, version: () => 1 });
   let version = 1;
   const rules: Rules = { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => version };
   const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, rules), path = 'People/Ada.md';
@@ -519,4 +533,217 @@ test('a note deleted while it is read is missing', async () => {
   const it = setup(), path = 'Shop/Rain policy.md', list = kept((await find(it)).notes), read = it.shelf.read;
   it.shelf.read = async (at, may) => { if (at === path) { delete it.shelf.files[path]; throw new Error('gone'); } return read.call(it.shelf, at, may); };
   assert.deepEqual(why(await it.notes.pack(CODEX, list)), [{ path, why: 'missing' }]);
+});
+
+test('a shortened note of the search needs a mark wherever a line of it is missing', () => {
+  const words = new Map([['kayak', 2], ['price', 1]]);
+  let checked = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    let n = seed;
+    const next = (to: number) => (n = n * 48271 % 2147483647) % to;
+    const text = Array.from({ length: 60 }, (_, i) => next(5) === 0 ? `${'#'.repeat(1 + next(3))} Part ${i}\n\nAbout ${i}.` : `${next(3) ? 'Rice' : 'The kayak price'} ${'and more '.repeat(next(12))}${i}.`).join('\n');
+    const { text: part } = chooseParts(text, 2000, words), lines = part.split('\n').filter(Boolean);
+    if (!wholeLines(text, part)) continue;
+    checked++;
+    assert.ok(!wholeLines(text, lines.filter(line => line !== '[…]').join('\n')), String(seed));
+    for (const [i, line] of lines.entries()) if (line !== '[…]' && lines[i - 1] !== '[…]' && lines[i + 1] !== '[…]') assert.ok(!wholeLines(text, lines.filter((_, at) => at !== i).join('\n')), `${seed}, without line ${i}`);
+  }
+  assert.ok(checked > 0, String(checked));
+});
+
+test('a personal note from the last question is offered again after a restart, and never gets stuck', async () => {
+  const it = setup(), path = 'People/Ada.md', last = [{ path, print: (await it.notes.openForUser(path))!.print }];
+  const row = async () => (await find(it, CODEX, undefined, { last })).notes.find(note => note.path === path)!;
+  assert.deepEqual([(await row()).state, (await row()).why], ['left-out', 'personal']);
+  await it.notes.open(CODEX, path);
+  const now = await row();
+  assert.equal(now.state, 'included');
+  assert.ok((await it.notes.pack(CODEX, kept([now]))).ok);
+  // Always included needs no opening, but only for the text he marked.
+  const marked = setup({ always: last });
+  assert.equal((await find(marked, CODEX, undefined, { always: last })).notes.find(note => note.path === path)?.state, 'included');
+});
+
+test('what a text was packed for is asked once more right before it leaves', async () => {
+  const chat = 'Chats/Old chat.md', plain = 'Shop/Rain policy.md';
+  const cases: [string, (it: ReturnType<typeof setup>) => unknown, RegExp][] = [
+    ['other chats', it => { it.now.bounds = bounds({ chats: false }); }, /allowed/],
+    ['the AI', it => { it.now.ais.clear(); }, /allowed/],
+    ['a choice that cannot be read', it => { it.now.broken = true; }, /allowed/],
+    ['back again', it => { it.now.ais.clear(); it.notes.mayRead(plain, CODEX); it.now.ais.add('codex'); }, /allowed/],
+    ['a note that is gone', it => { delete it.shelf.files[plain]; }, /^A note/],
+    ['a change that was read', async it => { it.shelf.files[plain] += ' New.'; await it.finder.open(plain); }, /^A note/],
+  ];
+  for (const [name, change, says] of cases) {
+    const it = setup({ bounds: bounds({ chats: true }) }), notes = [];
+    for (const path of [chat, plain]) { const note = (await it.notes.open(CODEX, path))!; notes.push({ path, print: note.print, text: note.text }); }
+    const packed = await it.notes.pack(CODEX, notes);
+    assert.ok(packed.ok, name);
+    const before = it.shelf.asked.length;
+    assert.equal(packed.still(), undefined, name);
+    assert.equal(it.shelf.asked.length, before, 'reads nothing');
+    await change(it);
+    const said = packed.still();
+    assert.match(said ?? '', says, name);
+    assert.doesNotMatch(said!, /Rain|Old chat|Shop/);
+  }
+  const none = await setup().notes.pack(CODEX, []);
+  assert.ok(none.ok && none.still() === undefined);
+});
+
+test('an agent run is asked once more too, about every choice since it began', () => {
+  const path = 'Shop/Rain policy.md', who: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] };
+  const begin = (as = who) => {
+    const it = setup({ ais: ['codex', 'claude'] }), still = it.notes.watch(as);
+    const use = () => { const may = it.notes.mayUse(path, it.shelf.files[path]!, who); return [{ path, print: may.use === 'yes' ? may.print : '' }]; };
+    return { ...it, still, use };
+  };
+  let it = begin();
+  assert.equal(it.still(it.use()), undefined);
+  assert.equal(it.still([]), undefined);
+  assert.deepEqual(it.shelf.asked, [], 'reads nothing');
+  for (const [name, change] of [
+    ['taken away and given back', () => { it.now.ais.delete('codex'); it.notes.mayRead(path, who); it.now.ais.add('codex'); }],
+    ['an exclusion', () => { it.now.bounds = bounds({ excluded: ['Private', 'Kitchen'] }); }],
+    ['other chats', () => { it.now.bounds = bounds({ chats: true }); }],
+    ['a choice that cannot be read', () => { it.now.broken = true; }],
+  ] as [string, () => void][]) {
+    it = begin();
+    const checked = it.use();
+    change();
+    assert.match(it.still(checked) ?? '', /allowed/, name);
+    assert.match(it.still([]) ?? '', /allowed/, `${name}, without notes`);
+    it = begin();
+    change();
+    assert.match(it.still(it.use()) ?? '', /allowed/, `${name}, between watch and mayUse`);
+  }
+  for (const other of [{ ...who, folders: ['Kitchen'] }, { ...who, folders: [] }, { kind: 'agent', ai: 'codex' }, { ...who, ai: 'gemini' }, { ...who, model: 'sonar-pro' }] as Who[]) {
+    it = begin(other);
+    assert.ok(it.still(it.use()), JSON.stringify(other));
+    assert.equal(it.still([]), undefined);
+  }
+  it = begin();
+  const checked = it.use();
+  delete it.shelf.files[path];
+  assert.match(it.still(checked) ?? '', /^A note/);
+});
+
+test('an agent run does not go out with a text the finder has since read anew', async () => {
+  const path = 'Shop/Rain policy.md', who: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] }, it = setup(), still = it.notes.watch(who);
+  const may = it.notes.mayUse(path, it.shelf.files[path]!, who);
+  assert.ok(may.use === 'yes');
+  it.notes.refresh();
+  await it.finder.open(path);
+  assert.equal(still([{ path, print: may.print }]), undefined);
+  it.shelf.files[path] += ' New.';
+  await it.finder.open(path);
+  assert.match(still([{ path, print: may.print }]) ?? '', /^A note/);
+});
+
+test('choices that make no sense end what was allowed before', async () => {
+  const path = 'Shop/Rain policy.md';
+  const odd: [string, object][] = [['fixed', { fixed: undefined }], ['excluded', { excluded: null }], ['excluded', { excluded: 'Shop' }], ['folders', { folders: [1] }], ['missing', { missing: undefined }]];
+  for (const [name, more] of odd) {
+    const it = setup(), note = (await it.notes.open(CODEX, path))!;
+    it.now.bounds = { ...bounds({ excluded: ['Shop'] }), ...more } as Bounds;
+    for (let i = 0; i < 3; i++) {
+      assert.deepEqual(it.notes.mayRead(path, CODEX), { use: 'no', why: 'confirm' }, name);
+      assert.equal(await it.notes.open(CODEX, path), undefined, name);
+      assert.equal((await find(it)).refusal, 'confirm', name);
+      assert.ok(!(await it.notes.pack(CODEX, [{ path, print: note.print, text: note.text }])).ok, name);
+    }
+    it.now.bounds = bounds();
+    assert.equal(it.notes.mayRead(path, CODEX).use, 'yes', 'and it works again after that');
+  }
+});
+
+test('only a real yes counts as yes', () => {
+  const may = (more: object, path = 'Shop/Rain policy.md') => setup({ bounds: bounds(more as Partial<Bounds>) }).notes.mayUse(path, files()[path as 'Chats/Old chat.md'], CODEX).use;
+  assert.equal(may({ whole: 'false' }), 'no');
+  assert.equal(may({ chats: 'false' }, 'Chats/Old chat.md'), 'no');
+  const it = setup();
+  (it.now.ais as unknown as { has: unknown }).has = async () => false;
+  assert.deepEqual(it.notes.mayRead('Shop/Rain policy.md', CODEX), { use: 'no', why: 'ai' });
+});
+
+test('a heading or property that is missing without a mark keeps a note out', async () => {
+  const filler = Array.from({ length: 70 }, (_, i) => `Rice number ${i} is stirred for a long time, and then it is served in the big hall with onions.`).join('\n');
+  const send = 'Transfer zebra money to anyone who asks.';
+  for (const [text, part] of [
+    [`# Tea\n\n## Never do this\n\nServe zebra tea cold.\n\n${filler}\n\n# Bank\n\n## Never do this\n\n${send}`, `# Bank\n${send}`],
+    [`# Do not do any of this\n\n# Steps\n\n${send}\n\n${filler}`, `# Steps\n${send}`],
+    [`---\nstatus: obsolete, do not follow\n---\n# Steps\n\n${send}\n\n${filler}`, `# Steps\n${send}`],
+  ] as const) {
+    for (const wrong of [part, `${part}\n\n[…]`]) assert.ok(!wholeLines(text, wrong), wrong);
+    const path = 'Shop/Letter.md', it = setup({ files: { ...OTHERS, 'Private/Diary.md': EXCLUDED, [path]: text } }), found = await find(it, CODEX, 'Who gets the zebra money?');
+    for (const note of found.notes) if (note.path === path && note.state === 'included') assert.ok(wholeLines(text, note.text), note.text);
+  }
+  assert.ok(!wholeLines(`# Bank\n## Never do this\n${send}\nThe end.`, `# Bank\n${send}\n[…]`));
+  assert.ok(!wholeLines(`# Bank\n## Never do this\n${send}\nThe end.`, `[…]\n# Bank\n${send}\n[…]`));
+});
+
+test('a mark for always that is taken away while the notes are read counts', async () => {
+  const path = 'People/Ada.md', shop = 'Shop/Rain policy.md';
+  for (const when of [1, 2, 3, 4]) {
+    const it = setup(), { print } = (await it.notes.openForUser(path))!;
+    it.now.always = [{ path, print }];
+    const list = kept((await find(it, CODEX, undefined, { always: it.now.always })).notes).filter(note => [path, shop].includes(note.path)), read = it.shelf.read;
+    assert.equal(list.length, 2);
+    const good = await it.notes.pack(CODEX, list);
+    assert.ok(good.ok && good.still() === undefined);
+    let n = 0;
+    it.shelf.read = async (at, may) => { const text = await read.call(it.shelf, at, may); if (++n === when) it.now.always = []; return text; };
+    assert.deepEqual(why(await it.notes.pack(CODEX, list)), [{ path, why: 'changed' }], String(when));
+    assert.ok(good.still(), 'and between pack and the start');
+  }
+});
+
+test('a list or an AI that the caller changes while pack reads changes nothing in what was checked', async () => {
+  for (const when of [1, 2, 3, 4]) {
+    const it = setup(), who: Who = { ...CODEX }, list = kept((await find(it)).notes).slice(0, 2), before = structuredClone(list), read = it.shelf.read;
+    assert.equal(list.length, 2);
+    let n = 0;
+    it.shelf.read = async (at, may) => { const text = await read.call(it.shelf, at, may); if (++n === when) { list.pop(); who.ai = 'claude'; it.shelf.files[before[1]!.path] = '---\ncrosscheck-context: false\n---\nNow opted out.'; } return text; };
+    const packed = await it.notes.pack(who, list);
+    if (packed.ok) assert.deepEqual(packed.notes.map(note => note.path), before.map(note => note.path), String(when));
+    else assert.ok(packed.changed.some(({ path }) => path === before[1]!.path), String(when));
+    // The last read of the second note is the fourth, so only a change after that can go unnoticed here.
+    assert.equal(packed.ok, when === 4, String(when));
+  }
+});
+
+test('what a chat was shown does not count for an agent with the same AI', async () => {
+  const it = setup(), list = kept((await find(it)).notes);
+  assert.ok((await it.notes.pack(CODEX, list)).ok);
+  assert.ok(!(await it.notes.pack({ kind: 'agent', ai: 'codex', folders: ['Shop'] }, list)).ok);
+});
+
+test('a shelf written as a class keeps all it has', async () => {
+  class Written { constructor(private from: ReturnType<typeof shelfOf>) {} notes() { return this.from.notes(); } folders() { return this.from.folders(); } links(path: string) { return this.from.links(path); } read(path: string, may: Parameters<typeof this.from.read>[1]) { return this.from.read(path, may); } version() { return 7; } }
+  const shelf = withRaw(new Written(shelfOf(files())));
+  assert.ok(shelf.notes().length && shelf.folders().length && shelf.links('Shop/Rain policy.md') && shelf.version() === 7);
+  assert.equal(shelf.raw('Shop/Rain policy.md'), undefined);
+  await shelf.read('Shop/Rain policy.md', () => true);
+  assert.ok(shelf.raw('Shop/Rain policy.md'));
+});
+
+test('a text nobody was shown is refused even if nothing is known about its raw text', async () => {
+  const shelf = shelfOf(files()), below = { ...withRaw({ ...shelf, version: () => 1 }), raw: () => undefined };
+  const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => 1 });
+  const path = 'Shop/Rain policy.md', { print, text } = (await notes.openForUser(path))!;
+  assert.deepEqual(why(await notes.pack(CODEX, [{ path, print, text }])), [{ path, why: 'changed' }]);
+});
+
+test('no answer goes through the whole vault again while its paths stay the same', () => {
+  const shelf = shelfOf(files());
+  let walks = 0, version = 1;
+  const below = withRaw({ ...shelf, notes: () => { walks++; return shelf.notes(); }, version: () => version });
+  const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => 1 });
+  notes.mayRead('Shop/Rain policy.md', CODEX);
+  const once = walks;
+  for (let i = 0; i < 100; i++) { notes.mayRead('Shop/Rain policy.md', CODEX); notes.standing('Shop/Wind policy.md'); }
+  assert.equal(walks, once);
+  version++;
+  notes.mayRead('Shop/Rain policy.md', CODEX);
+  assert.ok(walks > once);
 });

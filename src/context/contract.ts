@@ -23,11 +23,11 @@ export type Refusal = 'not-chosen' | 'confirm' | 'ai' | 'folder' | 'excluded' | 
 export type Verdict =
   | { use: 'yes'; print: string; text: string; hidden: 0 }
   | { use: 'keys-hidden'; print: string; text: string; hidden: number }
-  /** Usable after the user has seen the text and added the note. */
+  /** Usable after the user has seen the text and added the note. An agent does not get it at all, unless he adds it for that run. */
   | { use: 'left-out'; why: 'personal'; details: Detail[]; print: string; text: string; hidden: number }
   | { use: 'no'; why: Refusal };
 
-/** Both answer at once, read nothing and change nothing. */
+/** Both answer at once, read nothing and change nothing that is allowed. */
 export interface Policy {
   /** Before a note is read: its path, the folders and the AI. */
   mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal };
@@ -40,7 +40,7 @@ export interface Kept { path: string; print: string; text: string }
 
 export type Packed =
   /** `block` is the only text for the AI. `lead` is the sentence that stands outside it. */
-  | { ok: true; lead: string; block: string; notes: { path: string; print: string }[] }
+  | { ok: true; lead: string; block: string; notes: { path: string; print: string }[]; /** To hand on as `stillAllowed`. The same check as in `watch`. */ still(): string | undefined }
   /** For the screen only. Nothing may be sent. */
   | { ok: false; changed: { path: string; why: Refusal | 'changed' }[] };
 
@@ -55,6 +55,13 @@ export interface Connector extends Policy {
   standing(path: string): 'yes' | Refusal;
   /** Checks everything again and gives the exact text to send. Without notes it gives the sentence that says so. `room` is as in `find`. */
   pack(who: Who, kept: Kept[], room?: number): Promise<Packed>;
+  /**
+   * For an agent run, called once before its first `mayRead`. What it returns is asked right before the text leaves, as `stillAllowed`:
+   * with the notes `mayUse` gave, it says why they may not go, or undefined. It answers at once and reads nothing.
+   * Any choice that changed since `watch` stops it, also one that was taken back. Without notes only that counts.
+   * An edit that nothing has read since then stays unnoticed.
+   */
+  watch(who: Who): (checked: { path: string; print: string }[]) => string | undefined;
 }
 
 /** One part of what is sent beside the question. Notes are one; memory will be another. */
