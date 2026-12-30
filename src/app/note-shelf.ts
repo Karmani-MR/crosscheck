@@ -6,7 +6,7 @@ import { diskEmpty, diskStamp, withRaw } from '../context/raw';
 import { noteLists } from './note-lists';
 
 /** What he chose. The two lists of the finder are added here, so that nobody else has to keep them. */
-export type Choices = Omit<Rules, 'bounds' | 'unread'> & { bounds(): Omit<Bounds, 'open' | 'missing'> | undefined };
+export type Choices = Omit<Rules, 'bounds' | 'unread' | 'current'> & { bounds(): Omit<Bounds, 'open' | 'missing'> | undefined };
 
 /**
  * Joins the finder and the connector to this vault. The only place where they are made, because both need the same shelf, and where the vault's events
@@ -29,6 +29,7 @@ export function openNotes(plugin: Plugin, choices: Choices, parseYaml: (text: st
     version: () => version,
   });
   const lists = noteLists(plugin.app, path.join(root, plugin.manifest.dir ?? `${vault.configDir}/plugins/${plugin.manifest.id}`)), rules: Rules = {
+    current: lists.current,
     // The lists stand in the config folder, whatever its name is, so it is always left out.
     bounds: () => { const bounds = choices.bounds(); return bounds && { ...bounds, fixed: [...bounds.fixed, vault.configDir], ...lists.read(bounds.excluded) }; },
     about: ai => choices.about(ai), allowed: ai => choices.allowed(ai), always: () => choices.always(), version: () => choices.version(), unread: () => lists.unread(),

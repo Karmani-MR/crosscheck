@@ -20,5 +20,8 @@ export const NO_LIST = 'The list of notes in the vault could not be read.';
 /** The finder keeps the question open then. It holds no path, because an error can end up in a log. */
 export const NOT_SAVED = 'This could not be saved.';
 
+/** For the user, never for an AI. No computer, vault or note name. */
+export const RESTART = 'The questions about exclusions changed or could not be checked. Restart Obsidian before using notes.';
+
 /** Stands next to the list of exclusions in the settings, word for word. */
 export const EXCLUDE_FOLDERS = 'Exclude a folder rather than a single note for anything that must never be used. If another program renames or copies files, or files change while Obsidian is closed, check this list.';

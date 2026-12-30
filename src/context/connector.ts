@@ -6,7 +6,7 @@ import { hideKeys, warnings } from './private';
 import type { Paths, Raw } from './raw';
 import { isLockedOff, type AiInfo } from './locked';
 import { wholeLines } from './whole-lines';
-import { NO_LIST, NOT_SAVED, WITH_NOTES, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from './sentences';
+import { NO_LIST, NOT_SAVED, RESTART, WITH_NOTES, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from './sentences';
 
 /** What the user allowed on this computer. Asked again each time, so that a permission that is taken away counts at once. */
 export interface Rules {
@@ -22,6 +22,8 @@ export interface Rules {
   version(): number;
   /** Whether `bounds` just failed because Crosscheck cannot read its own folder. */
   unread?(): boolean;
+  /** For file-backed rules only. Synchronous, no note reads. */
+  current?(): boolean;
 }
 
 /** Control characters, backslashes, and empty, `.` or `..` parts. */
@@ -41,6 +43,16 @@ export class NotesConnector implements Connector {
   private used?: string;
   private followed?: string;
   private sure = true;
+  private restart = false;
+
+  /** Settings can hide stale questions without another disk check. */
+  needsRestart() { return this.restart; }
+
+  /** Only on a request to use notes, not when checking paths or following vault events. */
+  private stale() {
+    if (!this.restart && this.rules.current) this.restart = !this.guarded(() => this.rules.current!(), false);
+    return this.restart;
+  }
   /** One more with every change of what is allowed. Everything opened or shown before it no longer counts. */
   private age = 0;
   private ais = new Map<string, string>();
@@ -115,6 +127,7 @@ export class NotesConnector implements Connector {
   drop(entry: string, shown: string) { return this.settle('drop', entry, shown); }
 
   private async settle(how: 'confirm' | 'corrected' | 'drop', entry: string, shown: string): Promise<boolean> {
+    if (this.stale()) throw new Error(RESTART);
     // The finder answers by his exclusions of now.
     this.refresh();
     // What was opened or shown before the question must not count again after it.
@@ -151,6 +164,7 @@ export class NotesConnector implements Connector {
     this.look();
     // Asked first, so that a change is noticed whatever the answer is.
     const may = !who || this.may(who);
+    if (this.restart) return 'restart';
     if (!this.sure) return this.used === '' && this.rules.unread?.() ? 'plugin-folder' : 'confirm';
     if (!this.gate?.chosen) return 'not-chosen';
     try {
@@ -240,6 +254,7 @@ export class NotesConnector implements Connector {
   }
 
   mayName(folder: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal } {
+    if (this.stale()) return { use: 'no', why: 'restart' };
     const why = this.guarded(() => this.closed(who) ?? this.folder(folder, who), 'unreadable');
     return why ? { use: 'no', why } : { use: 'yes' };
   }
@@ -250,6 +265,7 @@ export class NotesConnector implements Connector {
   }
 
   mayUse(path: string, text: string, who: Who): Verdict {
+    if (this.stale()) return { use: 'no', why: 'restart' };
     return this.guarded<Verdict>(() => this.judged(path, text, who), { use: 'no', why: 'unreadable' });
   }
 
@@ -292,10 +308,11 @@ export class NotesConnector implements Connector {
     // His name is for his own list only, and never for an agent.
     const ask = who.kind === 'chat' && me ? { ...rest, me } : rest;
     const none = (refusal: Refusal): Findings & { refusal: Refusal } => ({
-      state: refusal === 'not-chosen' || refusal === 'plugin-folder' ? 'off' : refusal === 'confirm' || refusal === 'checking' ? refusal : 'ready', refusal,
+      state: refusal === 'not-chosen' || refusal === 'plugin-folder' || refusal === 'restart' ? 'off' : refusal === 'confirm' || refusal === 'checking' ? refusal : 'ready', refusal,
       missing: [], unreadable: [], building: false, broad: false, notes: [], refused: [],
     });
     // The vault can go on changing while it is searched. Then he is told to try again.
+    if (this.stale()) return none('restart');
     if (tries >= SEARCHES) return none('checking');
     const again = () => this.search(who, ask, tries + 1), before = this.closed(who);
     if (before === 'unreadable') throw new Error(NO_LIST);
@@ -333,6 +350,7 @@ export class NotesConnector implements Connector {
     if (last === 'unreadable') throw new Error(NO_LIST);
     if (last && last !== 'confirm') return none(last);
     if (last || this.age !== age || !this.finder.safe()) return again();
+    if (this.stale()) return none('restart');
     for (const { path, print, text, state } of notes) if (state === 'included') tie(this.shown, key(...of(who), path, print, text), path);
     return { ...found, notes };
   }
@@ -373,10 +391,11 @@ export class NotesConnector implements Connector {
   standing(path: string): 'yes' | Refusal { return this.guarded(() => this.closed() ?? this.path(path) ?? 'yes', 'unreadable'); }
 
   private async show(path: string, folders?: string[], who?: Who) {
+    if (this.stale()) return;
     this.refresh();
     const { age } = this, note = await this.finder.open(path, folders).catch(() => undefined);
     // What was chosen may have changed while it was read, also in a way that names no path.
-    return this.guarded(() => !note || this.closed(who) || this.path(path, folders) || this.age !== age ? undefined : note, undefined);
+    return this.guarded(() => !note || this.closed(who) || this.path(path, folders) || this.age !== age || this.stale() ? undefined : note, undefined);
   }
 
   async pack(asked: Who, list: Kept[], room: number = LIMITS.all): Promise<Packed> {
@@ -388,6 +407,8 @@ export class NotesConnector implements Connector {
   private async packed(who: Who, kept: Kept[], room: number): Promise<Packed> {
     // Also for an AI without permission: it only learns that it got none, never that some were left out.
     if (!kept.length) return { ok: true, lead: this.locked(who) ? WITHOUT_NOTES_LOCKED : WITHOUT_NOTES, block: '', notes: [], still: () => undefined };
+    const restart = (): Packed => ({ ok: false, changed: kept.map(({ path }) => ({ path, why: 'restart' })) });
+    if (this.stale()) return restart();
     const changed: { path: string; why: Refusal | 'changed' }[] = [], notes: Pick<Found, 'name' | 'origin' | 'text' | 'shortened' | 'state'>[] = [];
     // What was read when he saw each text, taken once. What was last read has to be that one, now and later, because another part of Crosscheck can read a note again at any time.
     const raws = new Map(kept.map(it => [it, this.shown.get(key(...of(who), it.path, it.print, it.text))]));
@@ -434,6 +455,7 @@ export class NotesConnector implements Connector {
     // Also a choice that names no path, such as the one about other chats.
     if (!changed.length && this.age !== age) changed.push(...kept.map(({ path }) => ({ path, why: 'changed' as const })));
     if (!changed.length && !this.finder.safe()) { const checking = this.checking(), why = this.closed(who) ?? (checking ? 'checking' : 'unreadable'); changed.push(...kept.map(({ path }) => ({ path, why }))); }
+    if (this.stale()) return restart();
     if (changed.length) return { ok: false, changed };
     return {
       ok: true, lead: WITH_NOTES, block: asBlock(notes), notes: kept.map(({ path, print }) => ({ path, print })),
@@ -463,6 +485,7 @@ export class NotesConnector implements Connector {
 
   private stopped<T extends Checked>(who: Who | undefined, checked: T[], since: number, same: (note: Exclude<T, { folder: string }>) => boolean): string | undefined {
     const closed = this.closed(who), folders = who && only(who);
+    if (checked.length && (closed === 'restart' || this.stale())) return RESTART;
     if (closed === 'unreadable' && checked.length) return NOT_READ;
     if (this.age !== since || (closed && checked.length)) return 'What you allowed for notes changed, so nothing was sent.';
     for (const it of checked) {
@@ -470,6 +493,7 @@ export class NotesConnector implements Connector {
     }
     // Last, because only this asks the disk, and nothing is waited for between it and the send.
     if (checked.length && (this.followed !== this.used || !this.finder.safe())) return this.checking() ? CHECKING : this.closed(who) === 'unreadable' ? NOT_READ : UNSURE;
+    if (checked.length && this.stale()) return RESTART;
     return;
   }
 }

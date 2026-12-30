@@ -12,8 +12,9 @@ import type { Ask, Detail, Findings, Found } from './index';
 export interface Who { kind: 'chat' | 'agent' | 'call'; ai: string; model?: string; folders?: string[] }
 
 /** 'not-chosen': nothing chosen yet. 'confirm': an exclusion no longer names what it did. 'checking': the vault just changed, and he can try again in a moment; no error. 'ai': this AI may not get notes.
- * 'plugin-folder': Crosscheck cannot read its own folder in the vault, so it cannot tell which questions are open. He has none to answer then, and each new try looks again. */
-export type Refusal = 'not-chosen' | 'confirm' | 'plugin-folder' | 'checking' | 'ai' | 'folder' | 'excluded' | 'missing' | 'unreadable';
+ * 'plugin-folder': Crosscheck cannot read its own folder in the vault, so it cannot tell which questions are open. He has none to answer then, and each new try looks again.
+ * 'restart': question files changed outside this session or could not be verified. Show RESTART from sentences.ts. */
+export type Refusal = 'not-chosen' | 'confirm' | 'plugin-folder' | 'restart' | 'checking' | 'ai' | 'folder' | 'excluded' | 'missing' | 'unreadable';
 
 /**
  * `print` is the fingerprint of the text with its keys hidden. It stays the same if only the policy or a hidden key changes,
@@ -122,7 +123,7 @@ export interface Connector extends Policy {
    * At startup, each unseen question from another computer is asked here for every overlapping exclusion, plus the original entry if still open. Equivalent spellings count once. Taking over a question does not send it back.
    * A new local move or loss renews the question even while it is open. Moves in one turn can share the last save. Losing this computer's file asks about every exclusion here and notifies other computers too.
    * An unreadable original must be renamed before replacement. If that fails, nothing is overwritten. An answer that fails verification is restored; if all disk operations then fail through shutdown, that restoration can be lost.
-   * Other computers see only files that reached them by startup. A later copy waits for another start; missing, stale or overwritten copies can hide a change.
+   * Later sync changes to question files stop use until restart. Only question-file names and disk metadata are checked, not their text. Missing, stale, overwritten or indistinguishable copies can still hide a change.
    * What stays unnoticed is a change in the moment between this last look and the send, or one the file system does not show in size, times or file number.
    */
   watch(who: Who): (checked: Watched) => string | undefined;

@@ -45,16 +45,64 @@ function overlap(one: string, other: string) { const [a, b] = [entryOf(one), ent
 /** Not every disk can do this for a folder. Without it only a power cut can still take a new name away. */
 function flushNames(file: string) { try { const at = openSync(path.dirname(file), 'r'); try { fsyncSync(at); } finally { closeSync(at); } } catch { /* The file itself is safe. */ } }
 
+/** No file contents at send time. Rename changes ctime, so a just-installed file is identified first by its temporary file's other attributes. */
+function stamp(file: string) {
+  const at = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  return at && { key: [at.dev, at.ino, at.mode, at.size, at.mtimeNs].join(':'), changed: at.ctimeNs };
+}
+type Stamp = { key: string; changed?: bigint };
+
+/** Remember only what was loaded and our own changes. Never absorb a sync arrival just because a local save happened afterwards. */
+function track(folder: string) {
+  const known = new Map<string, Stamp>();
+  let changed = false;
+  const names = () => readdirSync(folder).filter(name => ANY.test(name));
+  const record = (file: string) => {
+    const now = stamp(file);
+    if (now) known.set(file, now); else known.delete(file);
+  };
+  const same = (file: string) => {
+    try {
+      const old = known.get(file), now = stamp(file);
+      if (old?.key !== now?.key || (old?.changed !== undefined && old.changed !== now?.changed)) { changed = true; return false; }
+      if (now && old?.changed === undefined) known.set(file, now);
+      return true;
+    } catch { return false; }
+  };
+  return {
+    load() {
+      const files = names();
+      known.clear();
+      for (const name of files) record(path.join(folder, name));
+      return files;
+    },
+    current() {
+      if (changed) return false;
+      try {
+        const files = names();
+        if (files.length !== known.size) { changed = true; return false; }
+        return files.every(name => same(path.join(folder, name)));
+      } catch { return false; }
+    },
+    same, record,
+    installed(file: string, version: Stamp) { known.set(file, { key: version.key }); },
+    removed(file: string) { known.delete(file); },
+  };
+}
+
 /** Whole or not at all, and on the disk when it returns. Nothing is awaited: a window that closes, or a crash right after, loses nothing. */
-function writeLists(file: string, lists: Lists, installed: () => void) {
+function writeLists(file: string, lists: Lists, tracked: ReturnType<typeof track> | undefined, installed: () => void) {
   const next = `${file}.new`, text = textOf(lists);
   // One that a crash left behind.
   rmSync(next, { force: true });
   try {
     const at = openSync(next, 'wx', 0o600);
     try { writeFileSync(at, text); fsyncSync(at); } finally { closeSync(at); }
+    const version = stamp(next);
+    if (!version || (tracked && !tracked.same(file))) throw new Error(NOT_SAVED);
     renameSync(next, file);
     installed();
+    tracked?.installed(file, version);
   } catch (error) {
     try { rmSync(next, { force: true }); } catch { /* The next save tries again. */ }
     throw error;
@@ -62,7 +110,7 @@ function writeLists(file: string, lists: Lists, installed: () => void) {
   flushNames(file);
   let back = '';
   try { back = readFileSync(file, 'utf8'); } catch { /* Not the same. */ }
-  if (back !== text) throw new Error(NOT_SAVED);
+  if (back !== text || (tracked && !tracked.same(file))) throw new Error(NOT_SAVED);
 }
 
 /** For a save that failed. What is in the file is not the lists of now, and an empty one makes the next start ask about every exclusion. This also works on a full disk. */
@@ -131,11 +179,12 @@ export function noteLists(storage: Storage, folder: string) {
   let now: Lists | undefined, wanted: Lists | undefined;
   let preserve = false;
   const counts = new Map<string, number>();
+  const tracked = track(folder);
 
   /** What the files say at the first use, with what is not written here yet in `wanted`. Fails if the folder cannot be read, because a file nobody saw could hold a question. */
   const load = (excluded: string[]) => {
     let files: string[];
-    try { files = readdirSync(folder).filter(name => ANY.test(name)); unread = false; } catch { unlisted = unread = true; throw new Error('The questions about exclusions could not be read.'); }
+    try { files = tracked.load(); unread = false; } catch { unlisted = unread = true; throw new Error('The questions about exclusions could not be read.'); }
     if (!id && !rotate && here.spare && files.includes(nameOf(here.spare))) id = here.spare;
     const own = wanted ?? now ?? (files.includes(nameOf(id)) ? readLists(fileOf(id)) : undefined), all = own ? structuredClone(own) : none(), open = new Set(all.open);
     // Its own marks can come back in a renamed file, or in a copy that a sync program made.
@@ -205,20 +254,23 @@ export function noteLists(storage: Storage, folder: string) {
     if (preserve) {
       // It may be the only copy of a question. Don't replace it unless the original bytes have a safe name.
       const name = nameOf(randomUUID()), saved = path.join(folder, name);
+      if (!tracked.same(fileOf(id))) throw new Error(NOT_SAVED);
       renameSync(fileOf(id), saved);
       preserve = false;
+      tracked.removed(fileOf(id));
+      tracked.record(saved);
       flushNames(saved);
       const mark = markOf(saved);
       if (mark) next.seen.set(name, [mark]);
     }
-    writeLists(fileOf(id), next, installed);
+    writeLists(fileOf(id), next, begun ? tracked : undefined, installed);
     now = next;
     wanted = undefined;
     const forms = new Set([...next.asked.keys()].map(formOf));
     for (const file of aside) {
       const there = readLists(file);
       // One that cannot be read could say anything, so it stays.
-      if (there && [...there.asked.keys()].every(entry => forms.has(formOf(entry)))) try { rmSync(file, { force: true }); aside.delete(file); } catch { /* The next save. */ }
+      if (there && [...there.asked.keys()].every(entry => forms.has(formOf(entry))) && (!begun || tracked.same(file))) try { rmSync(file, { force: true }); aside.delete(file); tracked.removed(file); } catch { /* The next save. */ }
     }
   };
   /** Tries it, and otherwise leaves nothing behind that says too little at the next start. */
@@ -230,14 +282,16 @@ export function noteLists(storage: Storage, folder: string) {
         // A failed check after rename must not leave a supposedly unsaved answer on disk.
         if (installed) {
           let restored = false;
-          try { writeLists(fileOf(id), failed, () => { restored = true; }); } catch { /* Verification can fail again. */ }
+          try { writeLists(fileOf(id), failed, begun ? tracked : undefined, () => { restored = true; }); } catch { /* Verification can fail again. */ }
           if (restored) return false;
         }
         const file = fileOf(id), there = readLists(file), { open, missing } = failed;
         // After an answer that failed, the old file still says all of that.
         if (!there || open.some(one => !there.open.includes(one)) || there.missing.some(one => !missing.includes(one)) || [...failed.asked].some(([entry, mark]) => there.asked.get(entry) !== mark)) {
+          if (begun && !tracked.same(file)) return false;
           const to = setAside(file, !!there);
           if (to) aside.add(to);
+          try { tracked.record(file); if (to) tracked.record(to); } catch { /* Uncertain: the final check stops use. */ }
         }
       }
       return false;
@@ -264,6 +318,8 @@ export function noteLists(storage: Storage, folder: string) {
     },
     /** Fails if it is not there afterwards. */
     save,
+    /** False after another writer changes any question file. Restart to read the new state. */
+    current: () => !begun || tracked.current(),
     /** Whether the last look could not read the folder. Then no notes are used, and he has no question to answer, so the screen has to say why. */
     unread: () => unread,
   };
