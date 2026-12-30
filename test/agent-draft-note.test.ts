@@ -32,7 +32,7 @@ const NOTE = 'Consider PublicKayak for the dates.';
 const answer = JSON.stringify({ name: 'Guide', job: 'Compare routes', instructions: '- Check the routes.', note: NOTE, suggestedFolders: [] });
 
 async function form() {
-  const state = { folders: ['Notes', 'PublicKayak'], denied: (_folder: string, _ai: string) => false }, heard = new Set<() => void>(), models: Record<string, string> = {};
+  const state = { folders: ['Notes', 'PublicKayak'], denied: (_folder: string, _ai: string) => false, answer }, heard = new Set<() => void>(), models: Record<string, string> = {};
   const subscribe = (f: () => void) => { heard.add(f); return () => { heard.delete(f); }; }, tell = () => heard.forEach(f => f());
   const router = (url: string) => ownAi('own-00000001', { kind: 'online', name: 'Router', url, key: { env: 'KEY' } });
   const all = [codex, claude, router('https://one.example/v1')];
@@ -42,7 +42,7 @@ async function form() {
   const drafter = new AgentDrafter({
     mayName: (folder: string, ai: string) => !state.denied(folder, ai),
     ai: (id: string) => { const provider = all.find(p => p.id === id); return provider && { provider, model: provider.model === 'needed' ? models[id] ?? 'first-model' : '' }; },
-    ask: async (input: { provider: { id: string }; prompt: string }) => { asked.push({ to: input.provider.id, prompt: input.prompt }); return { status: 'answered', text: answer }; },
+    ask: async (input: { provider: { id: string }; prompt: string }) => { asked.push({ to: input.provider.id, prompt: input.prompt }); return { status: 'answered', text: state.answer }; },
     explain: () => '', closed: () => false, runs: agents,
   });
   const help = { drafter, voice: { step: 'idle', subscribe, speaker: { stop() {} }, cancel() {} }, store: { get: () => ({ providers: list(), settings: { provider: 'codex' } }), subscribe, checkProvider: async () => {}, models: async () => [] } };
@@ -152,15 +152,38 @@ for (const [what, change] of [['model', (f: Awaited<ReturnType<typeof form>>) =>
   });
 }
 
-for (const [what, folders] of [['renamed', ['MovingKayak', 'Notes']], ['taken off the list', ['Notes']]] as const) {
+for (const [what, folders] of [['renamed', ['MovingKayak', 'Notes']], ['taken off the list', ['Notes']], ['renamed with a number in front', ['01 PublicKayak', 'Notes']], ['moved into another folder', ['Trips/PublicKayak', 'Notes']]] as const) {
   test(`The AI that wrote the note does not get it once a folder it was given is ${what}`, async () => {
     const f = await first();
     f.state.folders = [...folders]; f.tell();
     await f.held('Shorten it');
-    assert.ok(!f.exact().includes('PublicKayak'), f.exact());
-    assert.ok(!(await f.ask('Shorten it')).prompt.includes('PublicKayak'));
+    assert.ok(!f.exact().includes(NOTE), f.exact());
+    assert.doesNotMatch(f.said(), /with the note it got/);
+    assert.match(f.said(), /Not sent: .*the note you got for your last message/);
+    assert.ok(!(await f.ask('Shorten it')).prompt.includes(NOTE));
   });
 }
+
+test('Another folder that ends in the same name does not stand in for the one that is gone', async () => {
+  const f = await form();
+  f.state.folders = ['Notes', 'PublicKayak', 'Trips/PublicKayak']; f.tell();
+  f.set('draft-ai', 'codex');
+  f.names(true);
+  await f.ask('First wish');
+  f.state.folders = ['Notes', 'Trips/PublicKayak']; f.tell();
+  await f.held('Shorten it');
+  assert.ok(!f.exact().includes(NOTE), f.exact());
+});
+
+test('A short name the AI itself put into the form does not take the note away', async () => {
+  const f = await form();
+  f.state.folders = ['Notes', 'Shop/01 Prices']; f.tell();
+  f.state.answer = JSON.stringify({ name: 'Guide', job: 'Compare Prices', instructions: '- Check the routes.', note: NOTE, suggestedFolders: [] });
+  f.set('draft-ai', 'codex');
+  f.names(true);
+  await f.ask('First wish');
+  assert.ok((await f.ask('Shorten it')).prompt.includes(NOTE));
+});
 
 test('A new folder does not take the note away from the AI that wrote it', async () => {
   const f = await first();

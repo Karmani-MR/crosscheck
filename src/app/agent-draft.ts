@@ -17,8 +17,10 @@ export interface FolderIdea { path: string; access: Access }
 export interface Exchange { user: string; note: string }
 /** A place and a model. The same AI with another address or model is another one. */
 export const recipient = (destination: string, model: string) => JSON.stringify([destination, model]);
-/** `by` wrote the note, and had been given the folder names in `gave` when it did. */
-export interface LastExchange extends Exchange { by?: string; gave?: readonly string[] }
+/** What an AI was told of folders: the paths on the list, and the names another AI had put into the form. */
+export interface Given { folders: readonly string[]; names: readonly string[] }
+/** `by` wrote the note, and had been given `gave` when it did. */
+export interface LastExchange extends Exchange { by?: string; gave?: Given }
 export interface DraftAnswer { reply: DraftReply; ideas: FolderIdea[] }
 
 const KEYS = [...PARTS, 'note'] as const;

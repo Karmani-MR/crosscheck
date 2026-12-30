@@ -81,10 +81,12 @@ export class AgentDrafter implements Drafter {
     const { provider } = ai, model = provider.model === 'none' ? '' : ai.model, problem = modelProblem(provider, model);
     if (problem) return no(problem);
     const destination = JSON.stringify([provider, ai.file]);
-    // A note goes back only to who wrote it, and only while that one still gets every name it had then.
-    // Looking for folder names in it would miss other spellings.
-    const given = new Set(namesOf([...folders ?? []]));
-    const note = !!last && last.by === recipient(destination, model) && (last.gave ?? []).every(n => given.has(n));
+    // A note goes back only to who wrote it, and only while that one still gets everything it had then.
+    // Looking for folder names in it would miss other spellings. A folder counts only under its exact path:
+    // a moved or renamed one is another one, even if a part of its path reads the same.
+    const listed = new Set(folders), had = last?.gave ?? { folders: [], names: [] };
+    const kept = had.folders.every(path => listed.has(path)), named = new Set([...listed, ...namesOf(had.folders)]);
+    const note = !!last && last.by === recipient(destination, model) && kept && had.names.every(name => named.has(name));
     const before = last && { user: last.user, note: note ? last.note : undefined };
     const { name, where, adds, limits } = provider, plan: DraftPlan = { note, text: draftText(wish, now, folders, before), folders: folders && [...folders], name, where, adds, limits, model, destination };
     this.plans.set(plan, { id, ai: JSON.stringify(ai), folders });

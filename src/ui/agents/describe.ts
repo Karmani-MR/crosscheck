@@ -1,5 +1,5 @@
 import { Component, Notice } from 'obsidian';
-import { PARTS, namedFolders, namesIn, namesOf, namesSent, reached, recipient, unconfirmed, writtenNames, type Access, type DraftAnswer, type DraftPart, type DraftWords, type LastExchange, type FolderIdea } from '../../app/agent-draft';
+import { PARTS, namedFolders, namesIn, namesOf, namesSent, reached, recipient, unconfirmed, writtenNames, type Access, type Given, type DraftAnswer, type DraftPart, type DraftWords, type LastExchange, type FolderIdea } from '../../app/agent-draft';
 import { DRAFT_SECONDS, type DraftPlan } from '../../app/agent-drafter';
 import type { AgentDraft } from '../../app/agents-contract';
 import { button, fill, inFront, inUse, list, named, plural } from '../dom';
@@ -64,8 +64,8 @@ const control = (el: Element) => {
 
 /** One message of the user, and what came of it. */
 interface Entry {
-  /** The folder names that went to the AI with this message. */
-  gave?: readonly string[];
+  /** What the AI was told of folders with this message. */
+  gave?: Given;
   said: string;
   ai: string;
   /** What `receiver` gave for it. */
@@ -560,7 +560,7 @@ export class Describe extends Component {
     this.open.push(entry);
     // Only what is in the text. A name that was left out must still be asked about before this AI gets it.
     const names = reached(plan.folders, this.foreign());
-    entry.gave = names;
+    entry.gave = { folders: [...plan.folders ?? []], names: this.foreign() };
     const row = entry.answer.createDiv({ cls: 'crosscheck-describe-run' });
     row.createSpan({ cls: 'crosscheck-ring', attr: { 'aria-hidden': 'true' } });
     row.createSpan({ text: `${plan.name} is writing. It has ${DRAFT_SECONDS / 60} minutes.` });
