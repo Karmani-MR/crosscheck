@@ -97,11 +97,33 @@ try {
   assert.deepEqual(headings.slice(0, 4), ['Running now', 'Needs you', 'Your agents', 'Finished']);
   await wait(1150);
   await shots('agents');
+  // A second agent starts beside the first. Each has its own live row, Stop and status.
+  await job(1, 'Draft a welcome note.', [], [], true);
+  const live = desk.locator('.crosscheck-desk-list .crosscheck-live-row:visible'), person = name => desk.locator('.crosscheck-person:visible').filter({ hasText: name });
+  await until(async () => await live.count() === 2);
+  assert.match(await person('Trip planner').innerText(), /Working/);
+  assert.match(await person('Editor').innerText(), /Working/);
+  assert.match(await person('Booking assistant').innerText(), /Finished/);
+  assert.equal(await person('Booking assistant').locator('[data-action="stop-agent"]:visible').count(), 0);
+  await shots('two-at-work');
+  await person('Booking assistant').locator('[data-action="compose"]').click();
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'task');
+  await desk.locator('[data-field="task"]:visible').fill('List the bookings.');
+  await action('show-text').waitFor();
+  assert.equal(await action('run').isDisabled(), true);
+  await desk.locator('[data-field="task"]:visible').fill('');
+  await press('back');
+  assert.equal(await live.count(), 2);
+  await person('Editor').locator('[data-action="stop-agent"]').click();
+  await until(async () => await live.count() === 1);
+  // Stopped for now; what still waits from an earlier run of this agent matters more.
+  assert.match(await person('Editor').innerText(), /Needs you 1/);
+  assert.match(await person('Trip planner').innerText(), /Working/);
   // Exercise a long history through the same read-only view contract. No synthetic changes are applied.
   await page.evaluate(id => {
     const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view;
     const agents = window.app.plugins.plugins[id].store.agents, get = agents.get, data = agents.get();
-    const [live, needs, done] = data.runs;
+    const live = data.runs.find(r => r.state === 'working'), needs = data.runs.find(r => r.state === 'needs-you'), done = data.runs.find(r => r.state === 'done');
     const runs = Array.from({ length: 200 }, (_, i) => ({
       ...(i % 10 ? done : needs), id: 'sample-' + i, startedAt: done.startedAt - 86400000 * i,
     }));
@@ -131,11 +153,12 @@ try {
   await press('review');
   await action('stop').focus();
   await page.keyboard.press('Enter');
-  await until(async () => (await status()).state === 'stopped');
+  const sunset = () => page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().runs.find(r => r.task.startsWith('Plan a sunset')), manifest.id);
+  await until(async () => (await sunset()).state === 'stopped');
   await desk.locator('.crosscheck-desk-list .crosscheck-running').waitFor({ state: 'hidden' });
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.place), 'run:' + (await status()).id);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.place), 'run:' + (await sunset()).id);
   await press('more-runs');
-  assert.equal(await desk.locator('.crosscheck-past:visible').count(), 5);
+  assert.equal(await desk.locator('.crosscheck-past:visible').count(), 6);
   await desk.locator('[data-place="run:' + mixed + '"]:visible').click();
   const turn = desk.locator('[data-turn="' + mixed + '"]:visible');
   const onTurn = action => turn.locator('[data-action="' + action + '"]:visible').first().click();
@@ -211,7 +234,7 @@ try {
     const off = agents.subscribe(() => {
       if (!agents.get().runs[0]?.written?.length) return;
       off();
-      const row = document.querySelector('.crosscheck-desk-list .crosscheck-running');
+      const row = document.querySelector('.crosscheck-desk-list .crosscheck-live-row');
       window.afterWrite = row.innerText;
       row.querySelector('button[data-action="stop"]').click();
     });

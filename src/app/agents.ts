@@ -2,10 +2,9 @@ import type { MemoryHook } from '../memory/wire';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { CHANGE_SCHEMA, parseReply, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl, type Review } from '../agent-files';
-import { covers, folderOf, joinPath, TOP } from '../agent-files/guard';
+import { covers, fold, folderOf, joinPath, TOP } from '../agent-files/guard';
 import { notSent, safePath, vaultProblem } from '../agent-files/permission';
 import { expectedFor } from '../agent-files/send-check';
-import { fold } from '../agent-files/guard';
 import { countHidden, hiddenCharacters } from '../hidden';
 import { codex } from '../providers/codex';
 import { isModelName, type Outcome } from '../providers/types';
@@ -283,7 +282,7 @@ export class AgentRuns implements Agents {
     // Refused before the plan is used up, so the same text can be run later.
     if (this.live.size >= MOST_AT_ONCE) return no(`${MOST_AT_ONCE} agents are working, which is the most at once. Wait for one or stop one first.`);
     if (this.working(job.agent.id)) return no('This agent is working. Wait for it or stop it first.');
-    const clash = this.clash(job.preview);
+    const clash = this.clash(job.agent, job.preview);
     if (clash) return no(clash);
     // Room for the records of the running ones too, which are not written yet.
     const all = { ...job.preview, files: [...[...this.live.values()].flatMap(a => a.job.preview.files), ...job.preview.files] };
@@ -378,12 +377,20 @@ export class AgentRuns implements Agents {
 
   private working(agent: string) { return [...this.live.values()].some(a => a.run.agentId === agent); }
 
-  /** Why this run can't start beside the running ones: two runs never have the same note to change. */
-  private clash({ files }: Preview) {
-    const mine = new Set(files.filter(f => f.edit).map(f => fold(f.path)));
+  /**
+   * Why this run can't start beside the running ones: two runs never have the same note to change.
+   * An agent that may edit the whole vault counts as able to change any note, so it changes notes only by itself.
+   */
+  private clash(agent: Agent, preview: Preview) {
+    const writes = ({ files, folders }: Preview) => folders.length > 0 || files.some(f => f.edit);
+    const anywhere = ({ grants }: Agent) => grants.some(g => g.scope === 'vault' && g.edit);
+    if (!writes(preview)) return '';
+    const mine = new Set(preview.files.filter(f => f.edit).map(f => fold(f.path)));
     for (const { run, job } of this.live.values()) {
+      if (!writes(job.preview)) continue;
       const same = job.preview.files.find(f => f.edit && mine.has(fold(f.path)));
       if (same) return `${run.agent} is working and may change ${safePath(same.path)}. Wait for it or stop it first.`;
+      if (anywhere(agent) || anywhere(job.agent)) return `${run.agent} is working. An agent that may edit the whole vault changes notes only by itself. Wait for ${run.agent} or stop it first.`;
     }
     return '';
   }
