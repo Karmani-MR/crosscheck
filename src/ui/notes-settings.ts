@@ -39,6 +39,9 @@ export class NotesSettings {
   private error: HTMLElement;
   private fieldError!: HTMLElement;
   private field!: HTMLInputElement;
+  /** Exclusions are optional, so they are folded away. Folding changes nothing. */
+  private fold!: HTMLDetailsElement;
+  private folded!: HTMLElement;
   private stop: (() => void)[] = [];
   /** The exclusion he is asked about before it is taken out. */
   private leaving = '';
@@ -128,7 +131,7 @@ export class NotesSettings {
         b.setButtonText('Save again').setCta().onClick(() => {
           this.cancelBlur();
           if (!this.open || !b.buttonEl.isConnected) return;
-          if (this.draft.exclude.trim()) { this.field.focus(); return; }
+          if (this.draft.exclude.trim()) { this.fold.open = true; this.field.focus(); return; }
           // Re-read even if the provider update has not notified the UI yet.
           // A changed preview replaces this button and needs its own press.
           this.draw();
@@ -168,6 +171,8 @@ export class NotesSettings {
       }
     });
     fill(parts.excluded, [choice.excluded, guarded, cleared, this.leaving, asked.map(it => it.entry), this.busy, this.whole.has('excluded')], () => this.excluded(choice.excluded, guarded, asked, cleared));
+    // Never folded over what he still has to see. It is only ever opened here, not closed.
+    if (cleared || this.leaving || this.draft.exclude.trim()) this.fold.open = true;
     this.typed();
     fill(this.rest, [choice.chats, choice.leftOut, always, cut, some, choice.scope, !!problem], () => {
       this.toggle(this.rest, 'chats', 'Also use other Crosscheck chats', 'A chat can quote notes and answers of other AIs.', choice.chats, chats => this.choose({ chats }));
@@ -238,11 +243,13 @@ export class NotesSettings {
   /** The list of exclusions, and the field for another one. */
   private exclusions() {
     const { el, draft } = this, { excluded } = this.parts;
-    const head = new Setting(el).setName('Never use').setDesc(EXCLUDE_FOLDERS).setHeading();
+    this.fold = el.createEl('details', { cls: 'crosscheck-optional', attr: { 'data-cc': 'notes-optional' } });
+    this.folded = this.fold.createEl('summary');
+    const head = new Setting(this.fold).setName('Never use').setDesc(EXCLUDE_FOLDERS).setHeading();
     head.settingEl.dataset.cc = 'notes-exclusions';
     this.also = head.descEl.createDiv();
-    el.append(excluded);
-    const setting = this.row(el, 'exclude').setName('Exclude a folder or note');
+    this.fold.append(excluded);
+    const setting = this.row(this.fold, 'exclude').setName('Exclude a folder or note');
     this.status = setting.descEl.createDiv({ attr: { role: 'status', 'data-cc': 'notes-typed' } });
     this.fieldError = setting.descEl.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
     setting.addText(text => {
@@ -276,7 +283,11 @@ export class NotesSettings {
     });
   }
 
-  private typed() { const text = this.draft.exclude.trim(); this.status.setText(text ? `${quoted(text)} is not excluded yet. Press Enter to exclude it.` : ''); }
+  private typed() {
+    const text = this.draft.exclude.trim(), count = this.notes.get().choice.excluded.length;
+    this.status.setText(text ? `${quoted(text)} is not excluded yet. Press Enter to exclude it.` : '');
+    this.folded.setText(`Exclude folders or notes (optional) · ${count ? `${count} excluded` : 'none added'}${text ? ' · typed text is not excluded yet' : ''}`);
+  }
   private cancelBlur() {
     if (this.pending !== undefined) this.field.win.clearTimeout(this.pending);
     this.pending = undefined;
@@ -286,6 +297,7 @@ export class NotesSettings {
     this.cancelBlur();
     if (!this.draft.exclude.trim()) return true;
     this.fieldError.setText('Press Enter in the exclusion field first, or clear it. Then try again.');
+    this.fold.open = true;
     this.field.scrollIntoView({ block: 'nearest' });
     return false;
   }

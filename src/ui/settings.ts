@@ -4,6 +4,7 @@ import type { Agents } from '../app/agents-contract';
 import type { Notes } from '../app/notes-contract';
 import type { OwnSetup, ProviderView, Settings, Store } from '../app/store';
 import { starters } from '../providers/own';
+import { live, owner, RUN_STATES, statusOf } from './agents/progress';
 import { SYNC, Watch, fill, named, tell } from './dom';
 import { NotesSettings } from './notes-settings';
 
@@ -15,7 +16,7 @@ const { SecretComponent } = obsidian as unknown as { SecretComponent?: KeyField 
 interface Draft { id?: string; start: number; kind: OwnSetup['kind']; name: string; url: string; /** The name of a key, never a key. */ secret: string; env: string; file: string; args: string; model: string }
 type Words = 'name' | 'url' | 'env' | 'file' | 'args' | 'model';
 
-/** One row per AI, then the folders. Everything it shows comes from the store. */
+/** One row per AI, then the agents, what may be used from notes, and the folders. Everything it shows comes from the store. */
 export class CrosscheckSettings extends PluginSettingTab {
   private rows = new Map<string, Setting>();
   private added!: HTMLElement;
@@ -27,7 +28,7 @@ export class CrosscheckSettings extends PluginSettingTab {
   private notesDraft = { exclude: '' };
   private stopListening?: () => void;
   private stopAgents?: () => void;
-  constructor(app: App, plugin: Plugin, private store: Store, private agents?: Agents, private notes?: Notes) { super(app, plugin); }
+  constructor(app: App, plugin: Plugin, private store: Store, private agents?: Agents, private notes?: Notes, private openAgents?: (id?: string) => void) { super(app, plugin); }
 
   display() {
     this.hide();
@@ -40,14 +41,15 @@ export class CrosscheckSettings extends PluginSettingTab {
     this.added = el.createDiv();
     this.formEl = el.createDiv({ cls: 'crosscheck-own-form' });
     this.drawForm();
+    this.addAgents();
     if (this.notes) this.notesPart = new NotesSettings(this.app, el, this.notes, store, this.notesDraft);
+    // SHARED MEMORY: its one call (ui/memory/settings-part.ts) goes here, right after the notes section.
 
     new Setting(el).setName('Folders').setHeading();
     const { folder, answers, taskFolder } = store.get().settings;
     this.addFolder('Chat folder', 'New chats are saved here.', folder, value => ({ folder: value }));
     this.addFolder('Answers folder', `New questions and answers are saved here, one file each. Sync it and back it up with your notes. ${SYNC}`, answers, value => ({ answers: value }));
     this.addFolder('Task folder', 'Optional. Notes here with "to: codex" (or another AI) and "status: pending" in their properties appear under Needs you. Answers stay in the chat and are not written back to the task note.', taskFolder, value => ({ taskFolder: value }));
-    this.addAgents();
     this.stopListening = store.subscribe(() => this.draw());
     this.draw();
   }
@@ -215,13 +217,37 @@ export class CrosscheckSettings extends PluginSettingTab {
     new Setting(el).setName('Agents (pilot)').setHeading();
     const setting = new Setting(el).setName('Let agents change notes in this vault').setDesc('Off unless you turn it on, for this vault on this computer. An agent gets only the notes you choose. Simple changes are made without asking and can be undone. Moves, deletions and removed lines wait for you. Use a separate vault that is not synced, and keep a copy of it.');
     const error = setting.descEl.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' }, text: agents.get().problem });
+    const list = el.createDiv({ attr: { 'data-agents': 'list' } });
     setting.addToggle(toggle => {
-      const show = () => { const { on, problem } = agents.get(); error.setText(problem); if (toggle.getValue() !== on) toggle.setValue(on); };
+      const show = () => { const { on, problem } = agents.get(); error.setText(problem); if (toggle.getValue() !== on) toggle.setValue(on); this.drawAgents(list); };
       toggle.setValue(agents.get().on).onChange(on => { if (on !== agents.get().on) agents.turnOn(on); show(); });
       this.stopAgents = agents.subscribe(show);
       named(toggle.toggleEl, 'Let agents change notes in this vault');
     });
     setting.settingEl.dataset.agents = 'switch';
+    this.drawAgents(list);
+  }
+
+  /** Every agent in one place. It only shows them and opens the agents tab: nothing here changes or runs one. */
+  private drawAgents(el: HTMLElement) {
+    const { agents, openAgents } = this;
+    if (!agents || !openAgents) return;
+    const { on, agents: all, runs } = agents.get();
+    const rows = on ? all.map(agent => {
+      const own = runs.filter(run => owner(run) === agent.id), active = own.find(live);
+      const held = own.filter(run => !live(run)).reduce((n, run) => n + run.changes.filter(c => c.state === 'held').length, 0);
+      const status = [active && RUN_STATES[active.state], held && `Needs you ${held}`].filter(Boolean).join(' · ') || statusOf(agent);
+      return { id: agent.id, name: agent.name, text: `${status}. ${agent.problem || agent.job}` };
+    }) : [];
+    fill(el, [on, rows], () => {
+      if (!on) return;
+      new Setting(el).setName('Your agents').setDesc(rows.length ? 'Open an agent to give it a task or review what waits for you.' : 'No agents yet. Open the agents tab to make one.')
+        .addButton(b => b.setButtonText('Open all agents').onClick(() => openAgents()));
+      for (const { id, name, text } of rows) {
+        const row = new Setting(el).setName(name).setDesc(text).addButton(b => { b.setButtonText('Open').onClick(() => openAgents(id)); named(b.buttonEl, `Open ${name}`); });
+        row.settingEl.dataset.agent = id;
+      }
+    });
   }
 
   private addFolder(name: string, desc: string, value: string, change: (value: string) => Partial<Settings>) {

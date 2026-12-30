@@ -66,6 +66,15 @@ await test('everything is off until he chooses, and locked AIs say why', async (
     await key(`ai:${id}`).locator('.checkbox-container').click({ force: true });
   }
   assert.deepEqual(await calls('allow'), []);
+  // Exclusions are folded away. Folding and unfolding them saves nothing.
+  const fold = s.locator('[data-cc="notes-optional"]');
+  assert.match(await fold.locator('summary').innerText(), /optional.*none added/);
+  await fold.locator('summary').click();
+  assert.equal(await fold.evaluate(el => el.open), false);
+  await fold.locator('summary').click();
+  assert.equal(await fold.evaluate(el => el.open), true);
+  assert.deepEqual(await calls('choose'), []);
+  assert.equal(existsSync(file), false, 'folding writes nothing');
   assert.ok((await s.locator('[data-cc="notes-exclusions"]').innerText()).includes('Exclude a folder rather than a single note for anything that must never be used. If another program renames or copies files, or files change while Obsidian is closed, check this list.'));
   await shots('start');
 });
