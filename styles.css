@@ -621,7 +621,7 @@
 .crosscheck-thread-nav { display: flex; align-items: center; }
 .crosscheck-thread-nav > .crosscheck-button:first-child { margin-right: auto; }
 .crosscheck-thread-nav > div { flex: none; }
-.crosscheck-thread-status, .crosscheck-author, .crosscheck-outcome { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: center; }
+.crosscheck-thread-status, .crosscheck-author, .crosscheck-outcome-bar { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: center; }
 .crosscheck-thread-status { color: var(--text-muted); font-size: var(--font-ui-small); }
 .crosscheck-earlier { display: flex; align-items: center; margin-top: 18px; }
 .crosscheck-earlier::before, .crosscheck-earlier::after { content: ''; flex: 1; height: 1px; background: var(--background-modifier-border); }
@@ -631,7 +631,7 @@
 .crosscheck-bubble { width: fit-content; max-width: 82%; margin: 0 0 14px auto; padding: 10px 14px; white-space: pre-wrap; background: var(--background-secondary); border-radius: var(--radius-xl); }
 .crosscheck-author { margin-bottom: 5px; }
 .crosscheck-agent-reply { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 10px; }
-.crosscheck-agent-reply:not(:empty) ~ .crosscheck-outcome { border-top: 1px solid var(--background-modifier-border); padding-top: 8px; }
+.crosscheck-agent-reply:not(:empty) ~ .crosscheck-outcome-bar { border-top: 1px solid var(--background-modifier-border); padding-top: 8px; }
 .crosscheck-history { margin-top: 6px; overflow-wrap: anywhere; }
 .crosscheck-history .crosscheck-disclosure { margin-block: 6px; }
 .crosscheck-history-more { display: none; }
@@ -643,9 +643,10 @@
 .crosscheck-history-options { max-height: 260px; overflow-y: auto; }
 .crosscheck-author strong { font-weight: var(--font-semibold); }
 .crosscheck-author .crosscheck-faint { font-size: var(--font-ui-smaller); }
-.crosscheck-outcome { justify-content: space-between; }
+.crosscheck-outcome-bar { justify-content: flex-end; }
+.crosscheck-turn > .crosscheck-outcome { border-bottom: 1px solid var(--background-modifier-border); padding-bottom: 8px; margin-bottom: 10px; }
 .crosscheck-turn .crosscheck-pending:has([data-action="review"][aria-expanded="true"]) > .crosscheck-faint { display: none; }
-.crosscheck-outcome > div { flex: 1 1 200px; }
+.crosscheck-outcome-bar > .crosscheck-outcome { flex: 1 1 200px; }
 .crosscheck-turn .crosscheck-pending { border-top: 1px solid var(--background-modifier-border); }
 .crosscheck-turn .crosscheck-pending .crosscheck-change-head { display: none; }
 .crosscheck-turn .crosscheck-pending .crosscheck-change-why { margin-inline-start: 0; }

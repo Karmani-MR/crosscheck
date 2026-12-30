@@ -30,6 +30,23 @@ const run = async (task, reply, operations) => {
 };
 
 const turn = run => desk.locator('[data-turn="' + run.id + '"]:visible');
+const checkOrder = async (record, outcomeFirst) => {
+  const row = turn(record);
+  const order = await row.evaluate(el => {
+    const reply = el.querySelector('.crosscheck-agent-reply'), result = el.querySelector('.crosscheck-outcome');
+    const before = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const below = [...el.querySelectorAll('.crosscheck-change, [data-action="undo-run"], [data-action="undo"]')]
+      .filter(e => e.getClientRects().length);
+    return {
+      dom: before(result, reply), visual: result.getBoundingClientRect().top < reply.getBoundingClientRect().top,
+      notesBelow: below.every(e => before(reply, e) && reply.getBoundingClientRect().bottom <= e.getBoundingClientRect().top),
+    };
+  });
+  assert.deepEqual(order, { dom: outcomeFirst, visual: outcomeFirst, notesBelow: true }, record.task);
+  const tree = await row.ariaSnapshot();
+  assert.ok(tree.includes(record.message) && tree.includes(record.reply), tree);
+  assert.equal(tree.indexOf(record.message) < tree.indexOf(record.reply), outcomeFirst, tree);
+};
 const shots = async (name, row) => {
   mkdirSync(path.join(root, 'artifacts'), { recursive: true });
   await page.mouse.move(1, 1);
@@ -77,6 +94,8 @@ try {
   assert.deepEqual(skipped.changes.map(c => c.state), ['applied', 'conflict']);
   assert.match(o.read(notes[0]), /Briefing at 8 am/);
   assert.equal(o.read(notes[1]), 'High tide at 9 am.\n');
+  const held = await run('Remove the launch plan.', 'I removed the launch plan.', [{ kind: 'delete', file: 'Launch.md' }]);
+  assert.equal(held.state, 'needs-you');
   const silent = await run('Add a reminder to count the paddles.', '', [append('Launch.md', 'Count the paddles.')]);
   assert.equal(silent.state, 'done', silent.message);
   const warning = "The agent didn't say whether it finished everything.";
@@ -91,6 +110,13 @@ try {
   assert.deepEqual({ overview, thread, skippedButtons: await conflict.locator('button').count() },
     { overview: true, thread: true, skippedButtons: 0 });
 
+  await turn(held).locator('[data-action="review"]').click();
+  await turn(held).locator('[data-action="leave-out"]').click();
+  await turn(held).locator('[data-state="left-out"]').waitFor();
+  const left = await page.evaluate(([id, run]) => window.app.plugins.plugins[id].store.agents.get().runs.find(r => r.id === run), [manifest.id, held.id]);
+  assert.equal(left.changes[0].state, 'left-out');
+  assert.match(o.read(notes[0]), /Briefing at 8 am/);
+  await checkOrder(left, true);
   for (const [name, record] of Object.entries({ changed, plain, refused, skipped, silent })) {
     const row = turn(record);
     if (record.reply) assert.equal(await row.locator('.crosscheck-agent-reply').innerText(), record.reply);
@@ -99,6 +125,7 @@ try {
       await row.locator('[data-action="expand"]').click();
       assert.ok(await row.locator('[data-line="added"]').first().isVisible());
     }
+    if (record.reply) await checkOrder(record, record === refused || record === skipped);
     await shots(name, row);
   }
 
@@ -119,7 +146,7 @@ try {
   const error = desk.locator('.crosscheck-plan .crosscheck-error:visible');
   assert.match(await error.innerText(), /not started.*not a folder of its own.*link/);
   await shots('linked', error);
-  assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 5);
+  assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 6);
   assert.deepEqual(o.errors, []);
   console.log('passed');
 } catch (error) {
