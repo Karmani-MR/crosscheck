@@ -12,6 +12,8 @@ export interface Raw {
   raw(path: string): string | undefined;
   /** Obsidian says that something happened to this note. What was read before counts no longer, whatever the file looks like. */
   changed(path: string): void;
+  /** One more with every reading of this note that began and every event about it. So one can tell that a text and its print are from the same reading. */
+  turns(path: string): number;
 }
 
 /** `version` is new whenever a path is, so that nobody has to go through all of them for every question. */
@@ -23,6 +25,7 @@ export interface Stamps { stamp(path: string): string | undefined }
 /** The finder hides keys before anything else sees a text, so only the shelf below it can tell that a hidden one changed. */
 export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
   const known = new Map<string, { began: number; print: string; properties?: string; stamp?: string; text?: true }>();
+  const turns = new Map<string, number>(), turn = (path: string) => { turns.set(path, (turns.get(path) ?? 0) + 1); return ++begun; };
   let begun = 0;
   const stampOf = (path: string) => { try { return shelf.stamp(path); } catch { return; } };
   // One by one, because a copy of an object made from a class has none of its methods.
@@ -34,7 +37,7 @@ export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
     version: () => shelf.version(),
     async read(path, may) {
       // Before the reading, so that a change while it goes on is noticed too.
-      const began = ++begun, stamp = stampOf(path);
+      const began = turn(path), stamp = stampOf(path);
       let properties: string | undefined;
       // Of two readings at once the one that began last counts, whichever ends first.
       const keep = (print: string, text?: true) => { if (began > (known.get(path)?.began ?? 0)) known.set(path, { began, print, properties, stamp, text }); };
@@ -46,7 +49,8 @@ export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
         return text;
       } catch (error) { keep(`failed ${began}`); throw error; }
     },
-    changed(path) { known.set(path, { began: ++begun, print: `changed ${begun}` }); },
+    changed(path) { known.set(path, { began: turn(path), print: `changed ${begun}` }); },
+    turns: path => turns.get(path) ?? 0,
     raw(path) {
       const last = known.get(path);
       if (!last?.text) return last?.print;

@@ -1,15 +1,17 @@
 import { FileSystemAdapter, TFile, TFolder, type Plugin } from 'obsidian';
 import { NotesConnector, type Rules } from '../context/connector';
-import { Finder, diskLook, diskReader, type Saved } from '../context/index';
+import { Finder, diskLook, diskReader, type Bounds } from '../context/index';
 import { diskStamp, withRaw } from '../context/raw';
+import { noteLists } from './note-lists';
 
-type Options = { parseYaml: (text: string) => unknown; save(lists: Saved): void | Promise<void> };
+/** What he chose. The two lists of the finder are added here, so that nobody else has to keep them. */
+export type Choices = Omit<Rules, 'bounds'> & { bounds(): Omit<Bounds, 'open' | 'missing'> | undefined };
 
 /**
  * Joins the finder and the connector to this vault. The only place where they are made, because both need the same shelf, and where the vault's events
  * are passed on, because each has to reach the connector first. Call it once, when Obsidian has loaded the vault's list.
  */
-export function openNotes(plugin: Plugin, rules: Rules, options: Options) {
+export function openNotes(plugin: Plugin, choices: Choices, parseYaml: (text: string) => unknown) {
   const { vault, metadataCache } = plugin.app, { adapter } = vault;
   if (!(adapter instanceof FileSystemAdapter)) throw new Error('Notes can only be used from a vault on this computer.');
   const root = adapter.getBasePath(), all = () => vault.getAllLoadedFiles();
@@ -24,7 +26,11 @@ export function openNotes(plugin: Plugin, rules: Rules, options: Options) {
     // Counted and never compared, so that a path that is back again is noticed too.
     version: () => version,
   });
-  const finder = new Finder(shelf, options), notes = new NotesConnector(finder, shelf, rules, options.parseYaml);
+  const lists = noteLists(plugin.app), rules: Rules = {
+    bounds: () => { const bounds = choices.bounds(); return bounds && { ...bounds, ...lists.read() }; },
+    about: ai => choices.about(ai), allowed: ai => choices.allowed(ai), always: () => choices.always(), version: () => choices.version(),
+  };
+  const finder = new Finder(shelf, { parseYaml, save: next => { lists.save(next); } }), notes = new NotesConnector(finder, shelf, rules, parseYaml);
   const changed = (path: string) => { if (isNote(path)) notes.changed(path); };
   plugin.registerEvent(vault.on('rename', (file, from) => {
     version++;
@@ -32,8 +38,8 @@ export function openNotes(plugin: Plugin, rules: Rules, options: Options) {
     changed(from);
     changed(file.path);
   }));
-  plugin.registerEvent(vault.on('create', file => { version++; changed(file.path); }));
-  plugin.registerEvent(vault.on('delete', file => { version++; changed(file.path); }));
+  // Folders too: when another program renames an excluded one, the last thing Obsidian says is that the old folder is gone, and the question has to show that.
+  for (const what of ['create', 'delete'] as const) plugin.registerEvent(vault.on(what as 'create', file => { version++; if (file instanceof TFolder || isNote(file.path)) notes.changed(file.path); }));
   plugin.registerEvent(vault.on('modify', file => { changed(file.path); }));
   plugin.register(() => { finder.close(); });
   notes.refresh();

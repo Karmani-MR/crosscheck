@@ -29,16 +29,18 @@ for (const [name, from, to, own, asks] of cases) {
     const call = (work, arg) => o.page.evaluate(work, [manifest.id, arg]);
     await wait(500);
     assert.equal(await call(([id]) => window.app.plugins.plugins[id].pack()), 1);
-    const plugin = await call(([id]) => { const it = window.app.plugins.plugins[id]; it.events = []; return { asks: it.asks(), sends: it.sends(), leaks: it.leaks }; });
-    assert.deepEqual(plugin, { asks: [], sends: true, leaks: [] });
+    const plugin = await call(([id]) => { const it = window.app.plugins.plugins[id]; it.events = []; it.gap = []; it.tried = { yes: 0, no: 0 }; return { asks: it.asks(), sends: it.sends(), leaks: it.leaks, control: it.control }; });
+    assert.deepEqual(plugin, { asks: [], sends: true, leaks: [], control: ['openForUser', 'text', 'saved', 'pack', 'folder name'] });
     const watching = call(([id]) => window.app.plugins.plugins[id].watch(3000));
     await wait(200);
     if (own) await call(([, [from, to]]) => window.app.fileManager.renameFile(window.app.vault.getAbstractFileByPath(from), to), [from, to]);
     else renameSync(at(from), at(to));
-    const seen = await watching, { events, leaks, last } = await call(([id]) => { const it = window.app.plugins.plugins[id]; return { events: it.events, leaks: it.leaks, last: it.asks() }; });
+    const seen = await watching, { events, leaks, last, gap, tried } = await call(([id]) => { const it = window.app.plugins.plugins[id]; return { events: it.events, leaks: it.leaks, last: it.asks(), gap: it.gap, tried: it.tried }; });
     for (const { at, what, from, to, list, asks, sends } of events) console.log(`  ${(at - events[0].at).toFixed(1)} ms ${what} ${from ? `${from} -> ` : ''}${to} | lists ${list.join(', ')} | asks ${asks.join('; ') || 'nothing'} | ${sends ? 'sends' : 'sends nothing'}`);
     for (const one of seen) console.log(`  between: ${one}`);
+    console.log(`  mayRead said yes ${gap.length} times${gap.length ? ` within ${(gap.at(-1).at - gap[0].at).toFixed(1)} ms` : ''}; whole way to the send gone through ${tried.yes} times after a yes and ${tried.no} times after a no; out: ${[...new Set(leaks)].join('; ') || 'nothing'}`);
     assert.deepEqual(leaks, []);
+    assert.ok(tried.yes + tried.no > 0);
     // There and back is two changes, though the paths are the same again.
     const versions = await call(async ([id]) => { const it = window.app.plugins.plugins[id], { vault, fileManager } = window.app, note = vault.getAbstractFileByPath('Shop/Rain policy.md'), before = it.version(); await fileManager.renameFile(note, 'Shop/Rain.md'); const there = it.version(); await fileManager.renameFile(note, 'Shop/Rain policy.md'); return [before, there, it.version()]; });
     assert.ok(versions[0] < versions[1] && versions[1] < versions[2], versions.join());

@@ -26,6 +26,7 @@ export interface Rules {
 const ODD = /[\\\p{Cc}]|(^|\/)\.{0,2}(\/|$)/u;
 const NOT_READ = 'The list of notes could not be read, so nothing was sent.';
 const UNSURE = 'An excluded folder or note changed, or could not be checked, so nothing was sent.';
+const CHECKING = 'Your vault just changed, so nothing was sent. Please try again.';
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
 
 /** The only way for a chat, an agent or a call to get text of notes for an AI. A thin layer around the finder, which alone reads. */
@@ -45,7 +46,10 @@ export class NotesConnector implements Connector {
   /** What the list showed as included, by AI and model, path, print and text, and what he opened. Each with the print of the text with its keys. */
   private shown = new Map<string, string | undefined>();
 
-  constructor(private finder: Finder, private shelf: Pick<Shelf, 'notes' | 'folders'> & Paths & Raw, private rules: Rules, private parseYaml?: (text: string) => unknown) {
+  /** What openForUser showed him, by path and print. It counts for no AI. */
+  private viewed = new Map<string, string | undefined>();
+
+  constructor(private finder: Finder, private shelf: Pick<Shelf, 'notes' | 'folders' | 'gone'> & Paths & Raw, private rules: Rules, private parseYaml?: (text: string) => unknown) {
     // With two of them, what the finder reads would never show up in the prints that are compared here.
     if ((finder['shelf'] as unknown) !== shelf) throw new Error('The finder and the connector need the same shelf.');
   }
@@ -112,6 +116,7 @@ export class NotesConnector implements Connector {
     this.age++;
     this.opened.clear();
     this.shown.clear();
+    this.viewed.clear();
     this.checked.clear();
   }
 
@@ -142,6 +147,11 @@ export class NotesConnector implements Connector {
     }
     if (!may) return 'ai';
     return;
+  }
+
+  checking(): boolean {
+    // Asked first, because it can open a question. If the disk itself does not answer, that is an error and no moment to wait for.
+    return this.guarded(() => !this.finder.safe() && !this.closed() && this.followed === this.used && Array.isArray(this.shelf.gone(this.bounds!.excluded)), false);
   }
 
   /** An error of the vault can hold a path or a text, so none gets out. Then the answer is no, and the list is asked for again. */
@@ -299,7 +309,20 @@ export class NotesConnector implements Connector {
     }, undefined);
   }
 
-  async openForUser(path: string) { return this.standing(path) === 'yes' ? this.show(path) : undefined; }
+  async openForUser(path: string) {
+    if (this.standing(path) !== 'yes') return;
+    const turn = this.shelf.turns(path) + 1, note = await this.show(path);
+    return this.guarded(() => {
+      // If something else read the note meanwhile, or something happened to it, the last print may belong to another text than this one.
+      if (note && this.shelf.turns(path) === turn) this.viewed.set(key(path, note.print), this.shelf.raw(path));
+      return note;
+    }, undefined);
+  }
+
+  stillForUser(path: string, print: string) {
+    const raw = this.viewed.get(key(path, print)), said = this.stands(undefined, [{ path, print }], this.age, () => raw !== undefined && this.shelf.raw(path) === raw);
+    return said?.replace('nothing was sent', 'nothing was saved');
+  }
 
   standing(path: string): 'yes' | Refusal { return this.guarded(() => this.closed() ?? this.path(path) ?? 'yes', 'unreadable'); }
 
@@ -334,8 +357,8 @@ export class NotesConnector implements Connector {
       this.refresh();
       const note = await this.finder.open(path, only(who));
       if (!note) {
-        const now = this.mayRead(path, who);
-        changed.push({ path, why: now.use === 'no' ? now.why : 'unreadable' });
+        const checking = this.checking(), now = this.mayRead(path, who);
+        changed.push({ path, why: now.use === 'no' ? now.why : checking ? 'checking' : 'unreadable' });
         continue;
       }
       size += text.length;
@@ -352,7 +375,8 @@ export class NotesConnector implements Connector {
       const { path, print } = it;
       if (changed.some(it => it.path === path)) continue;
       this.refresh();
-      if ((await this.finder.open(path, only(who)))?.print !== print || !same(it)) changed.push({ path, why: 'changed' });
+      const again = await this.finder.open(path, only(who));
+      if (again?.print !== print || !same(it)) changed.push({ path, why: !again && this.checking() ? 'checking' : 'changed' });
     }
     // The last word on what may be used is the newest, and nothing is waited for after it.
     const open = () => { const marks = this.marked(); return kept.filter(it => !personal.has(it.path) || this.seen(it, marks)).map(it => it.path); };
@@ -363,7 +387,7 @@ export class NotesConnector implements Connector {
     }
     // Also a choice that names no path, such as the one about other chats.
     if (!changed.length && this.age !== age) changed.push(...kept.map(({ path }) => ({ path, why: 'changed' as const })));
-    if (!changed.length && !this.finder.safe()) { const why = this.closed(who) ?? 'unreadable'; changed.push(...kept.map(({ path }) => ({ path, why }))); }
+    if (!changed.length && !this.finder.safe()) { const checking = this.checking(), why = this.closed(who) ?? (checking ? 'checking' : 'unreadable'); changed.push(...kept.map(({ path }) => ({ path, why }))); }
     if (changed.length) return { ok: false, changed };
     return {
       ok: true, lead: WITH_NOTES, block: asBlock(notes), notes: kept.map(({ path, print }) => ({ path, print })),
@@ -387,19 +411,19 @@ export class NotesConnector implements Connector {
   }
 
   /** The last question before a text leaves. It names no note, because what it says is kept with the run. */
-  private stands<T extends Checked>(who: Who, checked: T[], since: number, same: (note: Exclude<T, { folder: string }>) => boolean): string | undefined {
+  private stands<T extends Checked>(who: Who | undefined, checked: T[], since: number, same: (note: Exclude<T, { folder: string }>) => boolean): string | undefined {
     return this.guarded(() => this.stopped(who, checked, since, same), NOT_READ);
   }
 
-  private stopped<T extends Checked>(who: Who, checked: T[], since: number, same: (note: Exclude<T, { folder: string }>) => boolean): string | undefined {
-    const closed = this.closed(who);
+  private stopped<T extends Checked>(who: Who | undefined, checked: T[], since: number, same: (note: Exclude<T, { folder: string }>) => boolean): string | undefined {
+    const closed = this.closed(who), folders = who && only(who);
     if (closed === 'unreadable' && checked.length) return NOT_READ;
     if (this.age !== since || (closed && checked.length)) return 'What you allowed for notes changed, so nothing was sent.';
     for (const it of checked) {
-      if ('folder' in it) { if (this.folder(it.folder, only(who))) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, only(who)) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
+      if ('folder' in it) { if (this.folder(it.folder, folders)) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, folders) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
     }
     // Last, because only this asks the disk, and nothing is waited for between it and the send.
-    if (checked.length && (this.followed !== this.used || !this.finder.safe())) return this.closed(who) === 'unreadable' ? NOT_READ : UNSURE;
+    if (checked.length && (this.followed !== this.used || !this.finder.safe())) return this.checking() ? CHECKING : this.closed(who) === 'unreadable' ? NOT_READ : UNSURE;
     return;
   }
 }

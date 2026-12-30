@@ -191,6 +191,63 @@ test('the disk has the last word, right before a chat or an agent run sends', as
   }
 });
 
+test('right after a note inside an exclusion has a new name on the disk, the answer is "still checking" and no error, and then he can go on', async () => {
+  const it = start(), list = await it.list(), sent = await it.notes.pack(CODEX, list), stop = it.notes.watch(AGENT);
+  assert.ok(sent.ok && sent.still() === undefined);
+  const yes = it.notes.mayUse(RAIN, it.files[RAIN]!, AGENT);
+  assert.ok(yes.use === 'yes');
+  assert.equal(it.notes.checking(), false);
+  it.now.disk = paths => paths.filter(path => path === 'Private/Diary.md');
+  assert.equal(await it.notes.open(CODEX, RAIN), undefined);
+  assert.equal(it.notes.checking(), true);
+  assert.deepEqual(await it.notes.pack(CODEX, list), { ok: false, changed: [{ path: RAIN, why: 'checking' }] });
+  for (const said of [sent.still(), stop([{ path: RAIN, print: yes.print }])]) assert.equal(said, 'Your vault just changed, so nothing was sent. Please try again.');
+  assert.deepEqual(it.finder.doubts(), []);
+  // Obsidian has caught up.
+  it.now.disk = undefined;
+  assert.equal(it.notes.checking(), false);
+  assert.ok(await it.notes.open(CODEX, RAIN));
+  // A disk that cannot be read, and an open question, are no moment to wait for.
+  it.now.disk = () => { throw new Error('EACCES /Users/someone'); };
+  assert.equal(it.notes.checking(), false);
+  assert.deepEqual(await it.notes.pack(CODEX, list), { ok: false, changed: [{ path: RAIN, why: 'unreadable' }] });
+  it.now.disk = undefined;
+  await it.move('Private', 'Old');
+  assert.equal(it.notes.checking(), false);
+  assert.deepEqual(await it.notes.pack(CODEX, list), { ok: false, changed: [{ path: RAIN, why: 'confirm' }] });
+});
+
+test('nothing is stored from a note once an exclusion or the choice changed, a question is open or the disk is ahead', async () => {
+  const seen = async () => { const it = start(); await it.finder.ready(); const { print } = (await it.notes.openForUser(RAIN))!; assert.equal(it.notes.stillForUser(RAIN, print), undefined); return { ...it, ask: () => it.notes.stillForUser(RAIN, print) }; };
+  const CHOICE = 'What you allowed for notes changed, so nothing was saved.';
+  for (const excluded of [['Private', 'Shop'], ['Private', 'Kitchen']]) {
+    const it = await seen();
+    it.now.excluded = excluded;
+    assert.equal(it.ask(), CHOICE);
+    it.now.excluded = ['Private'];
+    assert.ok(it.ask(), 'also after it was taken back');
+  }
+  let it = await seen();
+  it.now.whole = false;
+  assert.equal(it.ask(), CHOICE);
+  it = await seen();
+  await it.move('Private', 'Old');
+  assert.equal(it.ask(), CHOICE);
+  it = await seen();
+  it.said.length = 0;
+  it.now.disk = paths => paths.filter(path => path === 'Private/Diary.md');
+  assert.equal(it.ask(), 'Your vault just changed, so nothing was saved. Please try again.');
+  assert.ok(it.said.includes('disk') && !it.said.includes('read') && !it.said.includes('allowed'), 'it looks at the disk, reads nothing and asks about no AI');
+});
+
+test('if it lasts, it becomes a question, and a search that waits for it ends', async () => {
+  const it = start(), list = await it.list();
+  it.now.disk = paths => paths.filter(path => path === 'Private/Diary.md');
+  const found = await it.notes.find(CODEX, asking);
+  assert.deepEqual([found.refusal, found.notes, it.notes.checking()], ['confirm', [], false]);
+  assert.deepEqual(await it.notes.pack(CODEX, list), { ok: false, changed: [{ path: RAIN, why: 'confirm' }] });
+});
+
 test('a folder that is gone from the disk while pack reads its last note stops the text', async () => {
   const it = start(), list = await it.list();
   let asks = 0;

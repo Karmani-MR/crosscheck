@@ -87,6 +87,63 @@ test('a reading that began before the event does not bring the old text back', a
   assert.deepEqual(ask(), NO);
 });
 
+test('what he saw may be stored only as long as the note is exactly that, and may be used', async () => {
+  const start = async (files = { ...base(), 'Private/Diary.md': 'Walked home.' }) => {
+    const it = await told(files), note = await it.notes.openForUser(RAIN), ask = (print = note!.print) => it.notes.stillForUser(RAIN, print);
+    assert.equal(ask(), undefined, 'right after he saw it');
+    return { ...it, print: note!.print, ask };
+  };
+  const NOTE = 'A note changed, moved or may no longer be used, so nothing was saved.';
+  let it = await start();
+  assert.equal(it.ask('made up'), NOTE);
+  assert.equal(it.notes.stillForUser(WIND, it.print), NOTE);
+  assert.deepEqual(await it.notes.pack(CODEX, [{ path: RAIN, print: it.print, text: it.files[RAIN]! }]), { ok: false, changed: [{ path: RAIN, why: 'changed' }] }, 'it counts for no AI');
+  it.notes.changed(RAIN);
+  assert.equal(it.ask(), NOTE, 'an event');
+  it = await start();
+  it.hook.stamp = () => 'another';
+  assert.equal(it.ask(), NOTE, 'a changed file without an event');
+  it = await start();
+  delete it.files[RAIN];
+  assert.equal(it.ask(), NOTE, 'gone');
+  it = await start();
+  it.files[`Private/${RAIN.split('/')[1]!}`] = it.files[RAIN]!; delete it.files[RAIN];
+  it.notes.renamed(RAIN, `Private/${RAIN.split('/')[1]!}`);
+  assert.equal(it.ask(), NOTE, 'moved');
+  // An answer of the disk that began before the event must not make the older text count.
+  it = await start();
+  let go = () => {};
+  it.files[RAIN] = 'An older text.';
+  it.hook.slow = () => new Promise(done => { go = done; });
+  const late = it.notes.openForUser(RAIN);
+  await wait(0);
+  it.notes.changed(RAIN);
+  const end = go;
+  it.hook.slow = undefined;
+  it.files[RAIN] = 'A newer text.';
+  end();
+  const older = await late;
+  assert.equal(older?.text, 'An older text.');
+  assert.equal(it.notes.stillForUser(RAIN, older.print), NOTE);
+});
+
+test('a reading that never ends leaves the mark of the event, and without an event the file itself tells', async () => {
+  const it = await told(), ask = await ready(it);
+  it.hook.slow = () => new Promise(() => {});
+  void it.below.read(RAIN, () => true);
+  await wait(0);
+  assert.deepEqual(ask(), YES, 'nothing happened to it');
+  it.hook.stamp = () => 'another';
+  assert.deepEqual(ask(), NO);
+  it.hook.stamp = () => 'the same';
+  assert.deepEqual(ask(), YES);
+  it.below.changed(RAIN);
+  void it.below.read(RAIN, () => true);
+  await wait(0);
+  assert.match(it.below.raw(RAIN)!, /^changed/);
+  assert.deepEqual(ask(), NO);
+});
+
 test('an event counts while the finder is off, and a rename counts for both paths', async () => {
   const it = await told(), ask = await ready(it);
   it.finder.use(undefined);

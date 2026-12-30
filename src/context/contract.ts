@@ -11,8 +11,8 @@ import type { Ask, Detail, Findings, Found } from './index';
  */
 export interface Who { kind: 'chat' | 'agent' | 'call'; ai: string; model?: string; folders?: string[] }
 
-/** 'not-chosen': nothing chosen yet. 'confirm': an exclusion no longer names what it did. 'ai': this AI may not get notes. */
-export type Refusal = 'not-chosen' | 'confirm' | 'ai' | 'folder' | 'excluded' | 'missing' | 'unreadable';
+/** 'not-chosen': nothing chosen yet. 'confirm': an exclusion no longer names what it did. 'checking': the vault just changed, and he can try again in a moment; no error. 'ai': this AI may not get notes. */
+export type Refusal = 'not-chosen' | 'confirm' | 'checking' | 'ai' | 'folder' | 'excluded' | 'missing' | 'unreadable';
 
 /**
  * `print` is the fingerprint of the text with its keys hidden. It stays the same if only the policy or a hidden key changes,
@@ -29,7 +29,10 @@ export type Verdict =
 
 /** Both answer at once, read nothing and change nothing that is allowed. */
 export interface Policy {
-  /** Before a note is read: its path, the folders and the AI. */
+  /**
+   * Before a note is read: its path, the folders and the AI. A yes only allows reading on this computer. It is never permission to send a note, show it to an AI or store anything from it.
+   * It asks no disk. If another program moved a note out of an excluded folder, it can say yes until Obsidian has noticed. So everything that goes out needs `watch` or `still` right before, and everything that is stored needs `stillForUser`. All three look at the disk.
+   */
   mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal };
   /** Before the name of a folder goes to an AI. Only a folder exactly as the vault lists it, and only if the finder has read a note in it that may be used. Until then, and whenever that cannot be told, the answer is no. */
   mayName(folder: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal };
@@ -60,7 +63,7 @@ export interface Connector extends Policy {
   find(who: Who, ask: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }>;
   /** For every rename Obsidian tells of, of a folder and of a note, not of other files, in the order they come and also while no AI may get notes. */
   renamed(from: string, to: string): void;
-  /** For every note Obsidian says is new, changed or gone, also while no AI may get notes. Nothing else tells the finder. After a renamed note come both of its paths. */
+  /** For every note Obsidian says is new, changed or gone, and every folder that is new or gone, also while no AI may get notes. Nothing else tells the finder. After a renamed note come both of its paths. */
   changed(path: string): void;
   /**
    * He says that an exclusion is right as the question says. `shown` is the `print` of the question that was on the screen when he pressed, never of a new one.
@@ -71,8 +74,19 @@ export interface Connector extends Policy {
   open(who: Who, path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } & Pick<Found, 'passwordLines' | 'passwordPlace'> | undefined>;
   /** The same for the user alone: to mark a note in the settings, or to remember something from it. No AI is about to get it, so it never counts as opened for one. */
   openForUser(path: string): ReturnType<Connector['open']>;
+  /**
+   * The last step before anything from a note is stored. It answers at once and reads no text: undefined if the note may be used now and is exactly what `openForUser` showed with this print, otherwise a sentence that names no note.
+   * It checks the same as `still` and ends with the same look at the disk, so wait for nothing after it. It counts for no AI. Any change of what is allowed, and any print that `openForUser` did not give, is a no.
+   * It can also say no because something else read the note at the same moment. Then `openForUser` once more is enough.
+   */
+  stillForUser(path: string, print: string): string | undefined;
   /** Whether a note may be used now, as far as that can be told without reading it. No AI is asked about. */
   standing(path: string): 'yes' | Refusal;
+  /**
+   * Whether nothing is given out for a moment, because the disk is ahead of Obsidian's list inside an exclusion, for example right after a rename. It ends by itself or becomes a question.
+   * For the screen, after `open` or `openForUser` gave nothing. It looks at the disk, so not for every note of a list. `pack` says 'checking' itself.
+   */
+  checking(): boolean;
   /** Checks everything again and gives the exact text to send. Without notes it gives the sentence that says so. `room` is as in `find`. */
   pack(who: Who, kept: Kept[], room?: number): Promise<Packed>;
   /**
@@ -81,6 +95,7 @@ export interface Connector extends Policy {
    * Any choice that changed since `watch` stops it, also one that was taken back. Without notes only that counts.
    * Every note has to be what the finder read last, with its keys. If the finder is behind, the run is refused until it has read the note again.
    * It counts as changed from Obsidian's event on, or if its file has another size, time or number, also if the text is the same. So have the finder read each note (`openForUser`) right before `mayUse`.
+   * If Obsidian crashes right after an excluded folder was renamed, Crosscheck can forget to ask about it. Check your exclusions after a crash.
    * What stays unnoticed is a change in the moment between this last look and the send, or one the file system does not show in size, times or file number.
    */
   watch(who: Who): (checked: Checked[]) => string | undefined;
