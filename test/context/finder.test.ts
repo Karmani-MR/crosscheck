@@ -530,14 +530,16 @@ test('a note that the disk never answers for stops nothing, and an answer that c
     finder.use({ ...WHOLE, excluded: [] });
     return { shelf, finder, asked, said, held };
   };
-  // Once: it comes in on the second try, after the others.
-  const once = start(time => time === 1);
-  await once.finder.ready();
-  assert.deepEqual([[...once.asked], (await paths(once.finder, 'heron')).sort()], [['A.md', 'B.md', 'C.md', 'A.md'], ['A.md', 'B.md', 'C.md']]);
+  // Once, or four times in a row: it comes in with the next try, after the others.
+  for (const lost of [1, 4]) {
+    const some = start(time => time <= lost);
+    await some.finder.ready();
+    assert.deepEqual([[...some.asked], (await paths(some.finder, 'heron')).sort()], [['A.md', 'B.md', 'C.md', ...Array(lost).fill('A.md')], ['A.md', 'B.md', 'C.md']]);
+  }
   // Always: the others are there, and it is not tried without end.
   const { finder, asked, said, held } = start(() => true);
   await finder.ready();
-  assert.deepEqual([[...asked], (await paths(finder, 'heron')).sort()], [['A.md', 'B.md', 'C.md', 'A.md'], ['B.md', 'C.md']]);
+  assert.deepEqual([[...asked], (await paths(finder, 'heron')).sort()], [['A.md', 'B.md', 'C.md', 'A.md', 'A.md', 'A.md', 'A.md'], ['B.md', 'C.md']]);
   assert.equal(await finder.open('A.md'), undefined);
   assert.deepEqual((await finder.find(asking('heron', { added: [{ path: 'A.md' }] }))).notes.map(note => [note.path, note.state, note.why]).slice(0, 1), [['A.md', 'left-out', 'unreadable']]);
   // The late answers get no yes for the rest of the note, and bring nothing in.
@@ -549,5 +551,36 @@ test('a note that the disk never answers for stops nothing, and an answer that c
   later.finder.use({ ...WHOLE, excluded: ['A.md'] });
   await later.finder.ready();
   assert.ok(later.asked.filter(path => path === 'A.md').length <= 1);
+  // A change starts the count again.
+  const changed = start(time => time <= 7);
+  await changed.finder.ready(); changed.finder.changed('A.md'); await changed.finder.ready();
+  assert.deepEqual([changed.asked.filter(path => path === 'A.md').length, (await paths(changed.finder, 'heron')).sort()], [8, ['A.md', 'B.md', 'C.md']]);
   assert.deepEqual((await paths(later.finder, 'heron')).sort(), ['B.md', 'C.md']);
+});
+
+test('a note that is slow once and then excluded, unreadable, failing or changed is not read again and again', async t => {
+  for (const then of ['excluded', 'unreadable', 'error', 'changed'] as const) for (const first of ['index', 'search'] as const) {
+    const shelf = shelfOf({ 'A.md': 'heron one', 'B.md': 'heron two' }), read = shelf.read.bind(shelf);
+    let asked = 0, slow = first === 'index', failing = false;
+    const texts = { excluded: '---\ncrosscheck-context: false\n---\nheron', unreadable: '---\nheron', changed: 'heron new', error: 'heron one' }, found = then === 'changed' ? ['A.md', 'B.md'] : ['B.md'];
+    shelf.read = (path, may) => {
+      if (path !== 'A.md') return read(path, may);
+      // So that an endless repetition fails instead of hanging.
+      if (++asked > 20) return new Promise(() => {});
+      if (slow) { slow = false; failing = then === 'error'; shelf.files[path] = texts[then]; if (then === 'changed') finder.changed(path); return new Promise(() => {}); }
+      if (failing) return Promise.reject(new Error('busy'));
+      return read(path, may);
+    };
+    const finder = new Finder(shelf, { limit: 20 });
+    t.after(() => finder.close());
+    finder.use({ ...WHOLE, excluded: [] });
+    await finder.ready();
+    if (first === 'search') { asked = 0; slow = true; await finder.find(asking('heron')); await finder.ready(); }
+    const most = asked;
+    assert.ok(most <= 3, `${then} ${first}: read ${most} times`);
+    assert.deepEqual((await paths(finder, 'heron')).sort(), found, `${then} ${first}`);
+    // Nothing goes on by itself.
+    await new Promise(done => setTimeout(done, 60));
+    assert.ok(asked <= most + 1, `${then} ${first}: goes on`);
+  }
 });

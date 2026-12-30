@@ -111,7 +111,7 @@ export class Memory {
 
   /** Where the things went. */
   moved(raw: string) { return this.known.get(raw)?.open?.places() ?? []; }
-  /** So that a question that changed, or one from before a restart, is never the same again. */
+  /** So that a question that changed while it was open, or one from before a restart, is not the same again. Once answered, it counts from the start. */
   count(raw: string) { return [this.id, this.known.get(raw)?.open?.times ?? 0]; }
   /** Changes with everything that he should have seen before he answers. */
   print(raw: string, now: Named) { return [now.folders, now.notes, [...now.under]].map(list => [...list].sort()).concat([this.known.get(raw)?.open?.print() ?? []]); }

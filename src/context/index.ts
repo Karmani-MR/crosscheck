@@ -110,9 +110,12 @@ interface Read { name: string; text: string; hidden: number }
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
 
 /** How long Obsidian's list may be behind the disk before that is a question, and the time between two looks. */
-const PATIENCE = 2000, moment = () => new Promise<void>(done => setTimeout(done, 25));
-/** How long one note may take. Obsidian sometimes never gets an answer from the disk, and one such note must not stop the others. */
-const LIMIT = 5000;
+const PATIENCE = 2000, moment = () => new Promise<void>(done => setTimeout(done, 150));
+/**
+ * How long one note may take, and how often the index tries it, each time after all others. When the settings window closes, Obsidian can lose
+ * the answer of the disk (electron/electron#52964), and that must not stop the others. After the last try the note stays out until it changes or the finder starts over.
+ */
+const LIMIT = 5000, TRIES = 5, LATE = new Error('This note took too long.');
 
 export class Finder {
   private index = new WordIndex();
@@ -124,7 +127,7 @@ export class Finder {
   private work?: Promise<void>;
   /** The note that is being read for the index, so that what the index has of it is from before. */
   private reading?: string;
-  /** How often reading a note took too long. After the first time it is tried again, after all others. */
+  /** How often in a row reading a note for the index took too long. */
   private late = new Map<string, number>();
   /** Nothing was read yet, or all of it was forgotten. */
   private empty = true;
@@ -155,6 +158,7 @@ export class Finder {
   /**
    * `save` gets the two lists that `use` needs after a restart, at once whenever one of them changes, also while the finder is off.
    * What it was given last counts, so write in the order of the calls. If it throws or rejects, the next change or search tries again.
+   * Its promise must always settle, best without waiting for anything, because the next answer waits for it.
    * `patience` and `limit` are only for tests.
    */
   constructor(private shelf: Shelf, private options: { parseYaml?: (text: string) => unknown; pause?: () => Promise<void>; save?: (lists: Saved) => unknown; patience?: number; limit?: number } = {}) {}
@@ -228,6 +232,7 @@ export class Finder {
    * They tell where the things are now. Only `confirm`, or another exclusion, closes a question, also if they are back.
    * Known limit: if an excluded folder is renamed or swapped while Obsidian is closed, and something else then has its old name, nobody can notice. The same if another program swaps two folders, or copies one and deletes the old one later.
    * The same if another program renames or swaps an excluded note and something else takes exactly its name.
+   * If an exclusion has two names on the disk that are one for Obsidian, it asks again after every answer, until one of them is renamed.
    * If another program renames an excluded folder, a note in it can get into the index before Obsidian says so. It is not given out, because the disk is asked again, and the index is emptied once the question opens.
    */
   renamed(from: string, to: string) {
@@ -389,8 +394,10 @@ export class Finder {
       this.reading = path;
       const read = await this.look(path);
       if (run === this.run) {
+        const late = read === 'late' ? (this.late.get(path) ?? 0) + 1 : 0;
+        if (late) this.late.set(path, late); else this.late.delete(path);
         if (typeof read !== 'string') { this.index.put(path, read.name, read.text); this.cards.set(path, cardOf(path, read.text)); }
-        else { this.drop(path); if (this.late.get(path) === 1) this.waiting.add(path); }
+        else { this.drop(path); if (late && late < TRIES) this.waiting.add(path); }
         this.reading = undefined;
         this.holding.clear();
       }
@@ -400,7 +407,7 @@ export class Finder {
   private first(): string | undefined { return this.waiting.values().next().value; }
 
   /** The only place where a note is read. Its path decides first, then its properties, and its keys are gone before anything else sees it. */
-  private async look(path: string, only?: string[]): Promise<Read | 'excluded' | 'unreadable'> {
+  private async look(path: string, only?: string[]): Promise<Read | 'excluded' | 'unreadable' | 'late'> {
     const gate = this.gate;
     try {
       if (!gate || (!this.checked && this.check().length) || !gate.allows(path, only)) return 'excluded';
@@ -412,18 +419,13 @@ export class Finder {
       if (text === null || !may(opening(text))) return (kind as Kind) === 'unreadable' ? 'unreadable' : 'excluded';
       const name = hideKeys(nameOf(path)), body = hideKeys(text);
       return { name: name.text, text: body.text, hidden: name.keys + body.keys };
-    } catch { return 'unreadable'; }
+    } catch (error) { return error === LATE ? 'late' : 'unreadable'; }
   }
 
   /** Fails if it takes too long. An answer after that counts for nothing, and the rest of the note is not read any more. */
   private async read(path: string, may: (properties: string | null | undefined) => boolean): Promise<string | null> {
-    const { run } = this;
     let over = false, timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<never>((_, fail) => { timer = setTimeout(() => {
-      over = true;
-      if (run === this.run) this.late.set(path, (this.late.get(path) ?? 0) + 1);
-      fail(new Error('This note took too long.'));
-    }, this.options.limit ?? LIMIT); });
+    const late = new Promise<never>((_, fail) => { timer = setTimeout(() => { over = true; fail(LATE); }, this.options.limit ?? LIMIT); });
     try { return await Promise.race([this.shelf.read(path, properties => !over && may(properties)), late]); } finally { clearTimeout(timer); }
   }
 
@@ -468,7 +470,7 @@ export class Finder {
         if (may(path) && this.index.has(path)) {
           this.drop(path);
           // It may only have been in the middle of being saved.
-          if (read === 'unreadable') { this.waiting.add(path); this.start(); }
+          if (read !== 'excluded') { this.waiting.add(path); this.start(); }
         }
         if (!handed) return false;
         if (read === 'excluded') { refused.push(path); return false; }

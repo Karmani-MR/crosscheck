@@ -644,9 +644,19 @@ test('an exclusion that the disk spells another way than Obsidian is confirmed o
       finder.close();
     } finally { vault.end(); }
   }
-  // Two names that are one for Obsidian: nobody can tell which one is there.
-  const vault = onDisk({ 'My Diary/x.md': SECRET, 'My\u00a0Diary/y.md': SECRET });
-  try { assert.deepEqual(diskLook(vault.root)(['My Diary']), ['My Diary']); } finally { vault.end(); }
+  // Two names that are one for Obsidian: nobody can tell which one is there. It asks after every answer, until one is renamed.
+  const vault = onDisk({ 'My Diary/x.md': SECRET, 'My\u00a0Diary/y.md': SECRET, 'Work/a.md': PLAIN });
+  try {
+    assert.deepEqual(diskLook(vault.root)(['My Diary']), ['My Diary']);
+    const finder = new Finder(vault.shelf, { patience: 30 });
+    finder.use({ ...WHOLE, excluded: ['My Diary'], fixed: [] });
+    for (let i = 0; i < 3; i++) { await finder.ready(); assert.deepEqual([finder.safe(), (await finder.find(asking('heron'))).state], [false, 'confirm']); assert.equal(await yes(finder, 'My Diary'), true); }
+    vault.rename('My\u00a0Diary', 'Old'); vault.sync(); finder.changed('Old/y.md');
+    if (finder.doubts().length) assert.equal(await yes(finder, 'My Diary'), true);
+    await finder.ready();
+    assert.deepEqual([finder.safe(), (await finder.find(asking('heron'))).state], [true, 'ready']);
+    finder.close();
+  } finally { vault.end(); }
 });
 
 test('what is missing inside an exclusion: nothing is given out, and he is asked only if the list does not follow', async () => {
