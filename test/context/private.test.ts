@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { judge, opening } from '../../src/context/gate';
+import { Gate, judge, opening } from '../../src/context/gate';
 import { chooseParts } from '../../src/context/parts';
 import { hideKeys, personalDetails, unseen } from '../../src/context/private';
 import { LIFE } from './people';
+import { WHOLE } from './rate';
+import { chance } from './vault';
 
 const gone = (text: string, ...secrets: string[]) => { const out = hideKeys(text).text; for (const secret of secrets) assert.ok(!out.includes(secret), `${secret} is still in: ${out}`); return out; };
 // Put together here, so that nothing in this file looks like a real key to a scanner.
@@ -91,6 +93,55 @@ test('characters that do not show are noticed, emoji and scripts that need joine
   for (const text of ['plain\ttext\r\nnext\u00a0line', '👩‍👩‍👧 ❤️ 1️⃣', 'می‌خواهم', 'क्‍ष']) assert.equal(unseen(text), false, JSON.stringify(text));
 });
 
+test('3: a key with something in it that does not show is still a key', () => {
+  const token = make(`gh${'p_'}`, 30);
+  // What does not show, control characters, marks on a letter, and letters that look blank.
+  for (const odd of ['\u2800', '\u0001', '\u0008', '\u007f', '\u0300', '\u0338', '\u20dd', '\u200b', '\u00ad', '\u034f', '\u115f', '\u3164', '\uffa0', '\ufe0f']) {
+    const at = odd.charCodeAt(0).toString(16);
+    for (const text of [`Password: hunt${odd}er22`, `Pass${odd}word: hunter22`, `Password${odd}: hunter22`, `Password${odd} hunter22`]) assert.ok(!hideKeys(text).text.includes('er22'), `${at} ${hideKeys(text).text}`);
+    for (const cut of [2, 12, 30]) assert.ok(!hideKeys(`x ${token.slice(0, cut)}${odd}${token.slice(cut)} y`).text.includes(token.slice(-2)), at);
+    assert.ok(!hideKeys(`Use sk-${'proj'}${odd}-SECRET1234567890abcdef here.`).text.includes('SECRET'), at);
+  }
+  // Accents belong to their letters, however they are written.
+  for (const form of ['NFC', 'NFD']) for (const text of ['Paßwort: maple', 'Passwörter: maple', 'WLAN-Schlüssel: maple', 'Zugänge: ada / maple99']) assert.ok(!hideKeys(text.normalize(form)).text.includes('maple'), `${text} ${form}`);
+  for (const text of ['Die Zugänge zum Hafen sind offen.', 'Café crème für Ada', 'हिन्दी में लिखा हुआ नोट']) for (const form of ['NFC', 'NFD']) assert.deepEqual(hideKeys(text.normalize(form)), { text: text.normalize(form), keys: 0 });
+});
+
+test('4: passwords noted next to a name, in a table without bars at its ends, and in a quote', () => {
+  const value = 'Zq7-Mole!42';
+  for (const text of [`creds: ada / ${value}`, `credentials: ada ${value}`, `credentials: ada / ${value}`, `wifi: ${value}`, `WLAN: Home / ${value}`, `P/W: ${value}`, `p/w ${value}`, `site | password\nx | ${value}`, `site | password\n--- | ---\nx | ${value}`,
+    `password:\n> ${value}`, `> password:\n> ${value}`, `login: ada / ${value}`, `Username ada / ${value}`, `Zugang: ada/${value}`, `- **Login:** ada | ${value}`, `account: https://example.org/a / ada / ${value}`, `login: ada@example.org / ${value}`]) gone(text, 'Zq7', 'Mole');
+  assert.equal(hideKeys('login: ada / hunter2').text, 'login: ada / [hidden]');
+  for (const text of ['User research / round 2 findings', 'Login page | 2 users failed', 'Account: https://example.org/shop/item1234', 'wifi: 5GHz only, slow', 'user: read / write', 'account / billing 2026', 'Login: opens at 9 / closes at 17', 'a | b\nc | d']) assert.equal(hideKeys(text).keys, 0, hideKeys(text).text);
+});
+
+test('1 and 2: a path that hides where it leads is refused, and ordinary names with an emoji are not', () => {
+  const gate = new Gate({ ...WHOLE, excluded: ['Private', 'Ends. '], fixed: [] });
+  assert.ok(gate.allows('Work/Plan.md') && gate.excluded('Private/Diary.md'));
+  for (const path of ['Private\\Diary.md', 'Work\\..\\Private\\Diary.md', 'Work\\Plan.md', 'Work/a\0b.md', 'Private /Diary.md', 'Private./Diary.md', 'Private. ./Diary.md', ' Private/Diary.md', 'Ends/a.md', 'Ends./a.md', 'Templates /a.md', 'Work/ .hidden.md', 'Work/ /a.md', 'Work/../Private/Diary.md'])
+    assert.ok(gate.excluded(path) && !gate.allows(path), JSON.stringify(path));
+  for (const odd of ['\u200b', '\u2800', '\u0001', '\u115f', '\u034f', '\ufe0f', '\u200d', '\u3164', '\u00ad', '\u2028']) for (const path of [`Private${odd}/Diary.md`, `Pri${odd}vate/Diary.md`, `Work/Diary${odd}.md`, `Work/AGENTS${odd}.md`, `Templates${odd}/a.md`, `Work/${odd}.env.md`]) assert.ok(gate.excluded(path), JSON.stringify(path));
+  for (const path of ['❤️ Family/Trip.md', 'Work/❤️ Plan.md', '👩‍👧 Us/Trip.md', 'Work/👩‍💻 Plan.md', 'Work/👩🏽‍💻.md', 'Café/Über.md', 'Cafe\u0301/a.md', 'Private2/a.md', 'v1.2/a.md']) assert.ok(gate.allows(path), path);
+});
+
+test('5: the opt-out counts however it is written', () => {
+  const kind = (text: string) => judge(opening(text));
+  for (const key of ['crosscheck_context', 'crosscheckContext', 'crosscheck context', 'Crosscheck_Context', 'crosscheck\u200b-context', 'crosscheck\u2011context']) assert.equal(kind(`---\n${key}: false\n---\n`), 'excluded', key);
+  for (const start of ['\n', '\r\n', '\r', '  \n\n', '\ufeff\n', '\u200b', '\n\u200b\n']) assert.equal(kind(`${start}---\ncrosscheck-context: false\n---\ntext`), 'excluded', JSON.stringify(start));
+  assert.equal(kind('---\n\ncrosscheck-context: false\n---\n'), 'excluded');
+  assert.equal(kind('\n---\ncrosscheck-context: false\nand no end'), 'unreadable');
+  assert.equal(kind('---\ncrosscheck-context: false # private\n---\n'), 'excluded');
+  for (const end of ['\r', '\r\n']) { assert.equal(kind(['---', 'crosscheck-context: false', '---', 'text'].join(end)), 'excluded'); assert.equal(kind(['---', 'title: x', '---', 'text'].join(end)), 'note'); }
+  for (const key of ['\\u0063rosscheck-context', 'crosscheck\\u002dcontext', '\\x63rosscheck-context']) {
+    assert.equal(kind(`---\n"${key}": false\n---\n`), 'excluded', key);
+    assert.notEqual(kind(`---\n? "${key}"\n: false\n---\n`), 'note', key);
+  }
+  assert.equal(judge('"\\x61": 1', () => ({ a: 1 })), 'note');
+  assert.equal(judge('a: 1', () => ({ crosscheck_context: false })), 'excluded');
+  // Only a rule at the top, and a yes.
+  for (const text of ['\n---\nJust a line between rules.\n---\ntext', '\n---\nOne rule and no other', '---\ncrosscheck_context: true\n---\n']) assert.equal(kind(text), 'note', text);
+});
+
 test('properties that opt out, or that cannot be read, keep a note out', () => {
   const kind = (text: string) => judge(opening(text));
   assert.equal(kind('# Plain'), 'note');
@@ -106,12 +157,49 @@ test('properties that opt out, or that cannot be read, keep a note out', () => {
   assert.equal(judge('a: 1', () => ({ 'crosscheck-context': false })), 'excluded');
 });
 
+test('a cut note has only whole lines, and a mark wherever something is missing', () => {
+  const cut = (text: string, limit: number) => chooseParts(text, limit, new Map([['kayak', 1]])).text;
+  const long = `${'a '.repeat(746)}Do not send kayak money.${' z'.repeat(3000)}`, one = cut(long, 1700);
+  assert.ok(one.startsWith('[…] send kayak money.') && one.endsWith('z […]'), `${one.slice(0, 40)} … ${one.slice(-20)}`);
+  // It ends after a sentence if it can, and two pieces of one line are one line again.
+  assert.match(cut(`${'All quiet here. '.repeat(60)}\nkayak`.replace('\nkayak', ' kayak '.repeat(300)), 800), /quiet here\. \[…\]$|^\[…\]/);
+  const whole = cut(`${'kayak and boat, '.repeat(180)}\n\n${'x '.repeat(3000)}`, 4000);
+  assert.equal(whole.split('\n')[0], 'kayak and boat, '.repeat(180).trimEnd());
+  // Between two headings too, and in a long heading.
+  assert.equal(cut(`# A\n\n${'x '.repeat(300)}\n\n## B\n\n## C\n\nkayak`, 200), '# A\n[…]\n## C\nkayak');
+  assert.match(cut(`# ${'Long head '.repeat(40)}\n\nkayak\n\n# B\n\n${'x '.repeat(900)}`, 400), /^# (?:Long head )+(?:Long )?\[…\]\nkayak\n\n\[…\]$/);
+  // The same heading under another one is a new one.
+  assert.ok(cut(`# A\n\n## Decision\n\nkayak one\n\n# B\n\n## Decision\n\nkayak two\n\n# C\n\n${'x '.repeat(900)}`, 400).includes('# B\n## Decision\nkayak two'));
+  const checked = (text: string, out: string) => {
+    const lines = text.split('\n').map(line => line.trim());
+    let at = -1, gap = false, open = false;
+    for (const row of out.split('\n').map(line => line.trim()).filter(Boolean)) {
+      if (row === '[…]') { gap = true; continue; }
+      const head = row.startsWith('[…] '), tail = row.endsWith(' […]'), core = row.slice(head ? 4 : 0, tail ? -4 : undefined), from = head && open ? at : at + 1;
+      const next = lines.findIndex((line, i) => i >= from && (head ? tail ? line.includes(core) : line.endsWith(core) : tail ? line.startsWith(core) : line === core));
+      if (next < 0 || (!gap && lines.slice(at + 1, next).some(Boolean))) return false;
+      at = next; gap = false; open = tail;
+    }
+    return gap || !lines.slice(at + 1).some(Boolean);
+  };
+  const next = chance(5), some = 'kayak rain boat seat. river paddle! do not send money, blue strap'.split(' ');
+  for (let n = 0; n < 400; n++) {
+    let text = next() < 0.3 ? '---\ntitle: x\n---\n' : '';
+    for (let i = next() * 25; i > 0; i--) {
+      const kind = next(), line = Array.from({ length: kind < 0.2 ? 0 : kind < 0.8 ? 10 : next() * 900 }, () => some[Math.floor(next() * some.length)]).join(next() < 0.1 ? '' : ' ');
+      text += `${line && next() < 0.3 ? `${'#'.repeat(1 + Math.floor(next() * 4))} ${line.slice(0, next() < 0.2 ? 400 : 40)}` : line}${next() < 0.1 ? '\r\n' : '\n'}`;
+    }
+    const limit = Math.floor(50 + next() * 6000), out = cut(text, limit);
+    assert.ok(out.length <= limit && checked(text, out), `${n}: ${out}`);
+  }
+});
+
 test('a long note is cut to its fitting parts, with their headings, within the limit', () => {
   const filler = (n: number) => `Words about nothing in particular, number ${n}. `.repeat(60);
   const text = `# Boats\n\n${filler(1)}\n\n## Pumps\n\n### Fuse\n\nThe pump needs a 5 amp fuse.\n\n\`\`\`\n# not a heading\n\`\`\`\n\n## Paint\n\n${filler(2)}\n\n${filler(3)}`;
   const { parts, text: out, shortened } = chooseParts(text, 500, new Map([['fuse', 5], ['pump', 4]]));
   assert.ok(shortened && out.length <= 500);
-  assert.ok(out.includes('# Boats\n## Pumps\n### Fuse\nThe pump needs a 5 amp fuse.') && out.includes('[…]'), out);
+  assert.ok(out.includes('# Boats\n[…]\n## Pumps\n### Fuse\nThe pump needs a 5 amp fuse.') && out.includes('[…]'), out);
   assert.equal(parts[0]!.heading, 'Boats > Pumps > Fuse');
   assert.ok(parts[0]!.text.includes('# not a heading'));
   assert.deepEqual(chooseParts('short', 2000, new Map()), { parts: [{ heading: '', text: 'short' }], text: 'short', shortened: false });

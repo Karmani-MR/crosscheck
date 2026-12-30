@@ -7,12 +7,11 @@ export interface Match { path: string; score: number; terms: string[]; share: nu
 
 /** Which note holds which words, and how often. It keeps no text, and lives in memory only. */
 export class WordIndex {
-  private terms = new Map<string, number[]>();
-  private notes = new Map<number, { path: string; length: number }>();
+  private terms = new Map<string, { term: string; list: number[] }>();
+  private notes = new Map<number, { path: string; length: number; terms: string[] }>();
   private ids = new Map<string, number>();
   private next = 0;
   private total = 0;
-  private gone = 0;
 
   get paths() { return this.ids.keys(); }
   get size() { return this.ids.size; }
@@ -28,46 +27,49 @@ export class WordIndex {
     for (const [heading] of text.matchAll(/^#{1,6}[ \t].*$/gm)) add(heading, HEADING);
     for (const [tags] of text.matchAll(/^tags?:.*(?:\r?\n[ \t]*- .*)*|(?<=^|\s)#[\p{L}\p{N}_/-]+/gmu)) add(tags, TAG);
     const id = this.next++;
+    const held: string[] = [];
     for (const [term, count] of counts) {
-      const list = this.terms.get(term);
-      if (list) list.push(id, count);
+      const known = this.terms.get(term);
+      if (known) { known.list.push(id, count); held.push(known.term); continue; }
       // A piece cut from a text keeps the whole text in memory, so a new word is copied.
-      else this.terms.set(Buffer.from(term).toString(), [id, count]);
+      const copy = Buffer.from(term).toString();
+      this.terms.set(copy, { term: copy, list: [id, count] });
+      held.push(copy);
     }
-    this.notes.set(id, { path, length });
+    this.notes.set(id, { path, length, terms: held });
     this.ids.set(path, id);
     this.total += length;
   }
 
-  /** A note that only changed is cleaned up later. One that may no longer be used leaves nothing behind. */
-  drop(path: string, now = false) {
+  /** Leaves nothing of a note behind, so a count is always one of notes that are there. */
+  drop(path: string) {
     const id = this.ids.get(path);
     if (id === undefined) return;
-    this.total -= this.notes.get(id)!.length;
+    const { length, terms } = this.notes.get(id)!;
+    this.total -= length;
     this.ids.delete(path);
     this.notes.delete(id);
-    if (++this.gone < 100 && !now) return;
-    this.gone = 0;
-    for (const [term, list] of this.terms) {
-      const left: number[] = [];
-      for (let i = 0; i < list.length; i += 2) if (this.notes.has(list[i]!)) left.push(list[i]!, list[i + 1]!);
-      if (left.length) this.terms.set(term, left); else this.terms.delete(term);
+    for (const term of terms) {
+      const { list } = this.terms.get(term)!;
+      if (list.length === 2) { this.terms.delete(term); continue; }
+      // Numbers only grow, so the place is found by halving.
+      let low = 0, high = list.length / 2 - 1;
+      while (low < high) { const middle = (low + high) >> 1; if (list[middle * 2]! < id) low = middle + 1; else high = middle; }
+      list.splice(low * 2, 2);
     }
   }
 
   /** How much a word says: a word in every note says nothing. */
-  weight(term: string) { return this.rare((this.terms.get(term) ?? []).filter((id, i) => i % 2 === 0 && this.notes.has(id)).length); }
-  private rare(count: number) { return Math.log(1 + (this.notes.size - count + 0.5) / (count + 0.5)); }
+  weight(term: string) { const count = (this.terms.get(term)?.list.length ?? 0) / 2; return Math.log(1 + (this.notes.size - count + 0.5) / (count + 0.5)); }
 
   search(terms: Iterable<string>, may: (path: string) => boolean): Match[] {
     const found = new Map<number, Match>(), mean = this.total / (this.notes.size || 1);
     let all = 0;
     for (const term of terms) {
-      const weight = this.weight(term), list = this.terms.get(term) ?? [];
+      const weight = this.weight(term), list = this.terms.get(term)?.list ?? [];
       all += weight;
       for (let i = 0; i < list.length; i += 2) {
-        const note = this.notes.get(list[i]!), count = list[i + 1]!;
-        if (!note) continue;
+        const note = this.notes.get(list[i]!)!, count = list[i + 1]!;
         const match = found.get(list[i]!) ?? { path: note.path, score: 0, terms: [], share: 0, passing: true };
         match.score += weight * count * (FULL + 1) / (count + FULL * (1 - LENGTH + LENGTH * note.length / mean));
         match.share += weight;

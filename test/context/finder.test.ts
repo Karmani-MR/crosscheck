@@ -254,6 +254,139 @@ test('names of excluded folders and notes are for the screen only', async () => 
   assert.deepEqual([stopped.missing, stopped.notes], [['Quiet'], []]);
 });
 
+test('7: a note that is left out cannot get into a block, and the error does not name it', async () => {
+  const { finder } = await finderOf({ 'Hush.md': 'heron, call 030 5550 1987', 'Open.md': 'heron' });
+  const { notes } = await finder.find(asking('heron')), left = notes.find(n => n.state === 'left-out')!;
+  assert.deepEqual([notes.length, left.name], [2, 'Hush']);
+  assert.throws(() => asBlock(notes), { message: 'A note that is left out cannot be sent.' });
+  assert.ok(!asBlock(notes.filter(n => n.state === 'included')).includes('5550'));
+  const { notes: [added] } = await finder.find(asking('x', { added: [{ path: 'Hush.md', print: left.print }] }));
+  assert.ok(asBlock([added!]).includes('5550'));
+});
+
+test('6: an empty exclusion is ignored, and one that cannot be read can be confirmed', async () => {
+  const files = { 'P/a.md': 'heron', 'Q/b.md': 'heron' };
+  for (const list of ['excluded', 'fixed'] as const) {
+    const { finder } = await finderOf(files, { [list]: ['', '  ', 'P'] });
+    assert.deepEqual(await paths(finder, 'heron'), ['Q/b.md']);
+    const odd = { ...WHOLE, excluded: [], fixed: [], [list]: ['P', '../x', '/'] };
+    finder.use(odd);
+    await finder.ready();
+    const stopped = await finder.find(asking('heron'));
+    assert.deepEqual([stopped.state, stopped.missing, stopped.notes], ['confirm', ['../x', '/'], []]);
+    finder.use({ ...odd, missing: ['../x', '/'] });
+    await finder.ready();
+    assert.deepEqual(await paths(finder, 'heron'), ['Q/b.md']);
+  }
+});
+
+test('6: a renamed protected folder stops the finder, and a confirmation ends once the folder is back', async () => {
+  const { shelf, finder } = await finderOf({ 'Open.md': 'heron' }, { excluded: ['Vault rules', 'My templates'], missing: ['vault rules', 'My templates'] });
+  const move = (from: string, to: string) => { shelf.files[to] = shelf.files[from] ?? 'heron MARKERRULES'; delete shelf.files[from]; finder.changed(from); finder.changed(to); };
+  assert.deepEqual(await paths(finder, 'heron'), ['Open.md']);
+  move('none', 'Vault rules/a.md');
+  await finder.ready();
+  assert.deepEqual(await paths(finder, 'heron'), ['Open.md']);
+  move('Vault rules/a.md', 'Rules/a.md');
+  await finder.ready();
+  const stopped = await finder.find(asking('heron'));
+  assert.deepEqual([stopped.state, stopped.missing, stopped.notes], ['confirm', ['Vault rules'], []]);
+  assert.ok(!shelf.asked.includes('Rules/a.md') && !shelf.asked.includes('Vault rules/a.md'));
+});
+
+test('a note excluded by its folder is never opened, not even for its properties', async () => {
+  const files = { 'Private/Diary.md': 'heron [[Open]]', 'Private/Chat.md': '---\ncrosscheck: 1\n---\n[[Open]]', 'Open.md': 'heron [[Diary]]' }, shelf = shelfOf(files), opened: string[] = [], read = shelf.read.bind(shelf);
+  shelf.read = (path, may) => { opened.push(path); return read(path, may); };
+  const finder = new Finder(shelf);
+  finder.use({ ...WHOLE, excluded: ['Private'] });
+  await finder.ready();
+  finder.changed('Private/Diary.md');
+  for (const chat of ['Private/Chat.md', 'Private/Diary.md', 'Open.md']) await finder.find(asking('heron [[Diary]]', { chat, added: [{ path: 'Private/Diary.md' }], last: [{ path: 'private/diary.md' }], always: [{ path: 'Private/Chat.md', print: '' }] }));
+  await finder.open('Private/Diary.md');
+  await finder.ready();
+  assert.deepEqual([...new Set(opened)], ['Open.md']);
+  assert.ok(!shelf.linksOf.some(path => path.startsWith('Private/')));
+});
+
+test("1 and 2: a path that is not exactly one from the vault's list is not read", async () => {
+  const shelf = shelfOf({ 'Work/a.md': 'heron', 'Private/b.md': 'heron' }), opened: string[] = [];
+  const finder = new Finder({ ...shelf, read: async (path, may) => { opened.push(path); may(null); return 'heron'; } });
+  finder.use({ ...WHOLE, excluded: ['Private'] });
+  await finder.ready();
+  opened.length = 0;
+  for (const path of ['Private\\b.md', 'Private /b.md', 'Private./b.md', 'Private\u200b/b.md', 'Work /a.md', 'work/a.md', 'Work/a.md ', 'Work/c.md', './Work/a.md', 'Diary\u034f.md']) {
+    assert.equal(await finder.open(path), undefined, path);
+    assert.ok(!(await finder.find(asking('x', { added: [{ path }], chat: path }))).notes.some(n => n.state === 'included'), path);
+  }
+  assert.deepEqual(opened, []);
+  // One odd name does not stop the others.
+  const odd = await finderOf({ 'Pri\u200bvate/a.md': 'heron', '❤️ Us/👩‍👧 Trip.md': 'heron' }, { excluded: ['Pri\u200bvate'] });
+  assert.deepEqual(await paths(odd.finder, 'heron'), ['❤️ Us/👩‍👧 Trip.md']);
+});
+
+test('8: a note just marked leads to no other note, before anyone said that it changed', async () => {
+  for (const [name, start] of [['Step', '[[Step]]'], ['Back', 'x']] as const) {
+    const { shelf, finder } = await finderOf({ 'Chat.md': start, [`${name}.md`]: '[[Chat]] [[Far]]', 'Far.md': 'maple', 'Other.md': 'maple' }), far = async () => (await finder.find(asking('maple', { chat: 'Chat.md' }))).notes.find(n => n.path === 'Far.md')!.reason;
+    assert.match(await far(), /one link further/);
+    shelf.files[`${name}.md`] = `---\ncrosscheck-context: false\n---\n${shelf.files[`${name}.md`]}`;
+    assert.equal(await far(), 'mentions maple');
+    assert.ok(!(await paths(finder, 'and what next?', { chat: 'Chat.md' })).length);
+  }
+});
+
+test('9: right notes stay after saving, after a read that failed, and after an exclusion came back', async () => {
+  const { shelf, finder } = await finderOf({ 'A.md': 'the zebrafish swims', 'B.md': 'otter', 'C.md': 'otter and maple', 'Private/x.md': 'heron' }, { excluded: ['Private'] });
+  for (let i = 0; i < 3; i++) { finder.changed('A.md'); await finder.ready(); }
+  // One rare word is enough, also once the note was saved a few times.
+  assert.equal((await paths(finder, 'zebrafish otter'))[0], 'A.md');
+  const read = shelf.read.bind(shelf);
+  let fail = true;
+  shelf.read = async (path, may) => { if (fail && path === 'A.md') { fail = false; throw new Error('busy'); } return read(path, may); };
+  await paths(finder, 'zebrafish');
+  await finder.ready();
+  assert.deepEqual([fail, await paths(finder, 'zebrafish')], [false, ['A.md']]);
+  const kept = shelf.files['Private/x.md']!;
+  delete shelf.files['Private/x.md'];
+  assert.equal((await finder.find(asking('otter'))).state, 'confirm');
+  shelf.files['Private/x.md'] = kept;
+  // A note is saved first, so not all of them are known yet, and the finder says so.
+  finder.changed('B.md');
+  const early = await finder.find(asking('otter'));
+  assert.ok(early.building && early.state === 'ready');
+  await finder.ready();
+  assert.deepEqual([(await paths(finder, 'otter')).sort(), await paths(finder, 'zebrafish')], [['B.md', 'C.md'], ['A.md']]);
+});
+
+test('10: the vault is not listed again for every note', async () => {
+  const files: Record<string, string> = { 'Private/x.md': 'x' };
+  for (let i = 0; i < 1500; i++) files[`N${i}.md`] = `heron ${i}`;
+  const shelf = shelfOf(files), list = shelf.notes.bind(shelf), folders = shelf.folders();
+  let listed = 0;
+  shelf.notes = () => { listed++; return list(); };
+  shelf.folders = () => folders;
+  const finder = new Finder(shelf, { pause: async () => {} });
+  finder.use({ ...WHOLE, excluded: ['Private'] });
+  await finder.ready();
+  for (const path of Object.keys(files)) finder.changed(path);
+  await finder.ready();
+  assert.ok(listed < 300, `${listed}`);
+});
+
+test('closing the finder during a search ends it, and a room that is no number is no room', async () => {
+  const { shelf, finder } = await finderOf({ 'Chat.md': '[[A]]', 'A.md': 'heron', 'B.md': 'heron' }), read = shelf.read.bind(shelf);
+  for (const stop of [1, 2, 3, 4]) {
+    finder.use({ ...WHOLE, excluded: [] });
+    await finder.ready();
+    let n = 0;
+    shelf.read = async (path, may) => { const text = await read(path, may); if (++n === stop) finder.close(); return text; };
+    assert.equal((await finder.find(asking('heron', { chat: 'Chat.md', added: [{ path: 'B.md' }] }))).state, 'off', `${stop}`);
+    shelf.read = read;
+  }
+  finder.use({ ...WHOLE, excluded: [] });
+  await finder.ready();
+  assert.ok((await finder.find(asking('heron', { room: Number.NaN }))).notes.every(n => n.why === 'no-room'));
+});
+
 test('from a real folder: links that lead out are refused, and nothing is written', async () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'crosscheck-context-'))), root = join(base, 'vault'), noted = (text: string) => { said.push(text); };
   const said: string[] = [], old = { log: console.log, warn: console.warn, error: console.error };
@@ -277,6 +410,14 @@ test('from a real folder: links that lead out are refused, and nothing is writte
     assert.ok(found.notes.some(n => n.path === 'Shop/Rain policy.md' && n.state === 'included'));
     assert.deepEqual([said, list(), content()], [[], before, same]);
     await assert.rejects(diskReader(root)('Shop/Linked.md', () => true), { message: 'This note cannot be read.' });
+    // The reader waits for the properties, however many empty lines come first.
+    for (const [start, end] of [['\n'.repeat(4095), ''], ['\n'.repeat(4000), `a: ${'x'.repeat(5000)}\n`]] as const) {
+      writeFileSync(join(root, 'Late.md'), `${start}---\n${end}crosscheck-context: false\n---\nMARKERLATE`);
+      let judged = 0;
+      assert.equal(await diskReader(root)('Late.md', properties => { judged++; return !properties?.includes('crosscheck-context: false'); }), null);
+      assert.equal(judged, 1);
+    }
+    for (const path of ['Shop\\Rain policy.md', 'Shop/Rain policy\u200b.md', 'Shop\0/Rain policy.md']) await assert.rejects(diskReader(root)(path, () => true), { message: 'This note cannot be read.' });
     // Without a yes for its properties, the rest is not handed out.
     assert.equal(await diskReader(root)('Shop/Rain policy.md', () => false), null);
   } finally { Object.assign(console, old); rmSync(base, { recursive: true, force: true }); }

@@ -1,31 +1,40 @@
 import { fold, protectedKey, reserved } from '../agent-files/guard';
+import { invisible, UNSEEN } from '../agent-files/markdown';
 
 export interface Bounds {
   /** The whole vault without the exclusions. It has to be chosen: an empty list of folders never means everything. */
   whole: boolean;
   folders: string[];
-  /** Folders or notes he excluded. */
+  /** Folders or notes he excluded, and the protected and template folders from the settings. If one is renamed, the finder stops and asks. */
   excluded: string[];
-  /** Always excluded: the settings, template, protected and answer folders. */
+  /** More that is always excluded. Nobody checks whether it still exists, so nothing that comes from the settings belongs here. */
   fixed: string[];
-  /** Exclusions that match nothing, and that he has confirmed. */
+  /** Exclusions that match nothing or cannot be read, and that he has confirmed. Once one exists again, its confirmation has ended: the caller also takes it out of the saved list. */
   missing: string[];
   /** Whether other Crosscheck chats may be used. */
   chats: boolean;
 }
 
 const same = (path: string) => path.normalize('NFC');
+/** Windows takes "Private " and "Private." for "Private", so such ends never count. */
+const bare = (key: string) => key.split('/').map(part => part.replace(/[ .]+$/, '').trimStart()).join('/');
+/** A backslash is a second way to write a folder, and a character that does not show makes one name look like another. An emoji keeps the ones it is made of. */
+export const oddPath = (path: string) => path.includes('\\') || invisible(path.replace(/\p{Zs}/gu, ' '));
 const within = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
 
 /** Decides by its path alone whether a note may be used. Nothing of a note is read before this. */
 export class Gate {
   private closed: string[] = [];
   private bad: string[] = [];
+  private confirmed: Set<string>;
+  private folded = new Map<string, string>();
 
   constructor(private bounds: Bounds) {
+    this.confirmed = new Set(bounds.missing.map(fold));
     for (const raw of [...bounds.excluded, ...bounds.fixed]) {
+      if (!raw.trim()) continue; // An empty line in the settings names nothing.
       let key = '';
-      try { key = protectedKey(raw); } catch { /* It protects nothing as it is written, so it has to be confirmed. */ }
+      try { key = bare(protectedKey(raw)); } catch { /* It protects nothing as it is written, so it has to be confirmed. */ }
       if (key) this.closed.push(key); else this.bad.push(raw);
     }
   }
@@ -35,17 +44,28 @@ export class Gate {
 
   /** Exclusions that name nothing in the vault any more. A renamed folder would lose its protection without a word. */
   unsure(there: Iterable<string>) {
-    const known = new Set([...there].map(fold)), confirmed = new Set(this.bounds.missing.map(fold));
-    return [...this.bad, ...this.bounds.excluded.filter(raw => {
-      if (this.bad.includes(raw) || confirmed.has(fold(raw))) return false;
-      return !known.has(protectedKey(raw));
+    const exact = new Set(there);
+    let loose: Set<string> | undefined;
+    // Most are there just as they are written. Only for the others every name is compared loosely, and folded once.
+    const known = (raw: string) => exact.has(raw.split('/').map(part => part.trim()).filter(Boolean).join('/')) || (loose ??= new Set([...exact].map(path => this.fold(path)))).has(protectedKey(raw));
+    return [...this.bad.filter(raw => !this.confirmed.has(fold(raw))), ...this.bounds.excluded.filter(raw => {
+      if (!raw.trim() || this.bad.includes(raw)) return false;
+      // It exists again, so a later rename has to be confirmed anew.
+      if (known(raw)) { this.confirmed.delete(fold(raw)); return false; }
+      return !this.confirmed.has(fold(raw));
     })];
   }
 
+  private fold(path: string) {
+    let key = this.folded.get(path);
+    if (key === undefined) this.folded.set(path, key = fold(path));
+    return key;
+  }
+
   excluded(path: string) {
-    const parts = path.split('/'), key = fold(path);
-    return parts.some(part => !part || part.startsWith('.') || reserved(part))
-      || parts.slice(0, -1).some(part => fold(part) === 'templates')
+    const parts = path.split('/'), key = bare(fold(path));
+    return oddPath(path) || parts.some(part => !part.trim() || part.trimStart().startsWith('.') || reserved(part) || reserved(bare(part)))
+      || key.split('/').slice(0, -1).includes('templates')
       || this.closed.some(folder => within(key, folder));
   }
 
@@ -59,15 +79,26 @@ export class Gate {
 export type Kind = 'note' | 'chat' | 'excluded' | 'unreadable';
 type Yaml = (text: string) => unknown;
 
-/** The opening properties without their marks, null without any, or undefined while they are not closed. */
-export function opening(text: string): string | null | undefined {
-  const start = /^\ufeff?---[ \t]*(?:\r?\n|$)/.exec(text);
+/**
+ * The opening properties, with plain line ends and without their marks, null without any, or undefined while they are not closed.
+ * `whole` is false while more of the note is still to come.
+ */
+export function opening(text: string, whole = true): string | null | undefined {
+  text = text.replace(/\r(?!\n)/g, '\n');
+  const start = OPENS.exec(text);
   if (!start) return null;
-  const end = /^---[ \t]*(?:\r?\n|$)/m.exec(text.slice(start[0].length));
-  return end ? text.slice(start[0].length, start[0].length + end.index) : undefined;
+  const rest = text.slice(start[0].length), end = /^---[ \t]*(?:\r?\n|$)/m.exec(rest), block = end ? rest.slice(0, end.index) : undefined;
+  // After an empty line, or a character that does not show, this is no block of properties for Obsidian, only a rule. But someone who wrote "no" there meant it.
+  return start[1] && (end || whole) && !optsOut(block ?? rest) ? null : block;
 }
 
-const OPT_OUT = 'crosscheck-context';
+const OPENS = new RegExp(`^\\ufeff?([\\s${UNSEEN}]*)---[ \\t]*(?:\\r?\\n|$)`, 'u'), EMPTY = new RegExp(`^[\\s${UNSEEN}]*`, 'u');
+/** Whether so much of a note was read that it is clear if it starts with properties. */
+export const begun = (text: string) => !/^-{0,3}\s*$/.test(text.replace(EMPTY, ''));
+
+const BETWEEN = new RegExp(`[_\\s\\p{Pd}\\p{M}${UNSEEN}]`, 'gu');
+/** Also with an underscore, a space, a capital or something that does not show between the two words. */
+const optsOut = (s: string) => fold(s).replace(BETWEEN, '').includes('crosscheckcontext');
 
 /** Reads only the properties. Whatever cannot be read for certain counts as a note that may not be used. */
 export function judge(properties: string | null | undefined, parseYaml?: Yaml): Kind {
@@ -82,12 +113,14 @@ export function judge(properties: string | null | undefined, parseYaml?: Yaml): 
     return true;
   };
   for (const row of properties.split(/\r?\n/)) {
-    if (fold(row).includes(OPT_OUT) && !/^crosscheck-context:\s+true\s*$/.test(row)) return 'excluded';
+    if (optsOut(row) && !/^crosscheck[-_ ]?context:\s+true\s*$/i.test(row)) return 'excluded';
     if (!row.trim() || /^\s*#/.test(row)) continue;
     if (/^(?:\s|- |-$)/.test(row)) { if (!keys.size) return 'unreadable'; open += `\n${row}`; continue; }
-    if (!closedValue()) return 'unreadable';
+    if (!closedValue() || /^\?(?:\s|$)/.test(row)) return 'unreadable';
     const found = /^("[^"]*"|'[^']*'|[^\s:"'[\]{}&*!|>%@`][^:]*):(?:\s+(.*)|)$/.exec(row);
     if (!found) return 'unreadable';
+    // Only a real reader knows what an escape such as \x63 in a name stands for.
+    if (!parseYaml && found[1]!.startsWith('"') && found[1]!.includes('\\')) return 'excluded';
     const key = fold(found[1]!.replace(/^["']|["']$/g, '').trim());
     if (keys.has(key)) return 'unreadable';
     keys.add(key);
@@ -101,7 +134,7 @@ export function judge(properties: string | null | undefined, parseYaml?: Yaml): 
     if (value === null || value === undefined) return kind;
     if (typeof value !== 'object' || Array.isArray(value)) return 'unreadable';
     for (const [key, set] of Object.entries(value)) {
-      if (fold(key) === OPT_OUT && set !== true) return 'excluded';
+      if (optsOut(key) && set !== true) return 'excluded';
       if (fold(key) === 'crosscheck') kind = 'chat';
     }
   }

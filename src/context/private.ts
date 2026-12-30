@@ -1,4 +1,4 @@
-import { invisible } from '../agent-files/markdown';
+import { invisible, UNSEEN } from '../agent-files/markdown';
 
 /**
  * Finds what looks like a key or a personal detail. Both checks work on shapes and labels, so they can miss some, and
@@ -33,7 +33,7 @@ const VALUE_AFTER = [
   /<(?:password|passwd|passphrase|pwd|secret|token|api-?key)>\s{0,9}([^<\s][^<\n]{0,300})/gi,
 ];
 // Whatever stands after these is a secret, also several words. A name may be part of a longer one, such as PGPASSWORD.
-const PASS = '(?:pass(?:word|code|phrase)s?|passwd|pwd|(?<!\\p{L})pw|passw(?:o|ö)rt(?:er)?|kennw(?:o|ö)rt(?:er)?|contrase(?:ñ|n)as?|mots? de passe|(?<!\\p{L})(?:(?:wi-?fi|wlan|network|secret|access|api)[ _-]?(?:key|schl(?:ü|ue)ssel)|(?:recovery|backup|wiederherstellungs|rescue)[ _-]?(?:codes?|keys?|phrases?|schl(?:ü|ue)ssel)|seed[ _-]?phrases?|private[ _-]?key))';
+const PASS = '(?:pass(?:word|code|phrase)s?|passwd|pwd|(?<!\\p{L})p/?w|pa(?:ss|ß)w(?:o|ö)rt(?:er)?|kennw(?:o|ö)rt(?:er)?|contrase(?:ñ|n)as?|mots? de passe|(?<!\\p{L})(?:(?:wi-?fi|wlan|network|secret|access|api)[ _-]?(?:key|schl(?:ü|ue)ssel)|(?:recovery|backup|wiederherstellungs|rescue)[ _-]?(?:codes?|keys?|phrases?|schl(?:ü|ue)ssel)|seed[ _-]?phrases?|private[ _-]?key))';
 // These have other meanings, so what follows has to look like a secret too.
 const TOKEN = '(?:(?:access|auth|refresh|bot|api|client|app|license|licence|secret|encryption|signing)?[ _-]?(?:token|secret|key|schl(?:ü|ue)ssel)s?|zugangscode)';
 const PHRASE = '(?<!\\p{L})(?:mnemonic|seed)s?';
@@ -55,7 +55,10 @@ const PROSE = /^(?:in|on|at|the|a|an|not|no|never|only|stored|saved|kept|written
 const LABEL_LINE = new RegExp(`^[ \\t]*(?:#{1,6}[ \\t]|[-*+][ \\t]|\\*\\*)?(?:[^\\n:|]{0,40}(?:${PASS}|(?<![\\p{L}])(?:api[ _-]?keys?|tokens?))(?![\\p{L}])[^\\n:|]{0,30}|(?:pass|pin|puk)):?\\**[ \\t]*$`, 'iu');
 const PHRASE_LINE = /^[ \t]*(?:#{1,6}[ \t]|[-*+][ \t]|\*\*)?[^\n:|]{0,40}\b(?:mnemonic|seed)s?\b[^\n:|]{0,30}:?\**[ \t]*$/i;
 const KEY_COLUMN = new RegExp(`^[\\s*]*(?:${PASS}|${TOKEN}|PIN|pass)[\\s*]*$`, 'iu');
-const CODE_LINE = /^[ \t]*(?:[-*+]|\d+[.)])?[ \t]*(?:\[[ x]\])?[ \t]*[`"']?([A-Za-z0-9]{3,8}(?:[- ][A-Za-z0-9]{3,8}){1,7})[`"']?[ \t]*$/;
+const CODE_LINE = /^[ \t]*(?:>[ \t]{0,4}){0,9}(?:[-*+]|\d+[.)])?[ \t]*(?:\[[ x]\])?[ \t]*[`"']?([A-Za-z0-9]{3,8}(?:[- ][A-Za-z0-9]{3,8}){1,7})[`"']?[ \t]*$/;
+// "login: ada / hunter2" is how many people note a password.
+const LOGIN = /^[ \t]*(?:[-*+>][ \t]+)?[*_]{0,2}(?:log-?in|sign-?in|user(?:[ -]?name)?|account|creds?|credentials|wi-?fi|wlan|zug(?:ang(?:sdaten)?|(?:ä|ae)nge)|benutzer(?:name)?|nutzer(?:name)?|anmeldung|konto)(?![\p{L}\d])[^\n/|:=]{0,40}([:=]?)/iu;
+const PAIR = /^[ \t]*(?:[-*+>][ \t]+)?[*_]{0,2}(?:log-?in|creds?|credentials|wi-?fi|wlan|zug(?:ang(?:sdaten)?|(?:ä|ae)nge))(?![\p{L}\d])/iu, EMAIL = /^[^\s@]+@[^\s@]+\.\p{L}+$/u;
 const mixed = (s: string) => /\d/.test(s) && /\p{L}/u.test(s);
 
 /** The words of a wallet: twelve or more, all short and in small letters. */
@@ -68,22 +71,40 @@ function random(run: string) {
   return plain < run.length / 2;
 }
 
-/** A key with a zero-width space in it, or in full-width letters, is still a key. */
-function plainly(original: string): { text: string; at(i: number): number } {
+interface Plain { text: string; /** Where a character stands in the original. */ at(i: number): number }
+const SPACES = /[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, BLANK = /[\u115f\u1160\u2800\u3164\uffa0]/, GONE = new RegExp(`[${UNSEEN}]`, 'u'), MARK = /\p{M}/u;
+const ODD = new RegExp(`(?![\\t\\n\\r])[${UNSEEN}\\p{M}\\uff01-\\uff5e]`, 'u'), TWICE = new RegExp(`${BLANK.source}|\\p{M}`, 'u');
+
+/**
+ * A key with something in it that does not show, or in full-width letters, is still a key. What looks blank may stand
+ * between two words or inside one, and a mark may belong to its letter or not. Then the text is read both ways.
+ */
+function plainly(original: string): Plain[] {
   // Other spaces and line ends work the same, and keep their place.
-  const text = original.replace(/[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, ' ').replace(/[\u2028\u2029\u0085\v\f]|\r(?!\n)/g, '\n');
-  if (!/[\p{Default_Ignorable_Code_Point}\p{Cf}\uff01-\uff5e]/u.test(text)) return { text, at: i => i };
+  const text = original.replace(SPACES, ' ').replace(/[\u2028\u2029\u0085\v\f]|\r(?!\n)/g, '\n');
+  if (!ODD.test(text)) return [{ text, at: i => i }];
+  return TWICE.test(text) ? [stripped(text, false), stripped(text, true)] : [stripped(text, true)];
+}
+
+function stripped(text: string, all: boolean): Plain {
   const map: number[] = [];
-  let out = '', i = 0;
+  const out: string[] = [];
+  let i = 0;
   for (const char of text) {
-    const code = char.codePointAt(0)!, wide = code >= 0xff01 && code <= 0xff5e;
-    if (wide || !/[\p{Default_Ignorable_Code_Point}\p{Cf}]/u.test(char)) {
-      for (let k = 0; k < char.length; k++) map.push(i + k);
-      out += wide ? String.fromCharCode(code - 0xfee0) : char;
-    }
+    const code = char.codePointAt(0)!, at = i;
     i += char.length;
+    if (code < 127 && (code > 31 || code === 9 || code === 10 || code === 13)) { map.push(at); out.push(char); continue; }
+    if (!all && BLANK.test(char)) { map.push(at); out.push(' '); continue; }
+    if (MARK.test(char)) {
+      const letter = !all && out.length ? (out.at(-1)! + char).normalize('NFC') : '';
+      if (letter.length === 1) out[out.length - 1] = letter;
+      continue;
+    }
+    if (GONE.test(char)) continue;
+    const put = code >= 0xff01 && code <= 0xff5e ? String.fromCharCode(code - 0xfee0) : char;
+    for (let k = 0; k < put.length; k++) { map.push(at + k); out.push(put[k]!); }
   }
-  return { text: out, at: n => n < map.length ? map[n]! : text.length };
+  return { text: out.join(''), at: n => n < map.length ? map[n]! : text.length };
 }
 
 type Add = (start: number, value: string) => void;
@@ -151,9 +172,12 @@ function lines(text: string, add: Add) {
   for (const row of text.split('\n')) {
     const start = at, line = row.endsWith('\r') ? row.slice(0, -1) : row;
     at += row.length + 1;
+    const login = afterLogin(line);
+    if (login) add(start + line.length - login.length, login);
     const code = line.length < 120 ? CODE_LINE.exec(line) : null;
     if (code && mixed(code[1]!)) codes.push([start + line.indexOf(code[1]!), code[1]!]); else if (line.trim()) group();
-    if (/^\s*\|/.test(line)) {
+    // Not every table has bars at its ends.
+    if (/^\s*\|/.test(line) || (line.length < 2000 && line.includes('|') && (column >= 0 || line.split('|').some(cell => cell.length < 60 && KEY_COLUMN.test(cell))))) {
       const cells = line.split('|');
       // A table of test results has a column "Pass" too.
       if (column < 0) column = cells.findIndex(cell => cell.length < 60 && KEY_COLUMN.test(cell) && !(/^\s*pass\s*$/i.test(cell) && /\bfail/i.test(line)));
@@ -167,23 +191,37 @@ function lines(text: string, add: Add) {
     if (line.length < 100 && LABEL_LINE.test(line)) { under = 30; only = false; continue; }
     if (line.length < 100 && !under && PHRASE_LINE.test(line)) { under = 1; only = true; continue; }
     if (!under || !line.trim() || line.length > 400 || /^\s*(?:```|~~~)/.test(line)) continue;
-    const item = line.replace(/^\s*(?:[-*+]|\d+[.)])?\s*(?:\[[ x]\])?\s*/, ''), words = item.trim().split(/\s+/);
+    const item = line.replace(/^\s*(?:>[ \t]{0,4}){0,9}(?:[-*+]|\d+[.)])?\s*(?:\[[ x]\])?\s*/, ''), words = item.trim().split(/\s+/);
     const secret = only ? phrase(item) : (words.length === 1 && words[0]!.length >= 4 && !/^[\p{L}]+[.:]$/u.test(words[0]!)) || (code && /\d/.test(code[1]!)) || phrase(item);
     if (secret) { add(start + line.length - item.length, item); under--; } else under = 0;
   }
   group();
 }
 
+/** What stands after the name in a line such as "login: ada / hunter2", if it has a digit or a sign. */
+function afterLogin(line: string): string {
+  const view = line.slice(0, 400), label = LOGIN.exec(view);
+  if (!label) return '';
+  const from = label[0].length + /^[*_]{0,2}[ \t]*(?:https?:\/\/\S*)?/i.exec(view.slice(label[0].length))![0].length;
+  for (const { index } of view.matchAll(label[1] ? /[/|]/g : /(?<=\s)[/|](?=\s)/g)) {
+    if (index < from) continue;
+    const start = index + 1, rest = view.slice(start), part = rest.split(/[/|]/)[0]!;
+    const secret = part.split(/\s+/).some(word => word.length > 3 && !EMAIL.test(word) && (mixed(word) || /[_@#$%^&*+=~!]./.test(word) || (!!label[1] && /\d{4}|\p{L}-\p{L}/u.test(word))));
+    if (secret) return line.slice(start).trimStart();
+  }
+  // Without a bar: "wifi: hunter22" and "creds: ada hunter22".
+  if (label[1] && PAIR.test(view)) for (const word of view.slice(from).matchAll(/\S+/g)) if (word[0].length > 5 && mixed(word[0]) && !EMAIL.test(word[0])) return line.slice(from + word.index);
+  return '';
+}
+
 /** Replaces every likely key. This is the one list of keys, for shared memory too. Nothing else in Crosscheck gets to see the text before this. */
 export function hideKeys(text: string): { text: string; keys: number } {
-  const plain = plainly(text);
-  let out = '', from = 0, keys = 0, end = -1;
-  for (const [a, b] of keyRanges(plain.text)) {
-    if (b <= end) continue;
-    const start = plain.at(Math.max(a, end)), stop = plain.at(b - 1) + 1;
-    if (a > end) { out += text.slice(from, start) + HIDDEN; keys++; }
+  const ranges = plainly(text).flatMap(plain => keyRanges(plain.text).map(([a, b]): Range => [plain.at(a), plain.at(b)])).sort((a, b) => a[0] - b[0]);
+  let out = '', from = 0, keys = 0;
+  for (const [start, stop] of ranges) {
+    if (stop <= from) continue;
+    if (start > from || !keys) { out += text.slice(from, start) + HIDDEN; keys++; }
     from = stop;
-    end = b;
   }
   return { text: out + text.slice(from), keys };
 }
@@ -216,7 +254,13 @@ const HEALTH = [
 
 /** Real details, by their shape. A name, or an amount of money, is not one. */
 export function personalDetails(original: string): Detail[] {
-  const { text } = plainly(original), found = new Set<Detail>();
+  const found = new Set<Detail>();
+  for (const { text } of plainly(original)) for (const detail of details(text)) found.add(detail);
+  return [...found];
+}
+
+function details(text: string): Set<Detail> {
+  const found = new Set<Detail>();
   if (some(text, /[\p{L}\d._%+-]{1,64}@[\p{L}\d-]{1,63}(?:\.[\p{L}\d-]{1,63}){0,5}\.\p{L}{2,20}/gu)) found.add('email address');
   if (some(text, /(?<![\w./:-])\+\d{1,3}(?:[ ./()-]{0,3}\d){7,13}(?![\d-])/g) || some(text, /(?<![\w.,/:+-])\(?0\d{2,5}\)?(?:[ /-]{1,3}\d{2,8}){1,5}(?![\w-])/g, m => { const n = digits(m[0]).length; return n >= 8 && n <= 13; })
     || some(text, /(?<![\w.,/:+-])(?:\(\d{3}\) ?|\d{3}[-. ])\d{3}[-. ]\d{4}(?![\w-])/g)
@@ -232,7 +276,7 @@ export function personalDetails(original: string): Detail[] {
   if (HEALTH.some(shape => some(text, shape))) found.add('health details');
   const fields = new Set([...text.matchAll(FIELDS)].map(m => m[0].split(':')[0]!.trim().toLowerCase())).size;
   if (fields >= 3 || (fields && /^(?:type|category|tags?)\s*:.*\b(?:person|people|contact|kontakt)\b/im.test(text.slice(0, 2000)))) found.add('profile of a person');
-  return [...found];
+  return found;
 }
 
 /** Whether a text has characters that do not show. Scripts that need joiners to be written correctly do not count. */

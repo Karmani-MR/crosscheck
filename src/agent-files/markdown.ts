@@ -26,7 +26,9 @@ import { GFM, parser } from '@lezer/markdown';
 import type { Replacement } from './contract';
 
 const markdown = parser.configure(GFM);
-const hidden = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|[^\S ]/u;
+/** The one list of characters that do not show, for use inside the brackets of a pattern. */
+export const UNSEEN = '\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}\\u2800';
+const hidden = new RegExp(`[${UNSEEN}]|[^\\S ]`, 'u');
 export function invisible(line: string) {
   return hidden.test(line.replace(/(?<=[0-9#*])\ufe0f(?=\u20e3)|(?<=\p{Extended_Pictographic})\ufe0f|(?<=\p{Extended_Pictographic}(?:\ufe0f|\p{Emoji_Modifier})?)\u200d(?=\p{Extended_Pictographic})/gu, ''));
 }
