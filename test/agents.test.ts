@@ -396,10 +396,18 @@ test('The plan counts what does not show, says where it is, and sends it as it i
   s.write(monday, `${text}Fine.${tags} \u202eback\u202c \u{1f469}\u200d\u{1f4bb}\n`);
   s.write('Shop/Kay\u00adaks.md', 'Plain.');
   value(s.agents.turnOn(true));
-  const id = value(s.agents.saveAgent({ ...s.draft, instructions: 'Short.\u200b' }));
+  const name = 'Ed\u200bitor', job = 'Read\u2066 the map', folder = 'Bo\u034fats', refusedFolder = 'Do\u200bck';
+  mkdirSync(s.path(folder));
+  mkdirSync(s.path(refusedFolder));
+  refused(s.agents.saveAgent({ ...s.draft, folders: [{ path: refusedFolder, edit: true, create: true }] }), /unambiguous visible name/);
+  const id = value(s.agents.saveAgent({ ...s.draft, name, job, instructions: 'Short.\u200b',
+    folders: [...s.draft.folders, { path: folder, edit: true, create: true }] }));
   const plan = value(s.agents.prepare({ agent: id, task: 'Add owners.\u2066', notes: [monday, 'Shop/Kay\u00adaks.md'] }));
+  for (const part of [name, job, folder]) assert.ok(plan.text.includes(part));
   assert.deepEqual(plan.invisible, [
     { part: 'task', path: '', kind: 'direction', count: 1 }, { part: 'instructions', path: '', kind: 'invisible', count: 1 },
+    { part: 'role', path: '', kind: 'direction', count: 1 }, { part: 'role', path: '', kind: 'invisible', count: 1 },
+    { part: 'folder', path: folder, kind: 'invisible', count: 1 },
     { part: 'note', path: monday, kind: 'direction', count: 2 }, { part: 'note', path: monday, kind: 'invisible', count: 7 },
   ]);
   assert.deepEqual(plan.skipped.map(it => it.path), ['Shop/Kay\u00adaks.md'], 'the gate never sends such a name');

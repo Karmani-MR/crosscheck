@@ -16,6 +16,7 @@ try {
     await vault.createFolder('Guide');
     await vault.create('Guide/Map.md', 'Original map.\n');
     await vault.create('Guide/Pier.md', 'Meet at the pier.\u200b\n');
+    await vault.create('Guide/Trail.md', 'Take the south trail.\n');
     const agents = store.agents;
     agents.turnOn(true);
     window.attempts = 0;
@@ -86,14 +87,53 @@ try {
     assert.ok(saved.ok, saved.message);
     await check(change + ' changed', () => start.click());
   }
-  // Leave the preview open, scroll away from it and select another note.
-  await page.evaluate(() => {
+  const scrollAway = height => page.evaluate(height => {
     const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view;
     view.containerEl.style.width = '300px';
     const desk = view.containerEl.querySelector('.crosscheck-desk');
-    desk.style.height = '580px';
+    desk.style.height = height + 'px';
     desk.scrollTop = desk.querySelector('.crosscheck-desk-main').scrollTop = 0;
+    return [desk.clientWidth, desk.clientHeight];
+  }, height);
+  // A sticky bar can cover the centre of the preview in a short pane.
+  const inView = () => text.evaluate(el => {
+    const r = el.getBoundingClientRect(), x = r.left + r.width / 2;
+    for (let y = r.top + 10; y < r.bottom; y += 20) {
+      if (el.ownerDocument.elementFromPoint(x, y) === el) return true;
+    }
+    return false;
   });
+  const offscreen = async (name, height, change) => {
+    assert.deepEqual(await scrollAway(height), [300, height]);
+    assert.ok(await text.isVisible());
+    assert.equal(await inView(), false);
+    await change();
+    await check(name, async () => {
+      assert.ok(await text.isVisible());
+      assert.equal(await inView(), false);
+      await start.dblclick();
+    });
+    const visible = await inView();
+    console.log(name, 'preview in view:', visible);
+    if (!visible) failures.push(name + ': preview not in view');
+    await o.shot('check-' + name.replaceAll(' ', '-').toLowerCase());
+  };
+  await offscreen('Picked note edited at 300x580', 580, async () => {
+    await page.evaluate(async () => {
+      const { vault, workspace } = window.app;
+      await vault.modify(vault.getFileByPath('Guide/Map.md'), 'Map with a new route.\n');
+      workspace.trigger('layout-change');
+    });
+    await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Map with a new route.'));
+  });
+  await offscreen('Note added at 300x300', 300, async () => {
+    const trail = desk.locator('[data-note="Guide/Trail.md"]:visible');
+    await trail.evaluate(el => el.scrollIntoView({ block: 'start' }));
+    await trail.click();
+    await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Take the south trail.'));
+  });
+  // Leave the preview open, scroll away from it and select another note.
+  await scrollAway(580);
   if (await action('add-notes').count()) await action('add-notes').click();
   await desk.locator('[data-note="Guide/Pier.md"]:visible').click();
   if (await action('add-notes').count()) await action('add-notes').click();
