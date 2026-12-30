@@ -25,7 +25,7 @@ function makeSetup(files: Record<string, string>, more: { ais?: string[]; bounds
   const shelf = shelfOf({ 'Private/Diary.md': 'Private.', ...files }), state = { bounds: more.bounds ?? baseBounds(), ais: new Set(more.ais ?? ['codex']) };
   const rules: Rules = { bounds: () => state.bounds, about: more.about ?? (() => ({})), allowed: ai => state.ais.has(ai), always: () => [], version: () => 1 };
   // Its `read` is looked up each time, because some tests replace it.
-  const below = withRaw({ ...shelf, read: (path, may) => shelf.read(path, may), version: () => 1 }), finder = new Finder(below, { pause: async () => {} });
+  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], read: (path, may) => shelf.read(path, may), version: () => 1 }), finder = new Finder(below, { pause: async () => {} });
   return { shelf, state, finder, notes: new NotesConnector(finder, below, rules) };
 }
 

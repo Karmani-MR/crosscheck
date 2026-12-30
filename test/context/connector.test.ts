@@ -37,7 +37,7 @@ function setup(more: { bounds?: Bounds | undefined; ais?: string[]; always?: { p
   const now = { bounds: 'bounds' in more ? more.bounds : bounds(), ais: new Set(more.ais ?? ['codex']), always: more.always ?? [], broken: false, version: 0 };
   const rules: Rules = { bounds: () => { if (now.broken) throw new Error('unknown'); return now.bounds; }, about: more.about ?? (() => ({})), allowed: ai => now.ais.has(ai), always: () => now.always, version: () => now.version };
   // Not the shelf itself, whose functions some tests replace later.
-  const below = withRaw({ ...shelf, notes: () => shelf.notes(), folders: () => shelf.folders(), read: (path, may) => shelf.read(path, may), version: counting(shelf) }), finder = new Finder(below, { pause: async () => {} });
+  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], notes: () => shelf.notes(), folders: () => shelf.folders(), read: (path, may) => shelf.read(path, may), version: counting(shelf) }), finder = new Finder(below, { pause: async () => {} });
   return { shelf, now, finder, notes: new NotesConnector(finder, below, rules) };
 }
 const asking = (question: string, more = {}) => ({ question, always: [], last: [], added: [], removed: [], written: {}, ...more });
@@ -355,8 +355,8 @@ test('only the block asks for text, and the connector writes nothing', () => {
 
 test('nothing but the connector can get text of notes for an AI', () => {
   const all = readdirSync('src', { recursive: true, encoding: 'utf8' }).map(file => file.replaceAll('\\', '/')).filter(file => file.endsWith('.ts'));
-  // It creates the finder and hands it to the connector, and does nothing else with it but tell it what changed.
-  const maker = 'app/notes.ts', own = (file: string) => file.startsWith('context/');
+  // It makes the finder and the connector with one shelf, and passes what changed to the connector only.
+  const maker = 'app/note-shelf.ts', own = (file: string) => file.startsWith('context/');
   const has = (file: string, what: RegExp) => what.test(readFileSync(`src/${file}`, 'utf8'));
   for (const file of all) {
     if (file !== 'context/connector.ts' && file !== 'context/index.ts') assert.ok(!has(file, /\basBlock\b/), `${file} makes a block`);
@@ -364,7 +364,8 @@ test('nothing but the connector can get text of notes for an AI', () => {
     assert.ok(!has(file, /\b(?:Finder|diskReader|NotesConnector|chooseParts)\b/), `${file} reads past the connector`);
     assert.ok(!has(file, /\.mayUse\(/) || file.startsWith('agent-files/') || file === 'app/agents.ts', `${file} takes text from mayUse`);
   }
-  if (all.includes(maker)) assert.ok(!has(maker, /finder\.(?:open|find)\b/), 'only the connector asks the finder');
+  assert.ok(all.includes(maker));
+  for (const file of all) if (!own(file)) assert.ok(!has(file, /finder\.(?:open|find|changed|renamed|use)\b/), `${file} goes past the connector to the finder`);
 });
 
 test('a chat that is being opened when other chats are switched off does not come back', async () => {
@@ -483,7 +484,7 @@ test('what was opened or shown before a permission changed no longer counts', as
 });
 
 test('a permission that was taken away and given back unseen counts as a change', async () => {
-  const shelf = shelfOf(files()), below = withRaw({ ...shelf, version: () => 1 });
+  const shelf = shelfOf(files()), below = withRaw({ ...shelf, stamp: path => shelf.files[path], version: () => 1 });
   let version = 1;
   const rules: Rules = { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => version };
   const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, rules), path = 'People/Ada.md';
@@ -716,8 +717,8 @@ test('a list or an AI that the caller changes while pack reads changes nothing i
     const packed = await it.notes.pack(who, list);
     if (packed.ok) assert.deepEqual(packed.notes.map(note => note.path), before.map(note => note.path), String(when));
     else assert.ok(packed.changed.some(({ path }) => path === before[1]!.path), String(when));
-    // The last read of the second note is the fourth, so only a change after that can go unnoticed here.
-    assert.equal(packed.ok, when === 4, String(when));
+    // Also after the last read of the second note, because its file is looked at once more.
+    assert.equal(packed.ok, false, String(when));
   }
 });
 
@@ -728,7 +729,7 @@ test('what a chat was shown does not count for an agent with the same AI', async
 });
 
 test('a shelf written as a class keeps all it has', async () => {
-  class Written { constructor(private from: ReturnType<typeof shelfOf>) {} notes() { return this.from.notes(); } folders() { return this.from.folders(); } links(path: string) { return this.from.links(path); } read(path: string, may: Parameters<typeof this.from.read>[1]) { return this.from.read(path, may); } version() { return 7; } }
+  class Written { constructor(private from: ReturnType<typeof shelfOf>) {} gone(paths: string[]) { return this.from.gone(paths); } notes() { return this.from.notes(); } folders() { return this.from.folders(); } links(path: string) { return this.from.links(path); } read(path: string, may: Parameters<typeof this.from.read>[1]) { return this.from.read(path, may); } version() { return 7; } stamp(path: string) { return this.from.files[path]; } }
   const shelf = withRaw(new Written(shelfOf(files())));
   assert.ok(shelf.notes().length && shelf.folders().length && shelf.links('Shop/Rain policy.md') && shelf.version() === 7);
   assert.equal(shelf.raw('Shop/Rain policy.md'), undefined);
@@ -737,7 +738,7 @@ test('a shelf written as a class keeps all it has', async () => {
 });
 
 test('a text nobody was shown is refused even if nothing is known about its raw text', async () => {
-  const shelf = shelfOf(files()), below = { ...withRaw({ ...shelf, version: () => 1 }), raw: () => undefined };
+  const shelf = shelfOf(files()), below = { ...withRaw({ ...shelf, stamp: path => shelf.files[path], version: () => 1 }), raw: () => undefined };
   const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => 1 });
   const path = 'Shop/Rain policy.md', { print, text } = (await notes.openForUser(path))!;
   assert.deepEqual(why(await notes.pack(CODEX, [{ path, print, text }])), [{ path, why: 'changed' }]);
@@ -746,7 +747,7 @@ test('a text nobody was shown is refused even if nothing is known about its raw 
 test('no answer goes through the whole vault again while its paths stay the same', () => {
   const shelf = shelfOf(files());
   let walks = 0, version = 1;
-  const below = withRaw({ ...shelf, notes: () => { walks++; return shelf.notes(); }, version: () => version });
+  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], notes: () => { walks++; return shelf.notes(); }, version: () => version });
   const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => 1 });
   notes.mayRead('Shop/Rain policy.md', CODEX);
   const once = walks;
@@ -832,8 +833,10 @@ test('a folder he has with a character that does not show can be used, also one 
   await both('Tours\u200b/Kayak.md', 'yes');
   await both('Private\u200b/Diary.md', 'no');
   it.shelf.files['Later\u200b/New.md'] = 'New.';
+  it.finder.changed('Later\u200b/New.md');
   await both('Later\u200b/New.md', 'yes');
   delete it.shelf.files['Later\u200b/New.md'];
+  it.finder.changed('Later\u200b/New.md');
   await both('Later\u200b/New.md', 'no');
 });
 
@@ -902,6 +905,8 @@ test('an excluded folder that gets a new name stops every question, also if a no
     assert.equal(earlier([one]), undefined);
     it.shelf.files['Health old/Visit.md'] = it.shelf.files['Health/Visit.md']!;
     delete it.shelf.files['Health/Visit.md'];
+    // As Obsidian tells it if another program did it: the new note, then the old one.
+    it.finder.changed('Health old/Visit.md'); it.finder.changed('Health/Visit.md');
     const no = { use: 'no', why: 'confirm' }, read = it.shelf.asked.length;
     for (const path of ['Health old/Visit.md', 'Health.md', one.path]) {
       assert.deepEqual([it.notes.mayRead(path, CODEX), it.notes.mayUse(path, 'kayak', CODEX), it.notes.mayName(path.split('/')[0]!, CODEX), it.notes.standing(path)], [no, no, no, 'confirm'], path);
@@ -962,40 +967,26 @@ test('an excluded folder whose name another folder takes stops every question un
   }
 });
 
-test('the questions he has not answered yet reach the finder as they were saved', () => {
-  const open = ['Health', 'Büro/Ärzte', 'health '], saved = { ...bounds({ excluded: ['Private', ...open] }), open }, it = setup({ bounds: saved });
+test('the two saved lists reach the finder as they were saved, and what it saves later starts nothing again', () => {
+  const open = ['Health', 'Büro/Ärzte', 'health '], missing = ['Gone', '../x'], saved = { ...bounds({ excluded: ['Private', ...open, ...missing], missing }), open }, it = setup({ bounds: saved });
   const handed: unknown[] = [], use = it.finder.use.bind(it.finder);
   it.finder.use = next => { handed.push(structuredClone(next)); use(next); };
   it.notes.refresh();
   assert.deepEqual(handed, [saved]);
-  // An answer takes the entry off this list alone, and the finder hears of it at once.
-  const answered = { ...saved, open: open.slice(1) };
-  it.now.bounds = answered;
+  const later = it.notes.watch(CODEX)([]);
+  it.now.bounds = { ...saved, open: open.slice(1), missing: [] };
   it.notes.refresh();
-  assert.deepEqual(handed, [saved, answered]);
-  assert.deepEqual(open, ['Health', 'Büro/Ärzte', 'health '], 'the saved list itself stays as it is');
-});
-
-test('the connector adds nothing to what is excluded, and an entry that cannot be read stops the notes only as long as it is there', async () => {
-  for (const list of ['fixed', 'excluded'] as const) for (const one of ['/', '../x']) {
-    const right = bounds(), it = setup({ bounds: right }), handed: unknown[] = [], use = it.finder.use.bind(it.finder);
-    it.finder.use = given => { handed.push(given); use(given); };
-    const shown = kept((await find(it)).notes);
-    assert.ok(shown.length);
-    assert.deepEqual(handed, handed.map(() => right));
-    it.now.bounds = bounds({ [list]: [...right[list], one] });
-    const stopped = await it.notes.find(CODEX, asking('kayak'));
-    assert.deepEqual([stopped.refusal, stopped.missing, stopped.unreadable, stopped.notes], ['confirm', [one], [one], []], 'it is named, so that it can be corrected');
-    assert.ok(!(await it.notes.pack(CODEX, shown)).ok);
-    it.now.bounds = right;
-    assert.ok(kept((await find(it)).notes).length, 'corrected');
-  }
+  assert.equal(it.notes.watch(CODEX)([]), later);
+  assert.deepEqual(handed, [saved]);
+  assert.deepEqual([open, missing], [['Health', 'Büro/Ärzte', 'health '], ['Gone', '../x']], 'the saved lists themselves stay as they are');
 });
 
 test('the screen is told which exclusions he can confirm and which he can only correct', async () => {
   const it = setup({ bounds: bounds({ excluded: ['Private', 'Renamed', '../x', './Gone', 'Shop!'], missing: ['../x', 'Shop!'] }) }), doubts = async () => { const { state, refusal, missing, unreadable } = await it.notes.find(CODEX, asking('kayak')); return [state, refusal, [...missing].sort(), [...unreadable].sort()]; };
   assert.deepEqual(await doubts(), ['confirm', 'confirm', ['../x', './Gone', 'Renamed', 'Shop!'], ['../x', 'Shop!']]);
-  it.now.bounds = bounds({ excluded: ['Private', 'Renamed'], missing: ['Renamed'] });
+  it.now.bounds = bounds({ excluded: ['Private', 'Renamed'] });
+  assert.deepEqual(await doubts(), ['confirm', 'confirm', ['Renamed'], []]);
+  assert.equal(await it.notes.confirm('Renamed', it.finder.doubts()[0]!.print), true);
   assert.deepEqual(await doubts(), ['ready', undefined, [], []]);
   assert.deepEqual(it.shelf.asked.filter(path => path.startsWith('Private')), []);
 });

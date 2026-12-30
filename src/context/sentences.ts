@@ -16,3 +16,9 @@ export const MEMORIES_ONLY = "This question comes from Crosscheck, a plugin in t
 
 /** For whoever asked for notes, never for an AI: `find` fails with this, so that it cannot look as if no note fitted. */
 export const NO_LIST = 'The list of notes in the vault could not be read.';
+
+/** The finder keeps the question open then. It holds no path, because an error can end up in a log. */
+export const NOT_SAVED = 'This could not be saved.';
+
+/** Stands next to the list of exclusions in the settings, word for word. */
+export const EXCLUDE_FOLDERS = 'Exclude a folder rather than a single note for anything that must never be used. If another program renames or copies files, or files change while Obsidian is closed, check this list.';

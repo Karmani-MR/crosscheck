@@ -58,11 +58,15 @@ export type Packed =
 export interface Connector extends Policy {
   /** The list for the screen. Reads nothing if this AI may not get notes. Fails with NO_LIST if the vault's list cannot be read, and everything else then says 'unreadable'. */
   find(who: Who, ask: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }>;
-  /**
-   * For every rename Obsidian tells of, of a folder and of a note, not of other files, also while no AI may get notes.
-   * All of one rename belong in the same turn, in any order, and nothing may be waited for in between.
-   */
+  /** For every rename Obsidian tells of, of a folder and of a note, not of other files, in the order they come and also while no AI may get notes. */
   renamed(from: string, to: string): void;
+  /** For every note Obsidian says is new, changed or gone, also while no AI may get notes. Nothing else tells the finder. After a renamed note come both of its paths. */
+  changed(path: string): void;
+  /**
+   * He says that an exclusion is right as the question says. `shown` is the `print` of the question that was on the screen when he pressed, never of a new one.
+   * True once it is saved. False if it can only be corrected or removed, or if the question is another one or closed by now. Fails with NOT_SAVED if it could not be saved, and then the question stays open.
+   */
+  confirm(entry: string, shown: string): Promise<boolean>;
   /** The whole text as the user may see it, before he adds or marks it. */
   open(who: Who, path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } & Pick<Found, 'passwordLines' | 'passwordPlace'> | undefined>;
   /** The same for the user alone: to mark a note in the settings, or to remember something from it. No AI is about to get it, so it never counts as opened for one. */
@@ -73,9 +77,11 @@ export interface Connector extends Policy {
   pack(who: Who, kept: Kept[], room?: number): Promise<Packed>;
   /**
    * For an agent run, called once before its first `mayRead`. What it returns is asked right before the text leaves, as `stillAllowed`:
-   * with the notes `mayUse` and the folders `mayName` allowed, it says why they may not go, or undefined. It answers at once and reads nothing.
+   * with the notes `mayUse` and the folders `mayName` allowed, it says why they may not go, or undefined. It answers at once and reads no text. It asks the disk about each of these notes, and last whether the excluded folders are still there, so call it last, wait for nothing after it, and do not call it while he types.
    * Any choice that changed since `watch` stops it, also one that was taken back. Without notes only that counts.
-   * An edit that nothing has read since then stays unnoticed. In the vault a changed note is read again after Obsidian's event, and an agent run reads each of its notes once more right before it starts.
+   * Every note has to be what the finder read last, with its keys. If the finder is behind, the run is refused until it has read the note again.
+   * It counts as changed from Obsidian's event on, or if its file has another size, time or number, also if the text is the same. So have the finder read each note (`openForUser`) right before `mayUse`.
+   * What stays unnoticed is a change in the moment between this last look and the send, or one the file system does not show in size, times or file number.
    */
   watch(who: Who): (checked: Checked[]) => string | undefined;
 }

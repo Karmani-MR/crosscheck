@@ -22,9 +22,9 @@ const kept = (notes: Found[]): Kept[] => notes.filter(note => note.state === 'in
 
 /** `hook` runs before each reading of a note, with how many there were. */
 async function setup(files = base(), about: Rules['about'] = () => ({})) {
-  const shelf = shelfOf(files), now = { excluded: [] as string[], whole: true, allowed: true, about, always: [] as { path: string; print: string }[], version: 0 }, hook: { fn?: (n: number) => Promise<void>; n: number } = { n: 0 };
+  const shelf = shelfOf(files), now = { excluded: [] as string[], whole: true, allowed: true, about, always: [] as { path: string; print: string }[], version: 0 }, hook: { fn?: (n: number) => Promise<void>; n: number; blind?: true } = { n: 0 };
   let last = '', version = 0;
-  const low = { notes: () => shelf.notes(), folders: () => shelf.folders(), links: (path: string) => shelf.links(path), version: () => { const list = Object.keys(shelf.files).join('\n'); if (list !== last) { last = list; version++; } return version; }, read: async (...[path, may]: Parameters<typeof shelf.read>) => { hook.n++; await hook.fn?.(hook.n); return shelf.read(path, may); } };
+  const low = { stamp: (path: string) => hook.blind ? 'the same' : shelf.files[path], notes: () => shelf.notes(), folders: () => shelf.folders(), gone: (paths: string[]) => shelf.gone(paths), links: (path: string) => shelf.links(path), version: () => { const list = Object.keys(shelf.files).join('\n'); if (list !== last) { last = list; version++; } return version; }, read: async (...[path, may]: Parameters<typeof shelf.read>) => { hook.n++; await hook.fn?.(hook.n); return shelf.read(path, may); } };
   const below = withRaw(low), finder = new Finder(below, { pause: async () => {} });
   const notes = new NotesConnector(finder, below, { bounds: () => ({ whole: now.whole, folders: [], excluded: now.excluded, fixed: [], missing: [], chats: false }), about: ai => now.about(ai), allowed: () => now.allowed, always: () => now.always, version: () => now.version });
   notes.refresh();
@@ -59,6 +59,15 @@ test('whatever changes while pack reads, a text goes out only as he saw it', asy
     const packed = await it.notes.pack(CODEX, list);
     if (!done) await act();
     assert.ok(!packed.ok || packed.still() !== undefined, `${name}, note ${which + 1}, before reading ${at}`);
+    if (always || !packed.ok) { runs++; continue; }
+    // The same change, but nothing of Crosscheck has read it yet when the text is packed. Only the last look at the file finds it.
+    const quiet = await setup(), seen = kept((await quiet.notes.find(CODEX, asking())).notes);
+    quiet.hook.n = 0;
+    let changed = false;
+    quiet.hook.fn = async n => { if (n === at) { changed = true; change(quiet, path); } };
+    const late = await quiet.notes.pack(CODEX, seen);
+    if (!changed) change(quiet, path);
+    assert.ok(!late.ok || late.still() !== undefined, `${name}, note ${which + 1}, unread, before reading ${at}`);
     runs++;
   }
   assert.equal(runs, 3 * 21 + 7 * 42);
@@ -80,6 +89,30 @@ test('watch refuses a print that nobody allowed, and a newer text or a no ends t
     it.notes.mayUse(RAIN, text, AGENT);
     assert.equal(go(), undefined, 'the last answer counts');
   }
+});
+
+test('watch lets through only the text the finder read last, not whatever that was when the text was checked', async () => {
+  const ways: [string, (it: It) => void][] = [
+    ['edited', it => { it.shelf.files[RAIN] = 'NEW'; }], ['marked false', it => { it.shelf.files[RAIN] = NEVER; }], ['replaced', it => { delete it.shelf.files[RAIN]; it.shelf.files[RAIN] = 'Another note.'; }],
+    ['not readable', it => { it.hook.fn = async () => { throw new Error('EIO'); }; }],
+  ];
+  for (const [name, change] of ways) {
+    const it = await setup(), old = it.shelf.files[RAIN]!, stop = it.notes.watch(AGENT);
+    change(it);
+    await it.notes.openForUser(RAIN);
+    const yes = it.notes.mayUse(RAIN, old, AGENT);
+    assert.ok(yes.use === 'yes');
+    assert.ok(stop([{ path: RAIN, print: yes.print }]), name);
+  }
+  // The agent has read a newer text than the finder.
+  const it = await setup(), stop = it.notes.watch(AGENT);
+  it.shelf.files[RAIN] = '# Rain policy\n\nNew words.';
+  const yes = it.notes.mayUse(RAIN, it.shelf.files[RAIN], AGENT);
+  assert.ok(yes.use === 'yes');
+  assert.ok(stop([{ path: RAIN, print: yes.print }]), 'the finder is behind');
+  it.notes.changed(RAIN);
+  await it.finder.ready();
+  assert.equal(stop([{ path: RAIN, print: yes.print }]), undefined);
 });
 
 test('a note that is left out passes watch only if he opened this text for this AI and added it to the run', async () => {
@@ -122,7 +155,7 @@ test('a note that cannot be read any more after pack stops the text', async () =
 
 test('of two readings of one note the one that began last counts, and a failed one leaves a mark', async () => {
   const waits: ((text: string | null | Error) => void)[] = [], shelf = shelfOf({});
-  const raw = withRaw({ ...shelf, version: () => 1, read: (_path, may) => new Promise((done, fail) => { may(null); waits.push(text => { if (text instanceof Error) fail(text); else done(text); }); }) });
+  const raw = withRaw({ ...shelf, stamp: () => 'the same', version: () => 1, read: (_path, may) => new Promise((done, fail) => { may(null); waits.push(text => { if (text instanceof Error) fail(text); else done(text); }); }) });
   const read = () => raw.read('A.md', () => true);
   assert.equal(raw.raw('A.md'), undefined);
   const one = read(), two = read();
@@ -208,7 +241,7 @@ test('the name of a folder waits for a note in it that was really read and may b
   const it = await setup({ ...base(), 'Hidden/One.md': NEVER, 'Mixed/One.md': NEVER, 'Mixed/Two.md': 'Plain.', 'Later/One.md': 'Plain.' }), may = (folder: string) => it.notes.mayName(folder, CODEX).use;
   assert.deepEqual(['Hidden', 'Mixed', 'Later'].map(may), ['no', 'yes', 'yes']);
   it.shelf.files['Later/One.md'] = NEVER;
-  it.finder.changed('Later/One.md');
+  it.notes.changed('Later/One.md');
   assert.equal(may('Later'), 'no', 'not by what it was before');
   let go!: () => void, reading = false;
   it.hook.fn = () => new Promise(done => { reading = true; go = done; });
@@ -220,7 +253,7 @@ test('the name of a folder waits for a note in it that was really read and may b
   assert.equal(may('Later'), 'no');
   delete it.shelf.files['Hidden/One.md'];
   it.shelf.files['Hidden/One.md'] = 'Plain.';
-  it.finder.changed('Hidden/One.md');
+  it.notes.changed('Hidden/One.md');
   await it.finder.ready();
   assert.equal(may('Hidden'), 'yes');
 });

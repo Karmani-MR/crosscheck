@@ -26,7 +26,7 @@ function setup(files: Record<string, string> = base(), b: Bounds = bounds()) {
   const shelf = shelfOf(files);
   const now = { bounds: b, version: 0 };
   const rules: Rules = { bounds: () => now.bounds, about: () => ({}), allowed: ai => ai === 'codex' || ai === 'claude', always: () => [], version: () => now.version };
-  const below = withRaw({ ...shelf, notes: () => shelf.notes(), folders: () => shelf.folders(), read: (p, may) => shelf.read(p, may), version: counting(shelf) });
+  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], notes: () => shelf.notes(), folders: () => shelf.folders(), read: (p, may) => shelf.read(p, may), version: counting(shelf) });
   const finder = new Finder(below, { pause: async () => {} });
   return { shelf, now, finder, notes: new NotesConnector(finder, below, rules) };
 }
