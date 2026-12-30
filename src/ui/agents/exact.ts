@@ -1,6 +1,6 @@
 import { markedText } from '../../hidden';
 import type { AgentView, Plan } from '../../app/agents-contract';
-import { button, named } from '../dom';
+import { button, named, onScreen } from '../dom';
 import { hiddenWords } from '../hidden';
 
 export function explainMarks(parent: HTMLElement, { invisible }: Plan) {
@@ -53,22 +53,20 @@ export class ExactText {
 
   /** A press that opens the preview cannot also launch a run. */
   checked(plan: Plan) {
-    if (this.current !== plan.text || !this.onScreen) return false;
+    if (this.current !== plan.text || !onScreen(this.start)) return false;
     if (this.opened) return true;
     this.open();
     return false;
   }
 
-  private get onScreen() { return this.start.isShown() && this.start.doc.visibilityState === 'visible'; }
-
   resized() {
-    if (!this.marked || !this.opened || this.onScreen) return;
+    if (!this.marked || !this.opened || onScreen(this.start)) return;
     this.opened = false;
     this.show(this.toggle.getAttribute('aria-expanded') === 'true');
   }
 
   open() {
-    if (!this.onScreen) return;
+    if (!onScreen(this.start)) return;
     this.opened = true;
     this.show(true);
     this.text.scrollIntoView({ block: 'center' });
