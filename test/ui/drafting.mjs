@@ -446,7 +446,7 @@ try {
 
   await check('Another AI that may see folder names gets those in the form only at the second press', async () => {
     for (const ticked of [false, true]) {
-      await fresh();
+      await fresh(900, ticked ? 'dark' : 'light');
       await withList();
       if (!ticked) await field('folder-names').uncheck();
       await field('draft-ai').selectOption('claude');
@@ -454,6 +454,7 @@ try {
       await press('ask-draft');
       await has(/Nothing was sent yet\. The form has folder names that an AI may have written and that Claude has not seen: Bookings\/Archive\./);
       assert.deepEqual(await at('.crosscheck-exact-text mark').allTextContents(), ['Bookings/Archive']);
+      assert.doesNotMatch(await at('.crosscheck-exact-text mark').evaluate(e => getComputedStyle(e).backgroundColor), /^(transparent|rgba\(0, 0, 0, 0\)|rgb\(255, 255, 0\))$/, "Obsidian's own highlight, in this version too");
       const exact = await exactText();
       await at('[data-action="ask-draft"]').click();
       assert.deepEqual(await askedOf(), ['codex'], 'not by a double click');

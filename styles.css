@@ -596,7 +596,7 @@
 .crosscheck-sent strong { font-size: var(--font-ui-small); font-weight: var(--font-semibold); }
 .crosscheck-sent .crosscheck-faint { margin-top: 2px; }
 .crosscheck-exact-text { display: block; width: 100%; height: 280px; margin-top: 8px; resize: vertical; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); line-height: 1.55; }
-.crosscheck-exact-text mark { background: var(--text-highlight-bg); color: inherit; }
+.crosscheck-exact-text mark { background: var(--text-highlight-bg, var(--highlight-background-yellow)); color: inherit; }
 .crosscheck-run-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 16px; }
 .crosscheck-run-bar .crosscheck-faint { flex: 1 1 260px; font-size: var(--font-ui-smaller); }
 @container crosscheck (max-width: 600px) {
