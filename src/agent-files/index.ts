@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Checked, Policy } from '../context/contract';
+import type { Checked } from '../context/contract';
 import type { Review } from './contract';
 import { expectedFor, lastLook } from './send-check';
 import { checkRead, checkUse, disconnected, folderProblem, leftOut, notSent, RefusedNote, safePath, unchanged, vaultProblem, type Access as NoteAccess, type AgentPolicy, type Usable } from './permission';
@@ -502,12 +502,24 @@ export class FileGate {
     return image;
   }
 
-  /** Throws unless the note choice and exclusions of now still allow this step. */
-  private stillAllowed({ policy, who }: NoteAccess, s: Step, wrote: ReadonlySet<string>) {
+  /** Throws unless the note choice and exclusions of now still allow this step. `made` are the new notes this action wrote. */
+  private stillAllowed({ policy, who }: NoteAccess, s: Step, made: readonly Step[]) {
     check(policy === this.resolvePolicy(), withdrawn);
-    let may: ReturnType<Policy['mayName']>;
-    try { may = s.before ? policy.mayRead(pathOf(s), who) : policy.mayName(s.grant.path, who); } catch { check(false, withdrawn); }
-    check(may.use === 'yes' || (!s.before && may.why === 'unreadable' && wrote.has(s.grant.path)), withdrawn);
+    let yes = false;
+    try {
+      const may = s.before ? policy.mayRead(pathOf(s), who) : policy.mayName(s.grant.path, who);
+      yes = may.use === 'yes';
+      // A folder that was empty until this action's own first note there has nothing the finder read yet.
+      if (!yes && may.use === 'no' && may.why === 'unreadable' && !s.before && policy.mayFill) {
+        const ours = made.filter(m => m.grant.path === s.grant.path).map(m => {
+          const image = this.guard.read(m.grant, m.name);
+          check(image && image.text === m.after?.text, withdrawn);
+          return { path: pathOf(m), text: image.text };
+        });
+        yes = policy.mayFill(s.grant.path, ours, who);
+      }
+    } catch { /* what cannot be told is a no */ }
+    check(yes, withdrawn);
   }
 
   private async change(s: Step, undo: boolean, control: Access, start: () => void, copy?: Step, mode?: number, localNotes?: string[], allowed?: () => void) {
@@ -564,7 +576,7 @@ export class FileGate {
     try {
       this.journal.save(run, mode === 'apply');
       // Folders this very action has written to, which the finder may not have read again yet.
-      const wrote = new Set<string>();
+      const made: Step[] = [];
       for (const entry of run.entries) {
         if (only && !only.has(entry)) continue;
         if (!permitted(control, undo) || (undo && entry.state === 'held')) {
@@ -594,7 +606,7 @@ export class FileGate {
             }
             this.current(s, undo);
             // Every step of a change before its first one: a move must not copy from a note that is no longer allowed.
-            if (access && !undo) this.stillAllowed(access, s, wrote);
+            if (access && !undo) this.stillAllowed(access, s, made);
           }
         } catch (error) {
           entry.state = 'conflict';
@@ -610,9 +622,9 @@ export class FileGate {
             // The new copy of a moved note goes only when the original is known to be in its place.
             const copy = undo && entry.kind === 'move' && s === entry.steps[0] ? entry.steps[1] : steps[i - 1];
             const mode = entry.kind === 'move' ? entry.steps[1]?.before?.mode : undefined;
-            const allowed = access && !undo ? () => this.stillAllowed(access, s, wrote) : undefined;
+            const allowed = access && !undo ? () => this.stillAllowed(access, s, made) : undefined;
             await this.change(s, undo, control, () => { started = true; }, copy, mode, entry.localNotes, allowed);
-            wrote.add(s.grant.path);
+            if (!s.before) made.push(s);
             s.state = undo ? 'undone' : 'done';
           } catch (error) {
             entry.state = permitted(control, undo) ? 'conflict' : 'stopped';

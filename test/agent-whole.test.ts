@@ -1,6 +1,7 @@
 // The whole-vault choice, through the real gate, the real process code and a stand-in for Codex.
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { FileGate } from '../src/agent-files';
 import { NotesConnector } from '../src/context/connector';
 import { diskLook, diskReader } from '../src/context/disk';
@@ -90,8 +91,8 @@ async function chosen(t: Parameters<typeof setup>[0], answer: (prompt: string) =
   const s = ready(t, answer);
   s.write('Landing.md', 'Landing');
   let choice: Pick<Bounds, 'whole' | 'folders'> = { whole: false, folders: ['Shop'] }, version = 1;
-  const names = [...EVERY, 'Landing.md'];
-  s.around.tree = () => ({ folders: ['Shop', 'Archive', 'Other', 'Shop/April'], notes: names.filter(name => s.exists(name)) });
+  const names: string[] = [...EVERY, 'Landing.md', 'Fresh/A.md', 'Fresh/B.md'];
+  s.around.tree = () => ({ folders: ['Shop', 'Archive', 'Other', 'Shop/April', ...(s.exists('Fresh') ? ['Fresh'] : [])], notes: names.filter(name => s.exists(name)) });
   const shelf = withRaw({ notes: () => s.around.tree().notes, folders: () => s.around.tree().folders, links: () => ({}), version: () => version, gone: diskLook(s.root), stamp: diskStamp(s.root), empty: diskEmpty(s.root), read: diskReader(s.root) });
   const finder = new Finder(shelf, { pause: async () => {}, patience: 5 });
   const connector = new NotesConnector(finder, shelf, { bounds: () => ({ ...choice, excluded: [], fixed: [], missing: [], chats: false }), about: () => ({}), allowed: () => true, always: () => [], version: () => version });
@@ -107,7 +108,7 @@ async function chosen(t: Parameters<typeof setup>[0], answer: (prompt: string) =
     await s.begun(); await during(); s.release(); await s.over(agents);
     return s.last(agents);
   };
-  return { ...s, agents, id, choose, plan, go, connector };
+  return { ...s, agents, id, choose, plan, go, connector, names };
 }
 const folderIds = (prompt: string) => Object.fromEntries([...prompt.matchAll(/^- (\S+): (.+)$/gm)].map(m => [m[2]!, m[1]!]));
 
@@ -206,3 +207,31 @@ test('a move waiting for approval copies nothing once its note is no longer in t
   assert.equal(s.exists('Shop/Moved.md'), false);
   assert.equal(s.read('Archive/April.md'), 'Look only');
 });
+
+const twoInEmpty = (prompt: string) => { const id = folderIds(prompt).Fresh!; return reply(op('create', { folder: id, name: 'A.md', text: 'A' }), op('create', { folder: id, name: 'B.md', text: 'B' })); };
+type Chosen = Awaited<ReturnType<typeof chosen>>;
+const arrives = (s: Chosen, note: string) => { s.names.push(note); s.connector.changed(note); (s.connector as unknown as { unlist(): void }).unlist(); };
+
+for (const [what, spoil, second] of [
+  ['nothing', () => {}, true],
+  ['a policy read that throws', (s: Chosen) => { (s.connector as unknown as { closed(): never }).closed = () => { throw new Error('No list.'); }; }, false],
+  ['a kept-out note arriving there', (s: Chosen) => { s.write('Fresh/Private.md', '---\nai: false\n---\nPrivate'); arrives(s, 'Fresh/Private.md'); }, false],
+  ['its own first note being kept out', (s: Chosen) => { s.write('Fresh/A.md', '---\nai: false\n---\nA'); }, false],
+] as const) {
+  test(`${what} between two new notes in an empty folder: the second is ${second ? 'made' : 'not made'}`, async t => {
+    const s = await chosen(t, twoInEmpty);
+    mkdirSync(join(s.root, 'Fresh'));
+    await s.choose({ whole: false, folders: ['Shop', 'Fresh'] });
+    value(s.agents.saveAgent({ ...s.draft, folders: [{ path: 'Fresh', edit: true, create: true }] }, s.id));
+    const mayName = s.connector.mayName;
+    let spoiled = false;
+    s.connector.mayName = (folder, who) => {
+      if (!spoiled && s.exists('Fresh/A.md')) { spoiled = true; spoil(s); }
+      return mayName.call(s.connector, folder, who);
+    };
+    value(s.agents.run(value(s.agents.prepare({ agent: s.id, task: 'Make two.', notes: [] }))));
+    await s.begun(); s.release(); await s.over(s.agents);
+    assert.ok(spoiled, JSON.stringify(s.agents.get().runs[0]));
+    assert.equal(s.exists('Fresh/B.md'), second);
+  });
+}

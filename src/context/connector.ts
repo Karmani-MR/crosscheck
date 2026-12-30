@@ -244,6 +244,15 @@ export class NotesConnector implements Connector {
 
   /** The gate answers for a note right in the folder, so that a folder and what is in it can never differ. */
   private folder(folder: string, who?: Who): Refusal | undefined {
+    const why = this.named(folder, who);
+    if (why || (folder === '.' && who?.kind === 'agent' && who.whole === true)) return why;
+    // A folder whose notes all opted out keeps its name to itself. So does one that was not read yet, or that the finder does not know with the choices of now.
+    const chosen = who?.kind === 'agent' && who.folders?.includes(folder);
+    return this.followed === this.used && (this.finder.holds(folder, who && only(who)) || (chosen && this.empty(folder))) ? undefined : 'unreadable';
+  }
+
+  /** All that `folder` asks except what is in it. */
+  private named(folder: string, who?: Who): Refusal | undefined {
     // The top of the vault, which has no name that could go anywhere. Only for an agent that has the whole vault, and only while his note choice is the whole vault too.
     if (folder === '.' && who?.kind === 'agent' && who.whole === true) return this.bounds?.whole === true ? undefined : 'folder';
     const folders = who && only(who), inside = `${folder}/Note.md`;
@@ -251,10 +260,22 @@ export class NotesConnector implements Connector {
     if (!this.known(folder, 'folders')) return ODD.test(folder) ? 'unreadable' : 'missing';
     if (!this.gate!.allows(inside, folders)) return 'folder';
     // A name goes out as it is, so one with a key in it does not go out at all.
-    if (ODD.test(folder) || hideKeys(folder).keys) return 'unreadable';
-    // A folder whose notes all opted out keeps its name to itself. So does one that was not read yet, or that the finder does not know with the choices of now.
-    const chosen = who?.kind === 'agent' && who.folders?.includes(folder);
-    return this.followed === this.used && (this.finder.holds(folder, folders) || (chosen && this.empty(folder))) ? undefined : 'unreadable';
+    return ODD.test(folder) || hideKeys(folder).keys ? 'unreadable' : undefined;
+  }
+
+  /**
+   * For one more new note in a folder that `mayName` allowed while it was empty, before the finder has read the run's own first notes there.
+   * `ours` are those notes as they are on the disk now. Any other note there, one that opted out, or anything that cannot be told, is a no.
+   */
+  mayFill(folder: string, ours: readonly { path: string; text: string }[], who: Who): boolean {
+    return this.guarded(() => {
+      if (who.kind !== 'agent' || !ours.length || this.stale() || this.closed(who) || this.named(folder, who) || this.followed !== this.used) return false;
+      const own = new Set(ours.map(note => note.path));
+      // `named` has just listed the vault.
+      for (const path of this.listed!.notes) if (path.startsWith(`${folder}/`) && !own.has(path)) return false;
+      return ours.every(({ path, text }) => !this.gate!.excluded(path) && this.gate!.allows(path, only(who)) && judge(opening(text), this.parseYaml) === 'note')
+        && !this.shelf.gone([folder]).length && this.finder.safe();
+    }, false);
   }
 
   /** A new folder has no note that could let its name out or keep it. Any note in it or below, whatever it is, ends that. */

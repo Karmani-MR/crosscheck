@@ -72,6 +72,8 @@ export type Packed =
   | { ok: false; changed: { path: string; why: Refusal | 'changed' }[] };
 
 export interface Connector extends Policy {
+  /** Only right before an agent writes one more new note into a folder where this same run made the first ones. `ours` are those notes as on the disk now. */
+  mayFill(folder: string, ours: readonly { path: string; text: string }[], who: Who): boolean;
   /** The list for the screen. Reads nothing if this AI may not get notes. Fails with NO_LIST if the vault's list cannot be read, and everything else then says 'unreadable'. */
   find(who: Who, ask: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }>;
   /** For every rename Obsidian tells of, of a folder and of a note, not of other files, in the order they come and also while no AI may get notes. */

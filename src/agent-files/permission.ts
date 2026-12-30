@@ -3,7 +3,7 @@ import { hideKeys } from '../context/private';
 import { RESTART } from '../context/sentences';
 import { check } from './guard';
 
-export type AgentPolicy = Policy & Pick<Connector, 'watch'> & Partial<Pick<Connector, 'open' | 'openForUser'>>;
+export type AgentPolicy = Policy & Pick<Connector, 'watch'> & Partial<Pick<Connector, 'open' | 'openForUser' | 'mayFill'>>;
 export interface Access { policy: AgentPolicy; who: Who }
 export type Usable = Exclude<Verdict, { use: 'no' }>;
 const unavailable = 'Crosscheck cannot check access to notes right now.';
