@@ -15,12 +15,24 @@ const RETRY_MS = 300;
 
 export function guard(g: Guarded) {
   let failing = false, retried = false;
+  /** Raised by every draw, so that an older retry never acts on a newer state. */
+  let generation = 0;
   const settle = () => { try { g.fallback(); } catch { /* nothing more can be done here */ } };
+  const tell = (text: string) => { try { g.notice(text); } catch { /* a notice that fails must not stop the recovery */ } };
   const run = () => {
+    const mine = ++generation;
     try { g.draw(); failing = false; retried = false; return; } catch (error) {
-      const recording = g.recording();
-      if (!failing) { failing = true; g.notice(recording ? RECORDING_OFF : SCREEN_FAILED); }
-      if (!retried) { retried = true; g.later(() => { try { g.draw(); failing = false; retried = false; } catch { settle(); } }, RETRY_MS); } else settle();
+      const recording = (() => { try { return g.recording(); } catch { return false; } })();
+      if (!failing) { failing = true; tell(recording ? RECORDING_OFF : SCREEN_FAILED); }
+      if (!retried) {
+        retried = true;
+        try {
+          g.later(() => {
+            if (mine !== generation) return; // a later draw already ran
+            try { g.draw(); failing = false; retried = false; } catch { settle(); }
+          }, RETRY_MS);
+        } catch { settle(); }
+      } else settle();
       // Voice cancels the recording when its owner's drawing throws.
       if (recording) throw error;
     }

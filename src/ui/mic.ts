@@ -30,10 +30,14 @@ export class Mic extends Component {
       recording: () => this.mine && this.host.voice.step !== 'idle',
       notice: text => { new Notice(text); },
       fallback: () => {
+        // Icon, class, tooltip and accessible state are reset together, so the button never looks like Stop while voice is idle.
         this.stopClock?.();
         this.line.hide();
-        this.button.setAttr('aria-disabled', String(this.host.voice.step !== 'idle'));
+        this.button.removeClass('is-listening');
+        try { this.button.empty(); setIcon(this.button.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } }), 'mic'); }
+        catch { this.button.setText('Talk'); }
         this.button.setAttr('aria-label', 'Talk');
+        this.button.setAttr('aria-disabled', String(this.host.voice.step !== 'idle'));
       },
       later: (run, ms) => { const id = this.line.win.setTimeout(run, ms); this.register(() => this.line.win.clearTimeout(id)); },
     });
@@ -52,6 +56,8 @@ export class Mic extends Component {
 
   private press() {
     const { voice } = this.host;
+    // A press on a button that still looks like Stop, while nothing of this chat is listening, never starts a recording.
+    if (this.button.hasClass('is-listening') && !(this.mine && voice.step === 'listening')) { this.button.removeClass('is-listening'); try { this.draw(); } catch { /* the guard shows it */ } return; }
     if (this.mine && voice.step === 'listening') void voice.finish(); else void voice.start(this.speech);
   }
 
