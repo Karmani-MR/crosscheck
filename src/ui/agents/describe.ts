@@ -1,11 +1,11 @@
 import { Component, Notice } from 'obsidian';
-import { PARTS, namedFolders, type Access, type DraftAnswer, type DraftPart, type DraftWords, type Exchange, type FolderIdea } from '../../app/agent-draft';
+import { NO_NAME, PARTS, namedFolders, namesIn, namesOf, namesSent, withoutNames, writtenNames, type Access, type DraftAnswer, type DraftPart, type DraftWords, type Exchange, type FolderIdea } from '../../app/agent-draft';
 import { DRAFT_SECONDS, type DraftPlan } from '../../app/agent-drafter';
 import type { AgentDraft } from '../../app/agents-contract';
 import { button, fill, inFront, inUse, list, named, plural } from '../dom';
 import { Mic } from '../mic';
 import { label, remedy, usable } from '../providers';
-import type { Desk, Wish } from './desk';
+import type { Desk, NamesKept, Wish } from './desk';
 import { reveal } from './lines';
 
 /** All that this needs from the form it belongs to. It does not know where the fields are, or what they look like. */
@@ -61,12 +61,12 @@ const control = (el: Element) => {
 /** One message of the user, and what came of it. */
 interface Entry {
   said: string;
-  /** Another message went out while this answer waited. */
-  unused?: boolean;
   ai: string;
+  /** What `receiver` gave for it. */
+  to: string;
   /** The whole draft as it was when this was sent. */
   before: DraftWords & ReturnType<typeof restOf>;
-  /** The AI saw the names of the folders, so its note may hold some. */
+  /** The AI saw folder names, in the list or in the form, so its note may hold some. */
   sawFolders: boolean;
   answer: HTMLElement;
   reply?: DraftAnswer;
@@ -94,6 +94,8 @@ export class Describe extends Component {
   private names: HTMLInputElement;
   private aboutNames: HTMLElement;
   private sent: HTMLElement;
+  /** The press that takes folder names out of the form, and the one that brings them back. */
+  private swap: HTMLElement;
   private showText: HTMLElement;
   private exact: HTMLElement;
   private unseen: HTMLElement;
@@ -117,6 +119,13 @@ export class Describe extends Component {
   /** The last answer that went into the form. Only this one can be undone. */
   private placed?: Entry;
   private last?: Exchange & { sawFolders: boolean };
+  /** Folder names an AI wrote, or nobody knows who. One that is in here stays, also when it leaves the form: it can come back by Undo, or by pasting. */
+  private notHis: Set<string>;
+  /** Every folder name each AI was sent. */
+  private seen: Map<string, Set<string>>;
+  /** The AI and the names he was shown, before they go to one that has not seen them. */
+  private shown = '';
+  private swapped?: Partial<Record<DraftPart, { was: string; now: string }>>;
   /** Suggested folders. Never part of the draft: each becomes a right only when the user presses it. */
   private ideas: Offer[] = [];
   private dropped = 0;
@@ -133,6 +142,11 @@ export class Describe extends Component {
     this.waiting = wishes.get(form.key) ?? [];
     wishes.set(form.key, this.waiting);
     const wish = this.wish = this.waiting.pop() ?? { text: '', provider: '' };
+    const names: NamesKept | undefined = wish.names, words = this.words();
+    this.notHis = names?.notHis ?? new Set();
+    this.seen = names?.seen ?? new Map<string, Set<string>>();
+    // Words from anywhere else: nobody knows who wrote them.
+    if (PARTS.some(p => words[p].trim()) && names?.form !== JSON.stringify(words)) this.blame(words, namesOf(desk.agents.folders()));
 
     // Before the button hears of it. Enter and Space come as a click too. Without the mousedown, the focus stays where it is.
     for (const type of ['mousedown', 'click'] as const) el.addEventListener(type, event => {
@@ -169,6 +183,7 @@ export class Describe extends Component {
     this.aboutNames = about.createDiv({ cls: 'crosscheck-faint' });
 
     this.sent = el.createDiv({ cls: 'crosscheck-describe-sent' });
+    this.swap = el.createDiv({ cls: 'crosscheck-actions' });
     this.showText = button(el, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-draft-text', run: () => {
       this.openText(this.showText.getAttribute('aria-expanded') !== 'true');
       this.draw();
@@ -209,7 +224,9 @@ export class Describe extends Component {
     const over = this.form.over();
     // Reopened, the words go to the same AI, whatever is used in chats by then.
     if (this.wish.text) this.wish.provider ||= this.asking;
-    if (!over && (this.wish.text || this.wish.provider)) this.waiting.push(this.wish);
+    const words = this.words();
+    this.wish.names = { notHis: this.notHis, seen: this.seen, form: JSON.stringify(words) };
+    if (!over && (this.wish.text || this.wish.provider || this.seen.size || PARTS.some(p => words[p].trim()))) this.waiting.push(this.wish);
     if (over) this.guardNext();
     // Words for a form that was saved or cancelled have nowhere to go.
     if (over && this.help.voice.speech?.about === this) this.help.voice.cancel();
@@ -271,16 +288,27 @@ export class Describe extends Component {
     return providers.find(p => p.id === wanted) ?? providers.find(p => ['answered', 'signed-in'].includes(p.state)) ?? providers[0];
   }
 
+  /** Of these folder names, the ones in the words are not the user's own, unless he wrote them in `his`. */
+  private blame(words: Partial<DraftWords>, names: Iterable<string>, his: string[] = []) {
+    const all = [...names], own = new Set(his.flatMap(text => namesIn(text, all)));
+    for (const text of Object.values(words)) for (const name of namesIn(text, all)) if (!own.has(name)) this.notHis.add(name);
+  }
+  private foreign() { const words = this.words(); return [...new Set(PARTS.flatMap(p => namesIn(words[p], this.notHis)))]; }
+  /** The same AI with another address or model is another one. */
+  private receiver(plan: DraftPlan) { return JSON.stringify([this.chosen()?.id, plan.where, plan.model]); }
+  /** Those in the form that this AI has not been sent before. */
+  private news(plan: DraftPlan) { const seen = this.seen.get(this.receiver(plan)); return this.foreign().filter(name => !seen?.has(name)); }
+
   private look() { this.folders = this.names.checked ? this.desk.agents.folders() : undefined; }
   /** A note written with the folder names in view may repeat some, so it stays here once he turns them off. */
   private earlier() { const { last } = this; return last && (!last.sawFolders || this.folders) ? last : undefined; }
-  private prepare() { return this.help.drafter.prepare({ provider: this.chosen()?.id ?? '', wish: this.text.value, now: this.words(), folders: this.folders, last: this.earlier() }); }
+  private prepare() { return this.help.drafter.prepare({ provider: this.chosen()?.id ?? '', wish: this.text.value, now: this.words(), notHis: [...this.notHis], folders: this.folders, last: this.earlier() }); }
 
   /** Some AIs may never see the folder names. Off then stays off, also when he goes back to one that may. */
   private bar(filled: boolean, chosen?: { id: string; name: string }) {
     const why = this.help.drafter.noFolders(chosen?.id ?? '');
     this.names.setAttr('aria-disabled', String(!!why));
-    const still = filled ? ' What is in the form is still sent, and may name folders.' : '';
+    const still = filled ? ' What is in the form is still sent, with folder names you typed yourself. Those an AI wrote have to be replaced first.' : '';
     this.aboutNames.setText(why ? why + still : 'It sees where each one is in this vault, such as Bookings/Archive, and can suggest some. You add each one yourself.');
     if (!why || !this.names.checked) return;
     this.names.checked = false;
@@ -288,7 +316,8 @@ export class Describe extends Component {
     // What goes out is not what he saw, so it is opened before it can be sent.
     this.openText(true);
     this.hold(this.ask);
-    this.desk.say(`${chosen!.name} does not get the list of folder names.${still} The exact text is open.`);
+    const blocked = this.foreign().length > 0;
+    this.desk.say(`${chosen!.name} does not get the list of folder names.${still}${blocked ? '' : ' The exact text is open.'}`);
   }
 
   private openText(open: boolean) {
@@ -320,7 +349,9 @@ export class Describe extends Component {
     fill(this.unseen, unseen, () => { for (const [part, found] of unseen) this.unseen.createDiv({ text: `In the form, ${part} ${part.endsWith('s') ? 'have' : 'has'} characters that do not show: ${found}.` }); });
 
     const made = this.prepare(), plan = this.plan = made.ok ? made.value : undefined, problem = this.problem = made.ok ? '' : made.message, hidden = hiddenIn(plan?.text ?? '');
-    fill(this.sent, [plan && { ...plan, text: '' }, problem, filled, blank, folders?.length, !!last, hidden], () => {
+    const names = this.foreign(), stuck = !plan && !!names.length && !!this.help.drafter.noFolders(chosen?.id ?? '');
+    fill(this.sent, [stuck, plan && { ...plan, text: '' }, problem, filled, blank, folders?.length, !!last, hidden], () => {
+      if (stuck) { mark(this.sent.createDiv(), problem); return; }
       if (!plan) { this.sent.createDiv({ cls: blank ? 'crosscheck-faint' : '', text: blank ? 'What is sent, and to whom, shows here once you write something.' : problem }); return; }
       const parts = ['what you wrote here', filled && 'the name, job and instructions now in the form', last && 'your last message with the note it got', folders && `the ${plural(folders.length, 'folder name')} in this vault that an agent may use`, 'fixed directions from Crosscheck'];
       this.sent.createDiv({ text: `${plan.name} gets ${list(parts.filter(p => typeof p === 'string'))}.` });
@@ -329,13 +360,62 @@ export class Describe extends Component {
       this.sent.createDiv({ cls: 'crosscheck-faint', text: `${plan.adds} ${plan.where}.${plan.limits && ` ${plan.limits}`}${plan.model && ` Model: ${plan.model}.`}`.trim() });
       if (plan.disk) this.sent.createDiv({ cls: 'crosscheck-faint', text: plan.disk });
     });
+    this.drawSwap(stuck);
     this.showText.toggle(!!plan);
     const open = !!plan && this.showText.getAttribute('aria-expanded') === 'true';
     this.exact.toggle(open);
-    if (open) fill(this.exact, plan!.text, () => mark(this.exact, plan!.text));
+    if (open) {
+      const { text: all } = plan!, spots = namesSent(all, words, names);
+      fill(this.exact, [all, spots], () => {
+        let at = 0;
+        for (const { from, to } of spots) {
+          mark(this.exact, all.slice(at, from));
+          mark(this.exact.createEl('mark', { attr: { title: 'A folder name that an AI may have written' } }), all.slice(from, to));
+          at = to;
+        }
+        mark(this.exact, all.slice(at));
+      });
+    }
     this.drawAsk();
     this.drawChoice();
     this.drawOffers();
+  }
+
+  private drawSwap(stuck: boolean) {
+    const words = this.words(), { swapped } = this, back = !stuck && !!swapped && PARTS.some(p => swapped[p] && words[p] === swapped[p].now);
+    this.swap.toggle(stuck || back);
+    fill(this.swap, [stuck, back], () => {
+      if (stuck) this.hold(button(this.swap, { text: `Replace each with ${NO_NAME}`, action: 'replace-names', run: () => {
+        const names = [...this.notHis], now = this.words(), change: NonNullable<Describe['swapped']> = {};
+        for (const part of PARTS) { const text = withoutNames(now[part], names); if (text !== now[part]) change[part] = { was: now[part], now: text }; }
+        this.swapped = change;
+        this.exchange(change, 'now', `The folder names in the form are now ${NO_NAME}.`);
+      } }));
+      if (back) this.hold(button(this.swap, { text: 'Undo: put the folder names back', action: 'restore-names', run: () => {
+        const change = this.swapped ?? {};
+        this.swapped = undefined;
+        this.exchange(change, 'was', 'The folder names are back in the form.');
+      } }));
+    });
+  }
+
+  /** Only a field that is still as the other press left it. Undo of the answer goes on working. */
+  private exchange(change: NonNullable<Describe['swapped']>, to: 'was' | 'now', message: string) {
+    const now = this.words(), from = to === 'was' ? 'now' : 'was', words: Partial<DraftWords> = {}, wrote = this.placed?.wrote;
+    for (const part of PARTS) {
+      const it = change[part];
+      if (!it || now[part] !== it[from]) continue;
+      words[part] = it[to];
+      if (wrote?.[part]?.now === it[from]) wrote[part].now = it[to];
+    }
+    this.keepBox(() => {
+      this.wrong('');
+      this.form.fill(words);
+      this.draw();
+      this.hold(this.ask);
+      this.text.focus();
+    });
+    this.desk.say(message);
   }
 
   private drawAsk() {
@@ -360,15 +440,25 @@ export class Describe extends Component {
     if (!plan) { this.wrong(this.problem); if (!text.value.trim()) text.focus(); return; }
     if (JSON.stringify(plan) !== shown) { this.wrong('What is sent changed just now. Check it, then ask again.'); this.hold(this.ask); return; }
     if (chosen && !usable(chosen)) { this.wrong(chosen.message); return; }
+    const news = this.news(plan), to = this.receiver(plan), key = JSON.stringify([to, news]);
+    if (news.length && this.shown !== key) {
+      this.shown = key;
+      this.openText(true);
+      this.draw();
+      this.wrong(`Nothing was sent yet. The form has folder names that an AI may have written and that ${plan.name} has not seen: ${writtenNames(this.words(), news).join(', ')}. They are marked in the exact text. Press again to send them.`);
+      this.exact.find('mark')?.scrollIntoView({ block: 'nearest' });
+      this.hold(this.ask);
+      return;
+    }
 
     if (this.held) {
       this.say(this.held, 'This answer was not used.');
-      this.held.unused = true;
       this.held = undefined;
     }
     this.asking = chosen!.id;
-    const control = this.control = new AbortController(), entry = this.pending = this.entry(plan.name, text.value), { win } = this.el;
+    const control = this.control = new AbortController(), entry = this.pending = this.entry(plan.name, to, text.value), { win } = this.el;
     this.open.push(entry);
+    this.seen.set(to, new Set([...this.seen.get(to) ?? [], ...namesOf(this.folders ?? []), ...this.foreign()]));
     const row = entry.answer.createDiv({ cls: 'crosscheck-describe-run' });
     row.createSpan({ cls: 'crosscheck-ring', attr: { 'aria-hidden': 'true' } });
     row.createSpan({ text: `${plan.name} is writing. It has ${DRAFT_SECONDS / 60} minutes.` });
@@ -407,12 +497,12 @@ export class Describe extends Component {
     this.settle();
   }
 
-  private entry(ai: string, said: string): Entry {
+  private entry(ai: string, to: string, said: string): Entry {
     const box = this.log.createDiv({ cls: 'crosscheck-describe-entry' }), mine = box.createDiv({ cls: 'crosscheck-describe-said' });
     mine.createSpan({ cls: 'crosscheck-unseen', text: 'You: ' });
     mark(mine.createSpan(), said.trim());
     box.createDiv({ cls: 'crosscheck-describe-who', text: ai });
-    return { said, ai, before: { ...this.words(), ...restOf(this.form.draft()) }, sawFolders: !!this.folders, answer: box.createDiv({ cls: 'crosscheck-describe-answer' }), wrote: {} };
+    return { said, ai, to, before: { ...this.words(), ...restOf(this.form.draft()) }, sawFolders: !!this.folders || !!this.foreign().length, answer: box.createDiv({ cls: 'crosscheck-describe-answer' }), wrote: {} };
   }
 
   /** Starts the answer over with what was said. What the AI wrote is only ever text. */
@@ -455,6 +545,10 @@ export class Describe extends Component {
       if (touched.includes(part)) { kept.push(part); continue; }
       entry.wrote[part] = { was: now[part], now: change[part] = reply[part] };
     }
+    this.blame(change, new Set([...this.seen.values()].flatMap(names => [...names])), [...Object.values(now), ...PARTS.map(p => entry.before[p]), entry.said]);
+    // What it wrote itself is nothing new to it.
+    this.seen.set(entry.to, new Set([...this.seen.get(entry.to) ?? [], ...PARTS.flatMap(p => namesIn(reply[p], this.notHis))]));
+    this.swapped = undefined;
     // Both are about to go or move, which would leave the focus nowhere.
     const { activeElement } = this.el.doc, undo = this.placed?.answer.find('[data-action="undo-draft"]'), idea = this.offers.contains(activeElement) && activeElement!.closest('[data-idea]')?.getAttribute('data-idea');
     const lost = !!activeElement && (activeElement === undo || !!idea), near = lost && this.inSight(activeElement);
@@ -463,8 +557,7 @@ export class Describe extends Component {
     // Only the user's own words are searched, never the answer.
     this.ideas = [...suggested, ...namedFolders(entry.said, real).filter(path => !suggested.some(i => i.path === path)).map(path => ({ path, access: 'read' as const, named: true }))];
     this.held = undefined;
-    // An answer that was not used is made up for by this one. Words of a failed message may still be wanted.
-    this.open = this.open.filter(e => e !== entry && !e.unused);
+    this.open = this.open.filter(e => e !== entry);
     undo?.remove();
     this.placed = entry;
     this.last = { user: entry.said, note: reply.note, sawFolders: entry.sawFolders };

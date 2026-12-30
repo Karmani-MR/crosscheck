@@ -1,7 +1,7 @@
 import { modelProblem, type RunInput } from '../runtime/run';
 import type { Outcome } from '../providers/types';
 import { isLockedOff } from '../context/locked';
-import { LONGEST_WISH, MOST_FOLDER_NAMES, draftSchema, draftText, readDraft, tooManyFolders, type DraftAnswer, type DraftWords, type Exchange } from './agent-draft';
+import { LONGEST_WISH, MOST_FOLDER_NAMES, draftSchema, draftText, readDraft, tooManyFolders, writtenNames, type DraftAnswer, type DraftWords, type Exchange } from './agent-draft';
 import type { AgentRuns } from './agents';
 import type { Result } from './store';
 
@@ -14,8 +14,8 @@ export interface Drafter {
   /** Only for the very plan that was on screen. Aborting `control` stops it. */
   write(plan: DraftPlan, control: AbortController): Promise<Result<DraftAnswer>>;
 }
-/** `folders` only if the user lets the AI see their names. Without it, an answer that names folders is refused. `sawFolders`: the note was written with those names in view. */
-export interface DraftAsk { provider: string; wish: string; now: DraftWords; folders?: readonly string[]; last?: Exchange & { sawFolders?: boolean } }
+/** `folders` only if the user lets the AI see their names. Without it, an answer that names folders is refused. `sawFolders`: the note was written with those names in view. `notHis`: folder names that an AI, or nobody knows who, wrote into the form. */
+export interface DraftAsk { provider: string; wish: string; now: DraftWords; notHis: readonly string[]; folders?: readonly string[]; last?: Exchange & { sawFolders?: boolean } }
 export interface DraftPlan {
   /** The complete text that is sent. */
   readonly text: string;
@@ -61,12 +61,14 @@ export class AgentDrafter implements Drafter {
 
   noFolders(id: string) { const ai = this.around.ai(id); return ai ? noFolders(ai) : ''; }
 
-  prepare({ provider: id, wish, now, folders, last }: DraftAsk): Result<DraftPlan> {
+  prepare({ provider: id, wish, now, notHis, folders, last }: DraftAsk): Result<DraftPlan> {
     const ai = this.around.ai(id);
     if (!ai) return no('Choose an AI first.');
     // The page has turned them off by now. Here it holds for any caller.
     const barred = (folders || last?.sawFolders) && noFolders(ai);
     if (barred) return no(`Folder names were not sent. ${barred}`);
+    const names = noFolders(ai) && writtenNames(now, notHis);
+    if (names && names.length) return no(`${ai.provider.name} never gets folder names, and the form has some that an AI may have written: ${names.join(', ')}. Nothing can be sent until they are gone.`);
     if (!wish.trim()) return no('Say first what you want.');
     if (wish.trim().length > LONGEST_WISH) return no(`That is too long. It can have ${LONGEST_WISH.toLocaleString('en')} characters.`);
     if (folders && tooManyFolders(folders)) return no(`This vault has too many folders to send all their names: ${folders.length.toLocaleString('en')}. At most ${MOST_FOLDER_NAMES.count} names and ${MOST_FOLDER_NAMES.characters.toLocaleString('en')} characters can go. Turn off "Let the AI see folder names", and choose the folders yourself.`);

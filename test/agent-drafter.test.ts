@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import base, { type TestContext } from 'node:test';
+import { NO_NAME, namesOf, withoutNames } from '../src/app/agent-draft';
 import { AgentDrafter } from '../src/app/agent-drafter';
 import { AgentRuns } from '../src/app/agents';
 import { providers } from '../src/providers';
@@ -49,7 +50,7 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   });
   value(agents.turnOn(true));
   const begun = async () => { for (let i = 0; i < 500; i++) { try { return JSON.parse(readFileSync(sent, 'utf8')); } catch { await wait(10); } } throw new Error('Never asked'); };
-  return { world, inputs, agents, drafter, begun, plan: (provider = 'codex') => value(drafter.prepare({ provider, wish: 'Tidy trips', now: NOW })) };
+  return { world, inputs, agents, drafter, begun, plan: (provider = 'codex') => value(drafter.prepare({ provider, wish: 'Tidy trips', now: NOW, notHis: [] })) };
 }
 
 for (const { id } of providers) test(`${id} gets exactly the text on screen, without memory, and its answer comes back`, async t => {
@@ -71,16 +72,16 @@ test('A broken answer, or one that wants more, gives nothing', async t => {
 
 test('Nothing is sent without an AI, a wish or a model it needs', t => {
   const s = setup(t);
-  refused(s.drafter.prepare({ provider: 'nobody', wish: 'x', now: NOW }), /Choose an AI/);
-  refused(s.drafter.prepare({ provider: 'codex', wish: ' ', now: NOW }), /Say first/);
-  refused(s.drafter.prepare({ provider: 'codex', wish: 'x'.repeat(4001), now: NOW }), /too long/);
+  refused(s.drafter.prepare({ provider: 'nobody', wish: 'x', now: NOW, notHis: [] }), /Choose an AI/);
+  refused(s.drafter.prepare({ provider: 'codex', wish: ' ', now: NOW, notHis: [] }), /Say first/);
+  refused(s.drafter.prepare({ provider: 'codex', wish: 'x'.repeat(4001), now: NOW, notHis: [] }), /too long/);
   s.world.model = '--bad';
-  refused(s.drafter.prepare({ provider: 'codex', wish: 'x', now: NOW }), /./);
+  refused(s.drafter.prepare({ provider: 'codex', wish: 'x', now: NOW, notHis: [] }), /./);
   assert.equal(s.inputs.length, 0);
 });
 
 test('Suggested folders count only if the names were sent, and a list that is too long is not', async t => {
-  const s = setup(t, JSON.stringify({ ...good, suggestedFolders: [{ path: 'Trips', access: 'read' }] })), ask = { provider: 'codex', wish: 'Tidy', now: NOW };
+  const s = setup(t, JSON.stringify({ ...good, suggestedFolders: [{ path: 'Trips', access: 'read' }] })), ask = { provider: 'codex', wish: 'Tidy', now: NOW, notHis: [] };
   const plan = value(s.drafter.prepare({ ...ask, folders: ['Trips'] }));
   assert.match(plan.text, /"Trips"/);
   assert.deepEqual(value(await s.drafter.write(plan, new AbortController())).ideas, [{ path: 'Trips', access: 'read' }]);
@@ -89,7 +90,7 @@ test('Suggested folders count only if the names were sent, and a list that is to
 });
 
 test('Perplexity, however it was set up, and added programs never get folder names, whoever asks', t => {
-  const s = setup(t), ask = { wish: 'Look in Trips', now: NOW }, last = { user: 'Sort it', note: 'Bookings may fit.' };
+  const s = setup(t), ask = { wish: 'Look in Trips', now: NOW, notHis: [] }, last = { user: 'Sort it', note: 'Bookings may fit.' };
   const tools = /because Crosscheck cannot turn off all of its tools\.$/;
   for (const [provider, model, why] of [
     ['perplexity', '', /Not available for Perplexity, because Crosscheck cannot turn off all of its tools\.$/], ['own-00000001', '', /Not available for My program \(added\), because Crosscheck cannot limit what this program does\.$/],
@@ -113,10 +114,29 @@ test('Perplexity, however it was set up, and added programs never get folder nam
   assert.equal(s.inputs.length, 0);
 });
 
+test('A folder name an AI wrote into the form goes to no AI that may not see folder names, whoever asks', t => {
+  const s = setup(t), notHis = [...namesOf(['Bookings/Archive', 'Café'])], ask = { wish: 'Shorter', notHis };
+  s.world.model = 'example';
+  for (const [part, words, named] of [
+    ['instructions', 'Read Bookings/Archive first.', 'Bookings/Archive'], ['job', 'Tidy the ARCHIVE.', 'ARCHIVE'], ['name', 'cafe helper', 'cafe'], ['instructions', '- One\n- Cafe\u0301, then more', 'Cafe\u0301'],
+  ] as const) for (const provider of ['perplexity', 'own-00000001', 'own-00000003']) {
+    const now = { ...NOW, [part]: words };
+    for (const wish of ['Shorter', '']) {
+      const no = s.drafter.prepare({ ...ask, wish, provider, now });
+      refused(no, /never gets folder names/);
+      assert.ok(!no.ok && no.message.includes(`have written: ${named}. `), 'says which');
+    }
+    assert.ok(value(s.drafter.prepare({ ...ask, provider, now, notHis: [] })).text.includes(JSON.stringify(words)), 'his own go');
+    assert.ok(value(s.drafter.prepare({ ...ask, provider, now: { ...now, [part]: withoutNames(words, notHis) } })).text.includes(NO_NAME));
+    value(s.drafter.prepare({ ...ask, provider: 'codex', now }));
+  }
+  assert.equal(s.inputs.length, 0);
+});
+
 test('A plan made before the model became one of Perplexity is not sent', async t => {
   const s = setup(t);
   s.world.model = 'example';
-  const plan = value(s.drafter.prepare({ provider: 'own-00000004', wish: 'x', now: NOW, folders: ['Bookings'] }));
+  const plan = value(s.drafter.prepare({ provider: 'own-00000004', wish: 'x', now: NOW, notHis: [], folders: ['Bookings'] }));
   s.world.model = 'perplexity/sonar';
   refused(await s.drafter.write(plan, new AbortController()), /changed in the settings/);
   assert.equal(s.inputs.length, 0);

@@ -1,7 +1,7 @@
 // The text that asks for a draft of an agent, and the strict reading of the answer.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LONGEST, draftSchema, draftText, namedFolders, readDraft as readAnswer, tooManyFolders } from '../src/app/agent-draft';
+import { LONGEST, draftSchema, draftText, namedFolders, namesIn, namesOf, namesSent, readDraft as readAnswer, tooManyFolders, withoutNames, writtenNames } from '../src/app/agent-draft';
 
 const good = { name: 'Trip notes', job: 'Turn rough notes into a clear trip note.', instructions: '- List who is coming.\n- Never change a price.', note: '' };
 const readDraft = (raw: string) => readAnswer(raw)?.reply;
@@ -144,5 +144,35 @@ test('Thousands of folders do not hold up an answer', () => {
   const folders = Array.from({ length: 5000 }, (_, i) => `Area ${i % 50}/A rather long name of a folder ${i}`), words = `Sort Area 7/A rather long name of a folder 4207. ${'More words about it. '.repeat(190)}`, began = performance.now();
   assert.deepEqual(namedFolders(words, folders), ['Area 7/A rather long name of a folder 4207']);
   // It took seconds. The limit is wide, because the computer may be busy.
+  assert.ok(performance.now() - began < 2000);
+});
+
+test('Folder names are found as whole words, whatever the capitals, accents or script', () => {
+  const names = [...namesOf(['Bookings/Archive', 'Café Übung', "Guide's list", '東京', '보관함', 'folder', 'a.b', 'Straße', '📁 Old'])];
+  for (const [text, out] of [
+    ['Read Bookings/Archive first.', 'Read [folder] first.'], ['bookings, ARCHIVE_2', '[folder], [folder]_2'], ['Archives and rebookings', 'Archives and rebookings'],
+    ['the CAFE  U\u0308BUNG.', 'the [folder].'], ['cafe\nubung', '[folder]'], ['Guide’s list', '[folder]'], ['東京都に行く', '[folder]都に行く'], ['보관함에서', '[folder]에서'],
+    ['Arch\u200dive', '[folder]'], ['a [folder] and a folder', 'a [folder] and a [folder]'], ['axb a.b', 'axb [folder]'], ['STRASSE', '[folder]'], ['See 📁 Old', 'See [folder]'], ['𝒳 Archive 𝒳', '𝒳 [folder] 𝒳'], ['', ''],
+  ] as const) {
+    const now = withoutNames(text, names);
+    assert.equal(now, out);
+    assert.deepEqual(namesIn(now, names), [], 'nothing is left to replace');
+  }
+  assert.deepEqual(namesIn('Bookings/Archive', names).sort(), ['Archive', 'Bookings', 'Bookings/Archive']);
+  assert.deepEqual(writtenNames({ name: 'Archive', job: 'archive', instructions: '- Bookings/Archive\n- Archive' }, names), ['Archive', 'archive', 'Bookings/Archive']);
+  assert.equal(withoutNames('Archive', []), 'Archive');
+});
+
+test('The names of the form are marked where they stand in the text that is sent', () => {
+  const now = { name: 'Archive "x"', job: 'name: Archive', instructions: '- "One"\n- Archive\\\n\u0007Archive' }, text = draftText('Look in Archive', now, undefined, { user: 'Archive', note: 'Archive' });
+  const found = namesSent(text, now, ['Archive']);
+  assert.deepEqual(found.map(({ from, to }) => text.slice(from, to)), Array(4).fill('Archive'));
+  assert.ok(found.every(({ to }) => to < text.indexOf('What was said just before')), 'only those in the form');
+  assert.deepEqual(namesSent(draftText('Archive', { name: '', job: '', instructions: '' }), { name: '', job: '', instructions: '' }, ['Archive']), []);
+});
+
+test('A long form with many names is searched quickly', () => {
+  const text = 'Read this one first, then go on. '.repeat(600), began = performance.now();
+  assert.deepEqual(namesIn(text, Array.from({ length: 1000 }, (_, i) => `Made-up ${i}`)), []);
   assert.ok(performance.now() - began < 2000);
 });

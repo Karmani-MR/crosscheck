@@ -137,3 +137,79 @@ export function namedFolders(words: string, folders: readonly string[]): string[
   }
   return [...new Set(found)].sort().slice(0, MOST_FOLDERS);
 }
+
+/** What stands in the form instead of a folder name that may not go out. */
+export const NO_NAME = '[folder]';
+interface Range { from: number; to: number }
+/** They are written without spaces between words, or with endings right after a name. */
+const JOINED = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
+const LETTER = /[\p{L}\p{N}]/u;
+
+/** Without capitals, accents, characters that do not show and kinds of quotes, dashes and spaces. `at` says where in the text each character came from. */
+function plainly(text: string) {
+  const out: string[] = [], at: Range[] = [];
+  let from = 0;
+  for (const c of text) {
+    const to = from + c.length;
+    const plain = c >= '!' && c <= '~' ? c.toUpperCase() : caseless(c).normalize('NFKD').replace(/[‘’‛ʼ]/g, "'").replace(/[“”„]/g, '"').replace(/\p{Pd}/gu, '-').replace(/\s+/g, ' ').replace(/[\p{M}\p{Default_Ignorable_Code_Point}]/gu, '');
+    // An accent of its own belongs to the letter before it, and more spaces to the first one.
+    if (!plain || (plain === ' ' && out.at(-1) === ' ')) { if (at.length) at[at.length - 1]!.to = to; }
+    else for (const one of plain) { out.push(one); at.push({ from, to }); }
+    from = to;
+  }
+  return { out, at };
+}
+
+/** Every name in some paths: each whole path, and each folder on the way. */
+export const namesOf = (paths: Iterable<string>) => new Set([...paths].flatMap(path => [path, ...path.split('/')]));
+
+/** Where any of these names stands as whole words, also one inside another. */
+function places(text: string, names: Iterable<string>) {
+  const wanted = [...names], found: (Range & { name: string })[] = [];
+  if (!wanted.length || !text.trim()) return found;
+  const { out, at } = plainly(text), whole = out.join('');
+  // A search in a string counts UTF-16 units, so each one needs its character.
+  const unit = out.flatMap((c, i) => Array.from({ length: c.length }, () => i));
+  const apart = (inside: string, beside?: string) => !beside || !LETTER.test(inside) || !LETTER.test(beside) || JOINED.test(inside) || JOINED.test(beside);
+  for (const name of wanted) {
+    const plain = plainly(name).out.join('').trim();
+    if (!plain) continue;
+    for (let i = whole.indexOf(plain); i >= 0; i = whole.indexOf(plain, i + 1)) {
+      const first = unit[i]!, last = unit[i + plain.length - 1]!, { from } = at[first]!, { to } = at[last]!;
+      if (!apart(out[first]!, out[first - 1]) || !apart(out[last]!, out[last + 1])) continue;
+      // A folder can be called "folder".
+      if (text.slice(from - 1, to + 1) !== NO_NAME) found.push({ name, from, to });
+    }
+  }
+  return found;
+}
+/** Those of the names that are in the text. */
+export const namesIn = (text: string, names: Iterable<string>) => [...new Set(places(text, names).map(p => p.name))];
+
+/** The same without overlaps, so that a path is one place and not three. */
+function spots(text: string, names: Iterable<string>): Range[] {
+  const all: Range[] = [];
+  for (const { from, to } of places(text, names).sort((a, b) => a.from - b.from)) {
+    const last = all.at(-1);
+    if (last && from < last.to) last.to = Math.max(last.to, to); else all.push({ from, to });
+  }
+  return all;
+}
+/** The names as they are written there, each once. */
+export const writtenNames = (now: DraftWords, names: readonly string[]) => [...new Set(PARTS.flatMap(part => spots(now[part], names).map(({ from, to }) => now[part].slice(from, to))))];
+export const withoutNames = (text: string, names: readonly string[]) => spots(text, names).reduceRight((all, { from, to }) => all.slice(0, from) + NO_NAME + all.slice(to), text);
+
+/** Where the names in the form stand in the text that `draftText` made of it. There a line break is two characters. */
+export function namesSent(text: string, now: DraftWords, names: readonly string[]): Range[] {
+  const found: Range[] = [];
+  let at = 0;
+  for (const part of PARTS) {
+    const key = `\n ${JSON.stringify(part)}: `, value = JSON.stringify(now[part]), start = text.indexOf(key + value, at);
+    if (start < 0) return found;
+    at = start + key.length;
+    const inside = (i: number) => at + JSON.stringify(now[part].slice(0, i)).length - 1;
+    found.push(...spots(now[part], names).map(({ from, to }) => ({ from: inside(from), to: inside(to) })));
+    at += value.length;
+  }
+  return found;
+}
