@@ -81,12 +81,19 @@ export async function reapprovalList(book: MemoryBook, ctx: Context) {
   const { needsApproval } = await book.usable(ctx);
   const rows = [];
   for (const n of needsApproval) {
-    if ((n.why !== 'moved' && n.why !== 'changed') || !n.id) { rows.push({ path: n.path, text: null as string | null, source: '', warnings: [] as string[], why: REFUSED[n.why] ?? n.why, approve: null as null | (() => Promise<string>) }); continue; }
+    if (n.why === 'paused' && n.id) {
+      const id = n.id; let done = false;
+      rows.push({ path: n.path, text: null as string | null, source: '', warnings: [] as string[], why: REFUSED[n.why] ?? n.why, approve: null as null | (() => Promise<string>),
+        keep: async () => { if (done) return REFUSED['already-settled']!; done = true; const ok = await book.keepAfterSourceRemoved(id); if (!ok) done = false; return ok ? '' : 'Its source note still exists, so there is nothing to keep it without.'; },
+        forgetId: id as string | null });
+      continue;
+    }
+    if ((n.why !== 'moved' && n.why !== 'changed') || !n.id) { rows.push({ path: n.path, text: null as string | null, source: '', warnings: [] as string[], why: REFUSED[n.why] ?? n.why, approve: null as null | (() => Promise<string>), keep: null as null | (() => Promise<string>), forgetId: n.id }); continue; }
     const card = await book.reapprovalCard(n.id, ctx);
     let done = false; const id = n.id, shown = card?.text ?? '';
     rows.push({
       path: n.path, text: card?.text ?? null, source: card ? `${card.sourceLabel}${card.untrusted ? ' (untrusted)' : ''}` : '', warnings: card?.warnings ?? [], why: card?.refused ? (REFUSED[card.refused] ?? card.refused) : REFUSED[n.why] ?? n.why,
-      approve: card && !card.refused ? async () => { if (done) return REFUSED['already-settled']!; done = true; const r = await book.reapprove(id, shown, ctx); if (!r.ok) done = false; return r.ok ? '' : REFUSED[r.why!] ?? r.why!; } : null,
+      keep: null, forgetId: n.id, approve: card && !card.refused ? async () => { if (done) return REFUSED['already-settled']!; done = true; const r = await book.reapprove(id, shown, ctx); if (!r.ok) done = false; return r.ok ? '' : REFUSED[r.why!] ?? r.why!; } : null,
     });
   }
   return rows;

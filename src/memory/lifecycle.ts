@@ -148,7 +148,10 @@ export class MemoryBook {
   }
   async keepAfterSourceRemoved(id: string) {
     const m = this.records.file.memories.find(r => r.id === id);
-    if (!m) return false; delete m.paused; m.keptWithoutSource = true; await this.records.save(); return true;
+    if (!m || m.source.kind === 'typed') return false;
+    // Only after the source is really gone, never ahead of time.
+    if (await this.exists(m.source.path)) return false;
+    delete m.paused; m.keptWithoutSource = true; await this.records.save(); return true;
   }
 
   /** Folders to protect in the agent file gate and leave out of the note search: the current one and every recorded one. */

@@ -107,3 +107,14 @@ test('a memory changed outside Crosscheck can be approved again in the list, wit
   assert.equal(rows[0]!.text, 'New.'); assert.equal(rows[0]!.source, 'You wrote this');
   assert.equal(await rows[0]!.approve!(), ''); assert.equal((await b.usable(ctx)).memories[0]!.text, 'New.');
 });
+
+test('paused rows offer Keep (one press) and Forget; keep only works once the source is gone', async () => {
+  const f = fakes(); const b = await open(f); f.files.set('Life/Gear.md', 'gear');
+  const c = rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md', origin: 'marc' }) as Card; await c.approve();
+  const id = (await b.usable(ctx)).memories[0]!.id;
+  assert.equal(await b.keepAfterSourceRemoved(id), false, 'not ahead of time');
+  f.files.delete('Life/Gear.md');
+  const rows = await reapprovalList(b, ctx);
+  assert.equal(rows[0]!.forgetId, id); assert.equal(await rows[0]!.keep!(), ''); assert.match(await rows[0]!.keep!(), /already/);
+  assert.equal((await b.usable(ctx)).memories.length, 1);
+});

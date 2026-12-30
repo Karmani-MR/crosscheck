@@ -123,6 +123,7 @@ test('forget with Obsidian set to delete permanently still uses a trash', async 
 test('a removed source pauses its memories until Marc decides', async () => {
   const { b, f } = await book(); f.files.set('Life/Gear.md', 'gear');
   const m = await remember(b, 'Owns a kayak.', { kind: 'note', path: 'Life/Gear.md', origin: 'marc' });
+  f.files.delete('Life/Gear.md');
   assert.deepEqual(await b.sourceRemoved('Life/Gear.md'), [m.id]);
   assert.equal((await b.usable(ctx)).memories.length, 0);
   await b.keepAfterSourceRemoved(m.id); assert.equal((await b.usable(ctx)).memories.length, 1);
