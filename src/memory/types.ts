@@ -1,0 +1,20 @@
+export type AiId = string;
+export type Origin = 'marc' | 'ai' | 'website' | 'unknown';
+export interface Source {
+  kind: 'typed' | 'chat' | 'note';
+  /** Vault path of the chat or note, or empty when Marc typed it. */
+  path: string;
+  /** For chat answers: the AI that wrote it. Stays even after Marc edits the text. */
+  ai?: string;
+  origin: Origin;
+}
+export interface MemoryRecord {
+  id: string; path: string; hash: string; source: Source; scope: string | null; approved: string;
+  /** Vault path and memory folder where Marc last approved it. Elsewhere it needs approval again. */
+  confirmedIn?: string;
+}
+export interface ForgottenRecord { sourceHash: string; forgotten: string }
+export interface RecordFile { version: 1; vaultPath: string; folder: string; memories: MemoryRecord[]; forgotten: ForgottenRecord[] }
+export interface Memory { id: string; path: string; text: string; record: MemoryRecord }
+export interface Picked { id: string; path: string; text: string; sourceLabel: string; approved: string; untrusted: boolean; reason: string }
+export interface LeftOut { id: string; path: string; why: 'too-long' | 'personal-details' | 'changed' | 'needs-approval' }
