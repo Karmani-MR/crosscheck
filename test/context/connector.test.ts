@@ -5,7 +5,8 @@ import { NotesConnector, type Rules } from '../../src/context/connector';
 import type { Kept, Who } from '../../src/context/contract';
 import type { Bounds } from '../../src/context/gate';
 import { Finder, LIMITS, type Found } from '../../src/context/index';
-import { WITH_NOTES, WITHOUT_NOTES } from '../../src/context/sentences';
+import { isLockedOff } from '../../src/context/locked';
+import { WITH_NOTES, WITHOUT_BOTH, WITHOUT_BOTH_LOCKED, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from '../../src/context/sentences';
 import { shelfOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' };
@@ -26,10 +27,10 @@ const files = () => ({
 });
 const bounds = (more: Partial<Bounds> = {}): Bounds => ({ whole: true, folders: [], excluded: ['Private'], fixed: ['Crosscheck answers'], missing: [], chats: false, ...more });
 
-function setup(more: { bounds?: Bounds | undefined; ais?: string[]; always?: { path: string; print: string }[]; files?: Record<string, string> } = {}) {
+function setup(more: { bounds?: Bounds | undefined; ais?: string[]; always?: { path: string; print: string }[]; about?: Rules['about']; files?: Record<string, string> } = {}) {
   const shelf = shelfOf(more.files ?? files());
   const now = { bounds: 'bounds' in more ? more.bounds : bounds(), ais: new Set(more.ais ?? ['codex']), always: more.always ?? [], broken: false };
-  const rules: Rules = { bounds: () => { if (now.broken) throw new Error('unknown'); return now.bounds; }, allowed: ai => now.ais.has(ai), always: () => now.always };
+  const rules: Rules = { bounds: () => { if (now.broken) throw new Error('unknown'); return now.bounds; }, about: more.about ?? (() => ({})), allowed: ai => now.ais.has(ai), always: () => now.always };
   const finder = new Finder(shelf, { pause: async () => {} });
   return { shelf, now, finder, notes: new NotesConnector(finder, shelf, rules) };
 }
@@ -45,6 +46,9 @@ const why = (packed: Awaited<ReturnType<NotesConnector['pack']>>) => { assert.ok
 test('the sentences are the approved ones, word for word', () => {
   assert.equal(WITH_NOTES, "This question comes from Crosscheck, a plugin in the user's Obsidian. It added only the notes below, chosen above Send, and gives you no other access to the vault. The goal and earlier parts of this chat may also contain text from notes. If you need another note, name it, and the user can add it above Send in Crosscheck.");
   assert.equal(WITHOUT_NOTES, "This question comes from Crosscheck, a plugin in the user's Obsidian. No notes were added to this question, and Crosscheck gives you no access to the vault. The goal and earlier parts of this chat may also contain text from notes. The user can add notes above Send in Crosscheck. Say so if the answer needs them. Do not say that notes can never be added, and do not guess about the user from the computer's name, account or time zone.");
+  assert.equal(WITHOUT_NOTES_LOCKED, "This question comes from Crosscheck, a plugin in the user's Obsidian. No notes were added to this question, and Crosscheck gives you no access to the vault. The goal and earlier parts of this chat may also contain text from notes. In this version, Crosscheck shares no notes or memories with you. Say so if the answer needs them. Do not guess about the user from the computer's name, account or time zone.");
+  assert.equal(WITHOUT_BOTH, "This question comes from Crosscheck, a plugin in the user's Obsidian. No notes and no memories were added to this question, and Crosscheck gives you no access to the vault. The goal and earlier parts of this chat may also contain text from notes or memories. The user can add notes and memories above Send in Crosscheck. Say so if the answer needs them. If asked what you know about the user, use only what is in this chat. Do not say that notes can never be added, and do not guess about the user from the computer's name, account or time zone.");
+  assert.equal(WITHOUT_BOTH_LOCKED, "This question comes from Crosscheck, a plugin in the user's Obsidian. No notes and no memories were added to this question, and Crosscheck gives you no access to the vault. The goal and earlier parts of this chat may also contain text from notes or memories. In this version, Crosscheck shares no notes or memories with you. Say so if the answer needs them. If asked what you know about the user, use only what is in this chat. Do not guess about the user from the computer's name, account or time zone.");
 });
 
 test('an included note goes out whole, and no planted marker with it', async () => {
@@ -92,6 +96,48 @@ test('Perplexity is refused even if a setting allows it', async () => {
   for (const kind of ['chat', 'agent', 'call'] as const) assert.deepEqual(it.notes.mayRead('Shop/Rain policy.md', { kind, ai: 'perplexity', folders: ['Shop'] }), { use: 'no', why: 'ai' });
 });
 
+test('an added AI is locked off by its address, its model or for being a program, even with permission', async () => {
+  const id = 'own-1a2b3c4d', path = 'Shop/Rain policy.md', model = 'llama3', address = 'http://localhost:11434/v1';
+  const cases: [string, ReturnType<Rules['about']>, string | undefined, boolean][] = [
+    ['a local server', { address }, model, true],
+    ['a server that takes no model name', { address }, '', true],
+    ['Perplexity by its address', { address: 'https://api.perplexity.ai' }, model, false],
+    ['Perplexity by its model', { address: 'https://openrouter.ai/api/v1' }, 'perplexity/sonar-pro', false],
+    ['one of its models at another address', { address }, 'Sonar-Reasoning', false],
+    ['a program', { program: true }, model, false],
+    ['a program with an address', { address, program: true }, model, false],
+    ['a model nobody named', { address }, undefined, false],
+    ['an address nobody knows', {}, model, false],
+    ['no such AI', undefined, model, false],
+  ];
+  for (const [name, about, model, open] of cases) {
+    const it = setup({ ais: [id], about: () => about }), who: Who = { kind: 'chat', ai: id, ...(model === undefined ? {} : { model }) };
+    const list = [{ path, print: 'x', text: 'x' }];
+    assert.equal(it.notes.mayRead(path, who).use, open ? 'yes' : 'no', name);
+    assert.equal(it.notes.mayUse(path, files()[path], who).use, open ? 'yes' : 'no', name);
+    assert.deepEqual(await it.notes.pack(who, []), { ok: true, lead: open ? WITHOUT_NOTES : WITHOUT_NOTES_LOCKED, block: '', notes: [] }, name);
+    if (open) { assert.ok(await it.notes.open(who, path), name); continue; }
+    assert.equal((await it.notes.find(who, asking('kayak'))).refusal, 'ai', name);
+    assert.equal(await it.notes.open(who, path), undefined, name);
+    assert.deepEqual(why(await it.notes.pack(who, list)), [{ path, why: 'ai' }], name);
+    assert.deepEqual(it.shelf.asked, [], `${name}: nothing was read`);
+  }
+});
+
+test('an added AI that is pointed at Perplexity after the list was shown gets nothing', async () => {
+  let address = 'http://localhost:11434/v1';
+  const who: Who = { kind: 'chat', ai: 'own-1a2b3c4d', model: 'llama3' }, it = setup({ ais: [who.ai], about: () => ({ address }) }), list = kept((await find(it, who)).notes);
+  assert.ok((await it.notes.pack(who, list)).ok);
+  address = 'https://api.perplexity.ai';
+  assert.ok(why(await it.notes.pack(who, list)).every(({ why }) => why === 'ai'));
+});
+
+test('if it cannot be told where an AI sends the text, it is locked off', () => {
+  const it = setup({ about: () => { throw new Error('unknown'); } });
+  assert.deepEqual(it.notes.mayRead('Shop/Rain policy.md', CODEX), { use: 'no', why: 'ai' });
+  assert.ok(isLockedOff('own-1a2b3c4d') && isLockedOff('perplexity') && !isLockedOff('codex'));
+});
+
 test('the permission of one AI does not cover another, or a call', () => {
   const it = setup();
   for (const ai of ['claude', 'openai-call', '']) assert.deepEqual(it.notes.mayRead('Shop/Rain policy.md', { kind: 'call', ai }), { use: 'no', why: 'ai' });
@@ -110,6 +156,12 @@ test('mayUse answers at once for every kind of text and reads nothing', () => {
   assert.deepEqual(it.notes.mayUse('Shop/Picture.png', 'x', CODEX), { use: 'no', why: 'unreadable' });
   assert.deepEqual(it.notes.mayUse('Shop/New.md', 'a\0b', CODEX), { use: 'no', why: 'unreadable' });
   assert.deepEqual(it.shelf.asked, []);
+});
+
+test('a note that is left out for personal details says that it has hidden keys too', () => {
+  const verdict = setup().notes.mayUse('Shop/Guest.md', `Birthday: 1990-03-04\nThe key is ${KEY}.`, CODEX);
+  assert.ok(verdict.use === 'left-out' && verdict.hidden === 1);
+  assert.ok(!verdict.text.includes(KEY) && verdict.text.includes('[hidden]'));
 });
 
 test('its print is the one of the list, so that both can be compared', async () => {
@@ -223,10 +275,11 @@ test('a key stays hidden, also in a note added by hand and in its name', async (
   assert.ok(packed.ok && !packed.block.includes(KEY) && packed.block.includes('[hidden]'));
 });
 
-test('without notes every AI gets the same sentence, whether or not it has permission', async () => {
+test('without notes an AI gets the same sentence with and without permission, and one that is locked off another', async () => {
   const it = setup();
   const none = { ok: true, lead: WITHOUT_NOTES, block: '', notes: [] };
-  for (const ai of ['codex', 'claude', 'perplexity']) assert.deepEqual(await it.notes.pack({ kind: 'chat', ai }, []), none);
+  for (const ai of ['codex', 'claude']) assert.deepEqual(await it.notes.pack({ kind: 'chat', ai }, []), none);
+  assert.deepEqual(await it.notes.pack({ kind: 'chat', ai: 'perplexity' }, []), { ...none, lead: WITHOUT_NOTES_LOCKED });
 });
 
 test('every allowed AI gets exactly the same text', async () => {

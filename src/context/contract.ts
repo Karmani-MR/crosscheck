@@ -5,8 +5,11 @@ import type { Ask, Detail, Findings } from './index';
  * Types only, so that every part can be built against them at the same time.
  */
 
-/** Who asks, and the AI that would get the text. `folders` are an agent's own, and only ever narrow. */
-export interface Who { kind: 'chat' | 'agent' | 'call'; ai: string; folders?: string[] }
+/**
+ * Who asks, and the AI that would get the text. `folders` are an agent's own, and only ever narrow.
+ * `model` is the one that would get it. An AI the user added gets nothing without it, because its model can be one of Perplexity's.
+ */
+export interface Who { kind: 'chat' | 'agent' | 'call'; ai: string; model?: string; folders?: string[] }
 
 /** 'not-chosen': nothing chosen yet. 'confirm': an exclusion names nothing any more. 'ai': this AI may not get notes. */
 export type Refusal = 'not-chosen' | 'confirm' | 'ai' | 'folder' | 'excluded' | 'unreadable';
@@ -14,7 +17,8 @@ export type Refusal = 'not-chosen' | 'confirm' | 'ai' | 'folder' | 'excluded' | 
 /**
  * `print` is the fingerprint of the text with its keys hidden. It stays the same if only the policy or a hidden key changes,
  * so whoever compares has to compare the whole verdict and the raw text too.
- * With `hidden` above 0 or a changed text, a note may never be edited in that run.
+ * With `hidden` above 0 or a changed text, a note may never be edited in that run. Go by `hidden > 0`, never by `use`:
+ * a note that is 'left-out' can have hidden keys too.
  */
 export type Verdict =
   | { use: 'yes'; print: string; text: string; hidden: 0 }

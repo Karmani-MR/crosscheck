@@ -3,20 +3,20 @@ import type { Connector, Kept, Packed, Refusal, Verdict, Who } from './contract'
 import { Gate, judge, opening, type Bounds } from './gate';
 import { LIMITS, asBlock, originOf, type Ask, type Finder, type Findings, type Found, type Shelf } from './index';
 import { hideKeys, personalDetails } from './private';
-import { WITH_NOTES, WITHOUT_NOTES } from './sentences';
+import { isLockedOff, type AiInfo } from './locked';
+import { WITH_NOTES, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from './sentences';
 
 /** What the user allowed on this computer. Asked again each time, so that a permission that is taken away counts at once. */
 export interface Rules {
   /** Undefined until he has chosen. Throws if it cannot be told what is excluded, and then nothing may be used. */
   bounds(): Bounds | undefined;
-  /** Whether this AI may get notes. */
+  /** Where the text of this AI goes, and whether it is a program he added. Undefined if there is no such AI, and then it gets nothing. */
+  about(ai: string): Pick<AiInfo, 'address' | 'program'> | undefined;
+  /** Whether he allowed this AI to get notes. It cannot open one that is locked off. */
   allowed(ai: string): boolean;
   /** Notes he marked as always relevant, with the print of the text he saw. */
   always(): { path: string; print: string }[];
 }
-
-/** It may be able to reach a connected computer, so no choice and no setting can allow it in this build. */
-export const neverAllowed = (ai: string) => ai === 'perplexity';
 
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
 const GAP = '[…]';
@@ -54,13 +54,20 @@ export class NotesConnector implements Connector {
   }
 
   /** Why nothing at all may be used, whatever the note. */
-  private closed(ai?: string): Refusal | undefined {
+  private closed(who?: Who): Refusal | undefined {
     this.look();
     if (!this.sure) return 'confirm';
     if (!this.gate?.chosen) return 'not-chosen';
     if (this.gate.unsure([...this.shelf.folders(), ...this.shelf.notes()]).length) return 'confirm';
-    if (ai !== undefined && (neverAllowed(ai) || !this.rules.allowed(ai))) return 'ai';
+    if (who && (this.locked(who) || !this.rules.allowed(who.ai))) return 'ai';
     return;
+  }
+
+  /** Whatever he allowed. Asked again each time, because the address of an added AI can change. */
+  private locked({ ai, model }: Who) {
+    let about: ReturnType<Rules['about']>;
+    try { about = this.rules.about(ai); } catch { /* then nothing is known about it */ }
+    return !about || isLockedOff(ai, { ...about, model });
   }
 
   private path(path: string, folders?: string[]): Refusal | undefined {
@@ -71,7 +78,7 @@ export class NotesConnector implements Connector {
   }
 
   mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal } {
-    const why = this.closed(who.ai) ?? this.path(path, only(who));
+    const why = this.closed(who) ?? this.path(path, only(who));
     return why ? { use: 'no', why } : { use: 'yes' };
   }
 
@@ -94,32 +101,32 @@ export class NotesConnector implements Connector {
       missing: refusal === 'confirm' && this.sure ? this.gate!.unsure([...this.shelf.folders(), ...this.shelf.notes()]) : [],
       building: false, broad: false, notes: [], refused: [],
     });
-    const before = this.closed(who.ai);
+    const before = this.closed(who);
     if (before) return none(before);
     this.refresh();
     const folders = only(who), found = await this.finder.find({ ...ask, ...(folders ? { agent: { folders } } : {}) });
     // It can be taken away while the notes are read.
-    const after = this.closed(who.ai);
+    const after = this.closed(who);
     if (!after && this.used !== this.followed) return this.find(who, ask);
     return after ? none(after) : { ...found, notes: found.notes.filter(note => !this.path(note.path, folders)) };
   }
 
-  async open(who: Who, path: string) { return this.mayRead(path, who).use === 'yes' ? this.show(path, only(who), who.ai) : undefined; }
+  async open(who: Who, path: string) { return this.mayRead(path, who).use === 'yes' ? this.show(path, only(who), who) : undefined; }
 
   /** The same for the settings, where he marks a note and no AI is about to get it. Everything but the permission of an AI counts. */
   async openToMark(path: string) { return this.closed() || this.path(path) ? undefined : this.show(path); }
 
-  private async show(path: string, folders?: string[], ai?: string) {
+  private async show(path: string, folders?: string[], who?: Who) {
     this.refresh();
     const note = await this.finder.open(path, folders);
-    if (!note || this.closed(ai) || this.path(path, folders)) return;
+    if (!note || this.closed(who) || this.path(path, folders)) return;
     this.seen.add(`${path}\n${note.print}`);
     return note;
   }
 
   async pack(who: Who, kept: Kept[], room: number = LIMITS.all): Promise<Packed> {
     // Also for an AI without permission: it only learns that it got none, never that some were left out.
-    if (!kept.length) return { ok: true, lead: WITHOUT_NOTES, block: '', notes: [] };
+    if (!kept.length) return { ok: true, lead: this.locked(who) ? WITHOUT_NOTES_LOCKED : WITHOUT_NOTES, block: '', notes: [] };
     const changed: { path: string; why: Refusal | 'changed' }[] = [], notes: Pick<Found, 'name' | 'origin' | 'text' | 'shortened' | 'state'>[] = [];
     const paths = new Set<string>(), known = new Set([...this.seen, ...this.rules.always().map(({ path, print }) => `${path}\n${print}`)]);
     const most = Math.max(0, Math.min(room, LIMITS.all));
