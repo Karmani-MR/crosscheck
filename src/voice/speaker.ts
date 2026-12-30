@@ -20,7 +20,7 @@ export class Speaker {
     const voice = voices.find(v => v.default) ?? voices.find(v => v.lang.startsWith(language)) ?? voices[0]!;
     const all = lines.map(line => Object.assign(new SpeechSynthesisUtterance(line), { voice, lang: voice.lang }));
     const last = all.at(-1);
-    if (!last) return true;
+    if (!last) { this.asked = undefined; return true; }
     const done = () => { if (turn === this.turn) this.stop(); };
     last.addEventListener('end', done);
     for (const part of all) part.addEventListener('error', done);

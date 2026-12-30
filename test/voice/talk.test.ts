@@ -193,3 +193,27 @@ test('Real Speaker: Stop or End in a chat still waiting for voices never stops a
     await waiting; await theirs; assert.ok(!spokenOut.includes('Mine.'), how); assert.ok(spokenOut.includes('Theirs.'), how); real.stop(); spokenOut.length = 0;
   }
 });
+
+test('A late return from an older press never clears a newer press: Done and setting-off still work', async () => {
+  for (const how of ['done', 'off'] as const) {
+    let enabled = true; const v = fakeVoice(), c = chat(), t = new Talk(v, c, () => enabled);
+    let release!: () => void; const held = new Promise<void>(r => { release = r; });
+    const realStart = v.start;
+    v.start = async (s: Speech) => { v.start = realStart; v.speech = s; await held; }; // the first engine check hangs
+    t.begin(true); const first = t.talk(true);
+    t.end(); v.speech = undefined; // End while the first press waits
+    t.begin(true); await t.talk(true); assert.equal(v.step, 'listening', how);
+    release(); await first; // the older press returns late
+    assert.equal(t.step, 'listening', 'still shows the newer press: ' + how);
+    if (how === 'done') { await t.done(true); assert.deepEqual(c.box, ['what should I pack']); }
+    else { enabled = false; t.settingChanged(); assert.equal(v.step, 'idle'); assert.ok(v.cancelled >= 1); assert.deepEqual(c.box, [], 'dropped, not written down'); }
+  }
+});
+
+test('Real Speaker: a reply with nothing to say asks nothing of the Speaker, so another chat can still read', async () => {
+  const spokenOut = realSpeakerWorld(0); const v = fakeVoice(), a = chat(), b = chat(); const real = withReal(v);
+  const ta = new Talk(v, a, () => true), tb = new Talk(v, b, () => true); ta.begin(true); tb.begin(true);
+  assert.equal(await ta.answer('...'), false); assert.equal(real.asked, undefined);
+  assert.equal(await real.read({}, [], () => true), true); assert.equal(real.asked, undefined, 'an empty reading clears the owner');
+  assert.equal(await tb.answer('Bring water.'), true); assert.deepEqual(spokenOut, ['Bring water.']);
+});

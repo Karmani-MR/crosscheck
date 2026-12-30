@@ -63,12 +63,13 @@ export class Talk {
     const speech: Speech = {
       about: this.chat.about,
       began: () => {},
-      visible: () => this.step !== 'off' && this.chat.visible() && this.enabled(),
+      visible: () => this.mine === speech && this.step !== 'off' && this.chat.visible() && this.enabled(),
       words: text => { if (this.step !== 'off' && this.mine === speech) { this.mine = undefined; this.chat.fill(text); } },
     };
     this.mine = speech;
     await this.voice.start(speech);
-    if (this.voice.speech !== speech) this.mine = undefined;
+    // A late return must only clear its own press, never a newer one.
+    if (this.mine === speech && this.voice.speech !== speech) this.mine = undefined;
     this.follow();
   }
 
@@ -86,12 +87,13 @@ export class Talk {
     // Never while a microphone is on (it would hear the answer), never over another chat's reading, never with the setting off.
     const mine = ++this.readTurn;
     const free = () => mine === this.readTurn && this.step !== 'off' && this.enabled() && this.chat.visible() && this.voice.step === 'idle';
-    if (!free() || !text.trim()) return false;
+    const lines = spoken(text);
+    if (!free() || !lines.length) return false; // nothing to say, so nothing is asked of the Speaker
     const { now, asked } = this.voice.speaker;
     if ((now !== undefined && now !== this.chat.about) || (asked !== undefined && asked !== this.chat.about)) return false; // another chat's reading, even while its voices load
     this.waiting++;
     // The Speaker checks this again after its voices have loaded, just before speaking, and every 300 ms while reading.
-    const ok = await this.voice.speaker.read(this.chat.about, spoken(text), free).finally(() => { this.waiting--; });
+    const ok = await this.voice.speaker.read(this.chat.about, lines, free).finally(() => { this.waiting--; });
     if (mine !== this.readTurn) return false;
     if (!this.enabled() || !this.chat.visible()) { this.end(); return false; }
     if (ok && this.voice.speaker.now !== this.chat.about) return false; // nothing was read
