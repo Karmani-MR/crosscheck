@@ -19,6 +19,12 @@ const until = async predicate => {
 };
 const job = async (index, task, notes, operations, pause = false) => {
   writeFileSync(script, JSON.stringify({ operations, delayMs: pause ? 60000 : 0 }));
+  // Saving an agent has the notes read anew. Preparing shows what would go out and sends nothing.
+  await until(() => page.evaluate(([id, i, task, notes]) => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    const plan = agents.prepare({ agent: agents.get().agents[i].id, task, notes });
+    return plan.ok && !plan.value.skipped.length;
+  }, [manifest.id, index, task, notes]));
   const result = await page.evaluate(([id, i, task, notes]) => {
     const agents = window.app.plugins.plugins[id].store.agents;
     const plan = agents.prepare({ agent: agents.get().agents[i].id, task, notes });
