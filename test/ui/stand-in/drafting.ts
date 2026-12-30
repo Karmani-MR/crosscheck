@@ -12,11 +12,11 @@ import { CrosscheckAgentsView } from '../../../src/ui/agents/view';
 const ok = <T>(value: T) => ({ ok: true as const, value }), no = (message: string) => ({ ok: false as const, message });
 const heard = new Set<() => void>(), tell = () => heard.forEach(f => f());
 const subscribe = (f: () => void) => { heard.add(f); return () => { heard.delete(f); }; };
-const state = { on: true, folders: ['Bookings', 'Bookings/Archive', 'Notes', 'Trips'], agents: [] as AgentView[], holding: undefined as AbortController | undefined, working: false };
+const state = { on: true, folders: ['Bookings', 'Bookings/Archive', 'Notes', 'Trips'], agents: [] as AgentView[], runs: [] as AgentsView['runs'], holding: undefined as AbortController | undefined, working: false };
 /** Every change that was asked of the engine, so a test can say that there was none. */
 const calls: string[] = [];
 const agents = {
-  get: () => ({ on: state.on, problem: '', historyProblems: [], adds: '', where: 'On this computer', seconds: 60, agents: state.agents, runs: [] }) as AgentsView,
+  get: () => ({ on: state.on, problem: '', historyProblems: [], adds: '', where: 'On this computer', seconds: 60, agents: state.agents, runs: state.runs }) as AgentsView,
   subscribe, folders: () => [...state.folders], notes: () => [],
   turnOn(on: boolean) { calls.push(`turnOn ${on}`); state.on = on; if (!on) state.holding?.abort(); tell(); return ok(undefined); },
   saveAgent(draft: AgentDraft, id?: string) {
@@ -28,6 +28,7 @@ const agents = {
     return ok(next.id);
   },
   prepare: () => no('Choose at least one note.'), run: () => { calls.push('run'); return no(''); },
+  undo: async () => { calls.push('undo'); return ok(undefined); },
   holdForDraft(control: AbortController) {
     if (state.working) return no('An agent is working. Wait for it or stop it first.');
     if (state.holding) return no('Another draft is being written. Wait for it or stop it first.');

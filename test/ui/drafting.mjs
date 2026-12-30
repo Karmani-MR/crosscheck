@@ -1,5 +1,6 @@
 // The conversation that drafts an agent, alone and above the form, in a headless browser, with a stand-in for the AI. No Obsidian, no window, no microphone.
 // Run with: CHROME="/path/to/chrome" node test/ui/drafting.mjs [folder for screenshots]
+// The defaults are paths on a Mac. On Linux, set CHROME, and for pictures that look right also OBSIDIAN_ASAR="/path/to/obsidian.asar".
 import assert from 'node:assert/strict';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
 import path from 'node:path';
@@ -298,17 +299,25 @@ try {
     const box = field('folder-names');
     await make();
     await page.clock.pauseAt(Date.now() + 60_000);
+    // With an empty form there is nothing of it to send, and nothing says so.
+    await field('draft-ai').selectOption(id);
+    await has(why);
+    assert.doesNotMatch(await text(), /What is in the form is still sent/);
+    await field('draft-ai').selectOption('codex');
     await box.check();
-    await ask('Sort it', JSON.stringify({ ...JSON.parse(suggest(['Notes', 'read'])), note: 'Bookings may fit too.' }));
+    await ask('Sort it', JSON.stringify({ ...JSON.parse(suggest(['Notes', 'read'])), note: 'Bookings may fit too.', instructions: '- Look in Bookings/Archive.' }));
     await has(/Bookings may fit too/);
     await field('wish').fill('Look in the folder Trips too');
     assert.equal(await at('.crosscheck-exact-text').count(), 0, 'closed');
     await rest();
     await field('draft-ai').selectOption(id);
     await has(why);
+    await has(/ What is in the form is still sent, and may name folders\./);
+    assert.match(await page.locator('.crosscheck-live').textContent(), /does not get the list of folder names\. What is in the form is still sent, and may name folders\. The exact text is open\.$/);
     assert.deepEqual([await box.isChecked(), await box.getAttribute('aria-disabled')], [false, 'true']);
     const exact = await exactText();
-    assert.doesNotMatch(exact, /Bookings|Notes"|said just before/);
+    assert.match(exact, /Look in Bookings\/Archive/, 'what is in the form goes, as the page says');
+    assert.doesNotMatch(exact.replace('Look in Bookings/Archive', ''), /Bookings|Notes"|said just before/);
     assert.match(exact, /Look in the folder Trips too$/, 'his own words stay');
     await at('[data-action="ask-draft"]').click();
     assert.equal(await t(() => window.t.asked.length), 1, 'not in the same moment');
@@ -959,6 +968,40 @@ try {
       }
       assert.deepEqual(after[1], after[0], `${width}x${height}`);
       assert.equal(after[1].fields.find(([name]) => name === 'folder-names')[1], false);
+    }
+  });
+
+  // Cancel leads to the list, where Undo of a finished run changes notes at once. Save leads to the agent's own page.
+  for (const [action, under, after] of [['cancel', 'undo-run', 'undo'], ['save', 'agent-tools', '']]) await check(`Double click that leaves the form: ${action} presses nothing on the next page`, async () => {
+    for (const [how, width] of [[2, 300], [2, 900], [3, 900], ['keyboard', 900]]) {
+      await fresh(width);
+      await t(() => {
+        const { state, tell } = window.t, step = { path: 'Trips/June.md', before: 'a', after: 'b', state: 'done' };
+        state.runs = [{ id: 'r1', agent: 'Tidy', task: 'Tidy', model: '', startedAt: Date.now(), state: 'done', message: '', activity: '', stopping: false, written: [], version: '1', noApproval: '',
+          changes: [{ kind: 'replace', state: 'applied', reasons: [], message: '', steps: [step], allowProperties: [], canUndo: true, trashes: [] }] }];
+        tell();
+      });
+      await make();
+      if (action === 'save') {
+        await ask('Sort it in Trips', say({}));
+        await has(/Check the form/);
+        await decide('Trips');
+        await rest();
+      }
+      const button = at(`[data-action="${action}"]`);
+      await button.scrollIntoViewIfNeeded();
+      const { x, y, width: w, height: h } = await button.boundingBox(), middle = [x + w / 2, y + h / 2];
+      // What must not be pressed lies exactly where the button was.
+      await page.addStyleTag({ content: `.crosscheck-pane:not(:has(.crosscheck-agent-form)) [data-action="${under}"] { position: fixed; left: ${x}px; top: ${y}px; width: ${w}px; height: ${h}px; z-index: 9; }` });
+      const calls = () => t(() => window.t.calls), was = await calls(), saved = action === 'save' ? ['saveAgent'] : [];
+      if (how === 'keyboard') { await button.focus(); await page.keyboard.press('Enter'); } else await page.mouse.click(...middle, { clickCount: how });
+      const on = () => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.dataset.action, middle);
+      assert.equal(await on(), under, 'the next page is there, with this button under the pointer');
+      assert.deepEqual(await calls(), [...was, ...saved], 'only the first press counted');
+      if (!after) assert.equal(await at('[data-action="agent-tools"]').getAttribute('aria-expanded'), 'false');
+      // The next press works at once, with a key and with the mouse.
+      if (how === 3) { await page.locator(`[data-action="${under}"]:visible`).focus(); await page.keyboard.press('Enter'); } else await page.mouse.click(...middle);
+      if (after) assert.deepEqual(await calls(), [...was, after]); else assert.equal(await at('[data-action="agent-tools"]').getAttribute('aria-expanded'), 'true');
     }
   });
 

@@ -210,8 +210,18 @@ export class Describe extends Component {
     // Reopened, the words go to the same AI, whatever is used in chats by then.
     if (this.wish.text) this.wish.provider ||= this.asking;
     if (!over && (this.wish.text || this.wish.provider)) this.waiting.push(this.wish);
+    if (over) this.guardNext();
     // Words for a form that was saved or cancelled have nowhere to go.
     if (over && this.help.voice.speech?.about === this) this.help.voice.cancel();
+  }
+
+  /** Save and Cancel bring another page under the pointer, where Undo of a run works at once. The rest of that double click is not for it. */
+  private guardNext() {
+    const { doc } = this.el, rest = (event: MouseEvent) => {
+      if (event.detail > 1) { event.preventDefault(); event.stopPropagation(); }
+      else if (event.type === 'mousedown') for (const type of ['mousedown', 'click'] as const) doc.removeEventListener(type, rest, true);
+    };
+    for (const type of ['mousedown', 'click'] as const) doc.addEventListener(type, rest, true);
   }
 
   focus() { this.text.focus(); }
@@ -267,17 +277,18 @@ export class Describe extends Component {
   private prepare() { return this.help.drafter.prepare({ provider: this.chosen()?.id ?? '', wish: this.text.value, now: this.words(), folders: this.folders, last: this.earlier() }); }
 
   /** Some AIs may never see the folder names. Off then stays off, also when he goes back to one that may. */
-  private bar(chosen?: { id: string; name: string }) {
+  private bar(filled: boolean, chosen?: { id: string; name: string }) {
     const why = this.help.drafter.noFolders(chosen?.id ?? '');
     this.names.setAttr('aria-disabled', String(!!why));
-    this.aboutNames.setText(why || 'It sees where each one is in this vault, such as Bookings/Archive, and can suggest some. You add each one yourself.');
+    const still = filled ? ' What is in the form is still sent, and may name folders.' : '';
+    this.aboutNames.setText(why ? why + still : 'It sees where each one is in this vault, such as Bookings/Archive, and can suggest some. You add each one yourself.');
     if (!why || !this.names.checked) return;
     this.names.checked = false;
     this.folders = undefined;
     // What goes out is not what he saw, so it is opened before it can be sent.
     this.openText(true);
     this.hold(this.ask);
-    this.desk.say(`${chosen!.name} does not get the folder names. The exact text is open.`);
+    this.desk.say(`${chosen!.name} does not get the list of folder names.${still} The exact text is open.`);
   }
 
   private openText(open: boolean) {
@@ -288,11 +299,12 @@ export class Describe extends Component {
   /** Runs at every key, so the text on screen is always the one that would go out. */
   private draw() {
     const { providers } = this.help.store.get(), chosen = this.chosen();
-    this.bar(chosen);
+    const words = this.words(), filled = PARTS.some(p => words[p].trim());
+    this.bar(filled, chosen);
     const { text, folders } = this, last = this.earlier();
     // Messages without an answer in the form come back to the box if the tab closes.
     this.wish.text = [...this.open.map(e => e.said), text.value].filter(Boolean).join('\n');
-    const words = this.words(), filled = PARTS.some(p => words[p].trim()), blank = !text.value.trim();
+    const blank = !text.value.trim();
     this.asked.setText(filled ? 'What should change?' : 'What should this agent do?');
     text.placeholder = filled ? 'Make it shorter. It should also check the dates.' : 'Say it in your own words: what it should do with your notes, how the result should look, and what it must leave alone.';
     this.examples.toggle(!filled && blank && !this.log.hasChildNodes());
