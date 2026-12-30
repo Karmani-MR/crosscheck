@@ -3,6 +3,7 @@ import type { AgentView, AgentsView, Plan } from '../../app/agents-contract';
 import { button, fill, list, named, plural } from '../dom';
 import { ConfirmModal } from '../modals';
 import { Pane, type Desk } from './desk';
+import { ExactText, explainMarks } from './exact';
 import { icon, live } from './progress';
 
 const LISTED = 50;
@@ -25,8 +26,7 @@ export class TaskPane extends Pane {
   private notes!: HTMLElement;
   private chosen!: HTMLElement;
   private sent!: HTMLElement;
-  private text!: HTMLTextAreaElement;
-  private showText!: HTMLButtonElement;
+  private exact!: ExactText;
   private start!: HTMLButtonElement;
   private where!: HTMLElement;
   private busy!: HTMLElement;
@@ -68,16 +68,14 @@ export class TaskPane extends Pane {
 
     const box = el.createDiv({ cls: 'crosscheck-plan' });
     this.sent = box.createDiv({ cls: 'crosscheck-sent' });
-    this.showText = button(box, { text: 'Show the exact text', icon: 'chevron-right', cls: 'crosscheck-quiet crosscheck-add', action: 'show-text', run: () => this.toggleText() });
-    this.showText.setAttr('aria-expanded', 'false');
-    this.text = box.createEl('textarea', { cls: 'crosscheck-exact-text', attr: { readonly: '', spellcheck: 'false' } });
-    named(this.text, 'The exact text');
-    this.text.hide();
+    const bar = createDiv({ cls: 'crosscheck-run-bar' });
+    const info = bar.createDiv({ cls: 'crosscheck-faint' });
+    this.where = info.createDiv();
+    this.start = button(bar, { text: 'Check the text', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
+    this.exact = new ExactText(box, info, this.start, () => this.desk.hold());
     this.error = box.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
     this.busy = box.createDiv({ cls: 'crosscheck-notice', attr: { role: 'status' } });
-    const bar = box.createDiv({ cls: 'crosscheck-run-bar' });
-    this.where = bar.createDiv({ cls: 'crosscheck-faint' });
-    this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
+    box.append(bar);
 
     // A note open in another tab can't be used, even if it hasn't changed.
     const { workspace, vault } = this.desk.app, again = () => this.later();
@@ -94,7 +92,6 @@ export class TaskPane extends Pane {
     const changed = JSON.stringify(agent) !== JSON.stringify(this.agent);
     this.agent = agent;
     fill(this.tools, agent, () => this.drawTools(agent));
-    this.start.lastElementChild!.setText('Run ' + agent.name);
     this.where.setText(where + ' · Codex, ' + (agent.model || 'default model'));
     const active = runs.find(live);
     fill(this.busy, active?.id, () => {
@@ -208,7 +205,7 @@ export class TaskPane extends Pane {
     this.problem = made.ok ? '' : made.message;
     const { plan, problem } = this, { adds, runs } = this.desk.agents.get();
     this.start.disabled = !plan || runs.some(live);
-    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped], problem, adds, !task.trim()], () => {
+    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped, plan.invisible], problem, adds, !task.trim()], () => {
       if (!plan) {
         const why = this.sent.createDiv({ text: task.trim() ? problem : 'Write a task. Choose the notes it needs, if any.' });
         why.createDiv({ cls: 'crosscheck-faint', text: adds });
@@ -218,27 +215,19 @@ export class TaskPane extends Pane {
         this.sent.createEl('strong', { text: label });
         const details = this.sent.createDiv({ text: value });
         details.createDiv({ cls: 'crosscheck-faint', text: hint });
+        return details;
       };
       const read = plan.files.filter(f => !f.edit).map(f => f.path);
-      line('Sends', 'Your task' + (plan.files.length ? ' and ' + plural(plan.files.length, 'whole note') : ' and no notes') + ' to Codex. Earlier messages are not sent.',
+      const sends = line('Sends', 'Your task' + (plan.files.length ? ' and ' + plural(plan.files.length, 'whole note') : ' and no notes') + ' to Codex. Earlier messages are not sent.',
         'Also sent: the agent’s name, job and instructions' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
+      explainMarks(sends, plan);
       const edits = plan.files.filter(f => f.edit).map(f => f.path);
       const changes = [edits.length && 'It may change ' + list(edits) + '.', plan.folders.length && 'It may make new notes in ' + list([...plan.folders]) + '.'].filter(Boolean);
       line('May change', [changes.join(' ') || 'Nothing.', read.length && 'It may only read ' + list(read) + '.'].filter(Boolean).join(' '),
         changes.length ? 'It can do this without asking first. Moves, deletions, removed lines and anything unclear wait for you.' : 'It cannot make new notes.');
     });
-    this.showText.toggle(!!plan);
-    if (this.text.value !== (plan?.text ?? '')) this.text.value = plan?.text ?? '';
-    this.text.toggle(!!plan && this.showText.getAttribute('aria-expanded') === 'true');
+    this.exact.draw(plan, this.agent!, task, notes);
     if (this.el.isShown()) this.desk.hold();
-  }
-
-  private toggleText() {
-    const open = this.showText.getAttribute('aria-expanded') !== 'true';
-    this.showText.setAttr('aria-expanded', String(open));
-    this.showText.lastElementChild!.setText(open ? 'Hide the exact text' : 'Show the exact text');
-    this.text.toggle(open);
-    this.desk.hold();
   }
 
   private run() {
@@ -249,6 +238,7 @@ export class TaskPane extends Pane {
     }
     const { plan } = this;
     if (!plan) { this.error.setText(this.problem); if (!this.draft.task.trim()) this.task.focus(); return; }
+    if (!this.exact.checked(plan)) return;
     const done = this.desk.agents.run(plan);
     if (done.ok) { this.error.setText(''); this.desk.go({ kind: 'run', id: done.value }); return; }
     // The plan may be used up or out of date, so what is on screen is made again.

@@ -35,6 +35,15 @@ const press = async action => {
   const more = pane('.crosscheck-agent-form details:not([open]) summary');
   if (['edit', 'copy'].includes(action) && await more.count()) await more.click();
 };
+const launch = async () => {
+  const start = pane('[data-action="run"]');
+  if ((await start.innerText()).trim() === 'Check the text') {
+    await press('run');
+    assert.ok(await pane('.crosscheck-exact-text').isVisible());
+  }
+  assert.match(await start.innerText(), /Run /);
+  await press('run');
+};
 const overview = async () => {
   const back = page.locator('.crosscheck-desk [data-action="back"]:visible');
   if (await back.count()) await back.click();
@@ -212,11 +221,11 @@ try {
   const plan = o.read(PLAN);
   writeFileSync(path.join(o.vault, PLAN), `${plan}- Changed\n`);
   await wait(300);
-  await press('run');
+  await launch();
   assert.match(await pane('[role="alert"]').innerText(), /Look at the text again/);
   writeFileSync(path.join(o.vault, PLAN), plan);
   await wait(300);
-  await press('run');
+  await launch();
   assert.match(await pane('[role="alert"]').innerText(), /Look at the text again/);
   assert.equal(asked().length, 0);
 
@@ -225,7 +234,7 @@ try {
   const fleet = o.read(FLEET);
   // Every new look has IDs of its own.
   exact = await pane('.crosscheck-exact-text').inputValue();
-  await press('run');
+  await launch();
   await pane('[data-action="stop"]').waitFor();
   await until('it started', () => asked().length === 1);
   assert.equal(asked()[0].prompt, exact, 'what was on screen is what was sent');
@@ -251,7 +260,7 @@ try {
   ] });
   const opening = o.read(OPENING);
   await place('task:' + agent.id);
-  await press('run');
+  await launch();
   await ran();
   await review();
   await until('the result shows', () => card(4).isVisible());
@@ -451,7 +460,7 @@ try {
   ] });
   await place(`task:${agent.id}`);
   await wait(400);
-  await press('run');
+  await launch();
   await ran();
   await review();
   await until('the result shows', () => card(1).isVisible());
@@ -508,7 +517,7 @@ try {
   await place(`task:${agent.id}`);
   await wait(400);
   const count = asked().length;
-  await press('run');
+  await launch();
   await until('it started', () => asked().length === count + 1);
   assert.deepEqual(o.errors, []);
   await o.close({ kill: true, keep: true });
@@ -725,14 +734,14 @@ try {
     await switchTab(false);
     await openAgent(agent.id);
     await wait(400);
-    if (show) await press('show-text');
+    if (show !== await pane('.crosscheck-exact-text').isVisible()) await press('show-text');
     assert.equal(await pane('[data-field="task"]').inputValue(), 'Check the fleet.');
     assert.equal(await pane('.crosscheck-exact-text').isVisible(), show);
     await shot(show ? 'two-tasks-open' : 'two-tasks-closed');
     const preview = await pane('.crosscheck-exact-text').inputValue();
     const fleetTick = await selected(FLEET).isVisible(), planTick = await selected(PLAN).isVisible();
     const start = asked().length;
-    await press('run');
+    await launch();
     await until('the stand-in got a task', () => asked().length === start + 1);
     await ran();
     const { prompt } = asked()[start];
