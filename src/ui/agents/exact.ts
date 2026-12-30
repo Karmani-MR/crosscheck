@@ -1,6 +1,6 @@
-import { markedText } from '../../hidden';
-import type { AgentView, Plan } from '../../app/agents-contract';
-import { button, named, onScreen } from '../dom';
+import { hiddenCharacters, markedText } from '../../hidden';
+import type { AgentView, EarlierMessage, Plan } from '../../app/agents-contract';
+import { button, named, onScreen, plural } from '../dom';
 import { hiddenWords } from '../hidden';
 import { when } from './progress';
 
@@ -20,6 +20,8 @@ export function explainMarks(parent: HTMLElement, { invisible, earlier }: Plan) 
 /** Opening a different draft, or an older version of the same one, doesn't count. */
 export class ExactText {
   private text: HTMLTextAreaElement;
+  private heading: HTMLElement;
+  private replies: EarlierMessage[] = [];
   private toggle: HTMLButtonElement;
   private reminder: HTMLElement;
   private current?: string;
@@ -29,6 +31,10 @@ export class ExactText {
   private marked = false;
 
   constructor(box: HTMLElement, byRun: HTMLElement, private start: HTMLButtonElement, private hold: () => void) {
+    this.heading = box.createDiv({ cls: 'crosscheck-exact-replies' });
+    this.heading.createSpan();
+    button(this.heading, { text: 'Show first reply', action: 'first-reply', cls: 'crosscheck-text crosscheck-history-action',
+      run: () => this.open(this.replies.at(-1)) });
     this.text = box.createEl('textarea', { cls: 'crosscheck-exact-text', attr: { readonly: '', spellcheck: 'false' } });
     named(this.text, 'The exact text');
     this.text.hide();
@@ -50,6 +56,8 @@ export class ExactText {
       // An expanded box can be far off screen. A change always needs a fresh check.
       this.opened = false;
       this.current = plan?.text;
+      this.replies = plan?.earlier.filter(e => e.included && e.reply) ?? [];
+      this.heading.firstElementChild!.setText('Includes ' + plural(this.replies.length, 'earlier reply', 'earlier replies') + '. ');
       this.marked = !!plan?.invisible.length;
       this.text.value = plan && this.marked ? markedText(plan.text) : plan?.text ?? '';
     }
@@ -75,12 +83,38 @@ export class ExactText {
     this.show(this.toggle.getAttribute('aria-expanded') === 'true');
   }
 
-  open() {
+  open(entry?: EarlierMessage) {
     if (!onScreen(this.start)) return;
+    if (entry && !entry.at) return;
     this.opened = true;
     this.show(true);
-    this.text.scrollIntoView({ block: 'center' });
+    if (entry?.at) this.jump(entry);
+    if (this.replies.length) this.heading.scrollIntoView({ block: 'start' });
+    else this.text.scrollIntoView({ block: 'center' });
     this.hold();
+  }
+
+  private jump(entry: EarlierMessage) {
+    const { text, current } = this;
+    if (!entry.at || !current) return;
+    // Offsets come from the packet, never a search for words a task or another reply could repeat.
+    const { start, reply, end } = entry.at;
+    const marks = this.marked ? hiddenCharacters(current) : [];
+    const offset = (at: number) => {
+      let n = current.slice(0, at).replace(/\r\n/g, '\n').length;
+      for (const mark of marks) if (mark.index < at) n += mark.code.length + 2 - mark.length;
+      return n;
+    };
+    const from = offset(entry.reply ? reply : start);
+    text.focus({ preventScroll: true });
+    text.setSelectionRange(from, offset(end), 'backward');
+    // A textarea has no child nodes. Measure wrapped lines at the same width, without touching its value.
+    const measure = text.cloneNode(false) as HTMLTextAreaElement;
+    Object.assign(measure.style, { position: 'absolute', visibility: 'hidden', width: text.offsetWidth + 'px', height: '0', minHeight: '0', overflowY: 'scroll' });
+    measure.value = text.value.slice(0, from);
+    text.after(measure);
+    text.scrollTop = measure.scrollHeight - 3 * parseFloat(text.win.getComputedStyle(text).lineHeight);
+    measure.remove();
   }
 
   private show(open: boolean) {
@@ -89,6 +123,7 @@ export class ExactText {
     this.toggle.toggle(!!this.current);
     this.toggle.setAttr('aria-expanded', String(open));
     this.toggle.lastElementChild!.setText(open ? 'Hide the exact text' : 'Show the exact text');
+    this.heading.toggle(open && !!this.replies.length);
     this.text.toggle(!!this.current && open);
   }
 }

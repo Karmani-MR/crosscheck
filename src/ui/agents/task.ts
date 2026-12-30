@@ -1,5 +1,5 @@
 import { setIcon } from 'obsidian';
-import type { AgentRun, AgentView, AgentsView, Plan } from '../../app/agents-contract';
+import type { AgentRun, AgentView, AgentsView, EarlierMessage, Plan } from '../../app/agents-contract';
 import { button, fill, list, named, plural } from '../dom';
 import { ConfirmModal } from '../modals';
 import { Pane, type Desk, type TaskDraft } from './desk';
@@ -35,6 +35,8 @@ export class TaskPane extends Pane {
   private error!: HTMLElement;
   private readonly draft: TaskDraft;
   private history = '';
+  /** Consent is local to this task and this open tab. Never save it with the draft. */
+  private addBack: { run: string; changed: string }[] = [];
   private plan?: Plan;
   private problem = '';
   private timer = 0;
@@ -53,7 +55,7 @@ export class TaskPane extends Pane {
     field.createSpan({ text: 'Next task' });
     this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: 'Add an owner to each open point and make a handoff note.' } });
     this.task.value = draft.task;
-    this.task.addEventListener('input', () => { draft.task = this.task.value; this.later(); });
+    this.task.addEventListener('input', () => { draft.task = this.task.value; this.error.setText(''); this.later(); });
 
     const files = input.createDiv({ cls: 'crosscheck-task-files' });
     this.chosen = files.createDiv({ cls: 'crosscheck-chosen' });
@@ -88,6 +90,9 @@ export class TaskPane extends Pane {
     const { workspace, vault } = this.desk.app, again = () => this.later();
     this.registerEvent(workspace.on('layout-change', again));
     this.registerEvent(vault.on('create', again));
+    this.registerEvent(vault.on('modify', () => {
+      if (this.plan?.earlier.length || this.plan?.omitted.length) again();
+    }));
     this.registerEvent(vault.on('delete', again));
     this.registerEvent(vault.on('rename', again));
     this.register(() => window.clearTimeout(this.timer));
@@ -110,6 +115,7 @@ export class TaskPane extends Pane {
     const history = JSON.stringify(runs.filter(r => r.agentId === this.id).map(r => [r.id, r.state, r.version, r.leftOut]));
     if (changed || history !== this.history) {
       this.history = history;
+      this.settled(runs);
       this.refresh();
     }
     this.start.disabled = !!active || !this.plan;
@@ -118,6 +124,24 @@ export class TaskPane extends Pane {
 
   shown() { this.refresh(); }
   focus() { this.task.focus(); }
+
+  /** Never hide a missing-note warning on the strength of a reply, proposal or older deletion. */
+  private settled(runs: AgentRun[]) {
+    const { draft } = this;
+    if (!draft.pending) return;
+    draft.pending = draft.pending.filter(item => {
+      const run = runs.find(r => r.id === item.id);
+      if (!run) return false;
+      if (live(run)) return true;
+      item.notes = item.notes.filter(path => {
+        const change = run.changes.find(c => c.kind === 'delete' && c.steps[0]?.path === path);
+        if (change?.state === 'applied' && change.steps[0]?.state === 'done') draft.notes.remove(path);
+        return change?.state === 'held';
+      });
+      return item.notes.length > 0;
+    });
+    if (!draft.pending.length) delete draft.pending;
+  }
 
   private drawTools(agent: AgentView) {
     const { tools, menu, desk, id } = this;
@@ -162,6 +186,7 @@ export class TaskPane extends Pane {
         if (file) row.createSpan({ cls: 'crosscheck-faint', text: file.edit ? 'Can edit' : 'Read only' });
         const remove = button(row, { text: '', icon: 'x', cls: 'crosscheck-quiet', action: 'take-out', run: () => {
           draft.notes.remove(path);
+          for (const item of draft.pending ?? []) item.notes.remove(path);
           this.refresh();
           this.add.focus();
         } });
@@ -190,9 +215,9 @@ export class TaskPane extends Pane {
 
   private later() {
     window.clearTimeout(this.timer);
+    // The vault can report a change after a refused Run. Do not lose the explanation.
     this.plan = undefined;
     this.start.disabled = true;
-    this.error.setText('');
     this.timer = window.setTimeout(() => this.refresh(), 250);
   }
 
@@ -208,20 +233,31 @@ export class TaskPane extends Pane {
     if (remove) (chosen.findAll('[data-chosen]').find(r => r.dataset.chosen === remove)?.find('button') ?? this.add).focus({ preventScroll: true });
   }
 
-  private chooseEarlier(run?: AgentRun) {
+  private chooseEarlier(run?: AgentRun, restore?: EarlierMessage) {
     if (!this.plan) return;
     const ids = this.plan.earlier.map(e => e.run);
     this.error.setText('');
-    if (!run) this.draft.earlier = [];
-    else {
-      const out = ids.includes(run.id);
-      this.draft.earlier = out ? ids.filter(id => id !== run.id) : [...ids, run.id];
-      if (out || run.leftOut) {
+    if (!run) {
+      this.draft.earlier = [];
+      this.addBack = [];
+    } else {
+      const out = !restore && !run.leftOut && ids.includes(run.id);
+      const temporary = this.addBack.some(e => e.run === run.id);
+      this.addBack = this.addBack.filter(e => e.run !== run.id);
+      if (restore) this.addBack.push({ run: run.id, changed: restore.changed });
+      this.draft.earlier = ids.filter(id => id !== run.id);
+      if (!out || temporary) this.draft.earlier.push(run.id);
+      if ((out && !temporary) || run.leftOut) {
         const saved = this.desk.agents.keepOut(run.id, out);
         if (!saved.ok) this.error.setText(saved.message);
       }
     }
     this.refresh();
+    if (restore) {
+      const entry = this.plan?.earlier.find(e => e.run === restore.run && e.included && e.changed === restore.changed);
+      if (entry) this.exact.open(entry);
+      else this.error.setText('This message could not be added back. Check the list again.');
+    }
   }
 
   private prepare() {
@@ -229,13 +265,15 @@ export class TaskPane extends Pane {
     this.timer = 0;
     const { task, notes } = this.draft;
     const earlier = this.draft.earlier ?? (task.trim() ? this.desk.agents.latest(this.id) : []);
-    const made = this.desk.agents.prepare({ agent: this.id, task, notes, earlier });
+    const made = this.desk.agents.prepare({ agent: this.id, task, notes, earlier, addBack: this.addBack });
     this.plan = made.ok ? made.value : undefined;
     this.problem = made.ok ? '' : made.message;
     const { plan, problem } = this, { adds, runs } = this.desk.agents.get();
     this.start.disabled = !plan || runs.some(live);
+    // An added reply may be waiting for room. Never renew consent when the note changes again.
+    this.addBack = this.addBack.filter(added => plan?.earlier.some(e => e.run === added.run && (!e.changed || e.changed === added.changed)));
     this.warning.toggle(!!plan?.earlier.some(e => e.reply));
-    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped, plan.invisible, plan.earlier, plan.noChanges], this.history, problem, adds, !task.trim()], () => {
+    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped, plan.invisible, plan.earlier, plan.omitted, plan.noChanges], this.history, problem, adds, !task.trim()], () => {
       if (!plan) {
         const why = this.sent.createDiv({ text: task.trim() ? problem : 'Write a task. Choose the notes it needs, if any.' });
         why.createDiv({ cls: 'crosscheck-faint', text: adds });
@@ -253,7 +291,8 @@ export class TaskPane extends Pane {
         (count ? plural(count, 'earlier message') : 'no earlier messages') + ' to Codex.',
         'Also sent: the agent’s name, job and instructions' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
       explainMarks(sends, plan);
-      earlierChoices(sends, plan, runs.filter(r => r.agentId === this.id && !live(r)), run => this.chooseEarlier(run), () => this.desk.hold());
+      earlierChoices(sends, plan, runs.filter(r => r.agentId === this.id && !live(r)),
+        (run, restore) => this.chooseEarlier(run, restore), entry => { if (this.plan) this.exact.open(entry); }, () => this.desk.hold());
       const edits = plan.files.filter(f => f.edit).map(f => f.path);
       const changes = [edits.length && 'It may change ' + list(edits) + '.', plan.folders.length && 'It may make new notes in ' + list([...plan.folders]) + '.'].filter(Boolean);
       line('May change', [plan.noChanges || changes.join(' '), read.length && 'It may only read ' + list(read) + '.'].filter(Boolean).join(' '),
@@ -274,7 +313,10 @@ export class TaskPane extends Pane {
     if (!this.exact.checked(plan)) return;
     const done = this.desk.agents.run(plan);
     if (done.ok) {
+      const notes = plan.files.filter(file => file.edit).map(file => file.path);
+      if (notes.length) (this.draft.pending ??= []).push({ id: done.value, notes });
       delete this.draft.earlier;
+      this.addBack = [];
       this.exact.reset();
       this.error.setText('');
       this.desk.go({ kind: 'run', id: done.value });

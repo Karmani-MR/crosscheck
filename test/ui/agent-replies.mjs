@@ -88,7 +88,7 @@ try {
     assert.equal(await choices.count(), 5);
   }
   await checked();
-  await choices.first().locator('button').dblclick();
+  await choices.first().locator('[data-action="omit-one"]').dblclick();
   assert.equal(await desk.locator('[data-earlier]').count(), 4);
   assert.equal((await runs())[0].leftOut, true);
   assert.equal(await preview.isVisible(), true);

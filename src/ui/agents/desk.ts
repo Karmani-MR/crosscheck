@@ -6,7 +6,13 @@ import type { ModelChoice } from '../../app/store';
 export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run' | 'archive'; id: string }
 
 /** Typed but not used yet. Kept when the tab closes, until Obsidian does. */
-export interface TaskDraft { task: string; notes: string[]; earlier?: string[] }
+export interface TaskDraft {
+  task: string;
+  notes: string[];
+  earlier?: string[];
+  /** Runs started from this draft can still be waiting for approval to delete a chosen note. */
+  pending?: { id: string; notes: string[] }[];
+}
 export interface AgentDrafts { tasks: Map<string, TaskDraft[]>; forms: Map<string, FormDraft[]> }
 export interface FormDraft { version: number; fields: AgentDraft }
 

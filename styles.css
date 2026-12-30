@@ -643,6 +643,9 @@
   .crosscheck-history:not(.is-expanded) > :nth-child(n+3 of [data-earlier]) { display: none; }
 }
 .crosscheck-history-item { padding-block: 6px; border-top: 1px solid var(--background-modifier-border); }
+.crosscheck-history-actions { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.crosscheck-exact-replies { margin-top: 14px; font-size: var(--font-ui-small); scroll-margin-top: 58px; }
+.crosscheck-agent-thread.is-running .crosscheck-exact-replies { scroll-margin-top: 110px; }
 .crosscheck-history-options { max-height: 260px; overflow-y: auto; }
 .crosscheck-author strong { font-weight: var(--font-semibold); }
 .crosscheck-author .crosscheck-faint { font-size: var(--font-ui-smaller); }

@@ -3,7 +3,7 @@
 // Run with: node test/ui/agent-replies-guards.mjs [light]
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { manifest, open, root, wait } from '../obsidian/harness.mjs';
@@ -140,14 +140,14 @@ try {
   stateDir = path.join(crosscheckDir, readdirSync(crosscheckDir)[0]);
   const runsJsonPath = path.join(stateDir, 'runs.json');
   const cutId = 'cut-off-run-id-1';
-  const cutReply = 'I changed and saved everything cleanly!';
+  const cutReply = 'I changed and saved everything\u200c cleanly!';
   const savedRuns = JSON.parse(readFileSync(runsJsonPath, 'utf8'));
   const repliesDir = path.join(stateDir, 'replies');
   mkdirSync(repliesDir, { recursive: true, mode: 0o700 });
   writeFileSync(path.join(repliesDir, sha(cutId).slice(0, 32) + '.json'), JSON.stringify(cutReply), { mode: 0o600 });
   savedRuns.unshift({
     id: cutId, agentId: agent.value, revision: savedRuns[0].revision,
-    agent: 'Planner', task: 'Cut off task.', model: '', started: Date.now() - 1000,
+    agent: 'Planner', task: 'Cut off task.', model: '', started: Date.now(),
     stage: 'interrupted', message: 'Interrupted before finishing.',
     replyHash: sha(cutReply), from: [], notes: [],
   });
@@ -176,8 +176,7 @@ try {
     window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.go({ kind: 'run', id: runId });
   }, rHostile.id);
   await desk.locator('[data-turn="' + rHostile.id + '"]:visible').waitFor();
-  const detailCheck = await page.evaluate(expected => {
-    const el = document.querySelector('.crosscheck-desk .crosscheck-agent-reply');
+  const detailCheck = await desk.locator('[data-turn="' + rHostile.id + '"]:visible .crosscheck-agent-reply').evaluate((el, expected) => {
     return {
       xss: window.__xss,
       children: el.childElementCount,
@@ -229,6 +228,8 @@ try {
   // 3. Scrolled-away Leave out and Add back while exact text stays open.
   await taskBox.fill('Check scrolled-away exact text.');
   await desk.locator('[data-earlier]:visible').first().waitFor();
+  assert.equal(await desk.locator('[data-omitted="' + cutId + '"] .crosscheck-reply-line').innerText(),
+    'Reply: I changed and saved everything[U+200C] cleanly!');
 
   const earlierHostile = await desk.locator('.crosscheck-history').evaluate(el => ({
     xss: window.__xss,
@@ -245,14 +246,14 @@ try {
   await desk.evaluate(el => { el.scrollTop = 0; });
   await wait(800);
   const behindRow = desk.locator('[data-earlier="' + rBehind.id + '"]');
-  await behindRow.locator('button').scrollIntoViewIfNeeded();
+  await behindRow.locator('[data-action="omit-one"]').scrollIntoViewIfNeeded();
   const scrolledOut = await preview.evaluate(el => {
     const r = el.getBoundingClientRect(), d = el.closest('.crosscheck-desk').getBoundingClientRect();
     return r.top >= d.bottom || r.bottom <= d.top;
   });
   assert.equal(scrolledOut, true, 'Exact text should be scrolled out of view before Leave out');
 
-  await behindRow.locator('button').click();
+  await behindRow.locator('[data-action="omit-one"]').click();
   assert.equal((await start.innerText()).trim(), 'Check the text');
   assert.equal(await preview.isVisible(), true);
   assert.ok(!(await preview.inputValue()).includes('Quote from Behind: boat code 42.'));
@@ -307,11 +308,15 @@ try {
   assert.equal((await start.innerText()).trim(), 'Run Planner');
 
   const behindPath = path.join(o.vault, 'Shop/Behind.md');
-  unlinkSync(behindPath);
-  writeFileSync(behindPath, 'Replaced behind note.\n');
+  // Change the disk in this very click, before Run can hear from the vault watcher.
+  await start.evaluate((el, file) => el.addEventListener('click', () => {
+    require('fs').unlinkSync(file);
+    require('fs').writeFileSync(file, 'Replaced behind note.\n');
+  }, { once: true, capture: true }), behindPath);
   const beforeSwap = callsCount();
   await start.click();
   assert.equal(callsCount(), beforeSwap, 'Replaced note behind earlier message must stop the press');
+  await wait(500);
   assert.match(await desk.locator('.crosscheck-plan [role="alert"]:visible').innerText(), /Look at the text again|changed/i);
   assert.equal(await preview.isVisible(), true);
   assert.ok(!(await preview.inputValue()).includes('Quote from Behind: boat code 42.'));
@@ -375,7 +380,9 @@ try {
   await wait(800);
   await action('show-text').click();
   await wait(800);
-  writeFileSync(path.join(o.vault, 'Shop/Launch.md'), 'Meet at the\u200b east ramp.\n');
+  await start.evaluate((el, file) => el.addEventListener('click', () => {
+    require('fs').writeFileSync(file, 'Meet at the\u200b east ramp.\n');
+  }, { once: true, capture: true }), path.join(o.vault, 'Shop/Launch.md'));
   const beforeInv = callsCount();
   await start.click();
   assert.equal(callsCount(), beforeInv);
@@ -391,7 +398,8 @@ try {
   assert.equal((await start.innerText()).trim(), 'Check the text');
 
   // 7. Failed keepOut save on both Leave out and Add back.
-  const leaveOutTarget = rMixed;
+  // The mixed run drew on Launch.md, which was deliberately changed above.
+  const leaveOutTarget = rReadOnly;
   assert.ok(leaveOutTarget.reply.length > 0, 'Target for failed Leave out must have a non-empty reply');
   assert.ok((await preview.inputValue()).includes(leaveOutTarget.reply), 'Target reply must be in preview before failed Leave out');
   assert.ok(crossTabReply.length > 0 && !(await preview.inputValue()).includes(crossTabReply), 'Left-out target reply must be absent before failed Add back');
@@ -399,7 +407,7 @@ try {
   try {
     // 7a. Failed Leave out: message is dropped from this task, alert warns it could not be saved, leftOut stays true in memory.
     await wait(800);
-    await desk.locator('[data-earlier="' + leaveOutTarget.id + '"] button').click();
+    await desk.locator('[data-earlier="' + leaveOutTarget.id + '"] [data-action="omit-one"]').click();
     await wait(300);
     const leaveErr = await desk.locator('.crosscheck-plan [role="alert"]:visible').innerText();
     assert.match(leaveErr, /This message is out now, but that could not be saved, so it can be back after a restart\./);
