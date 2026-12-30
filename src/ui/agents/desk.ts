@@ -6,7 +6,8 @@ import type { ModelChoice } from '../../app/store';
 export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run' | 'archive'; id: string }
 
 /** Typed but not used yet. Kept when the tab closes, until Obsidian does. */
-export interface AgentDrafts { tasks: Map<string, { task: string; notes: string[] }[]>; forms: Map<string, FormDraft[]> }
+export interface TaskDraft { task: string; notes: string[]; earlier?: string[] }
+export interface AgentDrafts { tasks: Map<string, TaskDraft[]>; forms: Map<string, FormDraft[]> }
 export interface FormDraft { version: number; fields: AgentDraft }
 
 /** What the parts of the tab may ask of it. */

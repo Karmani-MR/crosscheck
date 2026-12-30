@@ -1,8 +1,9 @@
 import { setIcon } from 'obsidian';
-import type { AgentView, AgentsView, Plan } from '../../app/agents-contract';
+import type { AgentRun, AgentView, AgentsView, Plan } from '../../app/agents-contract';
 import { button, fill, list, named, plural } from '../dom';
 import { ConfirmModal } from '../modals';
-import { Pane, type Desk } from './desk';
+import { Pane, type Desk, type TaskDraft } from './desk';
+import { earlierChoices } from './earlier';
 import { ExactText, explainMarks } from './exact';
 import { icon, live } from './progress';
 
@@ -29,9 +30,11 @@ export class TaskPane extends Pane {
   private exact!: ExactText;
   private start!: HTMLButtonElement;
   private where!: HTMLElement;
+  private warning!: HTMLElement;
   private busy!: HTMLElement;
   private error!: HTMLElement;
-  private readonly draft: { task: string; notes: string[] };
+  private readonly draft: TaskDraft;
+  private history = '';
   private plan?: Plan;
   private problem = '';
   private timer = 0;
@@ -71,6 +74,7 @@ export class TaskPane extends Pane {
     const bar = createDiv({ cls: 'crosscheck-run-bar' });
     const info = bar.createDiv({ cls: 'crosscheck-faint' });
     this.where = info.createDiv();
+    this.warning = info.createDiv({ text: 'Earlier replies can quote notes you did not choose this time.' });
     this.start = button(bar, { text: 'Check the text', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
     this.exact = new ExactText(box, info, this.start, () => this.desk.hold());
     const size = new ResizeObserver(() => this.exact.resized());
@@ -103,7 +107,11 @@ export class TaskPane extends Pane {
       if (active.agentId !== this.id) button(this.busy, { text: 'Open run', cls: 'crosscheck-text', action: 'open-live', run: () => this.desk.go({ kind: 'run', id: active.id }) });
     });
     this.busy.toggle(!!active);
-    if (changed) this.refresh();
+    const history = JSON.stringify(runs.filter(r => r.agentId === this.id).map(r => [r.id, r.state, r.version, r.leftOut]));
+    if (changed || history !== this.history) {
+      this.history = history;
+      this.refresh();
+    }
     this.start.disabled = !!active || !this.plan;
     return true;
   }
@@ -200,15 +208,34 @@ export class TaskPane extends Pane {
     if (remove) (chosen.findAll('[data-chosen]').find(r => r.dataset.chosen === remove)?.find('button') ?? this.add).focus({ preventScroll: true });
   }
 
+  private chooseEarlier(run?: AgentRun) {
+    if (!this.plan) return;
+    const ids = this.plan.earlier.map(e => e.run);
+    this.error.setText('');
+    if (!run) this.draft.earlier = [];
+    else {
+      const out = ids.includes(run.id);
+      this.draft.earlier = out ? ids.filter(id => id !== run.id) : [...ids, run.id];
+      if (out || run.leftOut) {
+        const saved = this.desk.agents.keepOut(run.id, out);
+        if (!saved.ok) this.error.setText(saved.message);
+      }
+    }
+    this.refresh();
+  }
+
   private prepare() {
     window.clearTimeout(this.timer);
     this.timer = 0;
-    const { task, notes } = this.draft, made = this.desk.agents.prepare({ agent: this.id, task, notes });
+    const { task, notes } = this.draft;
+    const earlier = this.draft.earlier ?? (task.trim() ? this.desk.agents.latest(this.id) : []);
+    const made = this.desk.agents.prepare({ agent: this.id, task, notes, earlier });
     this.plan = made.ok ? made.value : undefined;
     this.problem = made.ok ? '' : made.message;
     const { plan, problem } = this, { adds, runs } = this.desk.agents.get();
     this.start.disabled = !plan || runs.some(live);
-    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped, plan.invisible], problem, adds, !task.trim()], () => {
+    this.warning.toggle(!!plan?.earlier.some(e => e.reply));
+    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped, plan.invisible, plan.earlier, plan.noChanges], this.history, problem, adds, !task.trim()], () => {
       if (!plan) {
         const why = this.sent.createDiv({ text: task.trim() ? problem : 'Write a task. Choose the notes it needs, if any.' });
         why.createDiv({ cls: 'crosscheck-faint', text: adds });
@@ -221,12 +248,15 @@ export class TaskPane extends Pane {
         return details;
       };
       const read = plan.files.filter(f => !f.edit).map(f => f.path);
-      const sends = line('Sends', 'Your task' + (plan.files.length ? ' and ' + plural(plan.files.length, 'whole note') : ' and no notes') + ' to Codex. Earlier messages are not sent.',
+      const count = plan.earlier.filter(e => e.included).length;
+      const sends = line('Sends', 'Your task, ' + (plan.files.length ? plural(plan.files.length, 'whole note') : 'no notes') + ' and ' +
+        (count ? plural(count, 'earlier message') : 'no earlier messages') + ' to Codex.',
         'Also sent: the agent’s name, job and instructions' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
       explainMarks(sends, plan);
+      earlierChoices(sends, plan, runs.filter(r => r.agentId === this.id && !live(r)), run => this.chooseEarlier(run), () => this.desk.hold());
       const edits = plan.files.filter(f => f.edit).map(f => f.path);
       const changes = [edits.length && 'It may change ' + list(edits) + '.', plan.folders.length && 'It may make new notes in ' + list([...plan.folders]) + '.'].filter(Boolean);
-      line('May change', [changes.join(' ') || 'Nothing.', read.length && 'It may only read ' + list(read) + '.'].filter(Boolean).join(' '),
+      line('May change', [plan.noChanges || changes.join(' '), read.length && 'It may only read ' + list(read) + '.'].filter(Boolean).join(' '),
         changes.length ? 'It can do this without asking first. Moves, deletions, removed lines and anything unclear wait for you.' : 'It cannot make new notes.');
     });
     this.exact.draw(plan, this.agent!, task, notes);
@@ -243,14 +273,18 @@ export class TaskPane extends Pane {
     if (!plan) { this.error.setText(this.problem); if (!this.draft.task.trim()) this.task.focus(); return; }
     if (!this.exact.checked(plan)) return;
     const done = this.desk.agents.run(plan);
-    if (done.ok) { this.error.setText(''); this.desk.go({ kind: 'run', id: done.value }); return; }
+    if (done.ok) {
+      delete this.draft.earlier;
+      this.exact.reset();
+      this.error.setText('');
+      this.desk.go({ kind: 'run', id: done.value });
+      return;
+    }
     // The plan may be used up or out of date, so what is on screen is made again.
     this.refresh();
     this.error.setText(done.message);
-    if (this.plan && this.plan.text !== plan.text) {
-      this.exact.open();
-      this.error.scrollIntoView({ block: 'nearest' });
-    }
+    if (this.plan && this.plan.text !== plan.text) this.exact.open();
+    this.error.scrollIntoView({ block: 'nearest' });
   }
 
   private remove({ name }: AgentView, at: HTMLElement) {

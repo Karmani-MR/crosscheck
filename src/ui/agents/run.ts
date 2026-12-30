@@ -13,6 +13,7 @@ export class RunTurn extends Row<Turn> {
   readonly el = createEl('article', { cls: 'crosscheck-turn', attr: { tabindex: '-1' } });
   private task = this.el.createDiv({ cls: 'crosscheck-bubble' });
   private by = this.el.createDiv({ cls: 'crosscheck-author' });
+  private reply = this.el.createDiv({ cls: 'crosscheck-agent-reply' });
   private running = this.el.createDiv();
   private bar = this.el.createDiv({ cls: 'crosscheck-outcome' });
   private result = this.bar.createDiv();
@@ -40,6 +41,9 @@ export class RunTurn extends Row<Turn> {
       this.by.createEl('strong', { text: run.agent });
       this.by.createSpan({ cls: 'crosscheck-faint', text: [when(run.startedAt), run.model || 'Default model'].join(' · ') });
     });
+    // An answer is not a receipt. Never render its links, or let it replace the recorded outcome.
+    this.reply.toggle(!!run.reply);
+    fill(this.reply, run.reply, () => this.reply.setText(run.reply));
     this.running.toggle(live(run));
     this.bar.toggle(!live(run));
     if (live(run)) {
@@ -66,10 +70,6 @@ export class RunTurn extends Row<Turn> {
     const failed = run.state !== 'done' && run.state !== 'needs-you';
     const message = run.message || 'No record of changes.';
     this.result.setText(failed ? RUN_STATES[run.state] + ' · ' + message : message);
-    const single = !failed && !waiting.length && notes.length === 1 && run.changes[0]!.state === 'applied'
-      && run.changes[0]!.steps.every(step => step.state === 'done');
-    this.result.toggle(!single);
-    this.bar.toggleClass('is-single', single);
   }
 
   private next() {

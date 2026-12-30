@@ -82,6 +82,9 @@ try {
   await action('stop').waitFor({timeout: 6000});
   assert.equal(await action('undo-run').isDisabled(), true);
   assert.match(await action('prepare').innerText(), /Working/);
+  const headings = await desk.locator('.crosscheck-desk-list .crosscheck-section > h2:visible')
+    .evaluateAll(els => els.map(el => el.firstChild.textContent));
+  assert.deepEqual(headings.slice(0, 4), ['Running now', 'Needs you', 'Your agents', 'Finished']);
   await wait(1150);
   await shots('agents');
   // Exercise a long history through the same read-only view contract. No synthetic changes are applied.
@@ -162,7 +165,7 @@ try {
   assert.equal(await action('run').isDisabled(), true);
   await desk.locator('[data-field="task"]:visible').fill('Update the guide for summer and make a checklist for the dock.');
   await until(async () => await action('run').isEnabled());
-  assert.match(await desk.innerText(), /and no notes to Codex/);
+  assert.match(await desk.innerText(), /no notes and (no|\d+) earlier messages? to Codex/);
   await press('add-notes');
   for (const name of ['What to bring', 'First trip']) {
     const add = desk.locator('[data-note="Guide/' + name + '.md"]:visible');

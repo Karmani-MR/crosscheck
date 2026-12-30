@@ -2,13 +2,18 @@ import { markedText } from '../../hidden';
 import type { AgentView, Plan } from '../../app/agents-contract';
 import { button, named, onScreen } from '../dom';
 import { hiddenWords } from '../hidden';
+import { when } from './progress';
 
-export function explainMarks(parent: HTMLElement, { invisible }: Plan) {
+export function explainMarks(parent: HTMLElement, { invisible, earlier }: Plan) {
   if (!invisible.length) return;
   const part = { task: 'the task', instructions: 'the instructions', role: 'the agent’s name or job', folder: 'a folder', note: 'a note' };
   const row = parent.createDiv({ cls: 'crosscheck-marks' });
   row.createEl('strong', { text: 'Also sent: ' + hiddenWords(invisible) + '. ' });
-  const places = new Set(invisible.map(e => markedText(e.path) || part[e.part]));
+  const places = new Set(invisible.map(e => {
+    if (e.part !== 'earlier') return markedText(e.path) || part[e.part];
+    const prior = earlier.find(m => m.run === e.path);
+    return prior ? 'earlier message from ' + when(prior.startedAt) + ' (' + markedText(prior.task) + ')' : 'an earlier message';
+  }));
   row.appendText('Where: ' + [...places].join(', ') + '. Marks like [U+200B] appear only in the preview. The original characters are sent.');
 }
 
@@ -38,7 +43,7 @@ export class ExactText {
   }
 
   draw(plan: Plan | undefined, agent: AgentView, task: string, notes: string[]) {
-    const inputs = JSON.stringify([agent.version, task, notes]);
+    const inputs = JSON.stringify([agent.version, task, notes, plan?.earlier]);
     this.name = agent.name;
     if (this.current !== plan?.text || inputs !== this.inputs) {
       this.inputs = inputs;
@@ -49,6 +54,11 @@ export class ExactText {
       this.text.value = plan && this.marked ? markedText(plan.text) : plan?.text ?? '';
     }
     this.show(!!plan && this.toggle.getAttribute('aria-expanded') === 'true');
+  }
+
+  reset() {
+    this.opened = false;
+    this.show(false);
   }
 
   /** A press that opens the preview cannot also launch a run. */

@@ -196,12 +196,11 @@ class Finished extends Row<Past> {
 
   draw({ run, blocked }: Past) {
     fill(this.el, [run.version, run.state, run.message, when(run.startedAt, true)], () => {
-      const [first] = run.changes;
       const undone = run.changes.some(c => c.state === 'undone');
       const issue = run.changes.some(c => ['conflict', 'interrupted', 'stopped'].includes(c.state));
       const mark = run.state === 'stopped' ? 'circle-stop' : issue || run.state !== 'done' ? 'circle-alert' : undone ? 'undo-2' : 'check';
       const description = run.state !== 'done' ? RUN_STATES[run.state] + ' · ' + summary(run)
-        : first?.state === 'applied' && run.changes.length === 1 ? labelOf(first) + ' ' + pathOf(first) : summary(run) || 'No record of changes.';
+        : summary(run) || 'No record of changes.';
       link(this.el, this.desk, run, mark, description, true);
       this.undo = undefined;
       if (run.changes.some(c => c.canUndo)) {
