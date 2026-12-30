@@ -151,3 +151,14 @@ test('What does not show is counted where it is, and goes out as it is', () => {
   assert.ok(packet.text.includes(`C${tags}\u202e`) && !packet.text.includes('U+'));
   assert.equal(packet.mustShow, false);
 });
+
+test('What does not show is counted in every other part of the page too', () => {
+  const count = (more: Partial<Page>) => build(page({ turns: [], decisions: [], questions: [], next: [], ...more })).invisible, one = (place: string) => [{ place, kind: 'invisible', count: 1 }];
+  const text = 'Dry\u200b racks';
+  assert.deepEqual(count({ goal: '', title: text }), one('the title'));
+  assert.deepEqual(count({ decisions: [{ ...item, id: 'd1', text, state: 'standing', challenges: [] }] }), one('the decided items'));
+  assert.deepEqual(count({ decisions: [{ ...item, id: 'd1', text: 'Racks', state: 'challenged', challenges: [{ proposal: 'p1', turn: 't1', by: 'Codex', text }] }] }), one('the decided items'));
+  assert.deepEqual(count({ questions: [{ ...item, id: 'q1', text, state: 'open' }] }), one('the open questions'));
+  assert.deepEqual(count({ questions: [{ ...item, id: 'q1', text: 'Where?', state: 'closed', answer: text }] }), one('the answered questions'));
+  assert.deepEqual(count({ next: [{ ...item, id: 'n1', text, done: false }] }), one('the next steps'));
+});
