@@ -178,7 +178,7 @@ Approving works only while the note has the text you were shown, and is closed i
 
 ### What is never changed
 
-Chats and answer files, hidden folders, your template folders, files that instruct agents such as `AGENTS.md` and `CLAUDE.md`, files that are not Markdown, links to files elsewhere, and anything outside the folders you chose. A note with unusual characters in its name is refused. A note that is open in an Obsidian editor or canvas is not changed. Crosscheck cannot see that a note is open in another app or in another plugin's own editor.
+Chats and answer files, hidden folders, your template folders, files that instruct agents such as `AGENTS.md` and `CLAUDE.md`, files that are not Markdown, links to files elsewhere, and anything outside the folders you chose. A note with unusual characters in its name is refused. A few characters that do not show still get through, so an agent can make a note whose name looks the same as another one. A note that is open in an Obsidian editor or canvas is not changed. Crosscheck cannot see that a note is open in another app or in another plugin's own editor.
 
 ### Stop and undo
 
