@@ -6,10 +6,10 @@ import { WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from '../context/sentences';
 import type { Kept, Refusal, Who } from '../context/contract';
 import { privateFolder } from './agent-log';
 import { fixedPaths } from './fixed-paths';
-import { NoteRules, hasQuestions } from './note-rules';
+import { NoteRules, hasQuestions, recoveryMarker } from './note-rules';
 import type { Choices } from './note-shelf';
 import type { Notes, Question } from './notes-contract';
-import { FOR_NOW, NOT_STARTED, about, changedWords, neverWhy } from './notes-words';
+import { FOR_NOW, NOT_STARTED, about, changedWords, neverWhy, pendingIdentity } from './notes-words';
 import { noteQuestions, notesFailed, refreshNotes, sharedNotes } from './shared-notes';
 import type { Result, Snapshot } from './store';
 import { RESTART } from '../context/sentences';
@@ -38,9 +38,10 @@ export class VaultNotes implements Notes {
       },
       questionsExist: () => hasQuestions(path.join(base, plugin.manifest.dir ?? `${plugin.app.vault.configDir}/plugins/${plugin.manifest.id}`)),
       target: ai => { const view = this.view(ai); return view && (view.own ? JSON.stringify(view.own) : ai); },
+      pendingIdentity: ai => pendingIdentity(this.store.get().providers, ai),
       changed: () => refreshNotes(plugin.app),
       // If this cannot be told, the choices may be old ones.
-      unsaved: { get: () => { try { return !!plugin.app.loadLocalStorage(this.key(UNSAVED)); } catch { return true; } }, set: on => { try { plugin.app.saveLocalStorage(this.key(UNSAVED), on || null); } catch { /* Then it only holds until Obsidian closes. */ } } },
+      unsaved: recoveryMarker(() => plugin.app.loadLocalStorage(this.key(UNSAVED)), value => plugin.app.saveLocalStorage(this.key(UNSAVED), value)),
       checkQuestions: () => {
         const { shared } = this;
         if (!shared) throw new Error(NOT_READY);
@@ -75,12 +76,13 @@ export class VaultNotes implements Notes {
   start() {
     const { plugin, rules } = this, { vault, workspace } = plugin.app;
     rules.load();
+    attempt(() => rules.reconcileProviders());
     plugin.register(rules.subscribe(() => this.emit()));
     // The store also speaks up for every step of a run, and each of ours starts a new search.
     let last = '';
     plugin.register(this.store.subscribe(() => {
       const { providers, settings: { folder, answers } } = this.store.get(), now = JSON.stringify([providers.map(({ id, name, own, model }) => [id, name, own, model]), folder, answers]);
-      if (now !== last) { last = now; this.emit(); }
+      if (now !== last) { last = now; rules.checkPending(); this.emit(); }
     }));
     workspace.onLayoutReady(() => {
       plugin.registerEvent(vault.on('rename', (file, before) => { attempt(() => rules.renamed(before, file.path)); this.emit(); }));
@@ -91,6 +93,7 @@ export class VaultNotes implements Notes {
   }
   /** The address, the program or the model of an AI changed, or a folder of Crosscheck. Counted at once, so that a change that is taken back counts too. */
   touch() { this.rules.touch(); }
+  beforeProvider(ai: string, revoke: boolean) { return this.rules.beforeProvider(ai, revoke); }
   version() { return this.choices.version(); }
 
   private emit() { for (const changed of [...this.listeners]) changed(); }
@@ -110,9 +113,10 @@ export class VaultNotes implements Notes {
     if (!problem && failed && on) problem = NOT_STARTED;
     // Before the other plugins are loaded, nobody can tell which folders hold templates.
     if (!problem && ready) try { this.fixed(); guarded = templateFolders(app); } catch (error) { if (on) problem = `${FOR_NOW} ${(error as Error).message}`; }
+    this.rules.checkPending(false);
     const pendingAis = this.rules.pendingSave ? this.store.get().providers
-      .filter(({ id, model }) => this.rules.pendingChoice(id) && !this.never(id, model)).map(({ id }) => id) : undefined;
-    return { choice, always: this.rules.always(), ready, problem, cut, guarded, cleared: this.rules.cleared, pendingAis };
+      .filter(({ id }) => this.rules.pendingChoice(id)).map(({ id }) => id) : undefined;
+    return { choice, always: this.rules.always(), ready, problem, cut, guarded, cleared: this.rules.cleared, pendingAis, recoveryWarning: this.rules.recoveryWarning };
   }
   /** Fails if the finder cannot tell. */
   questions(): Question[] { return noteQuestions(this.plugin.app) ?? []; }
@@ -120,7 +124,7 @@ export class VaultNotes implements Notes {
   choose(change: Parameters<Notes['choose']>[0]) { return attempt(() => this.rules.choose(change)); }
   startAgain() { return attempt(() => this.rules.startAgain()); }
   retryLoad() { return attempt(() => this.rules.retryLoad()); }
-  saveAgain() { return attempt(() => this.rules.saveAgain()); }
+  saveAgain(shown?: readonly string[]) { return attempt(() => this.rules.saveAgain(shown)); }
   acknowledgeNone() { return attempt(() => this.rules.acknowledgeNone()); }
 
   confirm({ entry, print }: Question) { return this.ends(shared => shared.confirm(entry, print)); }
@@ -160,7 +164,7 @@ export class VaultNotes implements Notes {
     finally { this.emit(); }
   }
 
-  never(ai: string, model?: string) { const view = this.view(ai); return view ? neverWhy(view, model) : ''; }
+  never(ai: string, model?: string) { const view = this.view(ai); return view ? neverWhy(view, view.model) || neverWhy(view, model) : ''; }
   permission(ai: string) { return this.never(ai) ? 'never' as const : this.rules.allowed(ai) ? 'on' as const : 'off' as const; }
   allow(ai: string, on: boolean): Result<void> { const message = on ? this.never(ai) : ''; return message ? { ok: false, message } : attempt(() => this.rules.allow(ai, on)); }
   mark(path: string, print: string) { return attempt(() => this.rules.mark(path, print)); }

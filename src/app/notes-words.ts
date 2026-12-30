@@ -2,7 +2,7 @@ import type { Refusal } from '../context/contract';
 import { RESTART } from '../context/sentences';
 import { isLockedOff } from '../context/locked';
 import { hideKeys, type Detail } from '../context/private';
-import type { OwnSetup } from './store';
+import type { OwnSetup, ProviderView } from './store';
 
 /** The name of a note for the screen. A key in it stays hidden there too. */
 export const noteName = (path: string) => hideKeys(path.split('/').at(-1)!.replace(/\.md$/i, '')).text;
@@ -10,6 +10,13 @@ export const noteName = (path: string) => hideKeys(path.split('/').at(-1)!.repla
 type View = { id: string; name: string; own?: OwnSetup };
 /** What the connector has to know about an AI. */
 export const about = ({ own }: View) => !own ? {} : own.kind === 'program' ? { program: true } : { address: own.url };
+
+/** Recovery must be able to show one unambiguous, eligible switch for this AI. */
+export function pendingIdentity(providers: ProviderView[], ai: string) {
+  const matches = providers.filter(p => p.id === ai), view = matches[0];
+  if (matches.length !== 1 || !view?.name.trim() || typeof view.model !== 'string' || neverWhy(view, view.model)) return undefined;
+  return JSON.stringify([view.model, view.file]);
+}
 
 /** Why this AI gets no notes in this version, whatever the user chooses. Empty if he can allow it. Without a model it is only about the AI itself. */
 export function neverWhy(ai: View, model = '') {

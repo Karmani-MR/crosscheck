@@ -46,9 +46,7 @@ export class NotesSettings {
   private whole = new Set<string>();
   private drawnAt = 0;
   private busy = false;
-  /** He has left the field, and what he typed there is not in use yet. */
-  private left = false;
-  private press?: { id: number; inside: boolean };
+  /** Only a forward Tab that lands on Choose can finish the text without Enter. */
   private pending?: number;
   /** He pressed "Start again" once, and reads what that clears. */
   private clearing = false;
@@ -68,30 +66,13 @@ export class NotesSettings {
     this.rest = part('rest');
     this.more();
     const { doc } = this.el;
-    // The title bar can close its window long after pointerup. The press itself
-    // tells us to keep the draft, even if its target is an icon inside the button.
-    const inside = (event: PointerEvent) => {
-      const path = event.composedPath();
-      const keepDraft = path.some(node => (node as Element).matches?.('.modal-close-button, .titlebar-button.mod-close, [data-cc="notes-retry"]'));
-      return !keepDraft && path.includes(this.el);
-    };
-    const down = (event: PointerEvent) => {
-      this.cancelBlur();
-      this.press = { id: event.pointerId, inside: inside(event) };
-    };
-    const up = (event: PointerEvent) => {
-      if (this.press?.id !== event.pointerId) return;
-      const accept = event.type === 'pointerup' && this.press.inside && inside(event);
-      this.press = undefined;
-      if (!accept) this.cancelBlur();
-      else if (this.left) this.afterBlur();
-    };
-    doc.addEventListener('pointerdown', down, true);
-    for (const end of ['pointerup', 'pointercancel'] as const) doc.addEventListener(end, up, true);
+    const cancel = () => this.cancelBlur();
+    doc.addEventListener('pointerdown', cancel, true);
+    const win = this.field.doc.defaultView;
+    win?.addEventListener('blur', cancel);
     this.stop = [notes.subscribe(() => this.draw()), store.subscribe(() => this.draw()), () => {
-      doc.removeEventListener('pointerdown', down, true);
-      for (const end of ['pointerup', 'pointercancel'] as const) doc.removeEventListener(end, up, true);
-      this.press = undefined;
+      doc.removeEventListener('pointerdown', cancel, true);
+      win?.removeEventListener('blur', cancel);
       this.cancelBlur();
     }];
     this.draw();
@@ -112,15 +93,13 @@ export class NotesSettings {
     const before = this.notes.get().choice;
     const wider = change.scope === 'whole' || (change.scope === 'folders' && before.scope !== 'whole')
       || change.folders?.some(folder => !before.folders.includes(folder)) || change.chats || change.leftOut === false || !!change.excluded;
-    if (!this.finish() && wider) { this.draw(); return false; }
-    // A valid draft may just have added another exclusion. Do not overwrite it with an older list.
-    if (change.excluded) change.excluded = this.notes.get().choice.excluded.filter(it => !before.excluded.includes(it) || change.excluded!.includes(it));
+    if (wider && !this.noDraft()) { this.draw(); return false; }
     const done = this.say(this.notes.choose(change)); this.draw(); return done;
   }
 
   private draw() {
     if (!this.open) return;
-    const { notes, parts } = this, { choice, always, problem, ready, cut, guarded, cleared, pendingAis } = notes.get();
+    const { notes, parts } = this, { choice, always, problem, ready, cut, guarded, cleared, pendingAis, recoveryWarning } = notes.get();
     const active = this.el.doc.activeElement, at = (active?.closest('[data-key]') as HTMLElement | null)?.dataset.key;
     let asked: Question[] = [], unknown = false;
     try { asked = notes.questions(); } catch { unknown = true; }
@@ -129,7 +108,7 @@ export class NotesSettings {
 
     if (problem !== UNREADABLE) this.clearing = false;
     const pendingNames = pendingAis && ais.filter(it => pendingAis.includes(it.id)).map(it => it.name);
-    fill(parts.top, [problem, ready, unknown, this.clearing, cleared, pendingAis && [pendingAis, pendingNames, choice, always]], () => {
+    fill(parts.top, [problem, ready, unknown, this.clearing, cleared, pendingAis && [pendingAis, ais, choice, always, recoveryWarning]], () => {
       if (cleared) {
         const row = this.row(parts.top, 'cleared').setDesc(cleared === MISSING
           ? 'Crosscheck can’t find your earlier choices. No notes are used. Add your exclusions again or confirm that you have none.'
@@ -141,6 +120,7 @@ export class NotesSettings {
       if (wrong) setting.descEl.createDiv({ cls: 'crosscheck-error', text: wrong, attr: { role: 'alert', 'data-cc': 'notes-problem' } });
       else setting.setDesc('Still reading your notes.');
       if (problem === UNSAVED || problem === UNSAVED_BEFORE) setting.addButton(b => {
+        if (recoveryWarning) setting.descEl.createDiv({ text: recoveryWarning, attr: { role: 'alert' } });
         setting.descEl.createDiv({ text: pendingNames?.length
           ? `Save again will allow notes for ${list(pendingNames)}. Change the switches below first if needed.`
           : 'No AI will be allowed to get notes after Save again.', attr: { 'data-cc': 'pending-permissions' } });
@@ -149,7 +129,11 @@ export class NotesSettings {
           this.cancelBlur();
           if (!this.open || !b.buttonEl.isConnected) return;
           if (this.draft.exclude.trim()) { this.field.focus(); return; }
-          this.say(notes.saveAgain());
+          // Re-read even if the provider update has not notified the UI yet.
+          // A changed preview replaces this button and needs its own press.
+          this.draw();
+          if (!b.buttonEl.isConnected) return;
+          this.say(notes.saveAgain(pendingAis ?? []));
         });
       });
       if (problem === INACCESSIBLE) setting.addButton(b => b.setButtonText('Try again').onClick(() => this.say(notes.retryLoad())));
@@ -178,7 +162,7 @@ export class NotesSettings {
       for (const { id, name, own, model, on, never } of ais) {
         const checked = !never && (pendingAis ? pendingAis.includes(id) : on);
         const desc = never || [pendingAis && checked && 'Off now. Will be allowed after Save again.', own && OTHERS, own && !model && 'It gets notes only with a model you choose under the question.'].filter(Boolean).join(' ');
-        const setting = this.toggle(parts.ais, `ai:${id}`, name, desc, checked, to => { if (this.finish() || !to) this.say(notes.allow(id, to)); this.draw(); }, !!never);
+        const setting = this.toggle(parts.ais, `ai:${id}`, name, desc, checked, to => { if (!to || this.noDraft()) this.say(notes.allow(id, to)); this.draw(); }, !!never);
         setting.settingEl.dataset.permission = never ? 'never' : checked ? 'on' : 'off';
         setting.settingEl.dataset.activePermission = never ? 'never' : on ? 'on' : 'off';
       }
@@ -266,45 +250,42 @@ export class NotesSettings {
       this.field.spellcheck = false;
       named(this.field, 'Exclude a folder or note');
     });
-    this.field.addEventListener('input', () => { draft.exclude = this.field.value; this.fieldError.setText(''); this.typed(); });
+    this.field.addEventListener('input', () => { this.cancelBlur(); draft.exclude = this.field.value; this.fieldError.setText(''); this.typed(); });
     this.field.addEventListener('focus', () => this.cancelBlur());
     this.field.addEventListener('keydown', event => {
-      // Obsidian can focus this setting's row before Escape reaches the input.
-      // Cancel the resulting blur, without taking Escape away from Obsidian.
-      if (event.key === 'Escape') { this.cancelBlur(); return; }
+      this.cancelBlur();
       if (event.key !== 'Enter' || event.isComposing) return;
       event.preventDefault();
       this.add();
     });
-    this.field.addEventListener('blur', event => {
-      // Another window has the focus now: he is still in the field.
-      if (this.field.doc.activeElement === this.field) return;
-      if (this.press && !this.press.inside) return;
-      if (event.relatedTarget && !this.el.contains(event.relatedTarget as Node)) return;
-      this.left = true;
-      if (!this.press) this.afterBlur();
+    setting.addButton(b => {
+      // Blur alone means nothing: a heading, Shift+Tab, Escape or another window
+      // can all move focus. Check where an ordinary forward Tab actually landed.
+      this.field.addEventListener('keydown', event => {
+        if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+        this.pending = this.field.win.setTimeout(() => {
+          this.pending = undefined;
+          if (this.open && this.field.doc.activeElement === b.buttonEl) this.add();
+        }, 0);
+      });
+      b.setButtonText('Choose…').onClick(() => {
+        if (!this.noDraft()) return;
+        const { folders, notes } = this.notes.tree(), { excluded } = this.notes.get().choice;
+        this.pick([...folders, ...notes].filter(it => !excluded.includes(it)), 'Exclude a folder or note', path => this.exclude(path));
+      });
     });
-    setting.addButton(b => b.setButtonText('Choose…').onClick(() => {
-      const { folders, notes } = this.notes.tree(), { excluded } = this.notes.get().choice;
-      this.pick([...folders, ...notes].filter(it => !excluded.includes(it)), 'Exclude a folder or note', path => this.exclude(path));
-    }));
   }
 
   private typed() { const text = this.draft.exclude.trim(); this.status.setText(text ? `${quoted(text)} is not excluded yet. Press Enter to exclude it.` : ''); }
   private cancelBlur() {
-    this.left = false;
     if (this.pending !== undefined) this.field.win.clearTimeout(this.pending);
     this.pending = undefined;
   }
-  private afterBlur() {
-    // A settings control can finish the draft itself in its click handler.
-    this.pending = this.field.win.setTimeout(() => { if (this.open && this.left) this.finish(); }, 0);
-  }
-  /** Whatever he does next counts only together with the exclusion he typed before it. */
-  private finish() {
+  /** A separate choice cannot also approve a half-typed exclusion. */
+  private noDraft() {
     this.cancelBlur();
-    if (this.draft.exclude.trim()) this.add();
     if (!this.draft.exclude.trim()) return true;
+    this.fieldError.setText('Press Enter in the exclusion field first, or clear it. Then try again.');
     this.field.scrollIntoView({ block: 'nearest' });
     return false;
   }
@@ -314,7 +295,7 @@ export class NotesSettings {
     const tree = this.notes.tree(), path = !tree.folders.includes(text) && tree.notes.includes(`${text}.md`) ? `${text}.md` : text;
     if (!readable(path, tree)) { this.fieldError.setText(`${quoted(text)} doesn't clearly name a folder or note, so it would protect nothing. Type the name as Obsidian shows it.`); return; }
     this.leaving = '';
-    if (this.exclude(path)) this.draft.exclude = this.field.value = '';
+    if (this.exclude(path)) { this.draft.exclude = this.field.value = ''; this.fieldError.setText(''); }
     this.typed();
   }
   private exclude(path: string) {
@@ -349,9 +330,9 @@ export class NotesSettings {
     setting.descEl.createDiv({ cls: replaced ? '' : 'crosscheck-error', text: text + moved, attr: { 'data-cc': 'notes-warning' } });
     setting.addButton(b => b.setButtonText('Remove').setWarning().setDisabled(this.busy).onClick(() => {
       if (Date.now() - from < LOOK || !b.buttonEl.isConnected) return;
+      if (!this.noDraft()) return;
       this.leaving = '';
-      // A valid draft redraws this warning. Its old press cannot remove anything too.
-      if (this.finish() && b.buttonEl.isConnected) run(); else this.draw();
+      run();
     }));
     setting.addButton(b => b.setButtonText('Keep').setDisabled(this.busy).onClick(() => this.leave('')));
   }
@@ -398,7 +379,7 @@ export class NotesSettings {
     if (confirm && (unknown || places.length)) line(unknown ? 'Confirm only if the AIs you allowed may use what is gone.' : `If you confirm, the AIs you allowed can use notes in ${places.length > 1 ? 'these places' : quoted(places[0]!)}.`);
     const left = [...confirm ? ['confirm'] : [], ...template ? [] : ['remove']];
     const press = (text: string, run: () => void) => setting.addButton(b => {
-      b.setButtonText(text).setDisabled(this.busy).onClick(() => { if (Date.now() - this.drawnAt >= LOOK && this.finish() && b.buttonEl.isConnected) run(); });
+      b.setButtonText(text).setDisabled(this.busy).onClick(() => { if (Date.now() - this.drawnAt >= LOOK && this.noDraft() && b.buttonEl.isConnected) run(); });
       named(b.buttonEl, `${text} ${name}`);
       b.buttonEl.dataset.answer = text.toLowerCase();
     });
@@ -434,12 +415,12 @@ export class NotesSettings {
     this.row(rest, 'always').setName('Always include').setDesc(`Up to three notes that go with every question to an AI you allowed. If one changes, you look at it again first.${cut ? ' The saved list held more than three, so the others were left out.' : ''}`)
       .addButton(b => b.setButtonText('Add a note').setDisabled(off).onClick(() => this.pick(notes.tree().notes.filter(it => !paths.includes(it) && notes.standing(it) === 'yes'), 'Add a note', path => void this.mark(path))));
     for (const path of paths) this.entry(rest, `always:${path}`, noteName(path)).setDesc(shown(path)).addExtraButton(b => {
-      b.setIcon('x').setTooltip('Remove').onClick(() => { this.finish(); this.say(notes.unmark(path)); this.draw(); });
+      b.setIcon('x').setTooltip('Remove').onClick(() => { this.say(notes.unmark(path)); this.draw(); });
       named(b.extraSettingsEl, `Remove ${quoted(path)} from "Always include"`);
     });
   }
   private async mark(path: string) {
-    if (!this.finish()) return;
+    if (!this.noDraft()) return;
     const { notes } = this, note = await notes.openForUser(path);
     if (!this.open) return;
     if (!note) { this.say({ ok: false, message: 'This note could not be read, or it may not be used.' }); return; }

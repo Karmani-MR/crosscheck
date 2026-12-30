@@ -22,6 +22,7 @@ import { crashFile } from './crash-file';
 import { asAsked, buildPacket, copyText } from './packet';
 import type { Choices } from './note-shelf';
 import type { VaultNotes } from './notes';
+import { neverWhy } from './notes-words';
 import { sentNotes } from './sent-notes';
 import type { Ask, LiveRun, Packet, PageSummary, PageView, ProviderView, Recipient, Result, Settings, Snapshot, Store, TaskNote } from './store';
 
@@ -34,6 +35,7 @@ const MAX_AUTOMATIC = 10;
 const DEFAULTS: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: '', mute: false };
 const UNREAD = 'The note could not be read. Try again.';
 const CHANGED = 'The note changed at the same moment. Try again.';
+const NOT_REVOKED = 'The AI setting was not changed. Check your note permissions and save them again first.';
 const EMPTY: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
 
 /** `typed` are model names that were not in the tool's own list. */
@@ -632,9 +634,13 @@ export class LiveStore implements Store {
     if (name && modelProblem(ai, name)) return no(modelProblem(ai, name));
     // While the program was looked for, it may have been asked something, removed, or given a twin.
     if (this.closed || (before && (!this.own.includes(before) || this.busy(before))) || this.own.some(it => it !== before && it.name.toLowerCase() === ai.name.toLowerCase())) return no('Something changed at the same moment. Try again.');
+    if (before && (JSON.stringify(before.setup) !== JSON.stringify(ai.setup) || (this.prefs(before).model ?? '') !== name)) {
+      const revoke = JSON.stringify(before.setup) !== JSON.stringify(ai.setup) || !!neverWhy({ id: ai.id, name: ai.name, own: ai.setup }, name);
+      if (this.notes?.beforeProvider(ai.id, revoke) === false) return no(NOT_REVOKED);
+    }
     this.own = before ? this.own.map(it => it === before ? ai : it) : [...this.own, ai];
     this.saveLocal('own-ais', this.own.map(({ id, setup }) => ({ id, setup })));
-    this.savePrefs(ai, { model: name, answeredAt: undefined, listed: undefined });
+    this.savePrefs(ai, { model: name, answeredAt: undefined, listed: undefined }, true);
     this.notes?.touch();
     void this.look(ai);
     return ok(ai.id);
@@ -644,6 +650,7 @@ export class LiveStore implements Store {
     const ai = this.own.find(it => it.id === id);
     if (!ai) return ok(undefined);
     if (this.busy(ai)) return no(`${ai.name} is still answering. Wait, or stop it first.`);
+    if (this.notes?.beforeProvider(id, true) === false) return no(NOT_REVOKED);
     this.own = this.own.filter(it => it !== ai);
     this.saveLocal('own-ais', this.own.map(({ id, setup }) => ({ id, setup })));
     this.saveLocal(`provider-${id}`, null);
@@ -678,7 +685,15 @@ export class LiveStore implements Store {
 
   /** Program paths differ per computer, so they stay out of data.json, which may sync. */
   private prefs(provider: AnyAi) { return this.local<Prefs>(`provider-${provider.id}`) ?? {}; }
-  private savePrefs(provider: AnyAi, change: Prefs) { this.saveLocal(`provider-${provider.id}`, { ...this.prefs(provider), ...change }); }
+  private savePrefs(provider: AnyAi, change: Prefs, checked = false) {
+    const before = this.prefs(provider), next = { ...before, ...change };
+    // Notifications are batched: two changes in one turn can look like none.
+    if (!checked && ((before.model ?? '') !== (next.model ?? '') || (before.file ?? '') !== (next.file ?? ''))) {
+      const revoke = !!neverWhy({ id: provider.id, name: provider.name, own: provider.kind === 'built-in' ? undefined : provider.setup }, next.model);
+      if (this.notes?.beforeProvider(provider.id, revoke) === false) { stay(() => NOT_REVOKED); return; }
+    }
+    this.saveLocal(`provider-${provider.id}`, next);
+  }
   private local<T>(key: string) { return this.app.loadLocalStorage(`${this.plugin.manifest.id}-${key}`) as T | null; }
   private saveLocal(key: string, value: unknown) { this.app.saveLocalStorage(`${this.plugin.manifest.id}-${key}`, value); }
 

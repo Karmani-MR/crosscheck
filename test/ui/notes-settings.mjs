@@ -116,18 +116,39 @@ await test('an exclusion counts once it is finished, never while he types', asyn
   assert.deepEqual(await calls('choose'), [[{ excluded: ['Old', 'Private'] }]]);
 });
 
-await test('leaving the field finishes it, before what he pressed counts', async () => {
+await test('an unfinished exclusion cannot grant access; Enter and the next choice are separate', async () => {
   await reset();
   await field().fill('Private');
-  await key('scope').locator('select:not([aria-hidden])').focus();
-  await key('scope').locator('select:not([aria-hidden])').selectOption('whole');
+  const scope = key('scope').locator('select:not([aria-hidden])');
+  await scope.focus();
+  await scope.selectOption('whole');
+  assert.deepEqual([saved().scope, saved().excluded, await field().inputValue(), await calls('choose')], ['', [], 'Private', []]);
+  await field().press('Enter');
+  assert.deepEqual([saved().scope, saved().excluded], ['', ['Private']]);
+  await scope.selectOption('whole');
   await until('both', () => saved().scope === 'whole');
   await plugin(p => { p.notes.calls = []; });
   await field().click();
   await s.keyboard.type('Trips');
-  await key('ai:codex').locator('.checkbox-container').click();
+  const grant = key('ai:codex').locator('.checkbox-container');
+  for (const activate of [() => grant.click(), () => grant.dblclick()]) {
+    await activate();
+    await wait(300);
+    assert.deepEqual(await plugin(p => p.notes.calls), []);
+    assert.deepEqual([saved().excluded, saved().ais, await field().inputValue()], [['Private'], {}, 'Trips']);
+    assert.equal(await plugin(p => p.notes.rules.allowed('codex')), false);
+    assert.match(await key('exclude').innerText(), /Press Enter in the exclusion field first/);
+  }
+  await field().press('Enter');
   await key('excluded:Trips').waitFor();
-  assert.deepEqual((await plugin(p => p.notes.calls)).map(c => c[0]), ['choose', 'allow'], 'the exclusion is there before the AI is allowed');
+  const added = ['choose', { excluded: ['Private', 'Trips'] }];
+  assert.deepEqual(await plugin(p => p.notes.calls), [added]);
+  assert.equal(await plugin(p => p.notes.rules.allowed('codex')), false);
+  assert.deepEqual(saved().ais, {});
+  await grant.click();
+  assert.deepEqual(await plugin(p => p.notes.calls), [added, ['allow', 'codex', true]]);
+  assert.equal(await plugin(p => p.notes.rules.allowed('codex')), true);
+  assert.deepEqual(Object.keys(saved().ais), ['codex']);
   assert.deepEqual(saved().excluded, ['Private', 'Trips']);
   await field().click();
   await s.keyboard.type('Harbor');

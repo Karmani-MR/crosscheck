@@ -1,9 +1,9 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { FileSystemAdapter, Plugin, TFile, TFolder } from 'obsidian';
-import { NoteRules, sameForm } from '../../src/app/note-rules';
+import { NoteRules, sameForm, recoveryMarker } from '../../src/app/note-rules';
 import type { Choice, Notes, Question as Asked } from '../../src/app/notes-contract';
-import { neverWhy } from '../../src/app/notes-words';
+import { neverWhy, pendingIdentity } from '../../src/app/notes-words';
 import type { Result } from '../../src/app/store';
 import { registerUi } from '../../src/ui';
 import { FakeStore } from './fake-store';
@@ -31,10 +31,12 @@ class FakeNotes {
       folder: () => this.folder,
       existed: { get: () => plugin.app.loadLocalStorage('test-existed') === true, set: on => plugin.app.saveLocalStorage('test-existed', on) },
       target: id => { const view = this.view(id); return view && (view.own ? JSON.stringify(view.own) : id); },
+      pendingIdentity: id => pendingIdentity(this.store.get().providers, id),
       changed: () => { if (this.rules) this.seen.push(JSON.stringify(attempt(() => this.rules.bounds()))); },
-      unsaved: { get: () => plugin.app.loadLocalStorage('test-unsaved') === true, set: on => plugin.app.saveLocalStorage('test-unsaved', on || null) },
+      unsaved: recoveryMarker(() => plugin.app.loadLocalStorage('test-unsaved'), value => plugin.app.saveLocalStorage('test-unsaved', value)),
     });
     this.rules.load();
+    plugin.register(store.subscribe(() => this.rules.checkPending()));
     this.rules.subscribe(() => this.emit());
   }
   emit() { for (const changed of [...this.listeners]) changed(); }
@@ -43,9 +45,10 @@ class FakeNotes {
 
   get() {
     const { choice, cut, problem, cleared } = this.rules;
+    this.rules.checkPending(false);
     const pendingAis = this.rules.pendingSave ? this.store.get().providers
-      .filter(({ id, model }) => this.rules.pendingChoice(id) && !this.never(id, model)).map(({ id }) => id) : undefined;
-    return { choice, cut, problem, cleared, always: this.rules.always(), ready: this.ready, guarded: this.guarded, pendingAis };
+      .filter(({ id }) => this.rules.pendingChoice(id)).map(({ id }) => id) : undefined;
+    return { choice, cut, problem, cleared, always: this.rules.always(), ready: this.ready, guarded: this.guarded, pendingAis, recoveryWarning: this.rules.recoveryWarning };
   }
   questions() { return structuredClone(this.asked); }
   subscribe(changed: () => void) { this.listeners.add(changed); return () => { this.listeners.delete(changed); }; }
@@ -53,7 +56,7 @@ class FakeNotes {
 
   startAgain() { this.calls.push(['startAgain']); return attempt(() => this.rules.startAgain()); }
   retryLoad() { return attempt(() => this.rules.load()); }
-  saveAgain() { return attempt(() => this.rules.saveAgain()); }
+  saveAgain(shown?: readonly string[]) { return attempt(() => this.rules.saveAgain(shown)); }
   acknowledgeNone() { return attempt(() => this.rules.acknowledgeNone()); }
 
   private async answer(how: string, question: Question, run: () => void): Promise<Result<boolean>> {
@@ -74,7 +77,7 @@ class FakeNotes {
   }
   giveUp(question: Question) { return this.answer('giveUp', question, () => this.rules.choose({ excluded: this.rules.choice.excluded.filter(it => !sameForm(it, question.entry)) })); }
 
-  never(id: string, model?: string) { const view = this.view(id); return view ? neverWhy(view, model) : ''; }
+  never(id: string, model?: string) { const view = this.view(id); return view ? neverWhy(view, view.model) || neverWhy(view, model) : ''; }
   permission(id: string) { return this.never(id) ? 'never' as const : this.rules.allowed(id) ? 'on' as const : 'off' as const; }
   allow(id: string, on: boolean) { this.calls.push(['allow', id, on]); return attempt(() => this.rules.allow(id, on)); }
   mark(path: string, print: string) { return attempt(() => this.rules.mark(path, print)); }

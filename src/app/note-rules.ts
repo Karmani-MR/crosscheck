@@ -37,6 +37,34 @@ export const UNSAVED_BEFORE = 'Your last change here could not be saved before O
 export const UNREADABLE = "Crosscheck can't read your choices for notes, so no notes are used.";
 export const INACCESSIBLE = "Crosscheck can't open its private folder on this computer. No notes are used.";
 export const MISSING = 'missing';
+const DROPPED = 'An AI changed or its permission could not be verified. Its switch was turned off. Select it again only if you still want to allow it.';
+const MARKER_FAILED = 'Crosscheck could not verify the recovery lock. All permissions were turned off. Save again before closing Obsidian or older permissions may return after restart.';
+const STALE = 'Your saved choices or recovery lock changed. No AI gets notes here. Restart Obsidian and check your choices before saving again.';
+
+/** Never store an address, name or credential in the local failure marker.
+ * A legacy, unreadable or malformed marker still locks access, but verifies no choices. */
+export function recoveryMarker(read: () => unknown, write: (value: string[] | null | true) => void) {
+  return {
+    version() { return digest(JSON.stringify(read() ?? null)); },
+    get() {
+      try {
+        const value = read();
+        if (value == null || value === false) return false;
+        if (Array.isArray(value) && value.every(it => typeof it === 'string' && /^[a-f0-9]{64}$/.test(it))) return value as string[];
+      } catch { /* Treat an unreadable marker as a lock. */ }
+      return [] as string[];
+    },
+    set(on: boolean, pins: string[] = []) {
+      try {
+        write(on ? pins : null);
+        const actual = read();
+        if (on ? JSON.stringify(actual) === JSON.stringify(pins) : actual === null || actual === undefined || actual === false) return;
+      } catch { /* Try a smaller lock, but do not report a successful write. */ }
+      try { write(true); } catch { /* The caller warns that this lock may not survive a restart. */ }
+      throw new Error(MARKER_FAILED);
+    },
+  };
+}
 export const hasQuestions = (folder: string) => readdirSync(folder).some(name => /^note-questions-.*\.json$/i.test(name));
 
 const KEPT = /^notes-damaged-.+\.json$/;
@@ -46,10 +74,12 @@ export interface RulesHost {
   folder(make: boolean): string;
   /** Where the text of an AI goes, or undefined if there is no such AI. */
   target(ai: string): string | undefined;
+  /** Additional binding for recovery only. Undefined for a missing or locked switch. */
+  pendingIdentity?(ai: string): string | undefined;
   /** After every change of what is allowed, also one that takes something away and could not be saved. */
   changed(): void;
   /** Remembers, in another place than the file, that the last change is not in the file. Without it a restart would bring back what he took away. */
-  unsaved?: { get(): boolean; set(on: boolean): void };
+  unsaved?: { get(): boolean | string[]; set(on: boolean, pins?: string[]): void; version?(): string };
   existed?: { get(): boolean; set(on: boolean): void };
   questionsExist?(): boolean;
   /** Throws before an exclusion edit, wider access or queued retry can change the list. */
@@ -66,6 +96,15 @@ export class NoteRules {
   private saved?: Saved;
   /** What he chose, if that could not be saved. */
   private wanted?: Saved;
+  /** Only while recovery is pending. Keep the disk choices too: a failed revoke
+   * leaves the old file on disk, not the requested change. */
+  private pins = new Map<string, string>();
+  /** An observed mismatch can only be undone by a new grant. Reading a
+   * permission never writes a file or calls back into the UI. */
+  private denied = new Set<string>();
+  private written?: string;
+  private expectedMarker?: string;
+  recoveryWarning = '';
   get pendingSave() { return !!this.wanted; }
   /** Why nothing may be used, as a sentence for the screen. */
   problem = '';
@@ -84,8 +123,12 @@ export class NoteRules {
     this.problem = '';
     this.cut = false;
     this.saved = this.wanted = undefined;
+    this.pins.clear();
+    this.expectedMarker = undefined;
+    this.recoveryWarning = '';
     try {
       const folder = this.host.folder(false), value = folder ? readChoices(folder) : undefined;
+      this.written = value === undefined ? undefined : digest(JSON.stringify(value));
       if (value === undefined) {
         const kept = folder && lastKept(folder);
         this.saved = afresh(kept || (this.host.existed?.get() || this.host.questionsExist?.() ? MISSING : ''));
@@ -93,7 +136,18 @@ export class NoteRules {
       else if (!valid(value)) throw new Error(UNREADABLE);
       else { this.cut = value.always.length > LIMITS.always; this.saved = { ...value, always: value.always.slice(0, LIMITS.always) }; }
       if (value !== undefined || this.saved.cleared) this.host.existed?.set(true);
-      if (this.host.unsaved?.get()) { this.wanted = this.saved; this.saved = closed(this.saved); this.problem = UNSAVED_BEFORE; }
+      const marker = this.host.unsaved?.get();
+      if (marker) {
+        this.wanted = this.saved;
+        this.saved = closed(this.saved);
+        this.problem = UNSAVED_BEFORE;
+        this.pin(this.wanted, Array.isArray(marker) ? marker : []);
+        this.filterPending(this.wanted);
+        try {
+          this.expectedMarker = this.markerVersion();
+          if (Array.isArray(marker) && marker.length !== this.pins.size) this.rememberPending();
+        } catch { this.pins.clear(); this.wanted.ais = {}; this.recoveryWarning = MARKER_FAILED; }
+      }
     } catch (error) {
       this.saved = this.wanted = undefined;
       this.problem = error instanceof Error && error.message === UNREADABLE ? UNREADABLE : INACCESSIBLE;
@@ -105,6 +159,7 @@ export class NoteRules {
   retryLoad() {
     this.host.checkQuestions?.();
     this.load();
+    this.reconcileProviders();
   }
 
   /** Only for choices that cannot be read. The damaged file stays, under another name. */
@@ -132,32 +187,141 @@ export class NoteRules {
   subscribe(changed: () => void) { this.listeners.add(changed); return () => { this.listeners.delete(changed); }; }
   private emit() { for (const listener of [...this.listeners]) listener(); }
 
-  private save(change: Partial<Saved>, retry = false) {
+  private identity(ai: string) {
+    const target = this.host.target(ai), binding = this.host.pendingIdentity?.(ai);
+    return target === undefined || binding === undefined ? undefined : digest(JSON.stringify([ai, target, binding]));
+  }
+  private pin(choices: Saved, expected?: string[]) {
+    for (const ai of Object.keys(choices.ais)) {
+      const pin = this.identity(ai);
+      if (pin && !this.denied.has(ai) && this.matches(choices, ai) && (!expected || expected.includes(pin))) this.pins.set(ai, pin);
+    }
+  }
+  private markerVersion() {
+    const marker = this.host.unsaved;
+    return marker?.version ? marker.version() : JSON.stringify(marker?.get());
+  }
+  /** A different window may have recovered already. Never put our stale copy back. */
+  private currentRecovery() {
+    if (this.problem === STALE) return false;
+    try {
+      const folder = this.host.folder(false), value = folder ? readChoices(folder) : undefined;
+      if ((value === undefined ? undefined : digest(JSON.stringify(value))) === this.written &&
+        this.markerVersion() === this.expectedMarker) return true;
+    } catch { /* Cannot verify the original file. */ }
+    this.pins.clear();
+    if (this.wanted) this.wanted.ais = {};
+    this.problem = STALE;
+    this.emit();
+    return false;
+  }
+  private rememberPending(retrying = false) {
+    // Before the final write, leave an empty lock. Even a crash or a failure
+    // clearing it cannot revive a grant from the newly written file.
+    const pins = retrying ? [] : [...this.pins.values()];
+    try {
+      this.host.unsaved?.set(true, pins);
+      this.expectedMarker = this.markerVersion();
+    }
+    catch {
+      try { this.expectedMarker = this.markerVersion(); } catch { this.expectedMarker = undefined; }
+      this.pins.clear();
+      if (this.wanted) this.wanted.ais = {};
+      this.recoveryWarning = MARKER_FAILED;
+      return false;
+    }
+    return true;
+  }
+  private filterPending(choices: Saved) {
+    const before = Object.keys(choices.ais).length;
+    choices.ais = Object.fromEntries(Object.entries(choices.ais).filter(([ai]) =>
+      this.pins.has(ai) && this.pins.get(ai) === this.identity(ai) && this.matches(choices, ai)));
+    if (before !== Object.keys(choices.ais).length && !this.recoveryWarning) this.recoveryWarning = DROPPED;
+  }
+  /** Called synchronously after validation and before a provider change is written.
+   * A pending grant is stricter than a normal, provider-wide grant. */
+  beforeProvider(ai: string, revoke: boolean) {
+    if (this.wanted) {
+      if (!this.currentRecovery()) return false;
+      if (this.pins.delete(ai)) this.filterPending(this.wanted);
+      if (!this.rememberPending()) { this.emit(); return false; }
+    } else if (revoke && this.saved && Object.hasOwn(this.saved.ais, ai)) {
+      this.denied.add(ai);
+      try { this.allow(ai, false); } catch { return false; }
+    }
+    return true;
+  }
+  /** Only once provider configuration has been fully loaded. */
+  reconcileProviders() {
+    if (!this.saved || this.wanted) return;
+    const ids = Object.keys(this.saved.ais);
+    if (ids.filter(ai => !this.allowed(ai)).length) this.save({ ais: { ...this.saved.ais } });
+  }
+  checkPending(persist = true) {
+    if (!this.wanted) return;
+    const size = this.pins.size;
+    for (const [ai, pin] of this.pins) if (pin !== this.identity(ai)) this.pins.delete(ai);
+    if (this.pins.size !== size) {
+      this.filterPending(this.wanted);
+      if (persist && this.currentRecovery()) this.rememberPending();
+    }
+  }
+
+  private save(change: Partial<Saved>, retry?: readonly string[], granting?: string) {
     const { saved, wanted } = this;
     if (!saved) throw new Error(this.problem || UNREADABLE);
     // A later, unrelated save also writes the pending exclusions. While pending,
     // access is already closed. Ordinary revocations need no finder to take effect.
     if (wanted || change.excluded !== undefined || widens(saved, change)) this.host.checkQuestions?.();
+    if (wanted && !this.currentRecovery()) throw new Error(STALE);
+    this.checkPending(false);
+    if (granting) this.denied.delete(granting);
     const next = { ...wanted ?? saved, ...change }, counts = !!wanted || Object.keys(change).some(it => !UNCOUNTED.includes(it));
+    if (this.denied.size) next.ais = Object.fromEntries(Object.entries(next.ais).filter(([ai]) => !this.denied.has(ai)));
+    if (wanted) {
+      if (change.ais) this.pin(next);
+      this.filterPending(next);
+      if (retry && (retry.length !== Object.keys(next.ais).length || !retry.every(ai => Object.hasOwn(next.ais, ai)))) {
+        this.emit();
+        throw new Error('The AI choices changed. Check them before saving again.');
+      }
+      if (!this.rememberPending(!!retry)) { this.touch(); throw new Error(UNSAVED); }
+    }
     this.saved = narrower(saved, next);
     try {
       this.host.existed?.set(true);
       saveFile(file(this.host.folder(true)), next);
+      this.written = digest(JSON.stringify(next));
       // Preserve edits (including renamed paths) without authorizing the stale permissions.
       if (wanted && !retry) {
         this.wanted = next;
         this.saved = closed(this.saved);
         return;
       }
-      if (wanted) this.host.unsaved?.set(false);
+      if (wanted) {
+        try { this.host.unsaved?.set(false); }
+        catch {
+          this.pins.clear();
+          next.ais = {};
+          this.recoveryWarning = MARKER_FAILED;
+          throw new Error(UNSAVED);
+        }
+      }
       this.saved = next;
       this.wanted = undefined;
+      this.pins.clear();
+      this.recoveryWarning = '';
       this.problem = '';
     } catch {
+      if (!wanted) {
+        this.pin(saved);
+        this.pin(next);
+        this.filterPending(next);
+      }
       this.wanted = next;
       this.saved = closed(this.saved);
       this.problem = UNSAVED;
-      this.host.unsaved?.set(true);
+      this.rememberPending();
       // The real error could hold a path.
       throw new Error(UNSAVED);
     } finally {
@@ -169,7 +333,9 @@ export class NoteRules {
   /** What he chose, also if it could not be saved and does not count. */
   private get shown() { return this.wanted ?? this.saved ?? NONE; }
   get choice(): Choice { const { scope, folders, excluded, chats, leftOut } = this.shown; return structuredClone({ scope, folders, excluded, chats, leftOut }); }
-  saveAgain() { if (this.wanted) this.save({}, true); }
+  saveAgain(shown?: readonly string[]) {
+    if (this.wanted) this.save({}, shown ?? Object.keys(this.wanted.ais));
+  }
   acknowledgeNone() { if (this.cleared && !this.shown.excluded.length) this.save({ cleared: undefined }); }
   choose(change: Partial<Choice>) {
     if (this.cleared && !change.excluded?.length && (change.scope === 'whole' || change.scope === 'folders')) {
@@ -189,15 +355,24 @@ export class NoteRules {
     const target = this.host.target(ai);
     return target !== undefined && !!choices && Object.hasOwn(choices.ais, ai) && choices.ais[ai] === digest(target);
   }
-  allowed(ai: string) { return this.matches(this.saved, ai); }
+  allowed(ai: string) {
+    if (!this.saved || !Object.hasOwn(this.saved.ais, ai)) return false;
+    if (!this.matches(this.saved, ai) || (this.host.pendingIdentity && !this.identity(ai))) this.denied.add(ai);
+    return !this.denied.has(ai);
+  }
   /** Settings preview only. Pending choices never authorize a read or send. */
-  pendingChoice(ai: string) { return this.matches(this.wanted, ai); }
+  pendingChoice(ai: string) { if (this.pins.has(ai)) this.checkPending(false); return this.matches(this.wanted, ai); }
 
   allow(ai: string, on: boolean) {
+    this.checkPending();
     const ais = { ...this.shown.ais }, target = this.host.target(ai);
     delete ais[ai];
-    if (on) { if (target === undefined) throw new Error('There is no such AI any more.'); ais[ai] = digest(target); }
-    this.save({ ais });
+    if (on) {
+      if (target === undefined) throw new Error('There is no such AI any more.');
+      if (this.host.pendingIdentity && !this.identity(ai)) throw new Error('This AI cannot get notes.');
+      ais[ai] = digest(target);
+    }
+    this.save({ ais }, undefined, on ? ai : undefined);
   }
 
   always() { return structuredClone(this.shown.always); }

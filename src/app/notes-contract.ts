@@ -13,7 +13,7 @@ export interface Notes extends Pick<Connector, 'mayRead' | 'find' | 'open' | 'op
    */
   get(): { choice: Choice; always: Marked[]; ready: boolean; problem: string; cut: boolean; guarded: string[]; cleared: string;
     /** Settings only: checked switches while access is closed. Use permission() for actual access. */
-    pendingAis?: string[] };
+    pendingAis?: string[]; recoveryWarning?: string };
   /** The exclusions he has to look at, as of now, also while notes are off. It answers at once. */
   questions(): Question[];
   subscribe(changed: () => void): () => void;
@@ -22,7 +22,7 @@ export interface Notes extends Pick<Connector, 'mayRead' | 'find' | 'open' | 'op
   choose(change: Partial<Choice>): Result<void>;
   startAgain(): Result<void>;
   retryLoad(): Result<void>;
-  saveAgain(): Result<void>;
+  saveAgain(shown?: readonly string[]): Result<void>;
   acknowledgeNone(): Result<void>;
   /**
    * The three ways to end a question; nothing else does, and no change of the list. Each takes the question as it was on the screen. True once it is saved.

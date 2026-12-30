@@ -4,11 +4,11 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { NoteRules, UNREADABLE, UNSAVED, UNSAVED_BEFORE, INACCESSIBLE, MISSING, hasQuestions } from '../src/app/note-rules';
+import { NoteRules, UNREADABLE, UNSAVED, UNSAVED_BEFORE, INACCESSIBLE, MISSING, hasQuestions, recoveryMarker } from '../src/app/note-rules';
 
 function setup(t: TestContext) {
   const folder = mkdtempSync(path.join(tmpdir(), 'note-rules-'));
-  let existed = false;
+  let existed = false, marker: unknown = null;
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const world = { folder, broken: false, lost: false, targets: { codex: 'codex', claude: 'claude' } as Record<string, string>, refreshed: 0, during: undefined as (() => void) | undefined, file: path.join(folder, 'notes.json') };
   const start = (checkQuestions?: () => void) => {
@@ -18,8 +18,9 @@ function setup(t: TestContext) {
       questionsExist: () => hasQuestions(folder),
       folder: make => { if (make) { world.during?.(); if (world.broken) throw new Error('/secret/path is full'); } return folder; },
       target: ai => world.targets[ai],
+      pendingIdentity: () => '',
       changed: () => { world.refreshed++; },
-      unsaved: { get: () => world.lost, set: on => { world.lost = on; } },
+      unsaved: recoveryMarker(() => world.lost ? marker || true : null, value => { marker = value; world.lost = !!value; }),
     });
     rules.load();
     return rules;
@@ -182,7 +183,7 @@ test('an exclusion that is replaced is one change for whoever reads it', t => {
   assert.deepEqual([world.refreshed - refreshed, rules.version() - version], [1, 1]);
 });
 
-test('if it cannot be saved nothing is open, also after a restart, until it can', t => {
+for (const restart of [false, true]) test('a failed save keeps access closed until retry ' + (restart ? 'after restart' : 'in this window'), t => {
   const { start, world } = setup(t), rules = start();
   rules.choose({ scope: 'whole', excluded: ['Old'] });
   rules.allow('codex', true);
@@ -193,13 +194,15 @@ test('if it cannot be saved nothing is open, also after a restart, until it can'
   assert.deepEqual(rules.choice.excluded, ['Private'], 'he still sees what he chose');
   assert.throws(() => rules.mark('About.md', 'print'), { message: UNSAVED });
 
-  const again = start();
-  nothing(again);
-  assert.deepEqual([again.allowed('codex'), again.problem], [false, UNSAVED_BEFORE]);
   world.broken = false;
-  again.saveAgain();
-  assert.deepEqual([again.allowed('codex'), again.problem, again.bounds().whole], [true, '', true]);
-
+  if (restart) {
+    const again = start();
+    nothing(again);
+    assert.deepEqual([again.allowed('codex'), again.problem], [false, UNSAVED_BEFORE]);
+    again.saveAgain();
+    assert.deepEqual([again.allowed('codex'), again.problem, again.bounds().whole], [true, '', true]);
+    return;
+  }
   rules.saveAgain();
   assert.deepEqual([rules.allowed('codex'), rules.problem, rules.bounds()], [true, '', { whole: true, folders: [], excluded: ['Private'], chats: false }]);
   assert.deepEqual([start().problem, start().bounds().excluded], ['', ['Private']]);
