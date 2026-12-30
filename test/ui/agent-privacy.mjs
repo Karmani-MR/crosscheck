@@ -92,7 +92,13 @@ try {
   for (let i = 0; i < 100 && !(await action('review').count() || await action('approve').count()); i++) await wait(100);
   if (await action('review').count()) await action('review').click();
   const card = desk.locator('[data-change="0"]:visible');
-  assert.ok((await card.innerText()).includes('Check the web address: ' + url));
+  // The reason must be this whole line, with nothing of the address cut off, and the change must still wait.
+  const why = card.getByText('Check the web address: [Map](' + url + ')', { exact: true });
+  assert.equal(await why.count(), 1, await card.innerText());
+  assert.ok(await why.isVisible());
+  assert.ok(await why.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1));
+  assert.equal(await page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().runs[0].changes[0].state, manifest.id), 'held');
+  assert.ok(await action('approve').isVisible() && await action('leave-out').isVisible());
   assert.equal(await card.locator('a').count(), 0);
   assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   const sent = JSON.parse(readFileSync(log, 'utf8').trim()).prompt;
