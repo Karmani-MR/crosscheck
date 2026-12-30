@@ -30,7 +30,7 @@ const said = (fable: string) => [
 test('Claude: each alias shows the exact ID this install gives it, and each exact ID can be pinned', () => {
   const found = read(said('claude-fable-7-1'));
   assert.deepEqual(found.map(m => [m.id, m.name]), [
-    ['', 'Default model (exact version shown after the answer)'],
+    ['', 'Default model'],
     ['opus', 'Opus: now claude-opus-9'], ['fable', 'Fable: now claude-fable-7-1'], ['sonnet', 'Sonnet: exact version shown after the answer'],
     ['claude-opus-9', 'claude-opus-9'], ['claude-fable-7-1', 'claude-fable-7-1'],
   ]);
@@ -42,7 +42,7 @@ test('Claude: where the tool does not list its models, no version is claimed', (
   for (const stdout of ['', 'error: unknown option', '{"type":"control_response","response":{"subtype":"error"}}', '{"type":"result"}']) {
     const found = read(stdout);
     assert.deepEqual(found.map(m => m.id), ['', 'fable', 'opus', 'sonnet', 'haiku'], stdout);
-    for (const m of found) assert.match(m.name, /exact version shown after the answer/);
+    for (const m of found) assert.match((m as { note?: string }).note ?? m.name, /exact version shown after the answer/);
   }
 });
 

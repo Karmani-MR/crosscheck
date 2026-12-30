@@ -75,7 +75,7 @@ export interface Input {
 }
 
 /** `group` is a heading in the list. `called` is what a chat calls it, if its ID says little to a reader. */
-export interface Model { id: string; name: string; group?: string; called?: string }
+export interface Model { id: string; name: string; group?: string; called?: string; note?: string }
 /** A menu label or its fallback ID can also end up in a saved chat. */
 export const MAX_MODEL_LENGTH = 256;
 /** It can become an argument, so it must never look like a flag. */

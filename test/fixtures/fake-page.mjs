@@ -11,13 +11,14 @@ function one(el, selector) {
   return (rest.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+(?:\([^)]*\))?/g) ?? []).every(part => {
     if (part[0] === '.') return el.classList.contains(part.slice(1));
     if (part === ':enabled') return !el.disabled;
+    if (part.startsWith(':not(')) return !matches(el, part.slice(5, -1));
     if (part[0] === ':') throw new Error('The stand-in page cannot read this selector: ' + selector);
     const [name, value] = part.slice(1, -1).split('=');
     return value === undefined ? el.hasAttribute(name) : el.getAttribute(name) === value.slice(1, -1);
   });
 }
 const matches = (el, selector) => selector.split(/,(?![^(]*\))/).some(chain => {
-  const parts = chain.trim().split(/\s+(?![^(]*\))/);
+  const parts = chain.trim().split(/\s+(?![^(]*\))(?![^[]*\])/);
   if (!one(el, parts.pop())) return false;
   for (let up = el.parentElement; up && parts.length; up = up.parentElement) if (one(up, parts.at(-1))) parts.pop();
   return !parts.length;

@@ -128,7 +128,7 @@ export interface ProviderView {
   resolvedFile?: string;
 }
 /** `group` is a heading in the list. */
-export interface ModelChoice { id: string; name: string; group?: string }
+export interface ModelChoice { id: string; name: string; group?: string; /** Said in the open list only. */ note?: string }
 
 export interface PageSummary {
   path: string;

@@ -10,7 +10,8 @@ import { InSight } from './in-sight';
 import { Mic } from './mic';
 import { NotesAbove } from './notes-above';
 import { modelOptions, OTHER, showModel, typedModel } from './model-menu';
-import { label, remedy, usable } from './providers';
+import { firstReady, label, mayAnswer, remedy, settled, usable } from './providers';
+import { openSettings } from './note-modals';
 import { untouched } from '../page/title';
 import { contextNotice } from './context-notice';
 
@@ -38,6 +39,8 @@ export interface Draft {
   speaker?: Composer;
   /** The texts of views that closed before the spoken words were there, the last one at the end. The next view that opens goes on with them. */
   left?: string[];
+  /** True when nobody chose `provider`: it was only the one that was ready. */
+  defaulted?: boolean;
   /** Where it is on screen: nowhere after its tab closed or moved on, twice if the page is open twice. */
   shownBy?: Set<Composer>;
 }
@@ -164,10 +167,11 @@ export class Composer extends Component {
     });
     this.provider.addEventListener('change', () => {
       this.draft.provider = this.provider.value;
-      this.draft.model = undefined;
+      this.draft.model = this.draft.defaulted = undefined;
+      this.error.hide();
       void this.host.store.setSettings({ provider: this.provider.value });
       this.drawProviders();
-      for (const composer of this.draft.shownBy ?? []) composer.changed();
+      for (const composer of this.draft.shownBy ?? []) { composer.drawProviders(); composer.changed(); }
     });
     this.packetText.addEventListener('input', () => {
       // Without `kept` nobody knows which notes it holds, and then it is never sent.
@@ -206,6 +210,8 @@ export class Composer extends Component {
   /** The page changed. Nothing the user typed is touched. */
   set(view: PageView) {
     this.view = view;
+    // A chat with history is now known to be one.
+    if (view.page?.turns.length) this.drawProviders();
     this.drawSetup();
     const { run } = view, { store } = this.host;
     this.run.toggle(!!run);
@@ -348,26 +354,52 @@ export class Composer extends Component {
   private get chosen(): ProviderView | undefined {
     const { providers, settings } = this.host.store.get();
     const wanted = this.draft.provider ?? settings.provider;
-    return providers.find(p => p.id === wanted) ?? providers.find(p => ['answered', 'signed-in'].includes(p.state)) ?? providers[0];
+    return providers.find(p => p.id === wanted) ?? firstReady(providers);
+  }
+
+  /** The one in the list, which is the one a press sends to. */
+  private get shown() { return this.host.store.get().providers.find(p => p.id === this.provider.value) ?? this.chosen; }
+
+  /** Something of the user's is in this chat, apart from its history. */
+  private get started() {
+    const { question, edit, left } = this.draft;
+    return !!(question.trim() || edit || left?.length || this.previewOpen || this.mic.busy || this.above?.kept().length);
+  }
+
+  /** From here on only the user's own choice changes who gets this chat. */
+  private keep(p: ProviderView) {
+    if (this.draft.provider) return;
+    this.draft.provider = p.id;
+    this.draft.defaulted = p.id !== this.host.store.get().settings.provider;
+    this.draft.model ??= p.model;
   }
 
   private drawProviders() {
-    const { providers } = this.host.store.get(), chosen = this.chosen;
+    const { providers, settings } = this.host.store.get(), { draft } = this;
+    const used = this.started || !!this.view?.page?.turns.length;
+    const held = providers.find(p => p.id === draft.provider), removed = !!draft.provider && !held && providers.length > 0;
+    const tell = removed && (used || !draft.defaulted);
+    // A default in an empty chat that can't answer any more gives way. So does an AI that was removed, with its model.
+    if (removed || draft.defaulted && !used && held && !settled(held, providers)) draft.provider = draft.model = draft.defaulted = undefined;
+    const chosen = this.chosen;
+    if (tell && chosen) this.warn(`The AI chosen for this chat was removed. It would now go to ${chosen.name}.`);
     fill(this.provider, providers.map(label), () => providers.forEach(p => this.provider.createEl('option', { value: p.id, text: inShort(label(p)), title: label(p) })));
     this.bar.toggleClass('is-long', !!chosen && label(chosen).length > 14);
     if (!chosen) return;
-    // Kept, so a change of settings elsewhere cannot swap the AI under a half-typed question.
-    if (chosen.state !== 'checking') this.draft.provider ??= chosen.id;
-    if (this.draft.provider === chosen.id) this.draft.model ??= chosen.model;
+    // Kept, so a change elsewhere cannot swap the AI under a half-typed question. An empty chat waits for one that is ready.
+    const his = chosen.id === settings.provider;
+    if (this.started || (his || this.view?.page?.turns.length ? chosen.state !== 'checking' : settled(chosen, providers))) this.keep(chosen);
+    if (draft.provider === chosen.id) draft.model ??= chosen.model;
     this.provider.value = chosen.id;
     void this.drawModels(chosen);
     this.followModel(chosen);
     const problem = !usable(chosen) || chosen.state === 'broken';
-    this.help.toggle(problem);
-    fill(this.help, problem && chosen, () => {
-      if (!problem) return;
-      remedy(this.help, chosen, this.host.store);
-      if (!providers.some(usable)) this.help.createDiv({ cls: 'crosscheck-faint', text: 'No AI is ready here yet. You can still copy this chat into any AI, then paste its answer back.' });
+    const none = !providers.some(mayAnswer);
+    this.help.toggle(problem || none);
+    fill(this.help, (problem || none) && [problem && chosen, none], () => {
+      if (problem) remedy(this.help, chosen, this.host.store);
+      if (problem && !providers.some(usable)) this.help.createDiv({ cls: 'crosscheck-faint', text: 'No AI is ready here yet. You can still copy this chat into any AI, then paste its answer back.' });
+      if (none) button(this.help, { text: 'Add an AI', cls: 'crosscheck-text', run: () => openSettings(this.host.app) }).dataset.cc = 'add-ai';
     });
     this.drawPacket();
   }
@@ -409,6 +441,9 @@ export class Composer extends Component {
     if (!typing) this.showModel(this.draft.model ?? p.model);
     const choose = (model: string) => {
       this.modelShown = this.draft.model = model;
+      // Choosing its model is choosing this AI.
+      this.draft.provider = p.id;
+      this.draft.defaulted = false;
       this.host.store.setProvider(p.id, { model });
     };
     const again = (typing: boolean, focus: boolean) => { this.modelBox.empty(); this.buildModel(p, found, false, typing); if (focus) this.modelField?.focus(); };
@@ -442,7 +477,7 @@ export class Composer extends Component {
     this.drawSend();
   }
 
-  private follow() { if (this.file && this.chosen) this.above?.look(this.file, this.ask(), this.chosen.name, this.draft.edit?.kept); }
+  private follow() { if (this.file && this.shown) this.above?.look(this.file, this.ask(), this.shown!.name, this.draft.edit?.kept); }
 
   /** Asks the store what it would send now. */
   private async rebuild() {
@@ -555,7 +590,7 @@ export class Composer extends Component {
   }
 
   private drawPacket() {
-    const { packet, stale, unknown, previewOpen: open, chosen, unreadable } = this, edited = !!this.draft.edit;
+    const { packet, stale, unknown, previewOpen: open, shown: chosen, unreadable } = this, edited = !!this.draft.edit;
     this.packetBox.toggle(open);
     this.previewButton.setText(open ? 'Hide the text' : 'Show the text');
     this.previewButton.setAttr('aria-expanded', String(open));
@@ -626,7 +661,9 @@ export class Composer extends Component {
   }
 
   private drawSend() {
-    const chosen = this.chosen;
+    const chosen = this.shown;
+    // Typing, speaking or opening the text keeps the AI that was on screen for it.
+    if (chosen && chosen.id === this.provider.value && this.started) this.keep(chosen);
     this.send.toggle(!this.view?.run);
     // The AI's name is the last thing read before the press.
     this.send.find('span:not(.crosscheck-icon)').setText(chosen ? `Send to ${chosen.name}` : 'Send');

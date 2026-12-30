@@ -6,7 +6,10 @@ export const OTHER = 'another model';
 export function modelOptions(menu: HTMLSelectElement, found: ModelChoice[], none: string) {
   menu.empty();
   // A tool can word its own default, with the empty ID.
-  menu.createEl('option', { value: '', text: found.find(m => !m.id)?.name ?? none });
+  const own = found.find(m => !m.id);
+  menu.createEl('option', { value: '', text: own?.name ?? none });
+  // The closed box shows only the name, so that it stays short.
+  if (own?.note) menu.createEl('option', { text: own.note, attr: { disabled: '' } });
   const groups = new Map<string, HTMLElement>();
   for (const { id, name, group } of found.filter(m => m.id)) {
     if (group && !groups.has(group)) groups.set(group, menu.createEl('optgroup', { attr: { label: group } }));

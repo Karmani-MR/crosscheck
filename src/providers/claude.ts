@@ -31,7 +31,7 @@ function readModels(stdout: string): Model[] {
   }
   const found = [...aliases, ...exact];
   // Without its list, the aliases that `claude --help` documents, and Haiku.
-  return [{ id: '', name: `Default model (${LATER})` }, ...found.length ? found
+  return [{ id: '', name: 'Default model', note: `Default: ${LATER}` }, ...found.length ? found
     : ['fable', 'opus', 'sonnet', 'haiku'].map(id => ({ id, name: `${id[0]!.toUpperCase()}${id.slice(1)}: ${LATER}`, group: NEWEST }))];
 }
 
