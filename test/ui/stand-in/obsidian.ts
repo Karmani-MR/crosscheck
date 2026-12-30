@@ -16,7 +16,7 @@ own(Node.prototype, {
 });
 for (const [name, get] of [['win', () => window], ['doc', () => document]] as const) Object.defineProperty(Node.prototype, name, { get });
 own(Element.prototype, {
-  setText(this: Element, text: string) { this.textContent = text; }, setAttr(this: Element, k: string, v: unknown) { if (v === null) this.removeAttribute(k); else this.setAttribute(k, String(v)); },
+  setText(this: Element, text: string) { this.textContent = text; }, getText(this: Element) { return this.textContent; }, setAttr(this: Element, k: string, v: unknown) { if (v === null) this.removeAttribute(k); else this.setAttribute(k, String(v)); },
   addClass(this: Element, ...c: string[]) { this.classList.add(...c); }, addClasses(this: Element, c: string[]) { this.classList.add(...c); }, removeClass(this: Element, ...c: string[]) { this.classList.remove(...c); }, toggleClass(this: Element, c: string, on: boolean) { this.classList.toggle(c, on); },
   hasClass(this: Element, c: string) { return this.classList.contains(c); }, getAttr(this: Element, name: string) { return this.getAttribute(name); },
   find(this: Element, s: string) { return this.querySelector(s); }, findAll(this: Element, s: string) { return [...this.querySelectorAll(s)]; },
