@@ -44,10 +44,19 @@ export class Overview extends Pane {
   private archive;
   private past: Rows<PersonInfo>;
   private actions: RunActions;
+  private release?: () => void;
+  private settle?: number;
+  private pending = false;
 
   constructor(desk: Desk, chats: () => void) {
     super(desk);
     this.el.addClass('crosscheck-desk-list');
+    // Even a disabled Undo can be under the pointer when a run ends.
+    this.el.addEventListener('pointerdown', () => this.pressed(), true);
+    this.el.addEventListener('click', event => {
+      if ((event.target as Element).closest('button')) this.waitForReading();
+    }, true);
+    this.register(() => this.pause());
     button(this.el, { text: 'Chats', icon: 'chevron-left', cls: 'crosscheck-quiet crosscheck-desk-back', run: chats });
     const bar = this.el.createDiv({ cls: 'crosscheck-pane-head' });
     this.title = bar.createEl('h1', { text: 'Agents', attr: { tabindex: '-1' } });
@@ -85,11 +94,45 @@ export class Overview extends Pane {
   focus() { this.title.focus(); }
 
   pause() {
+    this.release?.();
+    window.clearTimeout(this.settle);
+    this.settle = undefined;
+    this.pending = false;
     this.progress.pause();
     this.actions.cards.clear();
   }
 
+  private pressed() {
+    this.release?.();
+    const { doc, win } = this.el;
+    const release = this.release = () => {
+      doc.removeEventListener('pointerup', release, true);
+      doc.removeEventListener('pointercancel', release, true);
+      win.removeEventListener('blur', release);
+      this.release = undefined;
+      this.waitForReading();
+    };
+    doc.addEventListener('pointerup', release, true);
+    doc.addEventListener('pointercancel', release, true);
+    win.addEventListener('blur', release);
+  }
+
+  /** Delay only the layout, not the controls or the work. Stop still acts immediately. */
+  private waitForReading() {
+    window.clearTimeout(this.settle);
+    this.settle = window.setTimeout(() => {
+      this.settle = undefined;
+      if (!this.pending || this.release) return;
+      this.pending = false;
+      this.draw(this.desk.agents.get());
+      this.desk.hold();
+    }, 500);
+  }
+
   draw(view: AgentsView) {
+    if (this.release || this.settle !== undefined) { this.pending = true; return true; }
+    const focused = this.el.doc.activeElement;
+    const place = this.running.contains(focused) && focused?.getAttribute('data-place');
     const active = view.runs.find(live), blocked = !!active;
     const held: Shown[] = [], finished: Past[] = [];
     for (const run of view.runs) {
@@ -106,6 +149,10 @@ export class Overview extends Pane {
     this.waiting(held);
     this.notice.toggle(blocked && !!(held.length || finished.some(r => r.run.changes.some(c => c.canUndo))));
     this.history(finished);
+    if (place && place !== 'run:' + active?.id) {
+      const title = this.el.findAll('.crosscheck-pending [data-place], .crosscheck-past [data-place]').find(el => el.dataset.place === place);
+      (title ?? this.title).focus({ preventScroll: true });
+    }
     this.people.show(view.agents.length);
     const agents = new Map<string, PersonInfo>(view.agents.map(a => [a.id, {
       id: a.id, name: a.name, job: a.problem || a.job, status: statusOf(a), archived: false,

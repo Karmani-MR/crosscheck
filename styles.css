@@ -547,7 +547,7 @@
 @container crosscheck (max-width: 560px) {
   .crosscheck-desk-list .crosscheck-agent-line:has(.crosscheck-task-title) { flex-wrap: wrap; row-gap: 6px; }
   .crosscheck-desk-list .crosscheck-agent-line:has(.crosscheck-task-title) > .crosscheck-row-link { flex-basis: 100%; }
-  .crosscheck-desk-list .crosscheck-agent-line:has(.crosscheck-task-title) > :is(.crosscheck-button:not(.crosscheck-row-link), .crosscheck-row-actions) { margin-inline-start: 26px; min-width: 0; }
+  .crosscheck-desk-list .crosscheck-agent-line:has(.crosscheck-task-title) > :is(.crosscheck-button:not(.crosscheck-row-link), .crosscheck-row-actions) { margin-inline-start: 26px; min-width: 0; max-width: calc(100% - 26px); }
   .crosscheck-info .crosscheck-task-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
   .crosscheck-running { padding: 11px 12px; }
 }
