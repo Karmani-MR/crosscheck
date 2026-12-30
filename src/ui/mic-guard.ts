@@ -44,43 +44,39 @@ export function guard(g: Guarded) {
 export type Look = 'stop' | 'talk';
 export type PressAction = 'finish' | 'start' | 'redraw' | 'ignore';
 
-/** Which input began a press. Each keeps its own intent, so one can never clear the other's. */
+/** Which input began a press. */
 export type Input = 'pointer' | 'key';
 
 /**
- * Decides a press. A Stop of this chat's live recording always goes through at once.
- * When not listening, a press never starts if the current look, or any live intent, says Stop; it only redraws.
- * Starts are also held back on a double click, or within `gap` ms after a Stop press until that recording has ended.
+ * Decides a press on one rule.
+ * 1. If this chat's recording is live, any press that began on Stop, or lands on Stop, stops it at once.
+ * 2. A new recording starts only from a gesture whose own pointerdown or keydown came while the button showed Talk,
+ *    after it last became Talk. A click with no matching down (assistive) starts only if the button shows Talk and has for `settle` ms.
+ * Downs are kept per pointer id and per key, and dropped when that gesture completes. Nothing expires into a start.
  */
-export function pressGate(gap = 300, keep = 1000) {
-  type Intent = { look: Look; id: number; upAt?: number };
-  const intent: Record<Input, Intent | undefined> = { pointer: undefined, key: undefined };
-  let stopped = -Infinity;
-  const live = (input: Input, now: number) => {
-    const it = intent[input];
-    // A pointer intent lasts a short while after release, for a touch click that comes late.
-    if (it?.upAt !== undefined && now - it.upAt > keep) intent[input] = undefined;
-    return intent[input]?.look;
-  };
+export function pressGate(settle = 300) {
+  type Down = { look: Look; at: number };
+  const downs = new Map<string, Down>();
+  const name = (input: Input, id: number) => `${input}:${id}`;
+  let talkSince = -Infinity, showsTalk = true;
   return {
-    /** The press began. `id` is the pointer id, or the key. */
-    down(input: Input, look: Look, id = 0) { intent[input] = { look, id }; },
-    /** The matching pointer was let go on the button: a click may still follow. */
-    released(id: number, now: number) { const it = intent.pointer; if (it && it.id === id) it.upAt = now; },
-    /** Only the same gesture can drop its own intent. */
-    abandon(input: Input, id = 0) { if (intent[input]?.id === id) intent[input] = undefined; },
-    ended() { stopped = -Infinity; },
-    has(input: Input) { return intent[input] !== undefined; },
-    /** `by` is the input that made this click; only its own intent is used up. Another input's press stays as it began. */
-    decide(now: number, shown: Look, listening: boolean, clicks = 1, by?: Input): PressAction {
-      const looks = [shown, live('pointer', now), live('key', now)];
-      if (by) intent[by] = undefined;
-      const stop = looks.includes('stop');
-      if (listening && stop) { stopped = now; return 'finish'; }
-      if (stop) { stopped = now; return 'redraw'; }
-      if (listening) return 'redraw';
-      if (clicks > 1 || now - stopped < gap) return 'ignore';
-      return 'start';
+    /** The button's look after each draw. Turning into Talk starts a new period. */
+    drawn(look: Look, now: number) { if (look === 'talk' && !showsTalk) talkSince = now; showsTalk = look === 'talk'; },
+    down(input: Input, look: Look, id: number, now: number) { downs.set(name(input, id), { look, at: now }); },
+    /** That gesture is over, with no click from it. */
+    abandon(input: Input, id: number) { downs.delete(name(input, id)); },
+    has(input: Input, id: number) { return downs.has(name(input, id)); },
+    decide(now: number, shown: Look, listening: boolean, clicks: number, by?: Input, id?: number): PressAction {
+      const key = by && id !== undefined ? name(by, id) : undefined;
+      const own = key ? downs.get(key) : undefined;
+      if (key) downs.delete(key);
+      if (listening) return shown === 'stop' || own?.look === 'stop' ? 'finish' : 'redraw';
+      if (shown === 'stop' || own?.look === 'stop') return 'redraw';
+      if (clicks > 1) return 'ignore';
+      if (own) return own.look === 'talk' && own.at >= talkSince ? 'start' : 'ignore';
+      // A pointer click with no down of its own never starts.
+      if (by === 'pointer') return 'ignore';
+      return showsTalk && now - talkSince >= settle ? 'start' : 'ignore';
     },
   };
 }

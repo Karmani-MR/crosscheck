@@ -2,77 +2,100 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { pressGate } from '../../src/ui/mic-guard';
 
-const P = 1, SPACE = 1;
+// The button showed Stop while recording, then a draw turned it into Talk at `talkAt`.
+function afterStop(talkAt: number) { const g = pressGate(); g.drawn('stop', -1000); g.drawn('talk', talkAt); return g; }
+function live() { const g = pressGate(); g.drawn('stop', 0); return g; }
 
 test('pointer down on Stop, up after the retry made it Talk, never starts', () => {
-  const g = pressGate(); g.down('pointer', 'stop', P); g.released(P, 400);
-  assert.equal(g.decide(493, 'talk', false), 'redraw');
+  const g = pressGate(); g.drawn('stop', 0); g.down('pointer', 'stop', 1, 5); g.drawn('talk', 300);
+  assert.equal(g.decide(493, 'talk', false, 1, 'pointer', 1), 'redraw');
 });
 test('a second press 62 ms after a stale Stop does not start', () => {
-  const g = pressGate(); g.down('pointer', 'stop', P); assert.equal(g.decide(0, 'stop', false), 'redraw');
-  g.down('pointer', 'talk', P); assert.equal(g.decide(62, 'talk', false), 'ignore');
+  const g = pressGate(); g.drawn('stop', 0); g.down('pointer', 'stop', 1, 0);
+  assert.equal(g.decide(1, 'stop', false, 1, 'pointer', 1), 'redraw');
+  g.down('pointer', 'stop', 1, 60); g.drawn('talk', 61);
+  assert.equal(g.decide(62, 'talk', false, 2, 'pointer', 1), 'redraw');
 });
 for (const [how, ms] of [['mouse', 82], ['Enter', 76], ['Space', 78], ['assistive click', 68], ['mouse', 103]] as const) {
   test(`a genuine ${how} Stop ${ms} ms after Talk stops at once`, () => {
-    const g = pressGate(); g.down('pointer', 'talk', P); assert.equal(g.decide(0, 'talk', false), 'start');
-    if (how === 'mouse') g.down('pointer', 'stop', P); else if (how !== 'assistive click') g.down('key', 'stop', how === 'Space' ? 1 : 2);
-    assert.equal(g.decide(ms, 'stop', true, how === 'mouse' ? 1 : 0), 'finish');
+    const g = live();
+    if (how === 'mouse') { g.down('pointer', 'stop', 1, ms - 5); assert.equal(g.decide(ms, 'stop', true, 1, 'pointer', 1), 'finish'); }
+    else if (how === 'assistive click') assert.equal(g.decide(ms, 'stop', true, 0), 'finish');
+    else { const k = how === 'Space' ? 1 : 2; g.down('key', 'stop', k, ms - 5); assert.equal(g.decide(ms, 'stop', true, 0, 'key', k), 'finish'); }
   });
 }
 test('an abandoned or stale Talk pointer down never blocks a click-only Stop', () => {
-  const a = pressGate(); a.down('pointer', 'talk', P); a.abandon('pointer', P);
-  assert.equal(a.decide(361, 'stop', true), 'finish');
-  const b = pressGate(); b.down('pointer', 'talk', P);
-  assert.equal(b.decide(361, 'stop', true), 'finish');
+  const a = live(); a.down('pointer', 'talk', 1, -500); a.abandon('pointer', 1);
+  assert.equal(a.decide(361, 'stop', true, 0), 'finish');
+  const b = live(); b.down('pointer', 'talk', 1, -500);
+  assert.equal(b.decide(361, 'stop', true, 0), 'finish');
 });
 test('the second click of a slow double click never starts, after a live or stale Stop', () => {
-  const live = pressGate(); live.down('pointer', 'stop', P); assert.equal(live.decide(0, 'stop', true, 1), 'finish'); live.ended();
-  live.down('pointer', 'talk', P); assert.equal(live.decide(390, 'talk', false, 2), 'ignore');
-  const stale = pressGate(); stale.down('pointer', 'stop', P); assert.equal(stale.decide(0, 'stop', false, 1), 'redraw');
-  stale.down('pointer', 'talk', P); assert.equal(stale.decide(384, 'talk', false, 2), 'ignore');
+  const g = afterStop(10); g.down('pointer', 'talk', 1, 380);
+  assert.equal(g.decide(390, 'talk', false, 2, 'pointer', 1), 'ignore');
+  const h = afterStop(10); h.down('pointer', 'talk', 1, 380);
+  assert.equal(h.decide(384, 'talk', false, 2, 'pointer', 1), 'ignore');
 });
 test('a deliberate restart at 875 ms works', () => {
-  const g = pressGate(); g.down('pointer', 'stop', P); assert.equal(g.decide(0, 'stop', true), 'finish'); g.ended();
-  g.down('pointer', 'talk', P); assert.equal(g.decide(875, 'talk', false, 1), 'start');
+  const g = afterStop(400); g.down('pointer', 'talk', 1, 870);
+  assert.equal(g.decide(875, 'talk', false, 1, 'pointer', 1), 'start');
 });
 test('a start right after Cancel or a display failure is not delayed', () => {
-  const g = pressGate(); g.down('pointer', 'talk', P); assert.equal(g.decide(0, 'talk', false), 'start');
-  g.ended(); g.down('pointer', 'talk', P); assert.equal(g.decide(40, 'talk', false), 'start');
+  const g = afterStop(30); g.down('pointer', 'talk', 1, 35);
+  assert.equal(g.decide(40, 'talk', false, 1, 'pointer', 1), 'start');
+  const k = afterStop(30); k.down('key', 'talk', 2, 35);
+  assert.equal(k.decide(36, 'talk', false, 0, 'key', 2), 'start');
 });
-test('a start right after a live Stop, before it has ended, is held back', () => {
-  const g = pressGate(); g.down('pointer', 'stop', P); assert.equal(g.decide(0, 'stop', true), 'finish');
-  g.down('pointer', 'talk', P); assert.equal(g.decide(60, 'talk', false, 1), 'ignore');
+test('a start whose down came before the button last became Talk never starts', () => {
+  const g = pressGate(); g.drawn('stop', 0); g.down('pointer', 'stop', 1, 10); g.drawn('talk', 50);
+  assert.equal(g.decide(60, 'talk', false, 1, 'pointer', 1), 'redraw');
 });
 test('a Talk press while still listening and showing Talk only redraws', () => {
-  const g = pressGate(); g.down('pointer', 'talk', P); assert.equal(g.decide(0, 'talk', true), 'redraw');
+  const g = pressGate(); g.down('pointer', 'talk', 1, 0);
+  assert.equal(g.decide(5, 'talk', true, 1, 'pointer', 1), 'redraw');
 });
 test('a click-only press on a stale Stop look never starts, even with a stale Talk down', () => {
-  const g = pressGate(); g.down('pointer', 'talk', P);
+  const g = pressGate(); g.down('pointer', 'talk', 1, 0); g.drawn('stop', 10);
   assert.equal(g.decide(420, 'stop', false, 0), 'redraw');
 });
 test('Space held on a stale Stop, an unrelated pointerup elsewhere, then release after the redraw: never starts', () => {
-  const g = pressGate(); g.down('key', 'stop', SPACE);
-  g.abandon('pointer', 7);
-  assert.equal(g.decide(300, 'talk', false, 0), 'redraw');
+  const g = pressGate(); g.drawn('stop', 0); g.down('key', 'stop', 1, 5);
+  g.abandon('pointer', 7); g.drawn('talk', 300);
+  assert.equal(g.decide(310, 'talk', false, 0, 'key', 1), 'redraw');
 });
-test("a pointer's abandon never clears keyboard intent, and an older pointer never clears a newer one", () => {
-  const g = pressGate(); g.down('key', 'stop', SPACE); g.down('pointer', 'talk', 3);
-  g.abandon('pointer', 3); g.abandon('pointer', 9);
-  assert.equal(g.decide(50, 'talk', false, 0), 'redraw');
-  const h = pressGate(); h.down('pointer', 'stop', 5); h.abandon('pointer', 4);
-  assert.equal(h.decide(10, 'talk', false), 'redraw');
+test("a pointer's abandon never clears keyboard intent, and one pointer never clears another", () => {
+  const g = pressGate(); g.drawn('stop', 0); g.down('key', 'stop', 1, 1); g.down('pointer', 'talk', 3, 2);
+  g.abandon('pointer', 3); g.abandon('pointer', 9); g.drawn('talk', 40);
+  assert.equal(g.decide(50, 'talk', false, 0, 'key', 1), 'redraw');
+  const h = pressGate(); h.drawn('stop', 0); h.down('pointer', 'stop', 5, 1); h.abandon('pointer', 4); h.drawn('talk', 5);
+  assert.equal(h.decide(10, 'talk', false, 1, 'pointer', 5), 'redraw');
 });
 test('a late touch click 420 ms after pointerup on a Stop down never starts', () => {
-  const g = pressGate(); g.down('pointer', 'stop', P); g.released(P, 0);
-  assert.equal(g.decide(420, 'talk', false, 1), 'redraw');
+  const g = pressGate(); g.drawn('stop', 0); g.down('pointer', 'stop', 1, 0); g.drawn('talk', 100);
+  assert.equal(g.decide(420, 'talk', false, 1, 'pointer', 1), 'redraw');
 });
-test('pointer intent expires a second after release, so an old down cannot block a later start', () => {
-  const g = pressGate(); g.down('pointer', 'stop', P); g.released(P, 0);
-  assert.equal(g.decide(5000, 'talk', false, 1), 'start');
+test('no expiry turns a Stop gesture into a start, even after a 1130 ms stall', () => {
+  const g = live(); g.down('pointer', 'stop', 1, 0); g.down('key', 'stop', 2, 10);
+  assert.equal(g.decide(11, 'stop', true, 0, 'key', 2), 'finish'); g.drawn('talk', 20);
+  assert.equal(g.decide(1555, 'talk', false, 1, 'pointer', 1), 'redraw');
 });
 test('mouse held on Stop, Enter stops, release after the words came back: never starts', () => {
-  const g = pressGate(); g.down('pointer', 'stop', P); g.down('key', 'stop', 2);
-  assert.equal(g.decide(10, 'stop', true, 0, 'key'), 'finish'); g.ended();
-  g.released(P, 425);
-  assert.equal(g.decide(426, 'talk', false, 1, 'pointer'), 'redraw');
+  const g = live(); g.down('pointer', 'stop', 1, 0); g.down('key', 'stop', 2, 5);
+  assert.equal(g.decide(10, 'stop', true, 0, 'key', 2), 'finish'); g.drawn('talk', 425);
+  assert.equal(g.decide(426, 'talk', false, 1, 'pointer', 1), 'redraw');
+});
+test('two touches: 33 down on Stop, 34 stops, 33 clicks 480 ms later: never starts', () => {
+  const g = live(); g.down('pointer', 'stop', 33, 0); g.down('pointer', 'stop', 34, 10);
+  assert.equal(g.decide(20, 'stop', true, 1, 'pointer', 34), 'finish'); g.drawn('talk', 30);
+  assert.equal(g.decide(500, 'talk', false, 1, 'pointer', 33), 'redraw');
+});
+test('a pointer click with no down of its own never starts', () => {
+  const g = afterStop(0);
+  assert.equal(g.decide(2000, 'talk', false, 1, 'pointer', 8), 'ignore');
+});
+test('an assistive click starts only once the button has shown Talk for a moment', () => {
+  const g = afterStop(100);
+  assert.equal(g.decide(150, 'talk', false, 0), 'ignore');
+  assert.equal(g.decide(450, 'talk', false, 0), 'start');
+  assert.equal(pressGate().decide(0, 'talk', false, 0), 'start');
 });

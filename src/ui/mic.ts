@@ -21,38 +21,39 @@ export class Mic extends Component {
     super();
     this.button = button(bar, { text: '', icon: 'mic', cls: 'crosscheck-mic', run: event => this.press(event) });
     this.button.dataset.cc = 'mic';
-    // The look is taken when the press begins, so a redraw between down and up can never turn a Stop into a start.
+    // The look is taken when the press begins, per pointer and per key, so a redraw between down and up can never turn a Stop into a start.
     const look = (): Look => this.button.hasClass('is-listening') ? 'stop' : 'talk';
     const now = () => this.button.win.performance.now();
-    // The release is watched on the window the button is in when the press begins, so a popout window works too.
     this.button.addEventListener('pointerdown', event => {
-      this.gate.down('pointer', look(), event.pointerId);
-      const win = this.button.win, id = event.pointerId;
+      const id = event.pointerId, win = this.button.win;
+      this.gate.down('pointer', look(), id, now());
+      // The release is watched on the window the button is in when the press begins, so a popout works too.
       const done = (e: PointerEvent) => {
         if (e.pointerId !== id) return;
-        if (e.type === 'pointerup' && this.button.contains(e.target as Node)) this.gate.released(id, now());
-        else this.gate.abandon('pointer', id);
+        if (e.type !== 'pointerup' || !this.button.contains(e.target as Node)) this.gate.abandon('pointer', id);
         win.removeEventListener('pointerup', done, true); win.removeEventListener('pointercancel', done, true);
       };
       win.addEventListener('pointerup', done, true); win.addEventListener('pointercancel', done, true);
       this.register(() => { win.removeEventListener('pointerup', done, true); win.removeEventListener('pointercancel', done, true); });
     });
-    this.button.addEventListener('keyup', event => {
-      if (event.key !== 'Enter' && event.key !== ' ') return;
-      // The click from this key comes in the same task; only this key's intent is dropped after it.
-      const key = event.key; this.button.win.setTimeout(() => this.gate.abandon('key', key === ' ' ? 1 : 2), 0);
-    });
-    this.button.addEventListener('blur', () => { this.gate.abandon('key', 1); this.gate.abandon('key', 2); });
+    const code = (key: string) => key === ' ' ? 1 : 2;
     this.button.addEventListener('keydown', event => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       // A held key never presses again.
       if (event.repeat) { event.preventDefault(); return; }
-      this.gate.down('key', look(), event.key === ' ' ? 1 : 2);
+      this.lastKey = code(event.key);
+      this.gate.down('key', look(), this.lastKey, now());
     });
+    this.button.addEventListener('keyup', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      // The click from this key comes in the same task; only this key's down is dropped after it.
+      const key = code(event.key); this.button.win.setTimeout(() => { this.gate.abandon('key', key); if (this.lastKey === key) this.lastKey = undefined; }, 0);
+    });
+    this.button.addEventListener('blur', () => { this.gate.abandon('key', 1); this.gate.abandon('key', 2); this.lastKey = undefined; });
   }
 
   private gate = pressGate();
-  private wasBusy = false;
+  private lastKey?: number;
 
   onload() {
     // If this chat cannot draw, Voice turns its recording off; the guard says so once, redraws once, then falls back to a plain state.
@@ -74,6 +75,7 @@ export class Mic extends Component {
         this.stopClock?.();
         this.line.hide();
         this.button.removeClass('is-listening');
+        this.gate.drawn('talk', this.button.win.performance.now());
         try { this.button.empty(); setIcon(this.button.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } }), 'mic'); }
         catch { this.button.setText('Talk'); }
         this.button.setAttr('aria-label', 'Talk');
@@ -89,16 +91,17 @@ export class Mic extends Component {
   private get mine() { return this.host.voice.speech?.about === this.speech.about; }
 
   /** A click with a count came from a pointer; one with none from a key, if a key began a press. */
-  private by(event?: MouseEvent): Input | undefined {
-    if (!event) return undefined;
-    return event.detail > 0 ? 'pointer' : this.gate.has('key') ? 'key' : undefined;
+  private by(event?: MouseEvent): [Input?, number?] {
+    if (!event) return [];
+    if (event.detail > 0) { const id = (event as PointerEvent).pointerId; return ['pointer', typeof id === 'number' && id >= 0 ? id : undefined]; }
+    return this.lastKey !== undefined ? ['key', this.lastKey] : [];
   }
 
   private press(event?: MouseEvent) {
     const { voice } = this.host;
     const listening = this.mine && voice.step === 'listening';
     const shown: Look = this.button.hasClass('is-listening') ? 'stop' : 'talk';
-    const action = this.gate.decide(this.line.win.performance.now(), shown, listening, event?.detail ?? 1, this.by(event));
+    const action = this.gate.decide(this.line.win.performance.now(), shown, listening, event?.detail ?? 1, ...this.by(event));
     // A press that began on Stop never starts a recording. The stale look stays until a redraw succeeds; the guard handles a failed one.
     if (action === 'finish') void voice.finish();
     else if (action === 'start') void voice.start(this.speech);
@@ -107,13 +110,12 @@ export class Mic extends Component {
 
   private draw() {
     const { voice } = this.host, step = this.mine ? voice.step : 'idle', listening = step === 'listening';
-    if (this.wasBusy && step === 'idle') this.gate.ended();
-    this.wasBusy = step !== 'idle';
     const problem = this.mine ? voice.problem : undefined;
     const reading = !this.mine && this.host.isReading() ? 'reading' : '';
     fill(this.button, listening, () => { setIcon(this.button.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } }), listening ? 'square' : 'mic'); });
     this.button.setAttr('aria-label', listening ? 'Stop, and write down what I said' : 'Talk');
     this.button.toggleClass('is-listening', listening);
+    this.gate.drawn(listening ? 'stop' : 'talk', this.button.win.performance.now());
     // Pressed twice, or while another chat has the microphone, it would do nothing.
     this.button.setAttr('aria-disabled', String(voice.step !== 'idle' && !listening));
 
