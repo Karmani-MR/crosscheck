@@ -12,6 +12,8 @@ export interface VaultIO {
   /** Moves to the trash; throws if it can't, so nothing claims it was trashed. */
   trash(path: string, where: 'system' | 'local'): Promise<void>;
   list(folder: string): Promise<string[]>;
+  /** Cheaper than read when only existence matters. */
+  exists?(path: string): Promise<boolean>;
 }
 export type DeletedFiles = 'system' | 'local' | 'none';
 export interface Context { excluded: (path: string) => boolean; ownerNames: string[] }
@@ -146,7 +148,7 @@ export class MemoryBook {
   }
   async keepAfterSourceRemoved(id: string) {
     const m = this.records.file.memories.find(r => r.id === id);
-    if (!m) return false; delete m.paused; await this.records.save(); return true;
+    if (!m) return false; delete m.paused; m.keptWithoutSource = true; await this.records.save(); return true;
   }
 
   /** Folders to protect in the agent file gate and leave out of the note search: the current one and every recorded one. */
@@ -155,6 +157,7 @@ export class MemoryBook {
     for (const m of this.records.file.memories) set.add(m.path.split('/').slice(0, -1).join('/'));
     return [...set].filter(Boolean);
   }
+  private async exists(p: string) { return this.vault.exists ? this.vault.exists(p) : (await this.vault.read(p)) !== null; }
   private currentPath(m: MemoryRecord) { return `${this.folder}/${m.path.split('/').pop()}`; }
   /** The card for re-approval after a move, rename or new computer: the note's current text, with the same checks. */
   async reapprovalCard(id: string, ctx: Context) {
@@ -177,14 +180,18 @@ export class MemoryBook {
   /** Memories that may be used now, and those that need Marc first. A note without a matching record is never used. */
   async usable(ctx: Pick<Context, 'excluded'>) {
     const fileMoved = this.records.moved(this.vaultPath, this.folder);
-    type Why = 'changed' | 'moved' | 'paused' | 'missing' | 'no-record' | 'records-unreadable';
+    type Why = 'changed' | 'moved' | 'paused' | 'source-excluded' | 'missing' | 'no-record' | 'records-unreadable';
     const memories: Memory[] = [], needsApproval: { id: string | null; path: string; why: Why }[] = [];
     const known = new Set<string>();
     for (const rec of this.records.file.memories) {
       known.add(this.currentPath(rec));
       if ((rec.confirmedIn ? rec.confirmedIn !== this.here : fileMoved) || !rec.path.startsWith(this.folder + '/')) { needsApproval.push({ id: rec.id, path: this.currentPath(rec), why: 'moved' }); continue; }
       if (rec.paused) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
-      if (rec.source.kind !== 'typed' && (ctx.excluded(rec.source.path) || await this.vault.read(rec.source.path) === null)) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
+      if (rec.source.kind !== 'typed') {
+        // A left-out source always pauses; Marc can keep a memory whose source was deleted.
+        if (ctx.excluded(rec.source.path)) { needsApproval.push({ id: rec.id, path: rec.path, why: 'source-excluded' }); continue; }
+        if (!rec.keptWithoutSource && !(await this.exists(rec.source.path))) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
+      }
       const note = await this.vault.read(rec.path);
       if (note === null) { needsApproval.push({ id: rec.id, path: rec.path, why: 'missing' }); continue; }
       const text = noteBody(note);

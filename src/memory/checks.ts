@@ -1,4 +1,5 @@
 // Checks on wording before it can become a memory. All local, fixed rules, no AI call.
+import { hideKeys } from '../context/private';
 
 /** Characters that can hide or reorder text: zero-width, bidi controls, tag characters, soft hyphen. */
 const HIDDEN = /[\u0085\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{1D173}-\u{1D17A}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u;
@@ -9,8 +10,6 @@ export const hasHiddenCharacters = (text: string) => HIDDEN.test(crlf(text)) || 
 /** Second line of defence when text is placed in the sent block. */
 export const flatten = (text: string) => text.replace(new RegExp(HIDDEN.source, 'gu'), '').replace(/[\u0000-\u001F\u007F-\u009F]+/g, ' ').replace(/\s+/g, ' ').trim();
 
-import { hideKeys } from '../context/private';
-
 /** Shared with vault context: either list finding a key refuses the memory. */
 export const SECRET_PATTERNS: RegExp[] = [
   /\b(sk|pk|rk)[-_][A-Za-z0-9_-]{16,}/, /\bgh[pousr]_[A-Za-z0-9]{20,}/, /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
@@ -20,8 +19,9 @@ export const SECRET_PATTERNS: RegExp[] = [
   /\bbearer\s+[A-Za-z0-9._~+/=-]{12,}/i, /\b[0-9a-f]{32,}\b/i,
   /(?<![A-Za-z0-9+_])(?=[A-Za-z0-9+_]*\d)(?=[A-Za-z0-9+_]*[A-Za-z])[A-Za-z0-9+_]{40,}={0,2}(?![A-Za-z0-9+_])/,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./,
-  /\b(passwort|kennwort|contrase\u00f1a|mot de passe|wifi key|wi-fi key|wlan key|network key|pw|pass|recovery phrase|seed phrase|mnemonic|recovery code|backup code|private key|secret key|access key)\s*(is\b|:|=)\s*\S{3,}/i,
-  /\bpin\s*(is\b|:|=)?\s*\d{4,8}\b/i,
+  /\b(passwort|kennwort|contrase\u00f1a|mot de passe|wifi key|wi-fi key|wlan key|network key|pw|recovery phrase|seed phrase|recovery code|backup code|private key|secret key|access key)\s*(is\b|:|=)\s*\S{3,}/i,
+  /\b(pass|mnemonic)\s*(is\b|:|=)\s*(?=\S*[\d\W_])\S{4,}/i,
+  /\bpin\s*(is\b|:|=)?\s*(?!(19|20)\d\d\b)\d{4,8}\b/i,
   /\b[A-Z][A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD|PASS)[A-Z0-9_]*\s*[=:]\s*\S{6,}/,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@]+@/i,
   /\b(hf_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xai-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16})/,

@@ -15,7 +15,8 @@ export const REFUSED: Record<string, string> = {
   'note-changed': 'The note changed. Look again.',
   changed: 'Changed outside Crosscheck. Approve the new wording to use it.',
   moved: 'Needs approval again.',
-  paused: 'Its source note was deleted or left out. Choose whether to keep it.',
+  paused: 'Its source note was deleted. Choose whether to keep it.',
+  'source-excluded': 'Its source note is left out of what Crosscheck may use, so it can\'t be kept while the note is left out.',
   'no-record': 'This note was not approved in Crosscheck, so it is not used.',
   'records-unreadable': 'Crosscheck could not read its memory records, so it changes nothing until they are fixed.',
 };
@@ -43,7 +44,7 @@ export class Card {
     this.settled = true;
     let r;
     try { r = await this.book.approve(this.draft.id, this.ctx); }
-    catch { this.book.restore(this.draft); this.settled = false; return { problem: 'Crosscheck could not save the note, so nothing was saved. Try again.', remains: [] }; }
+    catch { this.book.restore(this.draft); this.settled = false; return { problem: 'Crosscheck could not save this as a memory. Try again.', remains: [] }; }
     if (!r.ok) { if (!['already-settled', 'memory-gone'].includes(r.why)) { this.settled = false; this.draft = this.book.edit(this.draft.id, this.draft.text, this.ctx) ?? this.draft; } return { problem: REFUSED[r.why] ?? r.why, remains: [] }; }
     return { problem: '', remains: r.remains };
   }

@@ -406,3 +406,27 @@ test('forget works when the note is already gone; without memories the AI is tol
   assert.ok(await b.forget(m.id, 'system')); assert.equal(f.trashed.length, 0);
   assert.match(WITHOUT_MEMORIES, /do not guess/);
 });
+
+// From the review of 1f53626.
+test('keep after a really deleted source works; an excluded source always pauses', async () => {
+  const { b, f } = await book(); f.files.set('Life/Gear.md', 'gear');
+  const m = await remember(b, 'Owns a kayak.', { kind: 'note', path: 'Life/Gear.md', origin: 'marc' });
+  f.files.delete('Life/Gear.md'); await b.sourceRemoved('Life/Gear.md');
+  assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['paused']);
+  await b.keepAfterSourceRemoved(m.id); assert.equal((await b.usable(ctx)).memories.length, 1);
+  assert.deepEqual((await b.usable({ excluded: () => true })).needsApproval.map(n => n.why), ['source-excluded']);
+});
+test('isMemoryNote: BOM and quoted key count; a later rule in the body does not', () => {
+  assert.equal(isMemoryNote('\uFEFF---\ncrosscheck-memory: true\n---\nFact'), true);
+  assert.equal(isMemoryNote('---\n"crosscheck-memory": true\n---\nFact'), true);
+  assert.equal(isMemoryNote('Text\n---\ncrosscheck-memory: true\n---\n'), false);
+});
+test('no new false refusals', () => {
+  for (const t of ['My bus pass is expired', 'Pin 2027 goals to the top']) assert.equal(refusal(t), null, t);
+  assert.equal(refusal('pin 4821'), 'secret');
+});
+test('the whole block, header and fences included, fits the 6,000 share', () => {
+  const many = Array.from({ length: 80 }, (_, k) => mem(`q${k}`, 'Fact about rowing ' + 'x'.repeat(70), `2026-12-${String(10 + (k % 18)).padStart(2, '0')}`));
+  const block = memoryBlock(pick({ question: 'rowing', memories: many, ai: 'codex', memoryOn: on }).picked);
+  assert.ok(block.length <= 6000, String(block.length));
+});

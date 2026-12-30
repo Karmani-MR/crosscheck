@@ -8,6 +8,9 @@ export const WITH_MEMORIES = 'The Memory block holds facts the user approved in 
 export const WITHOUT_MEMORIES = 'No memories were added to this question. If asked what you know about the user, say that, use only what is in this chat, and do not guess.';
 const HEADER = WITH_MEMORIES;
 
+/** Header and fences, counted once against the share. */
+export const BLOCK_OVERHEAD = WITH_MEMORIES.length + 2 * ('<<<MEMORY-0000000000000000\n'.length) + 2;
+
 export function memoryBlock(picked: Picked[]): string {
   if (!picked.length) return '';
   const body = picked.map(memoryLine).join('\n');

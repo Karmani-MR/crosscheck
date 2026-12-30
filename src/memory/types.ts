@@ -16,6 +16,8 @@ export interface MemoryRecord {
   confirmedIn?: string;
   /** Paused after its source was deleted or excluded, until Marc decides. */
   paused?: boolean;
+  /** Marc chose to keep it after its source was deleted. */
+  keptWithoutSource?: boolean;
 }
 export interface ForgottenRecord { sourceHash: string; forgotten: string }
 export interface RecordFile { version: 1; vaultPath: string; folder: string; memories: MemoryRecord[]; forgotten: ForgottenRecord[] }

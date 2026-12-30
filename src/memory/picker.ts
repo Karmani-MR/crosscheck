@@ -1,5 +1,5 @@
 // Which approved memories go with a question. Local, fixed rules, no AI call.
-import { memoryLine } from './block';
+import { BLOCK_OVERHEAD, memoryLine } from './block';
 import { hasPersonalDetails } from './checks';
 import { isUntrusted, sentSource, sourceLabel } from './lifecycle';
 import type { AiId, LeftOut, Memory, Picked } from './types';
@@ -49,7 +49,7 @@ export function pick(i: PickInput): PickResult {
     .filter(c => !i.removed?.has(c.m.id) && (i.added?.has(c.m.id) || broad || c.hits.length > 0))
     .sort((a, b) => b.m.record.approved.localeCompare(a.m.record.approved));
   const picked: Picked[] = [], leftOut: LeftOut[] = [];
-  let used = 0;
+  let used = BLOCK_OVERHEAD;
   for (const { m, hits } of candidates) {
     if (hasPersonalDetails(m.text) && !i.added?.has(m.id)) { leftOut.push({ id: m.id, path: m.path, why: 'personal-details' }); continue; }
     const label = sourceLabel(m.record.source), sent = sentSource(m.record.source), cost = memoryLine({ text: m.text, sentSource: sent, approved: m.record.approved }).length + 1;
@@ -58,7 +58,7 @@ export function pick(i: PickInput): PickResult {
     const reason = i.added?.has(m.id) ? 'You added it' : hits.length ? `Matches "${hits.slice(0, 3).join('", "')}"` : 'Broad question about you';
     picked.push({ id: m.id, path: m.path, text: m.text, sourceLabel: label, sentSource: sent, approved: m.record.approved, untrusted: isUntrusted(m.record.source), reason });
   }
-  return { picked, leftOut, used };
+  return { picked, leftOut, used: picked.length ? used : 0 };
 }
 
 /** Agents get only the memories Marc picked for that agent or run, never by folder access or matching. */

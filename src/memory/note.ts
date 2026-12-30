@@ -12,4 +12,7 @@ export function noteBody(note: string) {
 /** A file name from an id only, so old wording never stays in a name after a correction. */
 export const noteName = (id: string) => `Memory ${id}.md`;
 /** For the agent file gate and the note search: any note marked as a memory is refused, wherever it is. */
-export const isMemoryNote = (text: string) => /^---\r?\n[\s\S]*?^crosscheck-memory\s*:/m.test(text.slice(0, 4096));
+export function isMemoryNote(text: string) {
+  const m = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/.exec(text.slice(0, 8192));
+  return !!m && /^\s*["']?crosscheck-memory["']?\s*:/m.test(m[1]!);
+}
