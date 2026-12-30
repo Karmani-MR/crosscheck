@@ -198,7 +198,7 @@ test('new labels must not conceal old visible words or new unverified targets', 
     assert.ok(prepare('Pay Ana 50', 'replace', text, [], undefined, [], () => true).reasons.length, text);
   }
   assert.deepEqual(prepare('End', 'append', '[[Plan|overview]]', [], undefined, [], name => name === 'Plan').reasons, []);
-  assert.deepEqual(prepare('End https://example.org/plan', 'append', '[Plan](https://example.org/plan)', []).reasons, []);
+  assert.deepEqual(prepare('End [Plan](https://example.org/plan)', 'append', '[Plan](https://example.org/plan)', []).reasons, []);
 });
 
 test('ordinary additions outside closed fences, tab lists and standalone rules apply', () => {
@@ -321,7 +321,7 @@ test('common web terms and years are not enough to infer concealed words', () =>
     ['See the list', '[Menu](https://shop.example/the-menu)'],
     ['www is old', '[Menu](https://www.shop.example/a)'],
     ['Plan for 2026', '[Menu](https://shop.example/2026/menu)'],
-  ] as const) assert.deepEqual(prepare(before, 'append', link, []).reasons, [`Check the web address: ${/\((.*)\)/.exec(link)![1]}`]);
+  ] as const) assert.deepEqual(prepare(before, 'append', link, []).reasons, [`Check the web address: ${link}`]);
   waits('Pay Ana 50 today', 'Pay today [fine](https://a.example/Ana50)');
   waits('Pay Ana 50 today', 'Pay today [fine](https://a.example/%41na-50)');
 });

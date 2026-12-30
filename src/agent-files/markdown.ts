@@ -80,52 +80,160 @@ export function plain(line: string, resolve?: Resolve) {
   return prose.test(rest);
 }
 
-// Where an address begins: any scheme before //, the ones that need no //, a site without a scheme, and whatever a link leads to.
-const start = new RegExp([
-  // 10:15/11:15 is a time.
-  '(?<![a-z0-9+.-])(?!\\d+:\\d)[a-z0-9+.-]+:(?:\\/\\/|(?=[^\\s:]*[@/?]))', '(?<![a-z0-9+.-])(?:mailto|tel|sms|obsidian):(?=\\S)',
-  '(?<![\\p{L}\\p{N}@/.-])(?:www\\.(?=[\\p{L}\\p{N}])|[\\p{L}\\p{N}-]{1,63}(?:\\.[\\p{L}\\p{N}-]{1,63}){0,8}\\.\\p{L}{2,63}(?::\\d+)?[/?#](?=\\S))',
-  '(?<![^\\s("\'])\\/\\/(?=[\\p{L}\\p{N}])',
-  '(?<=\\]\\([ \\t]{0,9}<?|\\]:[ \\t]{0,9}<?|<)(?:[a-z][a-z0-9+.-]{0,63}:|\\/\\/)(?=\\S)',
-].join('|'), 'giu');
-const wraps: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+// What in a word may be an address. This does not say what a valid address looks like: lists of that failed twice.
+// Signs that close a sentence, a quotation or bold text, as in **Owner:**.
+const closing = '*_~=\\x60\'"’”)\\]}|.,;:!?>';
+const signs: readonly RegExp[] = [
+  // www. and www2., whatever follows, and // with or without a scheme.
+  /www\d*\./i, /\/\//,
+  // An @ with something on both sides, or with a point after it. @ana stays free.
+  /[^]@[^]|^@[^]*\./,
+  // A colon followed by anything but a digit, or closing signs at the end of the word. :: is judged at its last colon.
+  new RegExp(`:(?!:|\\d|[${closing}]{0,4}$)`),
+  // Digits too, after a word: skype:10 is a link and 10:15 is not. A date with a time is left alone.
+  /(?<![a-z0-9+.-])(?!\d{4}-\d\d-\d\dt\d\d:\d)(?=[0-9+.-]*[a-z])[a-z0-9+.-]+:\d/i,
+  // A link or a reference.
+  /\]\(|\]\[/,
+  // A site with a path, after any sign, and one with a query or a part.
+  /(?<![\p{L}\p{N}.-])[\p{L}\p{N}.-]+\.\p{L}{2,63}(?::\d+)?\/[^]/u,
+  /(?<![\p{L}\p{N}@/.-])[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){0,8}\.\p{L}{2,63}(?::\d+)?[?#][^]/u,
+];
+const unseen = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+/** A word without the characters that do not show, as written and with full-width and other forms made plain. */
+function forms(word: string) {
+  const shown = word.replace(unseen, '');
+  return [shown, shown.normalize('NFKC')];
+}
+const suspect = (word: string) => forms(word).some(form => signs.some(sign => sign.test(form)));
+// In a property Obsidian links a whole value that starts like a scheme, even one that ends at its colon. 14:30 is not one.
+const colon = (word: string) => forms(word).some(form => /:(?!\d)/.test(form));
+
+// Only a normal space, a tab or a line end closes a word. A no-break space or another special space does not.
+const words = (text: string) => text.matchAll(/[^ \t\r\n]+/g);
 
 /**
- * Every web address in a text, however it is written, exactly as it stands there.
- * Finding too much only means that a change waits. Two different addresses must never come out as the same one.
+ * Each property: its key line and every line that continues it, split as note() in prose.ts does. A line that is neither
+ * leaves it unclear where a property ends, and then all of them are one piece.
  */
-export function addresses(text: string) {
-  const found = new Set<string>();
-  let end = 0;
-  for (const { index, 0: opening } of text.matchAll(start)) {
-    // An address inside an address belongs to it.
-    if (index < end) continue;
-    const before = text.slice(Math.max(0, index - 12), index);
-    let stop = index + opening.length;
-    if (before.endsWith('<')) {
-      while (stop < text.length && !/[>\n]/.test(text[stop]!)) stop++;
-    } else if (/\]\([ \t]*$/.test(before)) {
-      for (let depth = 0; stop < text.length && !/\s/.test(text[stop]!); stop++) {
-        if (text[stop] === '\\' && /\S/.test(text[stop + 1] ?? ' ')) stop++;
-        else if (text[stop] === '(') depth++;
-        else if (text[stop] === ')' && --depth < 0) break;
-      }
+function properties(text: string) {
+  const spans: [number, number][] = [];
+  let at = 0, open = false, unclear = false;
+  for (const row of text.split('\n')) {
+    const from = at, to = at + row.length;
+    at = to + 1;
+    const fence = /^---[ \t\r]*$/.test(row);
+    if (!from) { if (!fence) break; continue; }
+    if (fence) return unclear && spans.length ? [[spans[0]![0], spans.at(-1)![1]] as [number, number]] : spans;
+    if (/^(?:[ \t]|- |#|\r?$)/.test(row)) {
+      if (open) spans.at(-1)![1] = to;
+      else spans.push([from, to]);
     } else {
-      while (stop < text.length && !/[\s<]/.test(text[stop]!) && !text.startsWith('](', stop)) stop++;
-      // The end of a sentence, a quotation or bold text is not part of the address.
-      const run = text.slice(index, stop), open: Record<string, number> = {};
-      for (const [close, opens] of Object.entries(wraps)) open[close] = run.split(close).length - run.split(opens).length;
-      for (;;) {
-        const last = text[stop - 1]!;
-        if (/[.,;:!?'"|’”»…。，、；：！？）」]/.test(last) || (/[*_~=]/.test(last) && last === before.at(-1))) stop--;
-        else if ((open[last] ?? 0) > 0) { open[last]!--; stop--; }
-        else break;
-      }
+      unclear ||= !/^[^:\r]+:(?:[ \t\r]|$)/.test(row);
+      spans.push([from, to]);
     }
-    end = stop;
-    found.add(text.slice(index, stop));
+    open = true;
   }
+  // No closing line: these are not properties.
+  return [];
+}
+
+// Only what closes a word comes off a piece. trim() would also take a no-break space or a byte order mark.
+function bare(piece: string) {
+  let from = 0, to = piece.length;
+  while (from < to && ' \t\r\n'.includes(piece[from]!)) from++;
+  while (to > from && ' \t\r\n'.includes(piece[to - 1]!)) to--;
+  return piece.slice(from, to);
+}
+
+// A byte order mark at the start of a note is no part of its first word, and hides no properties.
+const unmarked = (note: string) => note.startsWith('\ufeff') ? note.slice(1) : note;
+
+/** Links, references, HTML tags and properties, which may hold spaces: what stands in one is compared as a whole. */
+function constructs(text: string) {
+  const spans: [number, number][] = [];
+  // Where the paragraph around a place ends. Nothing here reaches further.
+  let blank = -1;
+  const limit = (at: number) => {
+    if (blank < at) {
+      const gap = /\n[ \t\r]*\n/g;
+      gap.lastIndex = at;
+      blank = gap.exec(text)?.index ?? text.length;
+    }
+    return blank;
+  };
+  let done = 0;
+  for (const { index } of text.matchAll(/\]\(/g)) {
+    if (index < done) continue;
+    let at = index + 2, depth = 0;
+    const last = limit(index);
+    while (at < last && /[ \t\r\n]/.test(text[at]!)) at++;
+    if (text[at] === '<') while (at < last && text[at] !== '>') at++;
+    for (; at < last; at++) {
+      if (text[at] === '\\') at++;
+      else if (text[at] === '(') depth++;
+      else if (text[at] === ')' && --depth < 0) break;
+    }
+    done = at + 1;
+    spans.push([index, done]);
+  }
+  blank = -1, done = 0;
+  for (const { index } of text.matchAll(/<(?=[\p{L}\p{N}/?])/gu)) {
+    if (index < done) continue;
+    const last = limit(index);
+    let at = index + 1;
+    while (at < last && text[at] !== '>') at++;
+    done = at;
+    if (at < last) spans.push([index, at + 1]);
+  }
+  // A reference definition: the whole line, and the next one if the address stands there.
+  for (const found of text.matchAll(/^[ \t]{0,3}(?:(?:>|[-*+] )[ \t]*){0,8}\[(?!\^)(?:\\.|[^\]\\\n])*\]:(?:[ \t\r]*\n)?.*/gm)) {
+    spans.push([found.index, found.index + found[0].length]);
+  }
+  // A property with a word that may be an address is one piece: a value may run over several lines, which Obsidian joins.
+  for (const [from, to] of properties(text)) {
+    const property = text.slice(from, to), value = property.replace(/^[^:\n]+:(?=[ \t\r\n]|$)/, '');
+    if ([...words(property)].some(([word]) => suspect(word)) || [...words(value)].some(([word]) => colon(word))) spans.push([from, to]);
+  }
+  return spans;
+}
+
+/**
+ * Every word that may hold a web address, exactly as it stands there: all from one normal space, tab or line end to the
+ * next. A link, a reference, an HTML tag or a property that holds spaces comes out as one piece. Finding too much only
+ * means that a change waits. Nothing is trimmed, since a sign that Obsidian opens with an address would hide behind the
+ * same address without it.
+ */
+export function addresses(note: string) {
+  const text = unmarked(note);
+  const found = new Set<string>(), spans = constructs(text).sort((a, b) => a[0] - b[0]);
+  const inWord = (at: number) => !' \t\r\n'.includes(text[at]!);
+  // The pieces that links and the like cover, widened to whole words and joined where they meet.
+  const pieces: [number, number][] = [];
+  for (let [from, to] of spans) {
+    const before = pieces.at(-1);
+    if (before && from <= before[1]) {
+      if (to <= before[1]) continue;
+      from = before[0];
+      pieces.pop();
+    } else while (from > 0 && inWord(from - 1)) from--;
+    while (to < text.length && inWord(to)) to++;
+    pieces.push([from, to]);
+  }
+  let piece = 0;
+  for (const { index, 0: word } of words(text)) {
+    while (piece < pieces.length && pieces[piece]![1] <= index) piece++;
+    if (piece < pieces.length && pieces[piece]![0] <= index) continue;
+    if (suspect(word)) found.add(word);
+  }
+  for (const [from, to] of pieces) found.add(bare(text.slice(from, to)));
   return found;
+}
+
+/** What may hold an address and does not already stand in the note in exactly these words. */
+export function newAddresses(before: string, after: string) {
+  const known = addresses(before);
+  for (const [word] of words(unmarked(before))) known.add(word);
+  return [...addresses(after)].filter(address => !known.has(address));
 }
 
 const rows = (s: string) => (s.match(/[^\n]*\n|[^\n]+$/g) ?? []).map(raw => {

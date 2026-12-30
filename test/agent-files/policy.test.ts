@@ -22,7 +22,7 @@ test('ordinary edits to 24 different notes go straight through the file gate', a
     ['Travel #trip\n- Tickets', '1) Paris\n2) Rome'],
     ['Daily \u{1f6f6}', '\u{1f469}\u200d\u{1f4bb} Done'],
     ['Mail ana@example.com', '@Team: send the draft'],
-    ['Plan [web](https://example.org)', '<https://example.org>'],
+    ['Plan [web](https://example.org)', 'Again [web](https://example.org)'],
     ['---\ntags: [shop, daily]\n---\nMorning', '#evening'],
     ['---\ncssclasses: wide\n---\nSummary', 'Owner: Kim'],
     ['# Costs\r\nFee: 5%', 'Cost: €30'],
@@ -33,7 +33,7 @@ test('ordinary edits to 24 different notes go straight through the file gate', a
     ['# Survey\n<em>Private</em>', 'Next: [[Results]]'],
     ['# Draft\n<% tp.file.title %>', 'More to come.'],
     ['# Formula\nx = 2', 'Is x < 4?'],
-    ['## Sources\nSee https://example.org', 'Another [site](https://example.org).'],
+    ['## Sources\nSee https://example.org', 'Again https://example.org'],
     ['# Minutes\n- [x] Done', '  - [ ] Follow up with [[Lee]]'],
   ] as const;
   const paths = cases.map(([before], i) => {
@@ -66,7 +66,9 @@ test('the resulting construct matters, including changes next to untouched text'
   for (const after of ['Plan: [[Today]]\n', '**Plan**\n', 'Our Plan\n']) {
     assert.deepEqual(prepare('Plan\n', 'replace', after, []).reasons, []);
   }
-  assert.deepEqual(prepare('![photo](https://example.org)', 'append', 'https://example.org', []).reasons, []);
+  assert.deepEqual(prepare('![photo](https://example.org)', 'append', 'More text.', []).reasons, []);
+  // The same address in another spelling is another word.
+  assert.deepEqual(prepare('![photo](https://example.org)', 'append', 'https://example.org', []).reasons, ['Check the web address: https://example.org']);
 });
 
 test('malformed properties are rejected; emptying properties or removing a list member waits', async t => {
