@@ -28,8 +28,8 @@ You need Obsidian 1.10.6 or newer on a desktop computer and at least one AI: [Co
 Other ways in and out:
 
 - When a chat is open as a plain note, **Crosscheck: Open this note in Crosscheck**, also in the note's file menu, shows it as a chat again.
-- **Crosscheck: Start a chat from this note** copies the open note's text into the goal of a new chat, which links to the original. The result stays in the chat: nothing is written back to the note you started from. A new chat never takes the name of a note you already have, so a chat started from "Price list" is called "Price list 2".
-- If you keep task notes in one folder, enter it as **Task folder** in the settings. Notes there with `to: codex`, `to: claude` or `to: perplexity` and `status: pending` in their properties appear under Needs you, and clicking one starts a chat. The answer is not written back to the task note, and its status is not changed.
+- **Crosscheck: Start a chat from this note** copies the open note's text into the goal of a new chat, which links to the original. That copy goes with every question in the chat, to whichever AI you pick, along with the note's name and the link, which can include folder names. The note's properties are not copied. Of a long note only the first 20,000 characters are copied, and the goal says that the rest was left out. The result stays in the chat: nothing is written back to the note you started from. A new chat never takes the name of a note you already have, so a chat started from "Price list" is called "Price list 2".
+- If you keep task notes in one folder, enter it as **Task folder** in the settings. Notes there with `to: codex`, `to: claude` or `to: perplexity` and `status: pending` in their properties appear under Needs you, and clicking one starts a chat from the note in the same way, so its text goes with every question there too. The answer is not written back to the task note, and its status is not changed.
 - **Crosscheck: Copy chat for any AI** copies the chat for an AI that has no command line, and **Crosscheck: Paste a chat** brings that conversation back into it.
 - **Crosscheck: New chat** opens the chat you left empty, if there is one, instead of making another. The name comes from the words of your first question or of the chat you pasted first, on your computer, without asking an AI. A chat that you titled or whose note you renamed keeps your name, and so does the note of a chat that another note links to. If you go on working while it is being saved, it does not open over your work, and a notice has a button that opens it.
 - **Crosscheck: Show my chats** lists every chat under Needs you, Running or Quiet.
@@ -139,7 +139,7 @@ This is a pilot:
 2. Run **Crosscheck: Open agents (pilot)**, or press **Agents** above the list of chats.
 3. Press **New agent**. Give it a name, a job and instructions. Add each folder it may use with **Add a folder**, choose **Read only**, **Read and edit** or **Read, edit and make new notes**, and press **Save**. A folder includes the folders inside it. Under **Model**, keep the default of Codex, pick one from the list, or choose **Another model…** and type a name. You can save while the list is still loading. To read the list, Crosscheck starts Codex, which may contact OpenAI. That sends no text of yours.
 4. Write the **Task** and tick the notes under **Notes it gets**.
-5. **Show the exact text** shows what will be sent. Then press **Run**, which carries the agent's name.
+5. Press **Check the text**. It opens the exact text that will be sent, and the button then says **Run** with the agent's name. If what would be sent changes while the text is closed, for example because you changed the task or a picked note, you have to open it again. While it is open it shows the new version, and **Run** waits a moment.
 6. Read what changed. Under **Needs you**, press **Approve** or **Leave out** for each change that waits. After each change on the page, these buttons are dimmed for a moment and do nothing, so that a double click settles only one. **Undo this file** and **Undo the whole run** take changes back.
 
 If an agent was changed in another tab, an older form says so, and its first **Save** writes nothing. It lists which folder rights would change and whether the agent would be turned on or off, and offers **Load the saved version** or **Save anyway**, which replaces the whole saved agent with what is in the form, instructions included. An out-of-date draft from a closed tab is not loaded by itself: the form offers **Open older draft**.
@@ -150,6 +150,8 @@ An agent runs only when you press run, one at a time, for up to ten minutes. The
 
 The agent's name, job and instructions, your task, fixed rules, and the full text and file name of each note you picked, with whether it may be edited. For folders where it may make notes, only the folder's own name is sent. Crosscheck sends no paths. That text is sent once, when you press run. If a picked note changed since you looked, nothing is sent and you look again.
 
+Before you run, Crosscheck says if the text holds characters that do not show or that turn text around, and where: the task, the instructions, the agent's name or job, a folder name or a note. The exact text on screen marks each one, like `[U+200B]`. The original characters are sent. Emoji and scripts that need such characters are not counted, and neither are unusual spaces.
+
 Codex gets a fixed reply format with it, and adds its own instructions, your global `AGENTS.md`, if you have one, and [some details of its own](#what-is-sent-where). Its memory is always off for agents. Codex runs with the same settings as for a chat, so the same limits apply: see [What each tool can still reach](#what-each-tool-can-still-reach).
 
 ### What changes without asking
@@ -157,12 +159,15 @@ Codex gets a fixed reply format with it, and adds its own instructions, your glo
 - Adding text at the end of a picked note, or changing lines and simple properties in it, if you allowed editing in that folder.
 - Making a new note, if you allowed that in that folder.
 
+A change that adds a web address is not one of these: it waits.
+
 Changes like these can still be wrong. A changed line can have another amount, name or meaning. The run shows the text before and after each change.
 
 ### What waits for you
 
 - Moving or deleting a note, or writing over one. Moving a note does not update links to it.
 - Removing lines, emptying a note, reordering lines, or rewriting a line so much that it no longer matches the old one.
+- Adding a web address that is not already in that note, with or without a label, also in a new note. The reason shows the full address. A plain e-mail address does not wait, and neither does a bare site name such as `kayak.example`, with no `https://`, `www.` or path. Letters that look like others in a site name are not pointed out.
 - Anything that could run, load, hide, share or publish something, as far as the check can tell. This includes some Markdown and properties.
 - Removing a property or its value, changing what type it is, or adding or changing one that the check does not know. For some, you can tick **Always allow this property**.
 - Long or complex Markdown.
@@ -206,7 +211,7 @@ The text of a message in a chat contains:
 - up to six recent answers or pasted chats, shortened if long
 - your question
 
-Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you have one. A goal started from a note holds a copy of that note, so it is sent with the chat. A turn that is damaged or not on this device is left out, and a chat that cannot be read is not sent. **Show the text** shows the text of the message before it goes. The tool may add its own instructions, and Codex also gets a fixed reply format, which holds field names and nothing from your notes.
+Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you have one. A goal started from a note or a task note holds a copy of its text, so that goes with every question in the chat. A turn that is damaged or not on this device is left out, and a chat that cannot be read is not sent. **Show the text** shows the text of the message before it goes. The tool may add its own instructions, and Codex also gets a fixed reply format, which holds field names and nothing from your notes.
 
 Codex also adds the path of the empty folder it runs in, your shell, the date, the time zone and its own IDs, both in chats and for agents. We saw this with Codex 0.170.0 on Linux and a stand-in model. No path of the vault was in it.
 
@@ -227,7 +232,7 @@ These are the settings Crosscheck passes. They depend on the tool honouring them
 | --- | --- | --- |
 | Codex | The shell, image viewing, web search, apps, plugins and sub-agents off. Your Codex config, rules, MCP servers and skills not used. What is left may read only the empty folder the run starts in, and write nowhere | Codex 0.170.0 still offers most models a tool that runs scripts, with tools inside it to edit a file and to read what MCP servers offer. None of your servers is connected. In our check on Linux, with a stand-in for the model, every edit was refused and a script got no way to files, programs or the network. Codex also sends your global `AGENTS.md`, from your Codex folder, with every question. It has no switch for that |
 | Claude | Its tools, connected MCP servers, skills and custom commands turned off at the start, safe mode, and a request not to save a session you can resume | It is a program on your computer with your user's access. It may still write some session files to disk |
-| Perplexity | Runs in the cloud, with no project, no saved assets, and failing rather than waiting when it wants your approval | We found no read-only switch. It may use services connected to your account |
+| Perplexity | Runs in the cloud, with no project, no saved assets, and failing rather than waiting when it wants your approval | We found no read-only switch. It may use services connected to your account. Perplexity can move a session to a computer you have connected, if that computer is set to switch automatically. You can change that on Perplexity's website, under Settings > Devices. This is from [Perplexity's documentation](https://github.com/perplexityai/perplexity/blob/main/docs/harness/devices.md#device-switch-modes); we have not reproduced it |
 | One you added | Nothing. A program gets an empty folder to start in, and that is all | It has whatever access it has |
 
 We checked the Codex settings with Codex 0.170.0 on Linux, with a local stand-in for the model and all 11 models it listed: attempts to read or write a file outside that folder failed. The same check passed on one Mac with Codex 0.180.0-alpha.5.1 and the 12 models it listed. It has not been run on Windows. `npm run test:codex` runs the check on your own installation.
@@ -244,7 +249,7 @@ What a tool remembers from elsewhere is off for all three. Settings has a switch
 | Codex | It does not use its memory | It may use the [memory it keeps on your computer](https://learn.chatgpt.com/docs/customization/memories), if you turned that on in Codex. Nothing asked in Crosscheck is saved to it. This is not your ChatGPT memory |
 | Claude | It does not use its memory | Not available. Turning it on would also bring back its hooks, plugins and instruction files |
 
-Version 0.1.0 ran Perplexity without incognito, so by its documentation those questions may have used your memory and been remembered. Crosscheck cannot show what a tool took from its memory. For Codex, `npm run test:codex` checks with a stand-in model that memory is read only when the switch is on and that nothing is added to it. For Perplexity this rests on its documentation. An AI you added may have a memory that Crosscheck does not know about.
+Version 0.1.0 ran Perplexity without incognito, so by its documentation those questions may have used your memory and been remembered. Crosscheck cannot show what a tool took from its memory. For Codex, `npm run test:codex` checks with a stand-in model that memory is read only when the switch is on and that nothing is added to it. For Perplexity this rests on its documentation. Its documentation also says that the CLI can keep private copies of session transcripts on your computer. It says that `transcripts.save = false` turns that off, and that an incognito session keeps none. So with the memory switch on, what was sent may be kept on your computer too. We have not reproduced this. An AI you added may have a memory that Crosscheck does not know about.
 
 Stopping a local tool ends its process. Stopping a Perplexity question, losing the connection or closing Obsidian may leave it running online. Crosscheck says "stopped" only when Perplexity confirms it, so check the session before asking again. While its memory is off, the session is not in your history. `perplexity computer session list --incognito` shows it for a day. Stopping a question to a server you added closes the connection, and whether the server stops working on it is up to the server.
 

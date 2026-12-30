@@ -14,8 +14,9 @@ export const perplexity: Provider = {
   signInCommand: 'perplexity login',
   where: 'Online, at Perplexity',
   runsIn: 'cloud',
-  // Cloud keeps it off this computer's files. It can still use connected services.
-  limits: 'It may use services connected to your account, and it has no setting to prevent that.',
+  // The run starts in the cloud. That alone does not keep it off a computer: Perplexity's documentation says a
+  // session can move to a connected one set to switch automatically. Not reproduced. It can also use connected services.
+  limits: 'It may use services connected to your account, and we found no setting that prevents that. Perplexity can move a session to a computer you have connected, if that computer is set to switch automatically. You can change that on Perplexity\'s website, under Settings > Devices.',
   adds: 'Perplexity adds its own instructions.',
   structure: 'prompt',
   model: 'default',
