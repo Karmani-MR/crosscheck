@@ -388,13 +388,13 @@ export class AgentRuns implements Agents {
     const notes = new Map<string, Seen>(), note = (path: string) => {
       let seen = notes.get(path);
       if (!seen) {
-        try { seen = this.gate!.fingerprint(agent.grants, path); } catch { seen = { identity: '', print: '' }; }
+        try { seen = this.gate!.fingerprint(agent.grants, path); } catch { seen = { identity: '', prints: [] }; }
         notes.set(path, seen);
       }
       return seen;
     };
     const runs = this.runs.filter(r => r.agentId === agent.id && r !== this.active?.run);
-    return { folders: new Map(), note, fresh: new Freshness(runs, this.receipts, note, run => changed(run, this.receipts.get(run.id)) === 'unknown') };
+    return { folders: new Map(), note, fresh: new Freshness(runs, this.receipts, note, run => unclear(run, this.receipts.get(run.id))) };
   }
 
   /** `problem` is empty if a run may go along. With `changed`, all that is wrong is that it is out of date, and the user can add it back. */
@@ -602,10 +602,12 @@ const stateOf = ({ state, steps }: Entry) => state !== 'applied' || !steps.some(
 /** From the gate's record. Without one, only a run that said so changed nothing. */
 function changed(run: SavedRun, receipt?: Receipt): AgentRun['noteChanges'] {
   if (!receipt) return run.message.includes(UNCHANGED) ? 'none' : 'unknown';
-  const steps = receipt.entries.flatMap(e => e.steps.map(s => ({ state: s.state, cutOff: e.state === 'interrupted' })));
-  return steps.some(s => s.state === 'done' || s.state === 'undone') ? 'some'
-    : steps.some(s => s.state === 'uncertain' || s.state === 'writing' || s.state === 'undoing' || (s.cutOff && s.state === 'conflict')) ? 'unknown' : 'none';
+  return receipt.entries.some(e => e.steps.some(s => s.state === 'done' || s.state === 'undone')) ? 'some' : cutOff(receipt) ? 'unknown' : 'none';
 }
+/** Whether nobody knows what became of one of its steps. */
+const cutOff = (receipt: Receipt) => receipt.entries.some(e => e.steps.some(({ state }) => ['uncertain', 'writing', 'undoing'].includes(state) || (e.state === 'interrupted' && state === 'conflict')));
+/** What is known of one change says nothing about another in the same run. */
+const unclear = (run: SavedRun, receipt?: Receipt) => receipt ? cutOff(receipt) : changed(run) === 'unknown';
 
 /** It said something, and the file with that is gone or was changed. */
 const lost = (run: SavedRun) => !!run.replyHash && !run.reply;
