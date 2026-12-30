@@ -15,13 +15,25 @@ interface Edge { run: string; from: string; to: string; time: number }
 const REMOVED = 'words you removed';
 
 /**
- * Whether the notes behind an earlier run still say what they said then, or what this agent alone made of them since.
- * If not, its reply can quote words that no note holds any more. The same goes for every run that took such a run along.
+ * Whether a line of the first text is not in the second any more, or not in its old order. A changed line counts as gone.
+ * Empty lines and spaces at the end of a line hold no words.
+ */
+export function losesLines(before: string, after: string) {
+  const lines = (text: string) => text.split('\n').map(line => line.trimEnd()).filter(Boolean), kept = lines(after);
+  let at = 0;
+  return lines(before).some(line => !(at = kept.indexOf(line, at) + 1));
+}
+
+/**
+ * Whether the notes behind an earlier run still hold every line they had then, with nothing but lines this agent added since.
+ * If not, its reply can quote words that no note holds any more, also if the user approved that they go. The same goes for every run that took such a run along.
  * Good for one look at the disk: make a new one each time.
  */
 export class Freshness {
   private runs: Map<string, SavedRun>;
   private edges = new Map<string, Edge[]>();
+  /** What a note said, by its fingerprint. Only for texts in the record of a change. */
+  private texts = new Map<string, string>();
   private known = new Map<string, Stale | undefined>();
 
   /** `runs` are those of one agent. `unclear`: nobody knows whether this run changed something. */
@@ -33,6 +45,7 @@ export class Freshness {
       // The time the file itself had right after the write.
       list.push({ run: id, from: before.hash, to: after.hash, time: Number(stamp?.split(':')[3]) / 1e6 });
       this.edges.set(path, list);
+      this.texts.set(before.hash, before.text).set(after.hash, after.text);
     }
   }
 
@@ -41,9 +54,9 @@ export class Freshness {
     return (this.receipts.get(id)?.entries ?? []).flatMap(e => e.steps).filter(s => s.state === 'done').map(s => ({ ...s, path: `${s.grant.path}/${s.name}` }));
   }
 
-  /** Whether writes of this agent alone lead from one text to the other. Only those after `run` began count: an older one says nothing about who changed the note since. */
+  /** Whether writes of this agent alone lead from one text to the other. Only those of `run` itself and after it began count: an older one says nothing about who changed the note since. */
   private leads(path: string, from: string, to: string, run: SavedRun) {
-    const reached = new Set([from]), edges = (this.edges.get(path) ?? []).filter(e => e.run !== run.id && e.time >= run.started);
+    const reached = new Set([from]), edges = (this.edges.get(path) ?? []).filter(e => e.run === run.id || e.time >= run.started);
     for (const text of reached) for (const e of edges) if (e.from === text) reached.add(e.to);
     return reached.has(to);
   }
@@ -56,17 +69,20 @@ export class Freshness {
     const found: Omit<Stale, 'state'>[] = [], state: unknown[] = [run.id], add = (what: string, quotes = REMOVED) => { found.push({ what, quotes }); state.push(what); };
     if (!run.sent || !run.took) add('There is no record of what its notes said then, so nobody can tell whether they were changed since.');
     if (this.unclear(run)) add('It is not clear what this run changed.', 'words that are in no note any more');
-    if (this.receipts.get(run.id)?.entries.some(e => e.steps.some(s => s.state === 'undone'))) add('A change of this run was undone.', 'words that went with it');
+    // Undo that only put lines back took nothing away that the reply could quote.
+    if (this.receipts.get(run.id)?.entries.some(e => e.steps.some(s => s.state === 'undone' && losesLines(s.after?.text ?? '', s.before?.text ?? '')))) add('A change of this run was undone.', 'words that went with it');
     // Every note behind it, so what the user added back is out again after a change in any of them, also without a fingerprint to compare.
     for (const path of new Set(run.notes?.map(n => n.path))) state.push([path, this.look(path)]);
-    // Each note as it was sent, or as this run left it.
-    const left = new Map((run.sent ?? []).map(n => [n.path, n.print])), sent = new Set(left.keys());
-    for (const { path, after } of this.steps(run.id)) if (after) left.set(path, after.hash); else left.delete(path);
-    for (const [path, print] of left) {
+    // Each note as it was sent, and as this run left it. The reply can quote both.
+    const sent = new Set((run.sent ?? []).map(n => n.path)), said = (run.sent ?? []).map(n => [n.path, n.print] as const);
+    for (const { path, after } of this.steps(run.id)) if (after) said.push([path, after.hash]);
+    for (const [path, print] of said) {
       const now = this.look(path);
       state.push([path, now.identity, now.print]);
       if (!now.identity) add(`${path}${sent.has(path) ? '' : ', which this run wrote,'} was moved or deleted since, or the agent can no longer read it.`, 'words from it');
       else if (!this.leads(path, print, now.print, run)) add(now.print === EMPTY ? `${path} is empty now.` : `${path} was changed since.`);
+      // Every text on the way is in the record, so both of these are.
+      else if (print !== now.print && losesLines(this.texts.get(print)!, this.texts.get(now.print)!)) add(`The agent removed or replaced lines in ${path}.`, 'them');
     }
     for (const id of run.took ?? []) {
       const before = this.runs.get(id), stale = before ? this.of(before) : { what: 'It is not in the list of runs any more.', quotes: REMOVED, state: 'gone' };

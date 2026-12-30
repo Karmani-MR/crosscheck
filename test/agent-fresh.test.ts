@@ -6,6 +6,7 @@ import type { AgentRuns } from '../src/app/agents';
 import type { Plan } from '../src/app/agents-contract';
 import { openTexts } from '../src/agent-files/obsidian';
 import { monday, op, says, test } from './agent-files/fixture';
+import { losesLines } from '../src/app/agent-fresh';
 import { ids, refused, setup, value } from './agents-setup';
 
 type Setup = ReturnType<typeof setup>;
@@ -117,16 +118,15 @@ test('A new note the agent wrote: once words are removed from it or it is gone, 
 
 // The agent's own changes
 
-test('A note that only the agent changed keeps its messages in, over several runs, an approval and a restart', async t => {
+test('A note that only the agent added lines to keeps its messages in, over several runs and a restart', async t => {
   const line = (n: number) => (p: string) => says(n === 1 ? quote : `Line ${n}.`, op('append', { file: ids(p).file, text: `- Line ${n}.` }));
   const { s, id, runId: one } = await quoted(t, line(1));
   assert.deepEqual(s.agents.latest(id), [one]);
   const { run: { id: two } } = await again(s, id, line(2), { notes: [monday] });
-  const { run: { id: three } } = await again(s, id, p => says('Shorter.', op('replace', { file: ids(p).file, text: s.read(monday).replace('- Check for closures.\n', '') })), { notes: [monday] });
-  assert.equal(s.last().state, 'needs-you');
-  assert.deepEqual(s.agents.latest(id), [three, two, one]);
-  value(await s.agents.approve(three, s.last().version, 0));
-  assert.doesNotMatch(s.read(monday), /closures/);
+  // Also one in the middle, which leaves every old line in its order.
+  const { run: { id: three } } = await again(s, id, p => says('One more.', op('replace', { file: ids(p).file, text: s.read(monday).replace('- Line 1.\n', '- Line 1.\n- Between.\n') })), { notes: [monday] });
+  if (s.last().state === 'needs-you') value(await s.agents.approve(three, s.last().version, 0));
+  assert.match(s.read(monday), /Line 1\.\n- Between\.\n- Line 2\./);
   assert.deepEqual(s.agents.latest(id), [three, two, one]);
   s.close();
   const next = s.reopen();
@@ -182,6 +182,128 @@ test('Without a record of what a run changed, it stays out by itself', async t =
   s.close();
   rmSync(join(s.dir, 'history-agents'), { recursive: true });
   out(look(s, id, {}, s.reopen()), runId, /It is not clear what this run changed\./);
+});
+
+// Lines the agent removed, also with approval
+
+const AGENT = /^Left out: The agent removed or replaced lines in Shop\/Monday\.md\. This reply can quote them\.$/;
+const replace = (text: string, reply = 'Removed.') => (p: string) => says(reply, op('replace', { file: ids(p).file, text }));
+const approve = async (s: Setup, from = s.agents) => { const run = s.last(from); assert.equal(run.state, 'needs-you'); value(await from.approve(run.id, run.version, 0)); };
+const undo = async (s: Setup, id: string) => value(await s.agents.undo(id, s.agents.get().runs.find(r => r.id === id)!.version, { trash: true }));
+
+test('An approved removal keeps the message of that very run out, with its reason and a way to add it back', async t => {
+  const { s, id, runId } = await quoted(t, replace(without, quote));
+  assert.deepEqual(s.agents.latest(id), [runId], 'before the approval, the line is in the note');
+  await approve(s);
+  assert.equal(s.read(monday), without);
+  assert.deepEqual(s.agents.latest(id), []);
+  const { changed } = out(look(s, id), runId, AGENT);
+  assert.ok(changed);
+  const { plan: sent } = await again(s, id, () => says('Fine.'));
+  assert.equal(readFileSync(s.sent, 'utf8'), sent.text);
+  assert.doesNotMatch(sent.text, /SECRET4200/);
+  // Also after a restart, and it can be added back.
+  s.close();
+  const next = s.reopen();
+  out(look(s, id, {}, next), runId, AGENT);
+  const [back] = look(s, id, { earlier: [runId], addBack: [{ run: runId, changed }] }, next).earlier;
+  assert.deepEqual([back!.included, back!.message], [true, 'You added it back. The agent removed or replaced lines in Shop/Monday.md. This reply can quote them.']);
+});
+
+test('An approved removal in a later run keeps older messages out, and each one that was given one of them', async t => {
+  const { s, id, runId: first } = await quoted(t);
+  const { run: { id: second } } = await again(s, id, () => says(`As I said: ${quote}`), { notes: [plan], earlier: [first] });
+  const { run: { id: apart } } = await again(s, id, () => says('The plan is short.'), { notes: [plan], earlier: [] });
+  const { run: { id: remover } } = await again(s, id, replace(without), { notes: [monday], earlier: [] });
+  assert.deepEqual(s.agents.latest(id), [remover, apart, second, first]);
+  await approve(s);
+  assert.deepEqual(s.agents.latest(id), [apart]);
+  const shown = look(s, id);
+  out(shown, first, AGENT); out(shown, remover, AGENT);
+  out(shown, second, /^Left out: A message from before it went along with it, and that one is out of date\. The agent removed or replaced lines in Shop\/Monday\.md\. This reply can quote them\.$/);
+  // One that saw the note only without the line is fine, also once the agent has added to it.
+  const { run: { id: later } } = await again(s, id, p => says('Added.', op('append', { file: ids(p).file, text: '- Line.' })), { notes: [monday], earlier: [] });
+  assert.deepEqual(s.agents.latest(id), [later, apart]);
+  out(look(s, id), first, AGENT);
+});
+
+test('A line the agent replaced without asking counts as removed', async t => {
+  const { s, id, runId } = await quoted(t);
+  await again(s, id, replace(before.replace('Door code SECRET4200', 'Door code is with Ana'), 'Changed.'), { notes: [monday], earlier: [] });
+  assert.equal(s.last().state, 'done', 'this did not wait');
+  assert.doesNotMatch(s.read(monday), /SECRET4200/);
+  out(look(s, id), runId, AGENT);
+});
+
+test('Added back after a removal, it is out again after one more, and an approval between the look and the press sends nothing', async t => {
+  const { s, id, runId } = await quoted(t);
+  await again(s, id, replace(without), { notes: [monday], earlier: [] });
+  const waiting = s.last(), fresh = look(s, id, { earlier: [runId] });
+  assert.match(fresh.text, /SECRET4200/);
+  value(await s.agents.approve(waiting.id, waiting.version, 0));
+  const asked = s.asked();
+  refused(s.agents.run(fresh), /earlier message was changed\. Look at the text again/);
+  const { changed } = out(look(s, id), runId, AGENT), ask = { earlier: [runId], addBack: [{ run: runId, changed }] };
+  assert.match(look(s, id, ask).text, /SECRET4200/);
+  assert.equal(s.asked(), asked);
+  await again(s, id, replace('# Monday\n'), { notes: [monday], earlier: [] });
+  const shown = look(s, id, ask);
+  assert.match(shown.text, /SECRET4200/, 'nothing more is removed yet');
+  await approve(s);
+  refused(s.agents.run(shown), /earlier message was changed/);
+  assert.notEqual(out(look(s, id, ask), runId, AGENT).changed, changed);
+});
+
+test('Once Undo has put removed lines back, the messages go along again', async t => {
+  const { s, id, runId } = await quoted(t);
+  const { run: { id: remover } } = await again(s, id, replace(without, `I would remove this: ${quote}`), { notes: [monday], earlier: [] });
+  await approve(s);
+  assert.deepEqual(s.agents.latest(id), []);
+  await undo(s, remover);
+  assert.equal(s.read(monday), before);
+  assert.deepEqual(s.agents.latest(id), [remover, runId]);
+  // Undo of a changed line also takes the new one away, and only the run that wrote it can quote that.
+  const { run: { id: changer } } = await again(s, id, replace(before.replace('closures', 'floods'), 'I wrote floods.'), { notes: [monday], earlier: [] });
+  assert.match(s.read(monday), /floods/);
+  assert.deepEqual(s.agents.latest(id), []);
+  await undo(s, changer);
+  assert.equal(s.read(monday), before);
+  assert.deepEqual(s.agents.latest(id), [remover, runId]);
+  assert.match(look(s, id).omitted[0]!.message, /A change of this run was undone\./);
+});
+
+for (const [what, spoil] of [['missing', f => rmSync(f)], ['unreadable', f => writeFileSync(f, 'broken')]] as [string, (file: string) => void][])
+  test(`With the record of the removal ${what}, the older message and the one of that run stay out`, async t => {
+    const { s, id, runId } = await quoted(t);
+    const { run: { id: remover } } = await again(s, id, replace(without, quote), { notes: [monday], earlier: [] });
+    await approve(s);
+    s.close();
+    spoil(join(s.dir, 'history-agents', `${remover}.json`));
+    const next = s.reopen(), shown = look(s, id, {}, next);
+    assert.deepEqual(next.latest(id), []);
+    out(shown, runId, CHANGED);
+    out(shown, remover, /It is not clear what this run changed\./);
+  });
+
+const plans = (p: string) => / id="([^"]+)" name="Plan\.md"/.exec(p)![1]!;
+for (const [what, change, reason, back] of [
+  ['emptied', p => op('replace', { file: ids(p).file, text: '' }), AGENT, true],
+  ['written over by another note', p => op('move', { file: plans(p), folder: ids(p).folder, name: 'Monday.md' }), AGENT, true],
+  ['moved', p => op('move', { file: ids(p).file, folder: ids(p).folder, name: 'Tuesday.md' }), /Monday\.md was moved or deleted/, false],
+  ['deleted', p => op('delete', { file: ids(p).file }), /Monday\.md was moved to the trash\./, false],
+] as [string, (p: string) => ReturnType<typeof op>, RegExp, boolean][]) {
+  test(`A note ${what} by an approved change counts as removed`, async t => {
+    const { s, id, runId } = await quoted(t);
+    await again(s, id, p => says('Done.', change(p)), { notes: [monday, plan], earlier: [] });
+    assert.deepEqual(s.agents.latest(id).at(-1), runId);
+    await approve(s);
+    assert.equal(!!out(look(s, id, { notes: [] }), runId, reason).changed, back);
+  });
+}
+
+test('Lines count as kept only if each one is there as it was, as often and in the same order', () => {
+  for (const [a, b] of [['', ''], ['', 'a'], ['a\nb', 'a\nb'], ['a\nb\n', 'a\r\nb  \r\nc'], ['a\nb', 'x\na\n\nx\nb'], ['a\n\n\nb', 'a\nb'], ['a\na', 'a\nb\na']] as const) assert.equal(losesLines(a, b), false, JSON.stringify([a, b]));
+  for (const [a, b] of [['a', ''], ['a\nb', 'a'], ['a', 'a b'], ['a\na', 'a'], ['a\nb', 'b\na'], ['  a', 'a'], ['a', 'A']] as const) assert.equal(losesLines(a, b), true, JSON.stringify([a, b]));
 });
 
 // Added back
