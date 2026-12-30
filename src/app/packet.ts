@@ -78,8 +78,9 @@ function describe(page: Page) {
   const line = (item: { id: string | null; text: string; restsOn: string[]; checkAgain: string[] }, extra = '') =>
     `- ${item.id ? `${item.id}: ` : ''}${item.text}${item.restsOn.length ? ` (rests on ${item.restsOn.join(', ')})` : ''}${item.checkAgain.length ? ` (needs another look: ${item.checkAgain.join(', ')} was reopened)` : ''}${extra}`;
   const title = page.title === NEW_CHAT ? '' : page.title;
-  if (page.goal) list('Goal', 'the goal', `${title && `# ${title}\n\n`}Goal:\n${cut(page.goal, RAW_LIMIT)}`);
-  else if (title) list('Title', 'the title', `# ${title}`);
+  const heading: Piece = [{ place: 'the title' }, title && `# ${title}`], goal: Piece = [{ place: 'the goal' }, `Goal:\n${cut(page.goal, RAW_LIMIT)}`];
+  if (page.goal) add('Goal', [heading, goal].map(([, text]) => text).filter(Boolean).join('\n\n'), heading, goal);
+  else if (title) add('Title', heading[1], heading);
 
   const unread = new Set(page.turns.filter(t => t.damaged || t.missing).map(t => t.id));
   const missing = page.turns.filter(t => t.missing).length, damaged = unread.size - missing;

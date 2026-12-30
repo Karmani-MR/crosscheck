@@ -144,7 +144,7 @@ test('What does not show is counted where it is, and goes out as it is', () => {
     question: '\u{1f469}\u200d\u{1f4bb} F\u00ad', structure: 'schema',
   });
   assert.deepEqual(packet.invisible, [
-    { place: 'the goal', kind: 'invisible', count: 2 }, { place: 'text pasted from Web', kind: 'direction', count: 1 }, { place: 'text pasted from Web', kind: 'invisible', count: 2 },
+    { place: 'the title', kind: 'invisible', count: 1 }, { place: 'the goal', kind: 'invisible', count: 1 }, { place: 'text pasted from Web', kind: 'direction', count: 1 }, { place: 'text pasted from Web', kind: 'invisible', count: 2 },
     { place: 'an earlier question', kind: 'control', count: 1 }, { place: 'an answer from Codex', kind: 'invisible', count: 1 }, { place: 'your question', kind: 'invisible', count: 1 },
   ]);
   assert.equal(hiddenCharacters(packet.text).length, 8);

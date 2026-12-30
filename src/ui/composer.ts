@@ -15,10 +15,8 @@ export interface Draft {
   model?: string;
   /** The text last on screen for this question, and what it was built for. */
   seen?: { text: string; question: string; provider: string };
-  /** Why that text has to be shown again: it changed since the user last looked, and an open text can be scrolled away. */
-  unseen?: string;
-  /** The characters that do not show, and the text around them, as a press last brought them into sight. Kept for the next question too. */
-  confirmed?: string;
+  /** The last change to that text that was not the user's own typing. Every view has to show it before it sends. */
+  unseen?: { why: string };
   /** The user's own version of that text, and the text it started from. */
   edit?: { text: string; from: string };
   /** From the press on Send until the store has answered, also if the tab moves on meanwhile. */
@@ -75,6 +73,10 @@ export class Composer extends Component {
   /** True for a moment after the text on screen changed. */
   private reading = false;
   private wake = 0;
+  /** The change in `draft.unseen` that this view has shown. */
+  private looked?: Draft['unseen'];
+  /** The text with characters that do not show, and who gets it, as this view has shown it after a press. See `hiddenState`. */
+  private confirmed = '';
   private previewOpen = false;
   /** Raised with every change, so a slow preview cannot overwrite a newer one. */
   private version = 0;
@@ -146,6 +148,10 @@ export class Composer extends Component {
       window.clearTimeout(this.pending);
       window.clearTimeout(this.wake);
     });
+    // Whoever comes back to this view has to look again.
+    const size = new ResizeObserver(() => { if (!this.onScreen) { this.looked = undefined; this.confirmed = ''; } });
+    size.observe(this.el);
+    this.register(() => size.disconnect());
     this.startClock();
     this.register(this.el.onWindowMigrated(() => this.startClock()));
     this.register(() => this.stopClock?.());
@@ -227,6 +233,9 @@ export class Composer extends Component {
     at.changed();
   }
 
+  /** False in a tab that is behind another one. */
+  private get onScreen() { return this.el.isShown() && this.el.doc.visibilityState === 'visible'; }
+
   /**
    * After any wait, the focus moves only if this is true. Otherwise what the user types next would land in the wrong place.
    * It is free when it is nowhere, on something here that is out of sight by now, or on one of the elements given. An open menu or dialog keeps it.
@@ -246,8 +255,18 @@ export class Composer extends Component {
     if (open && this.unreadable) return;
     this.previewOpen = open;
     if (open) this.put(); else this.why = '';
+    if (open) this.tellUnseen();
     this.drawPacket();
-    if (open) this.bringIntoSight();
+    if (!open) return;
+    this.bringIntoSight();
+    // The tab can be behind another one by now.
+    if (this.onScreen) this.looked = this.draft.unseen;
+  }
+
+  /** Another view can have noticed the change first. */
+  private tellUnseen() {
+    const { unseen } = this.draft;
+    if (unseen && this.looked !== unseen) this.lookAgain(unseen.why);
   }
 
   private get chosen(): ProviderView | undefined {
@@ -369,7 +388,7 @@ export class Composer extends Component {
     if (!draft.edit && packet && this.packetFor) {
       const { question, provider } = this.packetFor;
       const what = draft.seen && !same(draft.seen.text, packet.text) ? whatChanged(draft.seen, { text: packet.text, question, provider }) : 'question';
-      if (what !== 'question') this.lookAgain(draft.unseen = changedSince(what));
+      if (what !== 'question') this.lookAgain((draft.unseen = { why: changedSince(what) }).why);
       draft.seen = { text: packet.text, question, provider };
     }
     const text = draft.edit?.text ?? draft.seen?.text ?? '';
@@ -391,7 +410,6 @@ export class Composer extends Component {
   private bringIntoSight() {
     const top = [this.notice, this.packetNote].find(el => el.isShown());
     if (top) this.el.scrollTop += top.getBoundingClientRect().top - this.el.getBoundingClientRect().top - 10;
-    this.draft.unseen = undefined;
   }
 
   private get unreadable() { return this.view?.status === 'unreadable'; }
@@ -452,9 +470,15 @@ export class Composer extends Component {
 
   /** The only way an edit is thrown away. */
   private startAgain() {
-    this.draft.edit = this.draft.seen = this.draft.unseen = undefined;
+    const { draft } = this;
+    // What was on screen before the edit stays known, so a change since then is shown before it is sent.
+    if (draft.edit) draft.seen ??= { text: draft.edit.from, question: '', provider: this.provider.value };
+    draft.edit = undefined;
     this.editChanged();
+    this.tellUnseen();
+    this.drawPacket();
     this.focus();
+    if (this.notice.isShown()) this.bringIntoSight();
   }
 
   /** Another tab may show the same draft. This one goes last, because the text in it is the one just seen. */
@@ -498,10 +522,11 @@ export class Composer extends Component {
   /**
    * Everything is taken at the moment of the press. Typing on, or showing another page in this tab, changes nothing about it.
    * What there is to say afterwards goes to wherever the draft is on screen by then.
+   * `again`: what is there now is not what the press was for, so this only says what there is to say about it.
    */
-  private async deliver(asEdited: boolean) {
-    const { draft } = this, { store } = this.host, ask = this.ask(), { seen, edit, spoken, unseen } = draft;
-    const shown = this.previewOpen ? this.packetText.value : undefined;
+  private async deliver(asEdited: boolean, again = false): Promise<void> {
+    const { draft } = this, { store } = this.host, ask = this.ask(), { seen, edit, spoken } = draft;
+    const shown = this.previewOpen ? this.packetText.value : undefined, unseen = this.looked === draft.unseen ? undefined : draft.unseen;
     let built: Result<Packet>;
     // Again if the page got a new name meanwhile.
     do { ask.path = this.path; built = await store.preview(ask); } while (ask.path !== this.path);
@@ -509,16 +534,24 @@ export class Composer extends Component {
     if (!built.ok || this.gone) { this.refuse(built.ok ? '' : built.message); return; }
 
     const packet = built.value, text = edit?.text ?? packet.text, stale = !!edit && edit.from !== packet.text;
-    const unshown = hiddenState(packet, edit?.text), holds = unshown !== draft.confirmed ? hiddenIn(packet, edit?.text) : '';
+    // Nothing is waited for from here until the store has the text.
+    const state = hiddenState(packet, ask, store.get().providers.find(p => p.id === ask.provider), edit?.text);
+    const holds = state && !(this.onScreen && this.confirmed === state) ? hiddenIn(packet, edit?.text) || 'The text holds characters that do not show.' : '';
     const other = edit && !same(shown, text) ? 'This is the text as you edited it. Check it, then send.'
       : !edit && !same(shown ?? seen?.text ?? text, text) ? changedSince(whatChanged(seen, { ...ask, text }))
-      : unseen ? unseen
+      : unseen ? unseen.why
       : !edit && packet.mustShow && shown === undefined && !seen ? this.mustShow : '';
     // The line below Send can be scrolled away, so the count stands in the notice too, and first.
-    const why = holds ? `${holds} ${other || 'Check it, then send.'}` : other;
+    const why = holds ? `${holds} ${other || 'Check it, then send.'}` : other || (again ? 'The text changed after you pressed Send. Check it, then send.' : '');
     if (why || (stale && !asEdited)) {
+      const now = this.ask();
+      // Words about the old text would stand above the new one.
+      if (draft.shownBy?.has(this) && (draft.edit !== edit || now.question !== ask.question || now.provider !== ask.provider || now.model !== ask.model)) return this.deliver(asEdited, true);
       const at = this.nowAt();
-      if (at) at.look(packet, ask, why); else this.tellAway(why || STALE);
+      at?.look(packet, ask, why, again);
+      if (!at?.onScreen) this.tellAway(why || STALE);
+      // Only for the view with the press, and only for the text that was judged and now stands in it.
+      else if (at === this && !again && same(this.packetText.value, text)) { this.looked = draft.unseen; this.confirmed = state; }
       return;
     }
     const result = await store.send({ ...ask, packet: text, seen: !!edit || shown !== undefined || !!seen });
@@ -530,10 +563,10 @@ export class Composer extends Component {
     for (const composer of draft.shownBy ?? []) composer.sent(ask.question);
   }
 
-  /** This composer, or the one that has its draft now. */
+  /** This composer, or the one that has its draft now. One that is on screen comes first. */
   private nowAt(): Composer | undefined {
-    const on = this.draft.shownBy;
-    return on?.has(this) ? this : on?.values().next().value;
+    const on = [...this.draft.shownBy ?? []], own = on.filter(it => it === this);
+    return [...own, ...on].find(it => it.onScreen) ?? own[0] ?? on[0];
   }
 
   /** The page is not on screen any more, and a question that quietly was not sent would be worse than a notice. */
@@ -549,7 +582,7 @@ export class Composer extends Component {
   }
 
   /** Opens the text and says why it was not sent yet. */
-  private look(packet: Packet, ask: Ask, why: string) {
+  private look(packet: Packet, ask: Ask, why: string, typedOn: boolean) {
     this.packet = packet;
     this.packetFor = ask;
     this.problem = '';
@@ -560,11 +593,9 @@ export class Composer extends Component {
     this.changed();
     // Focus goes to a choice, but not onto its buttons, where a held Enter would press one.
     // The question is left only if nothing was typed in it since.
-    const from = [this.send, this.notice, ...this.question.value === ask.question ? [this.question] : []];
+    const from = [this.send, this.notice, ...!typedOn && this.question.value === ask.question ? [this.question] : []];
     if (this.stale && this.freeToFocus(...from)) this.notice.focus(); else this.host.say(why || STALE);
-    if (this.question.value !== ask.question) return;
-    this.bringIntoSight();
-    this.draft.confirmed = hiddenState(packet, this.draft.edit?.text);
+    if (!typedOn && this.question.value === ask.question) this.bringIntoSight();
   }
 
   private sent(question: string) {
@@ -598,10 +629,14 @@ function hiddenIn(packet?: Packet, edited?: string) {
   return words && `Your edited text holds ${words}.`;
 }
 
-/** Changes with every such character, its place and the line it is in. Empty if there are none. */
-function hiddenState(packet: Packet, edited?: string) {
-  const lines = (edited ?? packet.text).split('\n').filter(line => hiddenCharacters(line).length);
-  return lines.length ? JSON.stringify([edited === undefined && packet.invisible, lines]) : '';
+/**
+ * What a confirmation is for: this exact text, without the question, and the AI, model and address it goes to.
+ * The question can be typed on, but not on a line that holds such characters. Empty if the text holds none.
+ */
+function hiddenState(packet: Packet, ask: Ask, to: ProviderView | undefined, edited?: string) {
+  const text = edited ?? packet.text, lines = text.split('\n').filter(line => hiddenCharacters(line).length);
+  if (!lines.length) return '';
+  return JSON.stringify([ask.provider, ask.model, to?.file, to?.where, to?.own, edited ?? [rest({ text, question: ask.question }), packet.invisible, lines]]);
 }
 
 const changedSince = (what: 'AI' | 'chat' | 'question') => `The ${what} changed, so the text did too. Check it, then send.`;
@@ -615,7 +650,8 @@ const same = (a: string | undefined, b: string) => a?.replace(/\r\n?/g, '\n') ==
 /** Names what made the text different, for the sentence that asks for another look. */
 function whatChanged(before: Draft['seen'], now: NonNullable<Draft['seen']>) {
   if (before?.provider !== now.provider) return 'AI';
-  // The text ends with the question.
-  const rest = ({ text, question }: typeof now) => text.endsWith(question.trim()) ? text.slice(0, text.length - question.trim().length) : text;
   return rest(before) === rest(now) ? 'question' : 'chat';
 }
+
+/** The text ends with the question. */
+const rest = ({ text, question }: { text: string; question: string }) => text.endsWith(question.trim()) ? text.slice(0, text.length - question.trim().length) : text;

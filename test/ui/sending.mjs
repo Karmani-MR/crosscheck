@@ -227,6 +227,11 @@ try {
     await cc('start-again').click();
     assert.match(await cc('packet').inputValue(), /Newer goal/);
     assert.equal(await cc('question').inputValue(), 'Where do they go?');
+    // The chat changed since the text was on screen, so the new one is shown first.
+    await says('The chat changed');
+    await read();
+    await press('send');
+    await nothingSent();
     await read();
     await cc('send').click();
     await cc('stop').waitFor();
@@ -1401,6 +1406,29 @@ try {
     await press('send');
     await cc('stop').waitFor();
     assert.match((await sent())[0].packet, /go now\?$/);
+  });
+
+  for (const [what, change] of [
+    ['AI', () => cc('provider').selectOption('perplexity')],
+    ['model', () => fake((f, path) => { f.models = async () => [{ id: 'large', name: 'Large' }]; f.provider('codex', { file: '/other' }); }).then(() => cc('model').selectOption('large'))],
+    ['address', () => fake(f => f.provider('codex', { where: 'Online, at another address' }))],
+  ]) await test(`18. characters confirmed for one ${what} are shown again before another gets them`, async () => {
+    await fake((f, path) => f.edit(path, p => { p.goal = 'Keep\u200b kayaks dry.'; }), path);
+    await cc('question').fill('Where do they go?');
+    await wait(400);
+    await press('send');
+    await says('1 invisible character in the goal');
+    await read();
+    await change();
+    await wait(500);
+    await read();
+    await press('send');
+    await nothingSent();
+    await says('1 invisible character in the goal');
+    await read();
+    await press('send');
+    await cc('stop').waitFor();
+    assert.equal((await sent()).length, 1);
   });
 
   for (const open of [false, true]) await test(`18. Enter just after that line appeared does not send, with the text ${open ? 'open' : 'closed'}`, async () => {
