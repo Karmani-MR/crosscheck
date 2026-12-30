@@ -1,6 +1,8 @@
 import { Component, Notice, type TFile } from 'obsidian';
 import type { Ask, ModelChoice, Packet, PageView, ProviderView, Result } from '../app/store';
 import { button, fill, inFront, list, named, plural } from './dom';
+import { hiddenCharacters } from '../hidden';
+import { drawHidden, hiddenPlaces, hiddenWords } from './hidden';
 import type { Host } from './host';
 import { Mic } from './mic';
 import { modelOptions, OTHER, showModel, typedModel } from './model-menu';
@@ -43,12 +45,15 @@ export class Composer extends Component {
   private notice = this.packetBox.createDiv({ cls: 'crosscheck-look', attr: { 'data-cc': 'notice', role: 'group', tabindex: '-1' } });
   private packetNote = this.packetBox.createDiv({ cls: 'crosscheck-packet-note' });
   private packetText = this.packetBox.createEl('textarea', { attr: { 'data-cc': 'packet', spellcheck: 'false' } });
+  private spots = this.packetBox.createDiv({ cls: 'crosscheck-hidden-list' });
   private question = this.el.createEl('textarea', { cls: 'crosscheck-question-field', attr: { 'data-cc': 'question', rows: '1', placeholder: 'Ask anything' } });
   private bar = this.el.createDiv({ cls: 'crosscheck-bar' });
   private provider = this.bar.createEl('select', { cls: 'dropdown', attr: { 'data-cc': 'provider' } });
   private modelBox = this.bar.createDiv({ cls: 'crosscheck-model-box' });
   private mic: Mic;
   private send = button(this.bar, { text: 'Send', icon: 'arrow-up', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', run: () => { void this.submit(); } });
+  /** What the text holds that does not show. It stands here also while the text is closed. */
+  private hidden = this.el.createDiv({ cls: 'crosscheck-hidden', attr: { 'data-cc': 'hidden', role: 'status' } });
   private foot = this.el.createDiv({ cls: 'crosscheck-foot' });
   private summary = this.foot.createSpan({ cls: 'crosscheck-summary' });
   private previewButton = button(this.foot, { text: 'Show the text', cls: 'crosscheck-text', run: () => { void this.togglePreview(); } });
@@ -418,7 +423,18 @@ export class Composer extends Component {
       if (packet?.omittedTurns) this.packetNote.createSpan({ text: ` ${plural(packet.omittedTurns, 'older turn')} left out to keep it short.` });
       if (edited && !stale) button(this.packetNote, { text: 'Start again from the chat', run: () => this.startAgain() }).dataset.cc = 'start-again';
     });
+    this.drawHidden();
     this.drawSend();
+  }
+
+  /** The text goes out as it is. This only says what the user cannot see in it. */
+  private drawHidden() {
+    const { packet, draft: { edit }, previewOpen: open, unreadable } = this;
+    // The text on screen can be an older one than the packet for a moment, so the list is made from what is on screen.
+    const words = unreadable ? '' : hiddenIn(packet, edit?.text), spots = open ? this.packetText.value : '';
+    this.hidden.toggle(!!words);
+    fill(this.hidden, words, () => { this.hidden.setText(words); });
+    fill(this.spots, hiddenCharacters(spots).length ? spots : '', () => { if (hiddenCharacters(spots).length) drawHidden(this.spots, spots); });
   }
 
   /** The only way an edit is thrown away. */
@@ -472,7 +488,7 @@ export class Composer extends Component {
    */
   private async deliver(asEdited: boolean) {
     const { draft } = this, { store } = this.host, ask = this.ask(), { seen, edit, spoken } = draft;
-    const shown = this.previewOpen ? this.packetText.value : undefined;
+    const shown = this.previewOpen ? this.packetText.value : undefined, told = this.hidden.isShown() ? this.hidden.textContent ?? '' : '';
     let built: Result<Packet>;
     // Again if the page got a new name meanwhile.
     do { ask.path = this.path; built = await store.preview(ask); } while (ask.path !== this.path);
@@ -482,7 +498,9 @@ export class Composer extends Component {
     const packet = built.value, text = edit?.text ?? packet.text, stale = !!edit && edit.from !== packet.text;
     const why = edit ? (!same(shown, text) ? 'This is the text as you edited it. Check it, then send.' : '')
       : !same(shown ?? seen?.text ?? text, text) ? `The ${whatChanged(seen, { ...ask, text })} changed, so the text did too. Check it, then send.`
-      : packet.mustShow && shown === undefined && !seen ? this.mustShow : '';
+      : packet.mustShow && shown === undefined && !seen ? this.mustShow
+      // Pasted and sent in one go, before the line about it was there.
+      : shown === undefined && hiddenIn(packet) && hiddenIn(packet) !== told ? 'This text holds characters that do not show. Check it, then send.' : '';
     if (why || (stale && !asEdited)) {
       const at = this.nowAt();
       if (at) at.look(packet, ask, why); else this.tellAway(why || STALE);
@@ -553,6 +571,13 @@ export class Composer extends Component {
     const seconds = Math.max(0, Math.floor((Date.now() - run.startedAt) / 1000));
     this.elapsed.setText(`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
   }
+}
+
+/** For the text as the user edited it, or for the one that was built. */
+function hiddenIn(packet?: Packet, edited?: string) {
+  if (edited === undefined) return packet?.invisible.length ? `The text holds ${hiddenPlaces(packet.invisible)}.` : '';
+  const words = hiddenWords(hiddenCharacters(edited).map(({ kind }) => ({ kind, count: 1 })));
+  return words && `Your edited text holds ${words}.`;
 }
 
 const CHAT_CHANGED = 'The chat changed, so the text did too. Check it, then send.';

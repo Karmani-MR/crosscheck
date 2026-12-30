@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { asAsked, buildPacket, copyText } from '../src/app/packet';
+import { hiddenCharacters } from '../src/hidden';
 import type { Page, Turn } from '../src/page/model';
 
 const turn = (n: number, more: Partial<Turn> = {}): Turn =>
@@ -134,4 +135,19 @@ test('an empty goal is not mentioned, and a new chat sends only the question', (
   assert.deepEqual(named.parts.map(p => p.label), ['Title', 'last turn', 'Question']);
   assert.match(named.text, /# Winter storage\n/);
   assert.ok(!/Goal:/.test(named.text));
+});
+
+test('What does not show is counted where it is, and goes out as it is', () => {
+  assert.deepEqual(build(page()).invisible, []);
+  const tags = '\u{e0073}\u{e0065}', packet = buildPacket({
+    page: page({ title: 'A\u200b', goal: 'B\u200b', turns: [turn(1, { state: 'pasted', by: 'Web', reply: `C${tags}\u202e` }), turn(2, { question: 'D\u0007', reply: `E\u2060${'x'.repeat(6000)}\u2060` })] }),
+    question: '\u{1f469}\u200d\u{1f4bb} F\u00ad', structure: 'schema',
+  });
+  assert.deepEqual(packet.invisible, [
+    { place: 'the goal', kind: 'invisible', count: 2 }, { place: 'text pasted from Web', kind: 'direction', count: 1 }, { place: 'text pasted from Web', kind: 'invisible', count: 2 },
+    { place: 'an earlier question', kind: 'control', count: 1 }, { place: 'an answer from Codex', kind: 'invisible', count: 1 }, { place: 'your question', kind: 'invisible', count: 1 },
+  ]);
+  assert.equal(hiddenCharacters(packet.text).length, 8);
+  assert.ok(packet.text.includes(`C${tags}\u202e`) && !packet.text.includes('U+'));
+  assert.equal(packet.mustShow, false);
 });

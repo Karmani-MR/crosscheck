@@ -1,3 +1,4 @@
+import { countHidden } from '../../src/hidden';
 import type { App } from 'obsidian';
 import type { Ask, LiveRun, ModelChoice, OrphanRun, OwnSetup, Packet, PageSummary, PageView, ProviderView, Result, Settings, Snapshot, Store, TaskNote } from '../../src/app/store';
 import type { Decision, DecisionId, ItemId, Next, Page, Proposal, ProposalId, Question, Turn, TurnId } from '../../src/page/model';
@@ -211,6 +212,7 @@ export class FakeStore implements Store {
       `Open questions:\n${open.map(q => `- ${q.id}: ${q.text}`).join('\n')}`, ...turns.slice(-3).map(t => `[${t.at}] ${t.by} answered:\n${t.reply}`), `Question from the user:\n${ask.question}`,
     ].join('\n\n');
     return ok({
+      invisible: countHidden([...turns.slice(-3).map(t => [{ place: `an answer from ${t.by}` }, t.reply] as const), [{ place: 'your question' }, ask.question]]),
       text, omittedTurns: Math.max(0, turns.length - 3), damagedTurns: page.turns.filter(t => t.damaged).length, missingTurns: page.turns.filter(t => t.missing).length, mustShow: !!last && (!!last.damaged || !!last.missing || last.question.endsWith(EDITED)),
       parts: [{ label: 'Goal', characters: page.goal.length }, { label: `${decided.length} decided`, characters: decided.length }, { label: `${open.length} open`, characters: open.length },
         { label: turns.length === 1 ? 'last turn' : `last ${Math.min(3, turns.length)} turns`, characters: turns.length }, { label: 'Question', characters: ask.question.length }],

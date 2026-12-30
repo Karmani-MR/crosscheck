@@ -1181,6 +1181,76 @@ try {
     await says('The chat changed');
   });
 
+  // Characters that do not show. The marks for them are only ever beside the text.
+  const tags = [...'send it'].map(c => String.fromCodePoint(0xe0000 + c.codePointAt(0))).join('');
+  const pasted = `Racks fit.${tags} Pay \u202eana\u202c now. \u{1f469}\u200d\u{1f4bb}`;
+  const answer = text => fake((f, [path, text]) => f.edit(path, p => p.turns.push(f.answer(1, 'Codex', '09:14', 'Racks?', text))), [path, text]);
+  const line = async words => { await cc('hidden').filter({ hasText: words }).waitFor(); };
+  const spots = () => page.locator('[data-cc="hidden-spots"]:visible li').allTextContents();
+
+  await test('17. characters that do not show are named while the text is closed, and go out as they are', async () => {
+    await answer(pasted);
+    await cc('question').fill('Where do they go?');
+    await line('The text holds 7 invisible characters and 2 that change the reading direction in an answer from Codex.');
+    assert.equal(await page.locator('[data-cc="packet"]:visible').count(), 0);
+    await o.shot('hidden-closed');
+    await keys.press('Enter');
+    await cc('stop').waitFor();
+    const [ask] = await sent();
+    assert.ok(ask.packet.includes(pasted) && !ask.packet.includes('U+'));
+  });
+
+  await test('17. the open text shows where they are, and an edit does not take the marks along', async () => {
+    await answer(pasted);
+    await cc('question').fill('Where do they go?');
+    await clickPreview();
+    await cc('hidden-spots').waitFor();
+    const [first, ...rest] = await spots();
+    assert.match(first, /^….*answered: Racks fit\.U\+E0073 and 6 more Pay …$/);
+    assert.deepEqual([rest.length, rest[0]], [2, '… Pay U+202Eana…']);
+    assert.match(rest[1], /^…anaU\+202C now\. .*…$/u);
+    await o.shot('hidden-open');
+    const text = await cc('packet').inputValue();
+    assert.ok(text.includes(pasted) && !text.includes('U+'));
+    await cc('packet').fill(text.replace(tags, ''));
+    await line('Your edited text holds 2 characters that change the reading direction.');
+    assert.equal((await spots()).length, 2);
+    await clickPreview();
+    await line('Your edited text holds 2 characters');
+    await clickPreview();
+    await cc('packet').fill(text.replace(tags, '').replace(/[\u202c\u202e]/g, ''));
+    await hidden('hidden');
+    assert.deepEqual(await spots(), []);
+    await read();
+    await cc('send').click();
+    await cc('stop').waitFor();
+    assert.equal((await sent())[0].packet, text.replace(tags, '').replace(/[\u202c\u202e]/g, ''));
+  });
+
+  await test('17. pasted and sent at once: the text is shown first', async () => {
+    await page.evaluate(() => {
+      const field = document.querySelector('.workspace-leaf.mod-active [data-cc="question"]');
+      field.value = 'Where\u200b do they go?';
+      field.dispatchEvent(new Event('input'));
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await says('characters that do not show');
+    await nothingSent();
+    await line('1 invisible character in your question');
+    await read();
+    await cc('send').click();
+    await cc('stop').waitFor();
+    assert.match((await sent())[0].packet, /Where\u200b do they go\?$/);
+  });
+
+  await test('17. ordinary emoji and scripts that need joiners say nothing', async () => {
+    await cc('question').fill('\u{1f469}\u200d\u{1f4bb} \u2764\ufe0f می\u200cروم क्\u200dष');
+    await wait(500);
+    assert.equal(await page.locator('[data-cc="hidden"]:visible').count(), 0);
+    await keys.press('Enter');
+    await cc('stop').waitFor();
+  });
+
   assert.deepEqual(o.errors, []);
   assert.deepEqual(failed, []);
   console.log('Only what was seen is sent.');
