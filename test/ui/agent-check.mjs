@@ -106,6 +106,24 @@ try {
   }));
   await o.shot('check-offscreen');
   await check('Note added with preview offscreen', () => start.click());
+  assert.ok(await text.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return el.ownerDocument.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
+  }), 'The check brings the preview into view');
+  assert.equal((await start.innerText()).trim(), 'Run Editor');
+  assert.ok(await start.isDisabled());
+  const before = await attempts();
+  await wait(350);
+  await start.evaluate(el => el.click());
+  assert.equal(await attempts(), before);
+  // A change during the new guard must not leave Run armed when that guard expires.
+  await task.fill('Find the jetty and the pier.');
+  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('jetty and the pier.'));
+  assert.equal((await start.innerText()).trim(), 'Check the text');
+  assert.ok(await start.isDisabled());
+  assert.ok(await task.evaluate(el => document.activeElement === el));
+  await check('Task changed during the guard', () => start.click());
+  await o.shot('check-reopened');
   assert.deepEqual(o.errors, []);
   assert.deepEqual(failures, []);
   console.log('passed');
