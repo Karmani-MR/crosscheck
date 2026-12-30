@@ -51,6 +51,9 @@ export function bigVault(notes = 730, characters = 3_100_000) {
 }
 
 /** A vault in memory that writes down what it was asked, so a test can prove what was never read. */
+/** What `diskStamp` says, for made-up files: anything new for a new text, and which folder it is for a folder. */
+export const stampOf = (files: Record<string, string>) => (path: string) => files[path] ?? (Object.keys(files).some(file => file.startsWith(`${path}/`)) ? `folder ${path}` : undefined);
+
 export function shelfOf(files: Record<string, string>) {
   const read: string[] = [], linked: string[] = [];
   const target = (name: string) => Object.keys(files).find(path => path === name || path === `${name}.md` || path.endsWith(`/${name}.md`));

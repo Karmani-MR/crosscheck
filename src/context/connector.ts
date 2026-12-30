@@ -44,10 +44,10 @@ export class NotesConnector implements Connector {
   /** What mayUse last said about each note, whoever asked: the print of the text, and one of it with its keys. Without `print` it said no. */
   private checked = new Map<string, { print?: string; personal?: boolean; raw?: string }>();
   /** What the list showed as included, by AI and model, path, print and text, and what he opened. Each with the print of the text with its keys. */
-  private shown = new Map<string, string | undefined>();
+  private shown = new Map<string, string>();
 
   /** What openForUser showed him, by path and print. It counts for no AI. */
-  private viewed = new Map<string, string | undefined>();
+  private viewed = new Map<string, string>();
 
   constructor(private finder: Finder, private shelf: Pick<Shelf, 'notes' | 'folders' | 'gone'> & Paths & Raw, private rules: Rules, private parseYaml?: (text: string) => unknown) {
     // With two of them, what the finder reads would never show up in the prints that are compared here.
@@ -245,7 +245,20 @@ export class NotesConnector implements Connector {
     try { return await this.search(structuredClone(asked), ask); } catch { this.unlist(); throw new Error(NO_LIST); }
   }
 
-  private async search(who: Who, { me, ...rest }: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }> {
+  /**
+   * The only way to tie a text that he or an AI sees to what was read for it. The print comes from the readings that `work` itself caused, never from asking afterwards,
+   * because something else can have read a newer text by then. If the note changed in between, there is no print, and `pack` refuses the note until it is shown again.
+   */
+  private async tying<T>(work: (tie: Tie) => Promise<T>): Promise<T> {
+    const readings = this.shelf.follow();
+    try {
+      return await work((seen, as, path) => { const raw = readings.print(path); if (raw === undefined) seen.delete(as); else seen.set(as, raw); });
+    } finally { readings.end(); }
+  }
+
+  private search(who: Who, ask: Omit<Ask, 'agent'>) { return this.tying(tie => this.searched(who, ask, tie)); }
+
+  private async searched(who: Who, { me, ...rest }: Omit<Ask, 'agent'>, tie: Tie): Promise<Findings & { refusal?: Refusal }> {
     // His name is for his own list only, and never for an agent.
     const ask = who.kind === 'chat' && me ? { ...rest, me } : rest;
     const none = (refusal: Refusal): Findings & { refusal: Refusal } => ({
@@ -286,7 +299,7 @@ export class NotesConnector implements Connector {
     if (last === 'unreadable') throw new Error(NO_LIST);
     if (last && last !== 'confirm') return none(last);
     if (last || this.age !== age || !this.finder.safe()) return this.search(who, ask);
-    for (const { path, print, text, state } of notes) if (state === 'included') this.shown.set(key(...of(who), path, print, text), this.shelf.raw(path));
+    for (const { path, print, text, state } of notes) if (state === 'included') tie(this.shown, key(...of(who), path, print, text), path);
     return { ...found, notes };
   }
 
@@ -300,23 +313,22 @@ export class NotesConnector implements Connector {
   async open(asked: Who, path: string) {
     const who = structuredClone(asked);
     if (this.mayRead(path, who).use === 'no') return;
-    const note = await this.show(path, only(who), who);
-    return this.guarded(() => {
+    return this.tying(async tie => {
+      const note = await this.show(path, only(who), who);
       if (!note) return;
-      this.shown.set(key(...of(who), path, note.print, note.text), this.shelf.raw(path));
+      tie(this.shown, key(...of(who), path, note.print, note.text), path);
       this.opened.add(key(path, note.print)).add(key(...of(who), path, note.print));
       return note;
-    }, undefined);
+    });
   }
 
   async openForUser(path: string) {
     if (this.standing(path) !== 'yes') return;
-    const turn = this.shelf.turns(path) + 1, note = await this.show(path);
-    return this.guarded(() => {
-      // If something else read the note meanwhile, or something happened to it, the last print may belong to another text than this one.
-      if (note && this.shelf.turns(path) === turn) this.viewed.set(key(path, note.print), this.shelf.raw(path));
+    return this.tying(async tie => {
+      const note = await this.show(path);
+      if (note) tie(this.viewed, key(path, note.print), path);
       return note;
-    }, undefined);
+    });
   }
 
   stillForUser(path: string, print: string) {
@@ -420,13 +432,15 @@ export class NotesConnector implements Connector {
     if (closed === 'unreadable' && checked.length) return NOT_READ;
     if (this.age !== since || (closed && checked.length)) return 'What you allowed for notes changed, so nothing was sent.';
     for (const it of checked) {
-      if ('folder' in it) { if (this.folder(it.folder, folders)) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, folders) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
+      if ('folder' in it) { if (this.folder(it.folder, folders) || !this.shelf.isFolder(it.folder)) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, folders) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
     }
     // Last, because only this asks the disk, and nothing is waited for between it and the send.
     if (checked.length && (this.followed !== this.used || !this.finder.safe())) return this.checking() ? CHECKING : this.closed(who) === 'unreadable' ? NOT_READ : UNSURE;
     return;
   }
 }
+
+type Tie = (seen: Map<string, string>, as: string, path: string) => void;
 
 /** An agent that brings no folders gets nothing, instead of everything. */
 const only = ({ kind, folders }: Who) => kind === 'agent' ? folders ?? [] : folders;

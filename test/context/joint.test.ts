@@ -6,7 +6,7 @@ import type { Kept, Who } from '../../src/context/contract';
 import { Finder, type Bounds, type Found, type Saved } from '../../src/context/index';
 import { NOT_SAVED } from '../../src/context/sentences';
 import { withRaw } from '../../src/context/raw';
-import { shelfOf } from './vault';
+import { shelfOf, stampOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' }, AGENT: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] };
 const RAIN = 'Shop/Rain policy.md', MARKER = 'MARKER-PRIVATE';
@@ -22,7 +22,7 @@ function start(files = base(), saved: Saved = { open: [], missing: [] }) {
   const below = withRaw({
     notes: () => { said.push('list'); return shelf.notes(); }, folders: () => shelf.folders(), links: path => shelf.links(path), read: (path, may) => { said.push('read'); return shelf.read(path, may); },
     gone: paths => { said.push('disk'); return now.disk ? now.disk(paths) : shelf.gone(paths); },
-    stamp: path => files[path],
+    stamp: stampOf(files),
     version: () => { const list = Object.keys(files).join('\n'); if (list !== last) { last = list; version++; } return version; },
   });
   const finder = new Finder(below, { pause: async () => {}, save: async lists => { await now.save(lists); Object.assign(stored, structuredClone(lists)); } });

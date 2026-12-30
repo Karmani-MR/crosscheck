@@ -10,7 +10,7 @@ import { MEMORIES_ONLY, NO_LIST, NOTES_ONLY, WITH_BOTH, WITH_NOTES, WITHOUT_BOTH
 import { wholeLines } from '../../src/context/whole-lines';
 import { chooseParts } from '../../src/context/parts';
 import { withRaw } from '../../src/context/raw';
-import { chance, shelfOf } from './vault';
+import { chance, shelfOf, stampOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' };
 // Made-up markers. None of them may ever reach an AI.
@@ -37,7 +37,7 @@ function setup(more: { bounds?: Bounds | undefined; ais?: string[]; always?: { p
   const now = { bounds: 'bounds' in more ? more.bounds : bounds(), ais: new Set(more.ais ?? ['codex']), always: more.always ?? [], broken: false, version: 0 };
   const rules: Rules = { bounds: () => { if (now.broken) throw new Error('unknown'); return now.bounds; }, about: more.about ?? (() => ({})), allowed: ai => now.ais.has(ai), always: () => now.always, version: () => now.version };
   // Not the shelf itself, whose functions some tests replace later.
-  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], notes: () => shelf.notes(), folders: () => shelf.folders(), read: (path, may) => shelf.read(path, may), version: counting(shelf) }), finder = new Finder(below, { pause: async () => {} });
+  const below = withRaw({ ...shelf, stamp: stampOf(shelf.files), notes: () => shelf.notes(), folders: () => shelf.folders(), read: (path, may) => shelf.read(path, may), version: counting(shelf) }), finder = new Finder(below, { pause: async () => {} });
   return { shelf, now, finder, notes: new NotesConnector(finder, below, rules) };
 }
 const asking = (question: string, more = {}) => ({ question, always: [], last: [], added: [], removed: [], written: {}, ...more });
@@ -484,7 +484,7 @@ test('what was opened or shown before a permission changed no longer counts', as
 });
 
 test('a permission that was taken away and given back unseen counts as a change', async () => {
-  const shelf = shelfOf(files()), below = withRaw({ ...shelf, stamp: path => shelf.files[path], version: () => 1 });
+  const shelf = shelfOf(files()), below = withRaw({ ...shelf, stamp: stampOf(shelf.files), version: () => 1 });
   let version = 1;
   const rules: Rules = { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => version };
   const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, rules), path = 'People/Ada.md';
@@ -738,7 +738,7 @@ test('a shelf written as a class keeps all it has', async () => {
 });
 
 test('a text nobody was shown is refused even if nothing is known about its raw text', async () => {
-  const shelf = shelfOf(files()), below = { ...withRaw({ ...shelf, stamp: path => shelf.files[path], version: () => 1 }), raw: () => undefined };
+  const shelf = shelfOf(files()), below = { ...withRaw({ ...shelf, stamp: stampOf(shelf.files), version: () => 1 }), raw: () => undefined };
   const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => 1 });
   const path = 'Shop/Rain policy.md', { print, text } = (await notes.openForUser(path))!;
   assert.deepEqual(why(await notes.pack(CODEX, [{ path, print, text }])), [{ path, why: 'changed' }]);
@@ -747,7 +747,7 @@ test('a text nobody was shown is refused even if nothing is known about its raw 
 test('no answer goes through the whole vault again while its paths stay the same', () => {
   const shelf = shelfOf(files());
   let walks = 0, version = 1;
-  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], notes: () => { walks++; return shelf.notes(); }, version: () => version });
+  const below = withRaw({ ...shelf, stamp: stampOf(shelf.files), notes: () => { walks++; return shelf.notes(); }, version: () => version });
   const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => 1 });
   notes.mayRead('Shop/Rain policy.md', CODEX);
   const once = walks;

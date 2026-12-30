@@ -12,9 +12,14 @@ export interface Raw {
   raw(path: string): string | undefined;
   /** Obsidian says that something happened to this note. What was read before counts no longer, whatever the file looks like. */
   changed(path: string): void;
-  /** One more with every reading of this note that began and every event about it. So one can tell that a text and its print are from the same reading. */
-  turns(path: string): number;
+  /** From now until `end`, takes down what every reading gives. The only way to say which print belongs to a text that was just read. */
+  follow(): Readings;
+  /** Whether this is a real folder of the vault on the disk now, by this name and behind no link. It answers without waiting. */
+  isFolder(path: string): boolean;
 }
+
+/** `print`: that of this note, if every reading of it that began since gave the same. Otherwise nobody can tell which of them a text is from, and there is none. */
+export interface Readings { print(path: string): string | undefined; end(): void }
 
 /** `version` is new whenever a path is, so that nobody has to go through all of them for every question. */
 export interface Paths { version(): number }
@@ -25,7 +30,7 @@ export interface Stamps { stamp(path: string): string | undefined }
 /** The finder hides keys before anything else sees a text, so only the shelf below it can tell that a hidden one changed. */
 export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
   const known = new Map<string, { began: number; print: string; properties?: string; stamp?: string; text?: true }>();
-  const turns = new Map<string, number>(), turn = (path: string) => { turns.set(path, (turns.get(path) ?? 0) + 1); return ++begun; };
+  const followed = new Set<{ from: number; prints: Map<string, Set<string>> }>();
   let begun = 0;
   const stampOf = (path: string) => { try { return shelf.stamp(path); } catch { return; } };
   // One by one, because a copy of an object made from a class has none of its methods.
@@ -37,10 +42,13 @@ export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
     version: () => shelf.version(),
     async read(path, may) {
       // Before the reading, so that a change while it goes on is noticed too.
-      const began = turn(path), stamp = stampOf(path);
+      const began = ++begun, stamp = stampOf(path);
       let properties: string | undefined;
       // Of two readings at once the one that began last counts, whichever ends first.
-      const keep = (print: string, text?: true) => { if (began > (known.get(path)?.began ?? 0)) known.set(path, { began, print, properties, stamp, text }); };
+      const keep = (print: string, text?: true) => {
+        for (const { from, prints } of followed) if (began > from) prints.set(path, (prints.get(path) ?? new Set()).add(print));
+        if (began > (known.get(path)?.began ?? 0)) known.set(path, { began, print, properties, stamp, text });
+      };
       try {
         const text = await shelf.read(path, given => { properties = digest(JSON.stringify(given ?? String(given))); return may(given); });
         if (text !== null) keep(digest(text), true);
@@ -49,8 +57,13 @@ export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
         return text;
       } catch (error) { keep(`failed ${began}`); throw error; }
     },
-    changed(path) { known.set(path, { began: turn(path), print: `changed ${begun}` }); },
-    turns: path => turns.get(path) ?? 0,
+    changed(path) { known.set(path, { began: ++begun, print: `changed ${begun}` }); },
+    follow() {
+      const one = { from: begun, prints: new Map<string, Set<string>>() };
+      followed.add(one);
+      return { print: path => { const all = one.prints.get(path); return all?.size === 1 ? [...all][0] : undefined; }, end: () => { followed.delete(one); } };
+    },
+    isFolder: path => stampOf(path)?.startsWith(FOLDER) === true,
     raw(path) {
       const last = known.get(path);
       if (!last?.text) return last?.print;
@@ -59,7 +72,9 @@ export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
   };
 }
 
-/** For files of one vault: size, times and file number. A changed text with the old time put back still has another `ctime`. The same rules as in `diskReader`, so that no link leads elsewhere. */
+const FOLDER = 'folder ';
+
+/** For files of one vault: size, times and file number. A changed text with the old time put back still has another `ctime`. The same rules as in `diskReader`, so that no link leads elsewhere. For a folder only which one it is. */
 export function diskStamp(root: string) {
   return (path: string): string | undefined => {
     try {
@@ -68,6 +83,7 @@ export function diskStamp(root: string) {
       const full = join(realpathSync.native(root), ...parts);
       if (realpathSync.native(full).normalize('NFC') !== full.normalize('NFC')) return;
       const file = lstatSync(full, { bigint: true });
+      if (file.isDirectory()) return `${FOLDER}${file.dev},${file.ino}`;
       return file.isFile() && file.nlink === 1n ? [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join() : undefined;
     } catch { return; }
   };

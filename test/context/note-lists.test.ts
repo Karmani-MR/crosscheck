@@ -11,7 +11,7 @@ import type { Who } from '../../src/context/contract';
 import { Finder, type Saved } from '../../src/context/index';
 import { withRaw } from '../../src/context/raw';
 import { NOT_SAVED } from '../../src/context/sentences';
-import { shelfOf } from './vault';
+import { shelfOf, stampOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' }, NONE: Saved = { open: [], missing: [] };
 const asking = { question: 'What about the kayak tour?', always: [], last: [], added: [], removed: [], written: {} };
@@ -37,7 +37,7 @@ const GONE = { 'Old/Diary.md': 'kayak MARKER-PRIVATE', 'Shop/Rain.md': 'A kayak 
 function start(app: Computer = computer(), files: Record<string, string> = { ...GONE }, limit?: number, excluded = ['Private']) {
   const shelf = shelfOf(files), hook: { stuck?: boolean } = {}, lists = noteLists(app, app.folder);
   let last = '', version = 0;
-  const below = withRaw({ ...shelf, stamp: path => files[path], read: (path, may) => hook.stuck ? new Promise(() => {}) : shelf.read(path, may), version: () => { const now = Object.keys(files).join('\n'); if (now !== last) { last = now; version++; } return version; } });
+  const below = withRaw({ ...shelf, stamp: stampOf(files), read: (path, may) => hook.stuck ? new Promise(() => {}) : shelf.read(path, may), version: () => { const now = Object.keys(files).join('\n'); if (now !== last) { last = now; version++; } return version; } });
   const finder = new Finder(below, { pause: async () => {}, save: next => { lists.save(next); }, ...(limit ? { limit } : {}) });
   const notes = new NotesConnector(finder, below, { bounds: () => ({ whole: true, folders: [], excluded, fixed: [], chats: false, ...lists.read(excluded) }), about: () => ({}), allowed: () => true, always: () => [], version: () => 0 });
   notes.refresh();
