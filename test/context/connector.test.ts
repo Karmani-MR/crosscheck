@@ -10,7 +10,7 @@ import { MEMORIES_ONLY, NO_LIST, NOTES_ONLY, WITH_BOTH, WITH_NOTES, WITHOUT_BOTH
 import { wholeLines } from '../../src/context/whole-lines';
 import { chooseParts } from '../../src/context/parts';
 import { withRaw } from '../../src/context/raw';
-import { chance, shelfOf } from './vault';
+import { chance, drop, shelfOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' };
 // Made-up markers. None of them may ever reach an AI.
@@ -985,6 +985,9 @@ test('the screen is told which exclusions he can confirm and which he can only c
   const it = setup({ bounds: bounds({ excluded: ['Private', 'Renamed', '../x', './Gone', 'Shop!'], missing: ['../x', 'Shop!'] }) }), doubts = async () => { const { state, refusal, missing, unreadable } = await it.notes.find(CODEX, asking('kayak')); return [state, refusal, [...missing].sort(), [...unreadable].sort()]; };
   assert.deepEqual(await doubts(), ['confirm', 'confirm', ['../x', './Gone', 'Renamed', 'Shop!'], ['../x', 'Shop!']]);
   it.now.bounds = bounds({ excluded: ['Private', 'Renamed'] });
+  // Out of the settings is no answer yet. What could never be read has nothing to answer for.
+  assert.deepEqual(await doubts(), ['confirm', 'confirm', ['./Gone', 'Renamed', 'Shop!'], ['Shop!']]);
+  for (const entry of ['./Gone', 'Shop!']) assert.equal(await drop(it.finder, entry), true);
   assert.deepEqual(await doubts(), ['confirm', 'confirm', ['Renamed'], []]);
   assert.equal(await it.notes.confirm('Renamed', it.finder.doubts()[0]!.print), true);
   assert.deepEqual(await doubts(), ['ready', undefined, [], []]);

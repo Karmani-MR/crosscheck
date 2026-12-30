@@ -15,6 +15,8 @@ export function entryOf(raw: string): Entry {
   while (/^\*{1,2}$/.test(parts.at(-1) ?? '')) parts.pop();
   return { raw, key: parts.every(bare) ? parts.map(bare).join('/') : '', folder: /[\\/][\s*\\/]*$/.test(fold(raw)) };
 }
+/** Two exclusions with the same one cover the same, however they are written. */
+export const formOf = (raw: string) => { const { key, folder } = entryOf(raw); return JSON.stringify(key ? [key, folder] : [raw]); };
 const names = ({ key, folder }: Entry, path: string) => !!key && (path === key || (!folder && path === `${key}.md`));
 export const covers = (entry: Entry, path: string) => names(entry, path) || (!!entry.key && inside(path, entry.key));
 
@@ -62,12 +64,24 @@ class Moves {
   print() { return [...this.all.keys()].sort(); }
 }
 
-/** What an exclusion named when it was last looked at, and the keys of the notes in it. */
-export interface Named { folders: string[]; notes: string[]; under: Set<string>; /** The paths of all that is in it. */ inside: string[] }
+/** The paths of what an exclusion named when it was last looked at, and of all that is in it. Always exact, because two notes can have one key. */
+export interface Named { folders: string[]; notes: string[]; inside: string[] }
+export const nothing = (): Named => ({ folders: [], notes: [], inside: [] });
+/** Whether only the note "X.md" is there for "X". */
+export const onlyNote = ({ key }: Entry, { folders, notes }: Named) => !folders.length && !!notes.length && !notes.some(path => keyOf(path) === key);
+/** Stands in the list `missing` for "X" when he confirmed that only the note "X.md" is there for it. No exclusion has a line break in it. */
+const noted = (raw: string) => `${raw}\n`;
 interface Known extends Named {
   /** Where the things went that it stood for, while he has not answered. */
   open?: Moves;
+  /** The paths of all that it ever covered since his last answer, wherever Obsidian said that they went. With one, the path that it may still have in the list for a moment, or nothing. */
+  things: Map<string, string>;
+  /** Those of them that the disk no longer has. It is only a moment ahead if Obsidian then says where they went. */
+  away: Set<string>;
+  /** Some of it is gone, and nobody said where. Only his answer ends that: something else can have its old name. */
+  unknown?: boolean;
 }
+const known = (now: Named): Known => ({ ...now, things: new Map([...now.folders, ...now.notes, ...now.inside].map(path => [path, ''])), away: new Set() });
 
 /** What has to survive a restart: the questions that are open, and the exclusions he confirmed while they named nothing. */
 export interface Saved { open: string[]; missing: string[] }
@@ -75,57 +89,115 @@ export interface Saved { open: string[]; missing: string[] }
 /** Only paths, only in memory, and gone when the finder closes. It outlives a change of the settings, so that such a change answers no question. */
 export class Memory {
   private id = crypto.randomUUID();
+  /** Those in the settings, and those that are no longer there and still have an open question, in their old form. */
   private entries = new Map<string, Entry>();
+  /** Only those in the settings. */
+  private set: Entry[] = [];
   private known = new Map<string, Known>();
   /** He confirmed that these name nothing. It ends as soon as they name something. */
   readonly missing = new Set<string>();
   /** Nothing was taken from the saved lists yet. */
   fresh = true;
 
-  /** The exclusions as they are now. The saved lists count only the first time, and an open question more than a confirmation. */
-  use(entries: Entry[], saved: Saved) {
+  /**
+   * The exclusions in the settings. The saved lists count only the first time, and an open question more than a confirmation.
+   * Returns those that count: an exclusion with an open question stays as it was until he answers, also if the settings no longer have it, or have it in another form.
+   */
+  use(entries: Entry[], saved: Saved): Entry[] {
+    this.set = entries;
     this.entries = new Map(entries.map(entry => [entry.raw, entry]));
-    if (this.fresh) { for (const raw of saved.missing) this.missing.add(raw); for (const raw of saved.open) this.ask(raw, { folders: [], notes: [], under: new Set(), inside: [] }); }
+    const open = this.fresh ? saved.open : [...this.known].filter(([, one]) => one.open).map(([raw]) => raw);
+    const held = open.map(entryOf).filter(entry => entry.key && !this.entries.has(entry.raw)), forms = new Set(held.map(entry => formOf(entry.raw)));
+    // One question is enough for what is only written in another way, but one that has its own keeps it.
+    for (const { raw } of entries) if (!open.includes(raw) && forms.has(formOf(raw))) this.entries.delete(raw);
+    for (const entry of held) this.entries.set(entry.raw, entry);
+    // A confirmation counts for the same form only, however it is written.
+    const answers = [...this.fresh ? saved.missing : this.missing];
+    this.missing.clear();
+    for (const one of answers) { const raw = one.replace(/\n$/, ''), form = formOf(raw); for (const entry of this.entries.values()) if (formOf(entry.raw) === form) this.missing.add(entry.raw + one.slice(raw.length)); }
+    if (this.fresh) for (const raw of open) if (this.entries.has(raw)) this.ask(raw, nothing());
     this.fresh = false;
-    for (const list of [this.known, this.missing]) for (const raw of list.keys()) if (!this.entries.has(raw)) list.delete(raw);
+    for (const raw of this.known.keys()) if (!this.entries.has(raw)) this.known.delete(raw);
+    return [...this.entries.values()];
   }
+
+  /** Whether the settings have it, exactly as it is written. */
+  has(raw: string) { return this.set.some(entry => entry.raw === raw); }
+  /** Whether the settings cover all of these paths. */
+  covered(paths: string[]) { return paths.every(path => { const key = keyOf(path); return this.set.some(entry => covers(entry, key)); }); }
+  /** Whether the settings cover all that it had, wherever that is by now. */
+  corrected(raw: string) { const one = this.known.get(raw); return !!one?.open && !this.unknown(raw) && this.covered([...one.things.keys()]); }
+  /** It could not be told whether something is gone, so what leaves the settings now has a question first. */
+  leave(raws: string[]) { for (const raw of this.known.keys()) if (!raws.includes(raw)) this.gone(raw); }
 
   lists(): Saved { return { open: [...this.entries.keys()].filter(raw => this.known.get(raw)?.open), missing: [...this.missing] }; }
 
   closes(path: string) { const key = keyOf(path); return [...this.entries.values()].some(entry => covers(entry, key)); }
-  ask(raw: string, now: Named) { this.missing.delete(raw); this.known.set(raw, { ...now, open: new Moves() }); }
+  /** Nobody knows what it stood for before, so some of it can be anywhere. */
+  ask(raw: string, now: Named) { this.forgive(raw); this.known.set(raw, { ...known(now), open: new Moves(), unknown: true }); }
   /** He says that it is right as it is now. */
-  answer(raw: string, now: Named) { this.keep(raw, now); if (!now.folders.length && !now.notes.length) this.missing.add(raw); }
+  answer(raw: string, now: Named) { this.keep(raw, now); for (const one of this.without(raw, now)) this.missing.add(one); }
+  /** What the list `missing` needs after that answer, so that he is not asked again at the next start. */
+  without(raw: string, now: Named) { return !now.folders.length && !now.notes.length ? [raw] : onlyNote(this.entries.get(raw) ?? entryOf(raw), now) ? [noted(raw)] : []; }
+  /** Whether he confirmed that it is like this. It counts no longer once it is not. */
+  confirmed(raw: string, now: Named) { const [still] = this.without(raw, now); for (const one of [raw, noted(raw)]) if (one !== still) this.missing.delete(one); return still !== undefined && this.missing.has(still); }
+  private forgive(raw: string) { this.missing.delete(raw); this.missing.delete(noted(raw)); }
 
   /** Whether he has to answer, because something that it stood for is no longer there. Only his answer ends that: the same names are no proof that it is the same thing. */
-  waits(raw: string, now: Named) {
+  waits(raw: string, now: Named, listed: (path: string) => boolean) {
     const one = this.known.get(raw);
-    if (one && !one.open && (now.folders.length < one.folders.length || now.notes.length < one.notes.length || [...one.under].some(key => !now.under.has(key)))) this.gone(raw);
-    return !!one?.open;
+    if (!one) return false;
+    if (!one.open && [...one.things].some(([path, before]) => !listed(path) && !(before && listed(before)))) this.gone(raw);
+    if (!one.open) return false;
+    for (const [path, before] of one.things) {
+      if (listed(path)) { if (before) one.things.set(path, ''); continue; }
+      if (before && listed(before)) continue;
+      one.things.delete(path);
+      one.away.delete(path);
+      one.unknown = true;
+      one.open.times++;
+    }
+    // What came into it while he is asked can be lost as well.
+    for (const path of [...now.folders, ...now.notes, ...now.inside]) if (!one.things.has(path)) one.things.set(path, '');
+    return true;
   }
 
-  gone(raw: string) { const one = this.known.get(raw); this.missing.delete(raw); if (one) one.open ??= new Moves(); }
+  /** `away` are the paths that the disk no longer has. */
+  gone(raw: string, away: string[] = []) { const one = this.known.get(raw); this.forgive(raw); if (one) { one.open ??= new Moves(); for (const path of away) one.away.add(path); } }
+
+  /** Whether some of what it covered is gone, and nobody said where. */
+  unknown(raw: string) { const one = this.known.get(raw); return !!one?.open && (!!one.unknown || !!one.away.size); }
+
+  /** For the questions where all of it was followed: where it is by now. */
+  followed() { return [...this.known].filter(([raw, one]) => one.open && !this.unknown(raw)).map(([raw, one]) => [raw, [...one.things.keys()]] as const); }
 
   /** It is as he wants it. */
-  keep(raw: string, now: Named) { this.known.set(raw, now); }
+  keep(raw: string, now: Named) { this.known.set(raw, known(now)); }
 
   /** Where the things went. */
   moved(raw: string) { return this.known.get(raw)?.open?.places() ?? []; }
   /** So that a question that changed while it was open, or one from before a restart, is not the same again. Once answered, it counts from the start. */
   count(raw: string) { return [this.id, this.known.get(raw)?.open?.times ?? 0]; }
   /** Changes with everything that he should have seen before he answers. */
-  print(raw: string, now: Named) { return [now.folders, now.notes, [...now.under]].map(list => [...list].sort()).concat([this.known.get(raw)?.open?.print() ?? []]); }
+  print(raw: string, now: Named) { const one = this.known.get(raw); return [now.folders, now.notes, now.inside, [...one?.away ?? []]].map(list => [...list].sort()).concat([one?.open?.print() ?? []]); }
 
   /** A folder or a note has a new path. Returns whether a question is open that was not. `there` gives all paths of now. */
   renamed(from: string, to: string, closed: (path: string) => boolean, there: () => string[]) {
     const old = keyOf(from), now = keyOf(to), after = (path: string) => path === from ? to : inside(path, from) ? to + path.slice(from.length) : path;
-    for (const one of this.known.values()) one.open?.renamed(from, to);
+    // Each note and folder has an event of its own, but that of its folder can come first, before or after the list has its new path.
+    const folder = !/\.md$/i.test(from);
+    for (const one of this.known.values()) {
+      one.open?.renamed(from, to);
+      if (folder) for (const [path, before] of [...one.things]) if (inside(path, from)) { one.things.delete(path); one.things.set(after(path), before || path); }
+      if (one.things.delete(from) || one.things.get(to) === from) one.things.set(to, '');
+      one.away.delete(from);
+    }
     let opened = false;
     const lost = (entry: Entry, moves: [from: string, to: string][]) => {
-      const one = this.known.get(entry.raw) ?? { folders: [], notes: [], under: new Set<string>(), inside: [] }, list = one.open ?? new Moves();
+      const one = this.known.get(entry.raw) ?? { ...known(nothing()), unknown: true }, list = one.open ?? new Moves();
       if (!one.open) opened = true;
-      this.missing.delete(entry.raw);
-      for (const [from, to] of moves) list.add(from, to);
+      this.forgive(entry.raw);
+      for (const [from, to] of moves) { list.add(from, to); one.things.set(to, one.things.get(to) ?? ''); }
       this.known.set(entry.raw, { ...one, open: list });
     };
     for (const entry of this.entries.values()) {
@@ -138,10 +210,8 @@ export class Memory {
         // It may have been made and moved since it was last looked at.
         else if (!one || paths.some(path => inside(keyOf(path), old)) || this.exists(there, now + entry.key.slice(old.length), entry)) lost(entry, [[from, to]]);
       } else if (inside(old, entry.key)) {
-        if (!closed(to)) { lost(entry, [[from, to]]); continue; }
-        // It is still excluded, here or by another exclusion. A folder's notes have events of their own.
-        const under = this.known.get(entry.raw)?.under;
-        if (under?.delete(old) && inside(now, entry.key)) under.add(now);
+        // Otherwise it is still excluded, here or by another exclusion.
+        if (!closed(to)) lost(entry, [[from, to]]);
       }
     }
     return opened;

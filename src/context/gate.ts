@@ -1,6 +1,6 @@
 import { digest, fold, reserved } from '../agent-files/guard';
 import { invisible, UNSEEN } from '../agent-files/markdown';
-import { covers, entryOf, keyOf, Memory, type Entry, type Named } from './named';
+import { covers, entryOf, keyOf, Memory, nothing, onlyNote, type Entry, type Named } from './named';
 
 export interface Bounds {
   /** The whole vault without the exclusions. It has to be chosen: an empty list of folders never means everything. */
@@ -29,14 +29,21 @@ const within = (path: string, folder: string) => path === folder || path.startsW
 
 /** Why he has to say something about an exclusion. For the screen only, never for an AI. */
 export interface Question {
+  /** As it was when the question opened. The settings may have it in another form by now, or not at all. It is still excluded until he answers. */
   entry: string;
   /** It cannot be read or is not plain, it or something in it has a new path, only the note "X.md" is there for "X", something else has its name or only a part of it is left, or it names nothing. */
   why: 'unreadable' | 'moved' | 'note' | 'other' | 'gone';
   /**
    * What to exclude instead: the new paths, if they are known (not after a restart), and the exclusion itself as long as it still covers anything, or
-   * the note "X.md" if only that is there for "X". With more than ten notes in one folder it is that folder. Empty if there is nothing to correct it to: that would be the same as to remove it.
+   * the note "X.md" if only that is there for "X". With more than ten notes in one folder it is that folder. With `unknown` the exclusion itself is always among them, so that this only ever adds.
+   * Empty if it cannot be read and there is nothing to correct it to.
    */
   now: string[];
+  /**
+   * Some of what it covered is gone and nobody knows where, or that cannot be told, because the question is from before a restart or the exclusion named nothing when it was first looked at.
+   * The new exclusions do not close the question then. Only `confirm` does, or `drop`, after he was told that what is gone may no longer be protected. It works for 'note' too. Left out if all of it was followed.
+   */
+  unknown?: true;
   /** Another one as soon as anything about the question changes, also if it is the same again later, and after a restart. `confirm` needs that of the question he saw. */
   print: string;
 }
@@ -45,7 +52,7 @@ export interface Question {
 export class Gate {
   private entries: Entry[];
   private closed: Entry[];
-  /** Exclusions that he can only correct or remove: they protect nothing as they are written, such as "../x", or "Private!" next to a folder "Private", or they name only a note "X.md" as "X", which is no proof that no folder was renamed. */
+  /** Exclusions that he can only correct or remove: they protect nothing as they are written, such as "../x", or "Private!" next to a folder "Private", or they name only a note "X.md" as "X" and it is known where the folder went. */
   unreadable: ReadonlySet<string> = new Set();
   questions: Question[] = [];
   /** What each exclusion named at the last look. */
@@ -59,39 +66,43 @@ export class Gate {
     for (const list of [bounds.folders, bounds.excluded, bounds.fixed, bounds.missing, bounds.open ?? []]) if (!Array.isArray(list) || !list.every(one => typeof one === 'string')) throw new Error('These choices cannot be read.');
     // An empty line in the settings names nothing.
     const read = (list: string[]) => [...new Set(list)].filter(raw => raw.trim()).map(entryOf);
-    this.entries = read(bounds.excluded);
+    // Those with an open question count as well, also if they are no longer in the settings.
+    this.entries = memory.use(read(bounds.excluded), { open: bounds.open ?? [], missing: bounds.missing });
     this.closed = [...this.entries, ...read(bounds.fixed)];
-    memory.use(this.entries, { open: bounds.open ?? [], missing: bounds.missing });
   }
 
+  /** The exclusions that count, as they are written. */
+  get names() { return this.entries.map(entry => entry.raw); }
   get chosen() { return this.bounds.whole === true || this.bounds.folders.some(folder => !!folder.replace(/\//g, '')); }
   get chats() { return this.bounds.chats === true; }
   closes(path: string) { const key = keyOf(path); return this.closed.some(entry => covers(entry, key)); }
 
   /** The exclusions he has to answer for: those that cannot be read, and those that no longer name what they did. A renamed folder would lose its protection without a word. */
   unsure(folders: Iterable<string>, notes: Iterable<string>) {
-    const paths = new Set(folders), found = new Map<Entry, Named>(this.entries.map(entry => [entry, { folders: [], notes: [], under: new Set(), inside: [] }]));
+    const paths = new Set(folders), found = new Map<Entry, Named>(this.entries.map(entry => [entry, nothing()]));
     for (const path of paths) for (const entry of this.fold(path).hits) found.get(entry)![this.fold(path).key === entry.key ? 'folders' : 'inside'].push(path);
     for (const path of notes) {
       const { key, hits } = this.fold(path);
-      for (const entry of hits) { const now = found.get(entry)!; if (key.startsWith(`${entry.key}/`)) { now.under.add(key); now.inside.push(path); } else if (!entry.folder) now.notes.push(path); }
+      for (const entry of hits) { const now = found.get(entry)!; if (key.startsWith(`${entry.key}/`)) now.inside.push(path); else if (!entry.folder) now.notes.push(path); }
     }
+    const listed = notes instanceof Set ? notes as Set<string> : new Set(notes), there = (path: string) => listed.has(path) || paths.has(path);
     let shapes: Set<string | undefined> | undefined;
     const alike = (raw: string) => { const shape = shapeOf(raw); return !!shape && (shapes ??= new Set([...paths, ...notes].map(path => this.fold(path).shape ??= shapeOf(path)))).has(shape); };
-    const bad = new Set(this.closed.filter(entry => !entry.key).map(entry => entry.raw)), questions: Question[] = [], ask = (entry: string, why: Question['why'], now: string[], more: string[][] = []) => questions.push({ entry, why, now, print: digest(JSON.stringify([entry, why, now, more, this.memory.count(entry)])) });
+    const bad = new Set(this.closed.filter(entry => !entry.key).map(entry => entry.raw)), questions: Question[] = [], ask = (entry: string, why: Question['why'], now: string[], more: string[][] = [], unknown = false) => questions.push({ entry, why, now, ...(unknown && { unknown }), print: digest(JSON.stringify([entry, why, now, more, unknown, this.memory.count(entry)])) });
     for (const raw of bad) ask(raw, 'unreadable', []);
-    for (const [{ raw, key }, now] of found) {
+    for (const [entry, now] of found) {
+      const { raw, key } = entry;
       if (!key) continue;
-      const waits = this.memory.waits(raw, now), named = now.folders.length + now.notes.length;
-      if (named) this.memory.missing.delete(raw);
+      const waits = this.memory.waits(raw, now, there), named = now.folders.length + now.notes.length, confirmed = this.memory.confirmed(raw, now);
       // It names nothing. That can only be confirmed if it is plain what it says, and nothing there looks like it.
       const odd = !named && (!plainly(raw, key) || alike(raw));
-      const note = !!named && !now.folders.length && !now.notes.some(path => this.fold(path).key === key);
-      if (!waits && (odd || note || (!named && !this.memory.missing.has(raw)))) this.memory.ask(raw, now);
+      const note = onlyNote(entry, now);
+      if (!waits && (odd || ((note || !named) && !confirmed))) this.memory.ask(raw, now);
       else if (!waits) { this.memory.keep(raw, now); continue; }
-      const moved = this.memory.moved(raw);
-      ask(raw, odd ? 'unreadable' : moved.length ? 'moved' : note ? 'note' : named ? 'other' : 'gone', [...new Set([...note ? now.notes : [], ...now.under.size || (named && !note) ? [raw] : [], ...moved])].sort(), this.memory.print(raw, now));
-      if (odd || note) bad.add(raw);
+      const moved = this.memory.moved(raw), unknown = this.memory.unknown(raw);
+      ask(raw, odd ? 'unreadable' : moved.length ? 'moved' : note ? 'note' : named ? 'other' : 'gone', [...new Set([...note ? now.notes : [], ...unknown || now.inside.length || (named && !note) ? [raw] : [], ...moved])].sort(), this.memory.print(raw, now), unknown);
+      // With something gone he has to be able to say so, or the question would never end.
+      if (odd || (note && !unknown)) bad.add(raw);
     }
     this.unreadable = bad;
     this.named = new Map([...found].map(([entry, now]) => [entry.raw, now]));

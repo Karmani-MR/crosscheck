@@ -8,7 +8,9 @@ export function chance(seed: number) {
 }
 
 /** He sees the question as it is now and says yes to it. */
-export const yes = (finder: Finder, entry: string) => finder.confirm(entry, finder.doubts().find(one => one.entry === entry)?.print ?? '');
+/** One of the three ways to end a question, with the print that it has now. */
+const ends = (how: 'confirm' | 'corrected' | 'drop') => (finder: Finder, entry: string) => finder[how](entry, finder.doubts().find(one => one.entry === entry)?.print ?? '');
+export const yes = ends('confirm'), corrected = ends('corrected'), drop = ends('drop');
 
 const SUBJECTS: [string, string][] = [
   ['Reading', 'novel chapter author character plot essay library critic reader poem style narrator theme memory letter history myth translation edition margin'],

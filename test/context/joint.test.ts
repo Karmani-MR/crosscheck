@@ -126,7 +126,9 @@ test('after "Correct" nothing that was excluded can be found', async () => {
     it.now.excluded = it.now.excluded.flatMap(entry => entry === asked.entry ? asked.now : [entry]);
     it.now.version++;
     it.notes.refresh();
-    if (asked.now.includes(asked.entry)) { assert.ok(!await leaks(it), step); await it.notes.confirm(asked.entry, first(it).print); }
+    // The settings alone are no answer.
+    assert.ok(!await leaks(it), step);
+    assert.equal(await it.finder.corrected(asked.entry, first(it).print), true, step);
     assert.deepEqual(it.finder.doubts(), [], step);
     assert.ok(!await leaks(it), step);
     assert.equal((await it.list()).length, 1, step);
