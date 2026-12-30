@@ -52,6 +52,12 @@ const restOf = ({ folders, model, enabled }: Readonly<AgentDraft>) => ({ folders
 /** How long a button that just came, or moved, ignores a press: the second click of a double click was not meant for it. */
 const SETTLE = 700;
 
+/** What a press here works on. A label is the same as its field. */
+const control = (el: Element) => {
+  const it = el.closest('button, a, summary, select, input, textarea, label');
+  return it?.matches('label') ? (it as HTMLLabelElement).control ?? it : it ?? undefined;
+};
+
 /** One message of the user, and what came of it. */
 interface Entry {
   said: string;
@@ -118,6 +124,8 @@ export class Describe extends Component {
   private folders?: string[];
   /** Since when each button is where it is. */
   private since = new WeakMap<Element, number>();
+  /** What the first press of a double click was on. */
+  private first?: Element;
 
   constructor(private desk: Desk, private help: NonNullable<Desk['help']>, private form: DraftForm) {
     super();
@@ -181,6 +189,16 @@ export class Describe extends Component {
 
   onload() {
     this.register(this.help.store.subscribe(() => this.draw()));
+    // What the first press changes can put something else under the pointer: here, or in the form below.
+    const pane = this.el.parentElement!, second = (event: MouseEvent) => {
+      const on = control(event.target as Element);
+      if (event.detail > 1 && on !== this.first) { event.preventDefault(); event.stopPropagation(); }
+      if (event.detail === 1 && event.type === 'mousedown') this.first = on;
+    };
+    for (const type of ['mousedown', 'click'] as const) {
+      pane.addEventListener(type, second, true);
+      this.register(() => pane.removeEventListener(type, second, true));
+    }
     this.register(this.help.voice.subscribe(() => this.drawAsk()));
     this.draw();
   }

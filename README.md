@@ -157,7 +157,7 @@ A new agent starts with a conversation above the form. Say what the agent should
 - If you changed anything in the form while the AI was writing, or are working in it, the answer waits in the conversation until you choose: **Keep my changes**, **Use the whole draft** or **Put it in the form**. **Undo** puts back the fields the last answer filled in, but not folders you added.
 - An answer that is not exactly in the form asked for is refused whole, and what you wrote stays. So is one with characters that do not show or that turn text around, except four that some languages and emoji need (U+200C, U+200D, U+FE0E and U+FE0F). Unusual spaces, such as U+00A0, U+202F and U+3000, are accepted too. In the name and job they become ordinary spaces, and in the instructions they stay. The conversation names the unusual spaces and most of those four when they are in the form, also if you pasted them.
 - **Stop**, **Cancel**, **Save**, closing the tab or turning agents off drops the answer. An AI online may still finish it. A draft takes up to five minutes, and not while an agent works.
-- The conversation is not kept. After you close the tab, only words that have not led to a draft in the form are there when you open a new agent again.
+- The conversation is not kept. After you close the tab, only words that have not led to a draft in the form are there when you open a new agent again, with the AI you asked.
 
 A draft can be wrong or leave something out. Drafts have been tested only with a stand-in for the AI.
 

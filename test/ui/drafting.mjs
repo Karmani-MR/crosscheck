@@ -923,6 +923,58 @@ try {
     assert.equal(await t(() => window.t.asked.length), 1);
   });
 
+  // The first press can move anything under the pointer. Whatever that is, both presses together do what one does.
+  for (const action of ['undo-draft', 'stop-draft', 'ask-draft', 'place-draft', 'keep-mine', 'use-whole']) await check(`Double click anywhere: ${action} does the same as one click`, async () => {
+    for (const width of [300, 340, 460, 560, 640, 900]) for (const height of [600, 800]) {
+      const after = [];
+      for (const clickCount of [1, 2]) {
+        await fresh(width, 'light', height);
+        await make();
+        await page.clock.pauseAt(Date.now() + 60_000);
+        const answers = say({ note: '' });
+        if (action === 'ask-draft') await field('wish').fill('Sort it');
+        else if (action === 'undo-draft') { await ask('Sort it in Trips, Bookings and Notes', answers); await has(/Filled in/); }
+        else {
+          await ask('Sort it');
+          await field('wish').fill('More words');
+          if (action === 'place-draft') await field('name').click(); else if (action !== 'stop-draft') await field('job').fill('My own job');
+          if (action !== 'stop-draft') await answer(answers);
+        }
+        await page.clock.runFor(710);
+        if (action === 'ask-draft') await next('no');
+        const button = at(`[data-action="${action}"]`).last();
+        await button.scrollIntoViewIfNeeded();
+        const { x, y, width: w, height: h } = await button.boundingBox();
+        await page.mouse.click(x + w / 2, y + h / 2, { clickCount });
+        await has({ 'undo-draft': /This was undone/, 'stop-draft': /You stopped it/, 'ask-draft': /did not answer in the form/ }[action] ?? /(Filled in|Changed) .*Check the form/);
+        after.push(await page.evaluate(() => {
+          const pane = document.querySelector('.crosscheck-pane:has(.crosscheck-describe)');
+          return {
+            fields: [...pane.querySelectorAll('input, select, textarea')].map(e => [e.dataset.field, e.type === 'checkbox' ? e.checked : e.value]), open: [...pane.querySelectorAll('details')].map(e => e.open),
+            exact: pane.querySelector('[data-action="show-draft-text"]').getAttribute('aria-expanded'), entries: pane.querySelectorAll('.crosscheck-describe-entry').length,
+            focus: document.activeElement.dataset.field ?? document.activeElement.dataset.action ?? document.activeElement.tagName,
+            asked: window.t.asked.length, calls: window.t.calls, saved: window.t.state.agents,
+          };
+        }));
+      }
+      assert.deepEqual(after[1], after[0], `${width}x${height}`);
+      assert.equal(after[1].fields.find(([name]) => name === 'folder-names')[1], false);
+    }
+  });
+
+  await check('A double click still marks a word, and still works on one control', async () => {
+    await make();
+    await field('wish').fill('Sortable');
+    const { x, y } = await field('wish').boundingBox();
+    await page.mouse.dblclick(x + 30, y + 18);
+    assert.equal(await field('wish').evaluate(e => e.value.slice(e.selectionStart, e.selectionEnd)), 'Sortable');
+    // On its words and then on the box itself: that is one control.
+    await at('.crosscheck-describe .crosscheck-tick').dblclick();
+    assert.equal(await field('folder-names').isChecked(), false, 'on and off again');
+    await at('.crosscheck-describe .crosscheck-tick').click();
+    assert.equal(await field('folder-names').isChecked(), true);
+  });
+
   await check('Keyboard and names for a screen reader', async () => {
     await make();
     await at('[data-action="example"]').first().focus();
