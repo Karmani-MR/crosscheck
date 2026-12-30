@@ -9,8 +9,6 @@ import { mayRemember, plain } from './context-adapter';
 export const anchorText = (t: string) => plain(t.replace(/\r\n?/g, '\n')).toLowerCase();
 import { foreignProperties, hasOptOut, isMemoryNote, noteBody, noteName, renderNote } from './note';
 import { PLACE_STEP, Records, normalize, type PrivateIO } from './records';
-/** Keyed hashes one check may spend on watched words (about 0.1 s here), and one usable() call on all of them. Past that the memory pauses. */
-const SCAN_BUDGET = 40_000, SCAN_BUDGET_ALL = 120_000;
 import { steadyPrivate, steadyVault } from './steady';
 import type { Memory, MemoryRecord, Source } from './types';
 
@@ -90,8 +88,7 @@ export class MemoryBook {
    * One check of a memory's source for every path that stores or gives out: approve, corrections, reapprove, both keeps, usable.
    * Only through the connector. A gone source counts only if Marc kept the memory without it (or is about to).
    */
-  private async gate(s: Source, ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser' | 'stillMissing'>, o: { keptWithoutSource?: boolean; anchor?: MemoryRecord['anchor']; id?: string } = {}): Promise<Gate> {
-    if (!this.inUsable) this.budget = { left: SCAN_BUDGET };
+  private async gate(s: Source, ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser' | 'stillMissing'>, o: { keptWithoutSource?: boolean; anchor?: MemoryRecord['anchor']; id?: string; changedOk?: boolean } = {}): Promise<Gate> {
     if (s.kind === 'typed') return { ok: true, gone: false, final: () => true };
     const path = s.path;
     if (ctx.excluded(path)) return { ok: false, why: 'excluded-source' };
@@ -106,40 +103,39 @@ export class MemoryBook {
     // The connector's password warnings count every time, not only when the memory was made.
     if (opened.passwordPlace || (opened.personal?.includes('possible password') && !opened.passwordLines?.length)) return { ok: false, why: 'secret' };
     if (o.anchor) {
-      const where = this.anchorIn(opened, o.anchor, o.id);
+      const where = await this.anchorIn(opened, o.anchor, o.id);
       if (where === 'password') return { ok: false, why: 'secret' };
-      if (where === 'gone') return { ok: false, why: 'source-changed' };
+      // Keep after a change lets go of words that are gone, never of words on a password line.
+      if (where === 'gone' && !o.changedOk) return { ok: false, why: 'source-changed' };
     }
     const print = opened.print;
     return { ok: true, gone: false, opened, final: () => !ctx.excluded(path) && ctx.stillForUser(path, print) === undefined };
   }
   /** Where each memory's words were last found, in this session only. Never written anywhere. */
   private seen = new Map<string, number>();
-  private inUsable = false;
-  /** Keyed hashes one check may spend looking for watched words; usable() shares one budget across all memories. */
-  private budget = { left: SCAN_BUDGET };
   /**
-   * Whether the selected words are still in the source. Same rule as Remember this: if they appear on any line the connector flags for passwords, the memory pauses.
-   * Looked for first where they were last seen (in memory) or at their stored rough place; a scan that runs out of budget counts as gone, so the memory pauses.
+   * Whether the selected words are still in the source. Same rule as Remember this: if they appear on any line the connector flags for passwords,
+   * or lie partly on one, it is 'password', whatever else is found. The search always finishes, so the answer never depends on how long it took.
    */
-  private anchorIn(opened: OpenedNote, anchor: NonNullable<MemoryRecord['anchor']>, id?: string): 'found' | 'password' | 'gone' {
-    const find = (text: string, first?: number) => this.records.findAnchor(anchorText(text), anchor, this.budget, first);
+  private async anchorIn(opened: OpenedNote, anchor: NonNullable<MemoryRecord['anchor']>, id?: string): Promise<'found' | 'password' | 'gone'> {
+    const full = anchorText(opened.text);
+    const hint = (id !== undefined ? this.seen.get(id) : undefined) ?? (anchor.place !== undefined ? anchor.place * PLACE_STEP : 0);
+    const k = await this.records.findAnchor(full, anchor, hint);
+    if (k < 0) return 'gone';
+    if (id !== undefined) this.seen.set(id, k);
     const lines = opened.passwordLines ?? [];
     if (lines.length) {
-      // The watched words on a flagged line, checked one short line at a time.
-      for (const r of lines) { const k = find(opened.text.slice(r.from, r.to)); if (k === -2) return 'gone'; if (k >= 0) return 'password'; }
-      // Partly on a flagged line: in the note, but not in any stretch between flagged lines.
+      // The matched words as plain text, compared by plain string search: on a flagged line, or in no stretch between flagged lines (so partly on one).
+      const words = full.slice(k, k + anchor.length);
+      if (lines.some(r => anchorText(opened.text.slice(r.from, r.to)).includes(words))) return 'password';
       const cuts = [...lines].sort((a, b) => a.from - b.from); let at = 0; const parts: string[] = [];
       for (const r of cuts) { parts.push(opened.text.slice(at, r.from)); at = Math.max(at, r.to); }
       parts.push(opened.text.slice(at));
-      let clean = false;
-      for (const part of parts) { const k = find(part); if (k === -2) return 'gone'; if (k >= 0) { clean = true; break; } }
-      if (!clean) return find(opened.text) >= 0 ? 'password' : 'gone';
+      const count = (s: string) => { let c = 0; for (let i = s.indexOf(words); i >= 0; i = s.indexOf(words, i + 1)) c++; return c; };
+      // Every place the words appear must lie wholly in a stretch between flagged lines; one that spans a cut lies partly on a flagged line.
+      if (count(full) > parts.reduce((sum, part) => sum + count(anchorText(part)), 0)) return 'password';
     }
-    const hint = (id !== undefined ? this.seen.get(id) : undefined) ?? (anchor.place !== undefined ? anchor.place * PLACE_STEP : undefined);
-    const k = find(opened.text, hint);
-    if (k >= 0 && id !== undefined) this.seen.set(id, k);
-    return k >= 0 ? 'found' : 'gone';
+    return 'found';
   }
 
   private checks(d: Draft, ctx: Context) {
@@ -272,7 +268,7 @@ export class MemoryBook {
   async keepAfterSourceChanged(id: string, ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser' | 'stillMissing'>) {
     const m = this.records.file.memories.find(r => r.id === id); if (!m) return false;
     // The source must still be usable now; only the watched words are let go.
-    const g = await this.gate(m.source, ctx, { keptWithoutSource: m.keptWithoutSource });
+    const g = await this.gate(m.source, ctx, { keptWithoutSource: m.keptWithoutSource, anchor: m.anchor, id: m.id, changedOk: true });
     if (!g.ok || !g.final()) return false;
     const before = this.records.snapshot(); delete m.anchor; await this.records.saveOrUndo(before); return true;
   }
@@ -321,8 +317,6 @@ export class MemoryBook {
   /** Memories that may be used now, and those that need Marc first. A note without a matching record is never used. */
   async usable(ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser' | 'stillMissing'>) {
     const fileMoved = this.records.moved(this.vaultPath, this.folder);
-    this.inUsable = true; this.budget = { left: SCAN_BUDGET_ALL };
-    try {
     type Why = 'changed' | 'moved' | 'paused' | 'source-excluded' | 'source-changed' | 'missing' | 'no-record' | 'records-unreadable';
     const memories: Memory[] = [], needsApproval: { id: string | null; path: string; why: Why }[] = [];
     const known = new Set<string>(); let cleared = false;
@@ -356,7 +350,6 @@ export class MemoryBook {
     const out = this.stillUsable(memories, ctx, prints);
     for (const m of [...out.memories]) if (finals.has(m.id) && !finals.get(m.id)!()) { out.memories.splice(out.memories.indexOf(m), 1); out.paused.push({ id: m.id, path: m.path, why: 'source-excluded' }); }
     return { memories: out.memories, needsApproval: [...needsApproval, ...out.paused], prints };
-    } finally { this.inUsable = false; }
   }
   /**
    * Answers at once and reads nothing: keeps only memories whose source may still be used and is what was opened,

@@ -4,8 +4,8 @@ import type { RecordFile } from './types';
 
 export interface PrivateIO { read(name: string): Promise<string | null>; write(name: string, text: string): Promise<void> }
 const RECORDS = 'memory-records.json', KEY = 'memory-key';
-/** How far each way from the hint the scan looks before it looks everywhere. */
-const NEAR = 4096;
+/** The longest the anchor search runs before it lets the window draw again. */
+const SLICE_MS = 8;
 /** The rough place is stored in steps of this many characters, never the exact offset. */
 export const PLACE_STEP = 256;
 
@@ -30,21 +30,19 @@ export class Records {
   /** Keyed hash, so a short fact can't be guessed from it. */
   hash(text: string) { return createHmac('sha256', this.key).update(normalize(text)).digest('hex'); }
   /**
-   * Where the anchored words are in text, or -1. Looks first at `first` (an offset Crosscheck remembers in memory only, or the stored rough place),
-   * then around it, then everywhere, spending at most budget.left keyed hashes. Only the keyed HMAC is compared; nothing else is derived from the words.
-   * If the budget runs out first it gives -2, and the caller treats the words as gone, so the memory pauses.
+   * Where the anchored words are in text, or -1. Only the keyed HMAC is compared; nothing else is derived from the words.
+   * It looks outward from `first` (where Crosscheck last saw them, in memory only, or the stored rough place) until it has tried every offset,
+   * so a prepend or an edit elsewhere only moves where it is found. It always finishes the search, and yields to the window every few milliseconds instead of blocking it.
    */
-  findAnchor(text: string, anchor: { hash: string; length: number }, budget: { left: number }, first?: number): number {
+  async findAnchor(text: string, anchor: { hash: string; length: number }, first = 0): Promise<number> {
     const n = anchor.length, last = text.length - n;
     if (n <= 0 || last < 0) return -1;
-    const tried = new Set<number>();
-    const at = (k: number) => { if (k < 0 || k > last || tried.has(k)) return false; tried.add(k); budget.left--; return this.hash(text.slice(k, k + n)) === anchor.hash; };
-    if (first !== undefined) {
-      const c = Math.min(Math.max(0, Math.round(first)), last);
-      // Outward from the hint, up to a few thousand characters each way.
-      for (let d = 0; d <= NEAR; d++) { if (budget.left <= 0) return -2; if (at(c - d)) return c - d; if (d && at(c + d)) return c + d; }
+    const c = Math.min(Math.max(0, Math.round(first)), last);
+    let since = Date.now();
+    for (let d = 0; c - d >= 0 || c + d <= last; d++) {
+      for (const k of d ? [c - d, c + d] : [c]) if (k >= 0 && k <= last && this.hash(text.slice(k, k + n)) === anchor.hash) return k;
+      if (Date.now() - since >= SLICE_MS) { await new Promise(r => setTimeout(r, 0)); since = Date.now(); }
     }
-    for (let k = 0; k <= last; k++) { if (tried.has(k)) continue; if (budget.left <= 0) return -2; if (at(k)) return k; }
     return -1;
   }
   /** True when the vault or memory folder moved, or this is another computer: nothing is used until Marc confirms. */

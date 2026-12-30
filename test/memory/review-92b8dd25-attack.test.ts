@@ -61,7 +61,7 @@ test('no rolling hash: an anchor stores only the keyed HMAC, the length and a ro
   assert.equal(m.priv.get('memory-records.json')!.includes('roll'), false);
 });
 
-test('a scan that would pass its budget pauses the memory instead of blocking the window', async () => {
+test('the anchor search on a 2 MB note always finishes and never blocks the window for long', async () => {
   const { MemoryBook } = await load('src/memory/index.ts');
   const m = makeMemoryEnv();
   let text = 'Fact alpha one.';
@@ -69,13 +69,18 @@ test('a scan that would pass its budget pauses the memory instead of blocking th
   const b = await MemoryBook.open({ vault: m.vault, priv: m.io, vaultPath: '/v', chatFolder: 'Crosscheck' });
   const d = b.draft('Fact alpha one.', { kind: 'note', path: 'Work/Big.md', origin: 'marc' }, ctx, 'Fact alpha one.');
   assert.equal((await b.approve(d.id, ctx)).ok, true);
-  // 2 MB of other text with the fact at the very end, far from its stored place.
+  // 2 MB of other text before the fact, far from its stored place.
   text = 'Ordinary project notes about weekly meetings. '.repeat(45_000) + 'Fact alpha one.';
-  const t0 = performance.now(); const u = await b.usable(ctx); const ms = performance.now() - t0;
-  console.log('[budget] 2 MB, fact far from its place:', ms.toFixed(1), 'ms', u.needsApproval.map((n: { why: string }) => n.why));
-  assert.ok(ms < 1500, `usable() took ${ms} ms`);
-  assert.equal(u.memories.length, 0, 'not found within budget: paused, not used');
+  // The longest stretch without the window getting a turn, measured by a timer that should fire every 10 ms.
+  let worst = 0, tick = performance.now();
+  const timer = setInterval(() => { const now = performance.now(); worst = Math.max(worst, now - tick); tick = now; }, 10);
+  const u = await b.usable(ctx);
+  clearInterval(timer);
+  console.log('[search] 2 MB, fact far from its place: longest block', worst.toFixed(1), 'ms', 'found', u.memories.length);
+  assert.equal(u.memories.length, 1, 'found, however far it moved');
+  assert.ok(worst < 250, `the window was blocked for ${worst} ms`);
 });
+
 test('K4b [POSITIVE]: old records without roll still match unchanged source, pause on edit, and pause on password line', async () => {
   const { MemoryBook } = await load('src/memory/index.ts');
   const m = makeMemoryEnv();
