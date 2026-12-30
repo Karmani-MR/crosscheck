@@ -1,6 +1,6 @@
 /** How often the right note is found, and how often another one is. Use: node_modules/.bin/tsx test/context/rate.ts [--misses] */
 import { Finder, type Ask, type Bounds } from '../../src/context/index';
-import { personalDetails } from '../../src/context/private';
+import { hideKeys, warnings } from '../../src/context/private';
 import { EXCLUDED } from './notes';
 import { LIFE } from './people';
 import { ABOUT_ME, OTHER_WORDS, QUESTIONS, type Asked } from './questions';
@@ -33,14 +33,19 @@ if (process.argv[1]?.endsWith('rate.ts')) {
   }
   const kinds = new Map<string, number>();
   let lost = 0, caught = 0;
+  const passwords: string[] = [];
   for (const { name, text, detail } of LIFE) {
-    const found = personalDetails(`${name}\n${text}`);
+    // Told apart, because a likely password is a reason of its own.
+    const all = warnings(`${name}.md`, text).details, found = all.filter(kind => kind !== 'possible password');
+    if (!detail && all.length > found.length) passwords.push(name);
     if (detail ? !found.length : found.length) console.log(detail ? 'missed' : 'left out for nothing', name, found.join(', '));
     if (detail && found.length) caught++;
     if (!detail && found.length) { lost++; for (const kind of found) kinds.set(kind, (kinds.get(kind) ?? 0) + 1); }
   }
   const useful = LIFE.filter(n => !n.detail).length;
   console.log('people, money and work', JSON.stringify({ useful, lost, byReason: Object.fromEntries(kinds), withDetail: LIFE.length - useful, caught }));
+  const vault = Object.entries(bigVault()), odd = vault.filter(([path, text]) => warnings(path, hideKeys(text).text).details.includes('possible password')).map(([path]) => path);
+  console.log('left out as a possible password', JSON.stringify({ useful, ofThem: passwords, vault: vault.length, inIt: odd }));
   const { notes, broad } = await finder.find(asking(ABOUT_ME));
   console.log('about me, nothing marked', JSON.stringify({ notes: notes.length, broad }));
 }

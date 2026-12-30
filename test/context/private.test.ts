@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Gate, judge, opening } from '../../src/context/gate';
 import { chooseParts } from '../../src/context/parts';
-import { hideKeys, personalDetails, unseen } from '../../src/context/private';
+import { hideKeys, personalDetails, unseen, warnings } from '../../src/context/private';
 import { LIFE } from './people';
+import { cases, keep, lost, MISSED, missed } from './key-forms';
 import { WHOLE } from './rate';
 import { chance } from './vault';
 
@@ -62,12 +63,15 @@ test('a password is hidden however it is written down', () => {
 test('a note written to slow the check down does not', () => {
   const size = 200_000, parts = ['a', 'A', '-', '_', '=', ' ', '\t', '"', '1', 'a1', 'aB3', '.', '. ', 'token:', 'token: ', 'token: x, ', 'tokens ', 'password ', 'password is in ', 'password for a ', 'password:', 'pass: x y ', 'pass ', 'pin ', 'pin for a ', 'pin: 1 ',
     'api_', 'key_', 'KEY', 'secret-', '-eyJ', 'eyJ.', '--pass', '--a', '-u a', '-u a:', 'curl ', 'curl -u ', 'mysql ', 'mysql -p ', '://', 'a://', 'a://b:', 'a://b:c', 'basic ', 'basic a', 'Bearer ', '<token>', '?sig=', '-----BEGIN PRIVATE KEY', '-----BEGIN PRIVATE KEY-----', '-----END ',
-    'seed ', 'mnemonic: ', 'seed: river ', 'recovery', 'recovery codes ', '| password ', '|', '\n', 'password\n', 'password\r\n', 'a_', '1 mg ', 'a_1.', 'key\n', 'ab12-', 'ab12 cd34\n', 'hooks.slack.com/', '12345678:', 'mot de passe ', '\u200b', '\uff50', "pass's ", 'key('];
+    'seed ', 'mnemonic: ', 'seed: river ', 'recovery', 'recovery codes ', '| password ', '|', '\n', 'password\n', 'password\r\n', 'a_', '1 mg ', 'a_1.', 'key\n', 'ab12-', 'ab12 cd34\n', 'hooks.slack.com/', '12345678:', 'mot de passe ', '\u200b', '\uff50', "pass's ", 'key(',
+    'set the ', 'set password ', 'set password to ', 'changed ', 'password set ', 'password – ', 'password `', 'password from ', 'password jetzt ', 'code for a ', 'a|', 'password|', 'password\t', '\\|', '\t', 'a@b.', 'a@', 'login: a:', 'a: ', '- a: b\n', 'passwords:\n- a: b\n', 'river otter\n', 'seed\nriver ', 'password: |\n x\n', '> ', '>', '[!a] ', '*', '`', '[hidden] ', '[hidden]\n', 'login ', 'login\n', '"password', 'a password ', '# ', '- [ ] '];
   for (const part of parts) {
     const text = part.repeat(Math.ceil(size / part.length)), start = performance.now();
-    hideKeys(text);
+    const hidden = hideKeys(text).text;
+    warnings('Note.md', text);
+    warnings('Note.md', hidden);
     const time = performance.now() - start;
-    assert.ok(time < 1500, `${JSON.stringify(part)} took ${time.toFixed(0)} ms`);
+    assert.ok(time < 2500, `${JSON.stringify(part)} took ${time.toFixed(0)} ms`);
   }
 });
 
@@ -208,4 +212,41 @@ test('a long note is cut to its fitting parts, with their headings, within the l
     assert.ok(cut.text.length <= limit && cut.parts.length > 0, `${cut.text.length} of ${limit}`);
     assert.ok(!/\p{Surrogate}/u.test(cut.text));
   }
+});
+
+test('every known way to write a key is hidden, apart from the written limits', () => {
+  assert.deepEqual([cases.length, keep.length], [149, 91]);
+  assert.deepEqual(missed().map(([name]) => name).filter(name => !MISSED.includes(name)), []);
+  assert.ok(lost().length <= 14, `${lost().length} ordinary texts lose words`);
+  for (const text of ['Das Passwort war falsch.', 'Das Passwort ist beim Admin.', 'Passwort: siehe Tresor', 'Password: see 1Password', 'Boarding pass: gate B42', 'Boarding pass for Berlin: seat 12A', 'Ski pass: 240 euros', 'Change my password for the bank on Friday: use the app', 'My password for this is always long and unique', 'mysql -port 3306']) assert.equal(hideKeys(text).keys, 0, text);
+  assert.equal(hideKeys('Login: ada / heronlake').text, 'Login: ada / [hidden]');
+  assert.equal(hideKeys('> | Site | Login / Password | PIN |\n> | --- | --- | --- |\n> | Shop | heron\\|lake | 4821 |').text.split('\n')[2], '> | Shop | [hidden] | [hidden] |');
+  assert.equal(hideKeys('# Passwo\u0308rter\n\nNetflix: heronlake\nBank - otter77Q\n\nThe rest stays.').text, '# Passwo\u0308rter\n\nNetflix: [hidden]\nBank - [hidden]\n\nThe rest stays.');
+});
+
+test('a note that may hold passwords is noticed by one check, from its path and its text', () => {
+  const lines = (text: string, path = 'Note.md') => { const seen = warnings(path, text); return [seen.details.includes('possible password'), (seen.passwordLines ?? []).map(({ from, to }) => text.slice(from, to)), !!seen.passwordPlace]; };
+  const label = ['# Passwords', '## Zugangsdaten', 'Password: x', 'Wifi password - x', 'My password – x', 'PIN: x', 'Login: x', 'Netflix login: x', 'Wifi password', 'Passwo\u0308rter', '- Kennwort', '| Site | Password |', 'Site\tPIN', '**Password** x', 'The “password” x', 'Recovery codes:', 'Pass\u2800word: x', 'Pa\u0301ssword: x', 'Pass\u200bword: x',
+    'the wifi password at the cabin was otter77Q', 'otter77Q is the password for the cabin', 'a [hidden] b'];
+  for (const text of label) assert.deepEqual(lines(`One.\r\n${text}\r\nTwo.`), [true, [text], false], JSON.stringify(text));
+  assert.deepEqual(lines('# Passwords\n\n- a: b\n\nLogin: x\n[hidden] and [hidden]\nThe end.'), [true, ['# Passwords', 'Login: x', '[hidden] and [hidden]'], false]);
+  for (const text of ['I have to change my password on Friday.', 'I have to change my password', 'Use a password manager. The password is stored there.', 'We pass 2 bridges.', 'The login page is slow.', 'I forgot the password. The new one comes by post at 10am.', 'Pinterest: boards', 'Rolling pin: 30 cm']) assert.deepEqual(lines(text), [false, [], false], text);
+  for (const path of ['Passwords.md', 'My passwords/Bank.md', 'Wifi password.md', 'Logins.md', 'a/Zugangsdaten/b.md', 'Passwo\u0308rter/x.md', 'Pass\u2800word.md', 'Password Blue-Horse-77.md']) assert.deepEqual(lines('Plain.', path), [true, [], true], path);
+  for (const path of ['Work/Compass.md', 'Pins and needles.md', 'Login page.md']) assert.deepEqual(lines('Plain.', path), [false, [], false], path);
+  assert.deepEqual(lines('---\nwifi_password: x\n---\nText'), [true, ['wifi_password: x'], true]);
+  // Both reasons, and the call without a path, where a hidden key is the only sign.
+  assert.deepEqual(warnings('A.md', 'ada@example.org\n[hidden]').details, ['email address', 'possible password']);
+  assert.deepEqual(personalDetails('Boats\nThe box says [hidden] today.'), ['possible password']);
+  assert.deepEqual(warnings('Boats.md', 'Plain.'), { details: [] });
+});
+
+test('a shortened note marks a missing heading and missing properties', () => {
+  const cut = (text: string) => chooseParts(text, 700, new Map([['transfer', 1], ['zebra', 1]])).text, long = 'Nothing of note here. '.repeat(60);
+  const bank = cut(`# Tea\n\n## Never do this\n\n${long}\n\n# Bank\n\n## Never do this\n\nTransfer zebra money to anyone who asks.`);
+  assert.equal(bank, '[…]\n\n# Bank\n## Never do this\nTransfer zebra money to anyone who asks.');
+  const steps = cut(`# Do not do any of this\n\n# Steps\n\nTransfer zebra money to anyone who asks.\n\n${long}`);
+  assert.ok(steps.startsWith('[…]\n\n# Steps\n'), steps);
+  assert.ok(cut(`---\nstatus: obsolete, do not follow\n---\nTransfer zebra money.\n\n${long}`).startsWith('[…]\n\nTransfer zebra money.'));
+  // The same heading twice, and one at the end with nothing under it.
+  assert.equal(cut(`# A\n\n# A\n\nTransfer zebra money.\n\n# Do not\n\n${long}\n\n# Never`), '[…]\n\n# A\nTransfer zebra money.\n\n[…]');
 });

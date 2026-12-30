@@ -422,3 +422,51 @@ test('from a real folder: links that lead out are refused, and nothing is writte
     assert.equal(await diskReader(root)('Shop/Rain policy.md', () => false), null);
   } finally { Object.assign(console, old); rmSync(base, { recursive: true, force: true }); }
 });
+
+test('a note that may hold a password starts left out until he has seen this text', async () => {
+  const { finder, shelf } = await finderOf({ 'Work/Cabin.md': 'Heron cabin.\nPassword heronlake\nwifi password: otter77Q\nBring boots.', 'Passwords/Heron.md': 'heron and otter' });
+  const [cabin] = (await finder.find(asking('heron cabin boots'))).notes, saw = (await finder.open('Work/Cabin.md'))!;
+  assert.deepEqual([cabin!.path, cabin!.state, cabin!.why, cabin!.personal, cabin!.hidden], ['Work/Cabin.md', 'left-out', 'personal', ['possible password'], 1]);
+  assert.ok(!cabin!.reason.includes('otter77Q') && !cabin!.reason.includes('hidden'));
+  assert.throws(() => asBlock([cabin!]), /left out/);
+  assert.deepEqual(saw.passwordLines!.map(({ from, to }) => saw.text.slice(from, to)), ['wifi password: [hidden]']);
+  assert.deepEqual([cabin!.passwordLines, cabin!.passwordPlace, saw.personal], [saw.passwordLines, undefined, ['possible password']]);
+  const named = (await finder.find(asking('otter', { added: [{ path: 'Passwords/Heron.md' }] }))).notes.find(n => n.path === 'Passwords/Heron.md')!;
+  assert.deepEqual([named.state, named.passwordPlace, named.passwordLines], ['left-out', true, undefined]);
+  for (const from of ['added', 'last', 'always'] as const) {
+    const with_ = async (print: string) => (await finder.find(asking('nothing', { [from]: [{ path: 'Work/Cabin.md', print }] }))).notes[0]!;
+    const one = await with_(saw.print);
+    assert.equal(one.state, 'included', from);
+    assert.ok(!asBlock([one]).includes('passwordLines') && !asBlock([one]).includes('otter77Q'));
+    assert.equal((await with_('old')).state, 'left-out', from);
+  }
+  // Judged by the whole note, also when only a part of it fits, and by the text it has now.
+  shelf.files['Work/Long.md'] = `The zebrafish swims.\n\n${'Words about nothing. '.repeat(500)}\n\nWifi password\n\nheronlake`;
+  finder.changed('Work/Long.md');
+  await finder.ready();
+  const long = (await finder.find(asking('zebrafish'))).notes[0]!;
+  assert.ok(long.shortened && !long.text.includes('Wifi') && long.state === 'left-out');
+});
+
+test('choices that cannot be read close the finder, and only a real yes opens the vault or the chats', async () => {
+  for (const bad of [{ fixed: undefined }, { excluded: null }, { folders: null }, { missing: undefined }, { excluded: [1] }]) {
+    const { finder } = await finderOf({ 'A.md': 'heron' });
+    assert.ok(await finder.open('A.md'));
+    finder.use({ ...WHOLE, excluded: [], ...bad } as never);
+    assert.equal(await finder.open('A.md'), undefined, JSON.stringify(bad));
+    assert.equal((await finder.find(asking('heron'))).state, 'off');
+  }
+  const { finder } = await finderOf({ 'A.md': 'heron', 'Chat.md': '---\ncrosscheck: 1\n---\nheron' });
+  finder.use({ ...WHOLE, excluded: [], chats: 'false' } as never);
+  await finder.ready();
+  assert.deepEqual(await paths(finder, 'heron'), ['A.md']);
+  finder.use({ ...WHOLE, excluded: [], whole: 'false' } as never);
+  assert.equal((await finder.find(asking('heron'))).state, 'off');
+});
+
+test('1: a folder he really has stays usable, unless it looks like an excluded one', async () => {
+  const text = 'the heron stands', { finder } = await finderOf({ '1️⃣ Inbox/A.md': text, '👩‍💻 Work/B.md': text, 'Di\u200bary/C.md': text, 'Private\u200b/D.md': text, 'Private/E.md': text, 'Work/AGENTS\u200b.md': text }, { excluded: ['Private'] });
+  assert.deepEqual((await paths(finder, 'heron')).sort(), ['1️⃣ Inbox/A.md', 'Di\u200bary/C.md', '👩‍💻 Work/B.md'].sort());
+  // Handed in, but not in the vault's own list.
+  for (const path of ['Private\u200b/D.md', 'Private\u200b/E.md', '1️⃣ In\u200bbox/A.md', '1️⃣ Inbox\\A.md']) assert.equal(await finder.open(path), undefined, JSON.stringify(path));
+});

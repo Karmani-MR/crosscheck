@@ -1,7 +1,7 @@
 import { digest } from '../agent-files/guard';
 import { Gate, judge, opening, type Bounds, type Kind } from './gate';
 import { chooseParts, type Part } from './parts';
-import { hideKeys, personalDetails, unseen, type Detail } from './private';
+import { hideKeys, unseen, warnings, type Detail, type Warnings } from './private';
 import { WordIndex } from './word-index';
 import { asked, stopped, words } from './words';
 
@@ -53,6 +53,9 @@ export interface Found {
   state: 'included' | 'left-out';
   why?: 'personal' | 'changed' | 'unreadable' | 'no-room';
   personal: Detail[];
+  /** The lines of the whole note, as `open` gives it, that may hold a password, and whether its name, folder or a property says so. For the screen only. */
+  passwordLines?: Warnings['passwordLines'];
+  passwordPlace?: true;
   parts: Part[];
   /** What would be sent, with the headings of its parts and marks where something is missing. */
   text: string;
@@ -87,6 +90,7 @@ const LEAST = 300, SLICE = 8;
 const LINKED = 0.6, LINKING = 0.5, STEP = 0.2, HUB = 25;
 const WEAK_SHARE = 0.34, WEAK_SCORE = 0.5;
 
+const reasons = (path: string, text: string) => { const { details: personal, ...password } = warnings(path, text); return { personal, ...password }; };
 interface Read { name: string; text: string; hidden: number }
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
 const about = /\b(?:about|know) (?:me|myself)\b|\bwho am i\b|\b(?:über|ueber) mich\b|\bwer bin ich\b/i;
@@ -115,10 +119,11 @@ export class Finder {
 
   constructor(private shelf: Shelf, private options: { parseYaml?: (text: string) => unknown; pause?: () => Promise<void> } = {}) {}
 
-  /** What may be used from now on. Without it the finder is off and forgets everything. */
+  /** What may be used from now on. Without it, or if it cannot be read, the finder is off and forgets everything. */
   use(bounds?: Bounds) {
     this.forget();
-    this.gate = bounds && new Gate(structuredClone(bounds));
+    this.gate = undefined;
+    try { this.gate = bounds && new Gate(structuredClone(bounds)); } catch { return; }
     if (this.gate?.chosen) this.check();
   }
 
@@ -136,16 +141,17 @@ export class Finder {
   async ready() { while (this.work) await this.work; }
 
   /** The whole text of one note as he may see it, for the moment before he adds or marks it. For an agent, only from its folders. */
-  async open(path: string, only?: string[]): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } | undefined> {
+  async open(path: string, only?: string[]): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[]; passwordLines?: Warnings['passwordLines']; passwordPlace?: true } | undefined> {
     if (!this.gate?.chosen || this.check().length) return;
     const run = this.run, read = await this.look(path, only);
     if (run !== this.run || typeof read === 'string') return;
-    return { ...read, print: digest(read.text), unseen: unseen(read.name + read.text), personal: personalDetails(`${read.name}\n${read.text}`) };
+    return { ...read, print: digest(read.text), unseen: unseen(read.name + read.text), ...reasons(path, read.text) };
   }
 
   /** The exclusions that name nothing. While there is one, nothing is known. Once there is none, everything is read again. */
   private check() {
     this.there = new Set(this.shelf.notes());
+    this.gate!.listed = this.there;
     const missing = this.gate!.unsure([...this.shelf.folders(), ...this.there]);
     this.checked = true;
     if (missing.length) { if (!this.empty) this.forget(); this.waiting.clear(); this.checked = true; }
@@ -252,12 +258,12 @@ export class Finder {
         return true;
       }
       if (shown && !shown(read)) return false;
-      const print = digest(read.text), personal = personalDetails(`${read.name}\n${read.text}`), known = saw === print;
+      const print = digest(read.text), { personal, ...password } = reasons(path, read.text), known = saw === print;
       const full = notes.length >= LIMITS.notes || left < Math.min(LEAST, read.text.length);
       const why = from === 'always' && !known ? 'changed' as const : personal.length && !known ? 'personal' as const : full ? 'no-room' as const : undefined;
       const chosen = chooseParts(read.text, Math.min(LIMITS.note, why ? LIMITS.note : left), weights);
       if (!why) left -= chosen.text.length;
-      notes.push({ path, name: read.name, from, reason, state: why ? 'left-out' : 'included', ...(why && { why }), personal, ...chosen, size: chosen.text.length, whole: read.text.length, hidden: read.hidden, unseen: unseen(read.name + read.text), origin: originOf(read.text), print });
+      notes.push({ path, name: read.name, from, reason, state: why ? 'left-out' : 'included', ...(why && { why }), personal, ...password, ...chosen, size: chosen.text.length, whole: read.text.length, hidden: read.hidden, unseen: unseen(read.name + read.text), origin: originOf(read.text), print });
       return true;
     };
 

@@ -20,6 +20,7 @@ const same = (path: string) => path.normalize('NFC');
 const bare = (key: string) => key.split('/').map(part => part.replace(/[ .]+$/, '').trimStart()).join('/');
 /** A backslash is a second way to write a folder, and a character that does not show makes one name look like another. An emoji keeps the ones it is made of. */
 export const oddPath = (path: string) => path.includes('\\') || invisible(path.replace(/\p{Zs}/gu, ' '));
+const HIDDEN_CHARS = new RegExp(`[${UNSEEN}]`, 'gu');
 const within = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
 
 /** Decides by its path alone whether a note may be used. Nothing of a note is read before this. */
@@ -28,8 +29,12 @@ export class Gate {
   private bad: string[] = [];
   private confirmed: Set<string>;
   private folded = new Map<string, string>();
+  /** The vault's own list. A name in it may have a character that does not show, because he may have such a folder. */
+  listed: ReadonlySet<string> = new Set();
 
   constructor(private bounds: Bounds) {
+    // Choices that cannot be read allow nothing.
+    for (const list of [bounds.folders, bounds.excluded, bounds.fixed, bounds.missing]) if (!Array.isArray(list) || !list.every(one => typeof one === 'string')) throw new Error('These choices cannot be read.');
     this.confirmed = new Set(bounds.missing.map(fold));
     for (const raw of [...bounds.excluded, ...bounds.fixed]) {
       if (!raw.trim()) continue; // An empty line in the settings names nothing.
@@ -39,8 +44,8 @@ export class Gate {
     }
   }
 
-  get chosen() { return this.bounds.whole || this.bounds.folders.some(folder => !!folder.replace(/\//g, '')); }
-  get chats() { return this.bounds.chats; }
+  get chosen() { return this.bounds.whole === true || this.bounds.folders.some(folder => !!folder.replace(/\//g, '')); }
+  get chats() { return this.bounds.chats === true; }
 
   /** Exclusions that name nothing in the vault any more. A renamed folder would lose its protection without a word. */
   unsure(there: Iterable<string>) {
@@ -64,7 +69,13 @@ export class Gate {
 
   excluded(path: string) {
     const parts = path.split('/'), key = bare(fold(path));
-    return oddPath(path) || parts.some(part => !part.trim() || part.trimStart().startsWith('.') || reserved(part) || reserved(bare(part)))
+    if (oddPath(path)) {
+      // Without them it must not look like something that is excluded or reserved.
+      if (path.includes('\\') || !this.listed.has(path)) return true;
+      const bareOf = (put: string) => path.replace(HIDDEN_CHARS, put).replace(/ +(?=\/|$)/g, '');
+      if (bareOf('') === path || this.excluded(bareOf('')) || this.excluded(bareOf(' '))) return true;
+    }
+    return parts.some(part => !part.trim() || part.trimStart().startsWith('.') || reserved(part) || reserved(bare(part)))
       || key.split('/').slice(0, -1).includes('templates')
       || this.closed.some(folder => within(key, folder));
   }
@@ -72,7 +83,7 @@ export class Gate {
   /** Exclusions are compared loosely and what is allowed exactly, so that a doubt never lets a note in. */
   allows(path: string, only?: string[]) {
     const inOne = (folders: string[]) => folders.some(folder => { const clean = same(folder).replace(/^\/+|\/+$/g, ''); return !!clean && within(same(path), clean); });
-    return /\.md$/i.test(path) && this.chosen && !this.excluded(path) && (this.bounds.whole || inOne(this.bounds.folders)) && (!only || inOne(only));
+    return /\.md$/i.test(path) && this.chosen && !this.excluded(path) && (this.bounds.whole === true || inOne(this.bounds.folders)) && (!only || inOne(only));
   }
 }
 

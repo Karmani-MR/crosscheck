@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { begun, oddPath, opening } from './gate';
+import { begun, opening } from './gate';
 
 const STEP = 4096, MOST = 1024 * 1024, PROPERTIES = 64 * 1024;
 const refuse = (): never => { throw new Error('This note cannot be read.'); };
@@ -11,9 +11,9 @@ const refuse = (): never => { throw new Error('This note cannot be read.'); };
  * It reads the opening properties first, and goes on only if `may` agrees.
  */
 export function diskReader(root: string) {
-  return async (path: string, may: (properties: string | null | undefined) => boolean): Promise<string | null> => {
+  const read = async (path: string, may: (properties: string | null | undefined) => boolean): Promise<string | null> => {
     const parts = path.split('/');
-    if (!isAbsolute(root) || oddPath(path) || parts.some(part => !part || part === '.' || part === '..')) refuse();
+    if (!isAbsolute(root) || /[\\\0]/.test(path) || parts.some(part => !part || part === '.' || part === '..')) refuse();
     const base = await realpath(root), full = join(base, ...parts);
     if ((await realpath(full)).normalize('NFC') !== full.normalize('NFC')) refuse();
     const file = await open(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -37,4 +37,6 @@ export function diskReader(root: string) {
       return text;
     } finally { await file.close(); }
   };
+  // What the system says about a failure has the path in it.
+  return async (...given: Parameters<typeof read>) => { try { return await read(...given); } catch { return refuse(); } };
 }
