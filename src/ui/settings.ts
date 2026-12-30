@@ -67,7 +67,8 @@ export class CrosscheckSettings extends PluginSettingTab {
     this.drawForm();
     this.addAgents();
     if (this.notes) this.notesPart = new NotesSettings(this.app, el, this.notes, store, this.notesDraft);
-    // SHARED MEMORY: its one call (ui/memory/settings-part.ts) goes here, right after the notes section.
+    // SHARED MEMORY: the section from ui/memory/settings-part.ts, right after the notes section.
+    { const memoryEl = el.createDiv(); void import('./memory/settings-part').then(m => m.drawMemorySettings(this.app, memoryEl)); }
 
     new Setting(el).setName('Folders').setHeading();
     const { folder, answers, taskFolder } = store.get().settings;
