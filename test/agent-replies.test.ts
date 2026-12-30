@@ -8,7 +8,7 @@ import { AgentLog } from '../src/app/agent-log';
 import { cut } from '../src/app/agents';
 import type { Plan } from '../src/app/agents-contract';
 import { monday, op, reply, says, test, text } from './agent-files/fixture';
-import { both, ids, refused, setup, value } from './agents-setup';
+import { both, ids, refused, setup, value, wait } from './agents-setup';
 import { AgentLog as Log030 } from './frozen/agent-log-0.3.0';
 
 type Setup = ReturnType<typeof setup>;
@@ -727,6 +727,23 @@ test('A folder of replies that is a link is neither read nor written, on loading
   assert.deepEqual([failed.state, failed.reply, failed.noteChanges], ['failed', '', 'none']);
   assert.match(failed.message, /is not a folder of its own/);
   assert.equal(s.read(monday), text); same();
+});
+
+test('Closed while an agent works: at the next start the run counts as one that changed no notes, and a later task is told so', async t => {
+  const s = setup(t, () => says('Never used.')), id = s.on(), runId = value(s.agents.run(planned(s, id, [])));
+  // The answer comes after closing, and is not used.
+  await s.begun(); s.close(); s.release(); await wait(700);
+  // Twice: the first start writes the message, the second only reads it. No wording is repeated here, because the code decides by its own.
+  for (let start = 0; start < 2; start++) {
+    const next = s.reopen(), run = s.last(next);
+    assert.deepEqual([run.id, run.state, run.noteChanges, run.changes, run.reply], [runId, 'interrupted', 'none', [], ''], run.message);
+    const { text: sent, earlier } = planned(s, id, [runId], {}, next);
+    assert.deepEqual(earlier.map(it => [it.run, it.included]), [[runId, true]]);
+    assert.match(sent, /No notes were changed\./, run.message);
+    assert.doesNotMatch(sent, /There is no record of its changes/, run.message);
+    s.close();
+  }
+  assert.equal(s.read(monday), text);
 });
 
 const replyName = (id: string) => `${createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`;
