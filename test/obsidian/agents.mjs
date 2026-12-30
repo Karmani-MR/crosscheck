@@ -111,7 +111,7 @@ try {
   const view = await agents('get');
   assert.deepEqual(view.historyProblems, []);
   assert.deepEqual(view.runs.map(r => r.state), ['interrupted', 'stopped', 'needs-you']);
-  assert.match(view.runs[0].message, /before Codex answered\. No notes were changed/);
+  assert.match(view.runs[0].message, /Your task may or may not have been sent\. Nothing was sent again\. This run changed no notes\./);
   assert.equal(asked().length, count);
   assert.equal(o.read(FLEET), fleet);
 
