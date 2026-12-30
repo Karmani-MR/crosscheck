@@ -58,8 +58,8 @@ export interface AgentDraft {
   instructions: string;
   /** Empty: Codex's own default. */
   model: string;
-  /** Subfolders are included. `create` needs `edit`. */
-  folders: { path: string; edit: boolean; create: boolean }[];
+  /** Subfolders are included. `create` needs `edit`. The whole vault is `whole` with the path `.`, and neither counts without the other. */
+  folders: { path: string; edit: boolean; create: boolean; whole?: true }[];
   enabled: boolean;
 }
 export interface AgentView extends AgentDraft {
@@ -188,3 +188,7 @@ export interface AgentChange {
   /** Notes that Undo of this change would move to the trash. */
   trashes: string[];
 }
+
+export const WHOLE_VAULT = 'Whole vault (all folders)';
+/** A folder as it is shown. */
+export const folderLabel = (path: string) => path === '.' ? 'the top of the vault' : path;

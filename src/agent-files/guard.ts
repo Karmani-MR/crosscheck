@@ -18,7 +18,16 @@ export function check(value: unknown, why: string): asserts value {
   if (!value) throw new Refusal(why);
 }
 
+/** The path of a whole-vault grant, and of the folder of a note at the top. No folder can have this name, and an empty path still means nothing. */
+export const TOP = '.';
+export const folderOf = (path: string) => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : TOP;
+export const joinPath = (folder: string, name: string) => folder === TOP ? name : folder + '/' + name;
+export const covers = (grant: { path: string; scope?: 'vault' }, folder: string) =>
+  grant.scope === 'vault' || folder === grant.path || folder.startsWith(grant.path + '/');
+
 export interface Grant {
+  /** Only on a whole-vault grant, together with the path `.`. */
+  scope?: 'vault';
   path: string;
   identity: string;
   edit: boolean;
@@ -161,6 +170,7 @@ export class Guard {
     check(typeof edit === 'boolean' && typeof create === 'boolean' && (!create || edit), 'Invalid folder grant.');
     check(directory(this.root, this.device) === this.vault, 'The vault has changed.');
     this.allowed(path);
+    if (path === TOP) return { scope: 'vault', path, identity: this.vault, edit, create };
     const parts = path.split('/');
     check(parts.length <= 16, 'Choose a shallower folder.');
     let dir = this.root, identity = this.vault;
@@ -181,8 +191,9 @@ export class Guard {
   // Bind every intervening folder, not just the top-level grant. Replacing a
   // selected subfolder must not redirect a pending write or a later Undo.
   within(grants: readonly Grant[], path: string): Grant {
-    const grant = grants.filter(g => path === g.path || path.startsWith(g.path + '/'))
-      .sort((a, b) => b.path.length - a.path.length)[0];
+    // A chosen folder says more than the whole vault.
+    const size = (g: Grant) => g.scope ? 0 : g.path.length;
+    const grant = grants.filter(g => covers(g, path)).sort((a, b) => size(b) - size(a))[0];
     check(grant, 'This folder is outside the allowed folders.');
     this.verify(grant);
     return this.bind(path, grant.edit, grant.create);
@@ -192,7 +203,7 @@ export class Guard {
   private locate(grant: Grant, name: string) {
     noteName(name);
     this.verify(grant);
-    this.allowed(grant.path + '/' + name);
+    this.allowed(joinPath(grant.path, name));
     const dir = join(this.root, grant.path);
     const exists = child(dir, name);
     const path = join(dir, name);

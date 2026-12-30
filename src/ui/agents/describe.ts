@@ -54,7 +54,11 @@ const restOf = ({ folders, model, enabled }: Readonly<AgentDraft>) => ({ folders
 
 /** How long a button that just came, or moved, ignores a press: the second click of a double click was not meant for it. */
 const SETTLE = 700;
-const RETRY = 'This press sent nothing. Press Ask again.';
+const RETRY = 'This press sent nothing. Press the button again.';
+
+/** The two tools built into Crosscheck that can write a draft. */
+const BUILT_IN = ['claude', 'codex'];
+const READY = ['answered', 'signed-in', 'testing'];
 
 /** What a press here works on. A label is the same as its field. */
 const control = (el: Element) => {
@@ -127,8 +131,12 @@ export class Describe extends Component {
   private pending?: Entry;
   /** Those whose words are not in the form in any way yet, oldest first: under way, failed, stopped, or with an answer that waits or was not used. */
   private open: Entry[] = [];
-  /** The one that was chosen because none is used in chats yet. */
+  /** The one that was chosen for him, once it was ready. */
   private start = '';
+  /** What was used in chats when that was chosen. */
+  private startFor = '';
+  /** The one from chats, once it was shown as working. */
+  private shownChat = '';
   /** An answer that is here, but not in the form. */
   private held?: Entry;
   /** The last answer that went into the form. Only this one can be undone. */
@@ -201,18 +209,9 @@ export class Describe extends Component {
     about.createDiv({ text: 'Let the AI see folder names' });
     about.createDiv({ cls: 'crosscheck-faint', text: 'It sees where each one is in this vault, such as Bookings/Archive, and can suggest some. You add each one yourself.' });
 
-    this.sent = el.createDiv({ cls: 'crosscheck-describe-sent' });
-    this.showText = button(el, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-draft-text', run: () => {
-      this.openText(this.showText.getAttribute('aria-expanded') !== 'true');
-      this.draw();
-    } });
-    this.openText(true);
-    // Not a text field, which could not mark a character that does not show.
-    this.exact = el.createDiv({ cls: 'crosscheck-exact-text', attr: { role: 'region', tabindex: '0' } });
-    named(this.exact, 'The exact text');
     this.error = el.createDiv({ cls: 'crosscheck-error' });
     const actions = el.createDiv({ cls: 'crosscheck-actions' });
-    this.ask = button(actions, { text: 'Ask', cls: 'crosscheck-main', action: 'ask-draft', run: () => { void this.send(); } });
+    this.ask = button(actions, { text: 'Create', cls: 'crosscheck-main', action: 'ask-draft', run: () => { void this.send(); } });
     const begin = () => performance.now() - (this.since.get(this.ask) ?? -SETTLE) < SETTLE ? -1 : this.revision;
     // While another button is held, pressing and releasing the left button both come as pointermove.
     const down = (e: PointerEvent) => {
@@ -243,7 +242,16 @@ export class Describe extends Component {
       about: this, began: () => this.wrong(''), visible: () => this.mic.visible(), words: text => this.said(text),
     }));
     actions.before(this.mic.line);
-    el.createDiv({ cls: 'crosscheck-faint', text: 'You get a draft to check. Nothing is saved or run. The agent itself runs on Codex, whichever AI writes the draft.' });
+    el.createDiv({ cls: 'crosscheck-faint', attr: { 'data-nocopy': '' }, text: 'No copying needed. The button sends exactly the text below, and the answer fills in the form. Nothing is saved until you press Save, and nothing is run. The agent itself runs on Codex.' });
+    this.sent = el.createDiv({ cls: 'crosscheck-describe-sent' });
+    this.showText = button(el, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-draft-text', run: () => {
+      this.openText(this.showText.getAttribute('aria-expanded') !== 'true');
+      this.draw();
+    } });
+    this.openText(true);
+    // Not a text field, which could not mark a character that does not show.
+    this.exact = el.createDiv({ cls: 'crosscheck-exact-text', attr: { role: 'region', tabindex: '0' } });
+    named(this.exact, 'The exact text');
   }
 
   onload() {
@@ -361,12 +369,18 @@ export class Describe extends Component {
     return this.offered().find(p => p.id === wanted);
   }
   private wanted() {
-    const own = this.wish.provider || this.help.store.get().settings.provider || this.start, offered = this.offered();
-    if (own) return own;
-    // Nobody was asked anything yet. One that is ready is chosen once, and then stays.
-    const ready = offered.find(p => ['answered', 'signed-in'].includes(p.state));
-    if (ready) this.start = ready.id;
-    return (ready ?? offered[0])?.id;
+    if (this.wish.provider) return this.wish.provider;
+    // Nothing was picked here. The one from chats if it can write drafts and works, otherwise Claude or Codex if one is ready.
+    // An AI that was shown as working stays, so it never changes under a button he has already read.
+    const chat = this.help.store.get().settings.provider, offered = this.offered(), mine = offered.find(p => p.id === chat);
+    if (mine && (mine.state === 'checking' || this.shownChat === chat)) return chat;
+    if (this.start && (!this.startFor || this.startFor === chat)) return this.start;
+    if (mine && usable(mine) && mine.state !== 'broken') return this.shownChat = chat;
+    const ready = offered.find(p => BUILT_IN.includes(p.id) && READY.includes(p.state))
+      ?? (chat ? undefined : offered.find(p => READY.includes(p.state)));
+    if (!ready) return chat || offered[0]?.id;
+    this.startFor = chat;
+    return this.start = ready.id;
   }
   private offered() { return this.help.store.get().providers.filter(p => !this.help.drafter.noDrafts(p.id)); }
 
@@ -458,7 +472,10 @@ export class Describe extends Component {
       if (missing) return;
       if (!plan) { this.sent.createDiv({ cls: blank ? 'crosscheck-faint' : '', text: blank ? 'What is sent, and to whom, shows here once you write something.' : problem }); return; }
       const parts = ['what you wrote here', filled && 'the name, job and instructions now in the form', last && `your last message${plan.note ? ' with the note it got' : ''}`, folders && `the ${plural(plan.folders?.length ?? 0, 'folder name')} in this vault that an agent may use`, 'fixed directions from Crosscheck'];
+      const { provider: chat } = this.help.store.get().settings, used = providers.find(p => p.id === chat);
+      if (used && !this.wish.provider && used.id !== id) this.sent.createDiv({ text: `${used.name}, which you use in chats, ${this.help.drafter.noDrafts(used.id) ? 'cannot write drafts' : 'is not ready'}. ${plan.name} is chosen here instead.` });
       this.sent.createDiv({ text: `${plan.name} gets ${list(parts.filter(p => typeof p === 'string'))}.` });
+      if (folders && !plan.folders?.length) this.sent.createDiv({ text: `${plan.name} gets no folder names, so it cannot suggest any. You choose the folders in the form.` });
       this.sent.createDiv({ cls: 'crosscheck-faint', text: `Not sent: ${list(['your notes', ...folders ? [] : ['the list of your folders'], ...last && !plan.note ? ['the note you got for your last message'] : [], 'older messages', 'other agents'])}.` });
       if (hidden.length) this.sent.createDiv({ text: `The text has ${plural(hidden.length, 'character')} that ${hidden.length === 1 ? 'does' : 'do'} not show: ${codes(hidden)}. The exact text marks ${hidden.length === 1 ? 'it' : 'them'}.` });
       this.sent.createDiv({ cls: 'crosscheck-faint', text: `${plan.adds} ${plan.where}.${plan.limits && ` ${plan.limits}`}${plan.model && ` Model: ${plan.model}.`}`.trim() });
@@ -494,7 +511,7 @@ export class Describe extends Component {
 
   private drawAsk() {
     const words = this.words(), name = this.chosen()?.name ?? 'an AI';
-    this.ask.lastElementChild!.setText(PARTS.some(p => words[p].trim()) ? `Ask ${name} to change the draft` : `Ask ${name} for a draft`);
+    this.ask.lastElementChild!.setText(PARTS.some(p => words[p].trim()) ? `Change the draft with ${name}` : `Create with ${name}`);
     const disabled = !this.plan || this.mic.busy || !!this.control;
     this.ask.setAttr('aria-disabled', String(disabled));
     if (disabled) this.clearAdvice();
@@ -744,7 +761,7 @@ export class Describe extends Component {
         if (before && old.size === rows.length && before.textContent === text) this.since.set(made, this.since.get(before) ?? -SETTLE); else this.hold(made);
       }
       if (dropped) offers.createDiv({ text: `${plural(dropped, 'suggested folder')} left out, because an agent cannot use ${dropped === 1 ? 'it or it does' : 'them or they do'} not exist.` });
-      if (!rows.length && !has.length) offers.createDiv({ text: 'It still needs a folder. You choose that in the form.' });
+      if (!rows.length && !has.length) offers.createDiv({ text: 'It still needs a folder. Choose the whole vault or some folders in the form.' });
     });
     if (held && !offers.contains(offers.doc.activeElement)) (offers.findAll('[data-idea]').find(row => row.dataset.idea === held)?.find('button') ?? this.text).focus({ preventScroll: true });
   }
