@@ -232,22 +232,22 @@ export class Finder {
    * False if that is not the question any more, now or once it is saved, so that he has to look again, or if he can only correct or remove it.
    * Also false if the settings do not have it any more, in this or another spelling, whatever else covers it: then only `corrected` or `drop` ends it. Fails if it could not be saved.
    */
-  confirm(entry: string, shown: string): Promise<boolean> {
-    return this.settle(entry, shown, () => !this.gate!.unreadable.has(entry) && this.memory.stands(entry));
+  confirm(entry: string, shown: string, beforeAnswer?: () => void): Promise<boolean> {
+    return this.settle(entry, shown, () => !this.gate!.unreadable.has(entry) && this.memory.stands(entry), beforeAnswer);
   }
 
   /**
    * He took the places in `now` over into the settings, and `use` has them. The same as `confirm` otherwise. False as well if the question is `unknown`,
    * if the settings do not cover every one of those places and all that it had, or if the exclusion is still there and can only be corrected or removed.
    */
-  corrected(entry: string, shown: string): Promise<boolean> {
-    return this.settle(entry, shown, (_, { now }) => this.memory.corrected(entry) && this.memory.covered(now) && !(this.memory.has(entry) && this.gate!.unreadable.has(entry)));
+  corrected(entry: string, shown: string, beforeAnswer?: () => void): Promise<boolean> {
+    return this.settle(entry, shown, (_, { now }) => this.memory.corrected(entry) && this.memory.covered(now) && !(this.memory.has(entry) && this.gate!.unreadable.has(entry)), beforeAnswer);
   }
 
   /** He took the exclusion out of the settings, was told that all it covered may be found then, and gives it up. The same as `confirm` otherwise. False as well while the settings, as `use` last got them, still have it, in this or another spelling: then `confirm` is the answer. "X/" is no spelling of "X", because it means only the folder. */
-  drop(entry: string, shown: string): Promise<boolean> { return this.settle(entry, shown, () => !this.memory.stands(entry)); }
+  drop(entry: string, shown: string, beforeAnswer?: () => void): Promise<boolean> { return this.settle(entry, shown, () => !this.memory.stands(entry), beforeAnswer); }
 
-  private async settle(entry: string, shown: string, may: (now: Named, question: Question) => boolean): Promise<boolean> {
+  private async settle(entry: string, shown: string, may: (now: Named, question: Question) => boolean, beforeAnswer?: () => void): Promise<boolean> {
     const { memory } = this, same = () => {
       if (!this.gate || memory !== this.memory) return;
       this.check();
@@ -266,6 +266,9 @@ export class Finder {
         this.held = this.state(memory.lists());
         const { open, missing } = memory.lists(), without = memory.without(entry, named);
         const lists = { open: open.filter(raw => raw !== entry), missing: [...missing, ...without] }, text = this.state(lists);
+        // Waiting for another answer (or retrying this one) gave sync time to arrive.
+        // Only an answer needs this check: tell must still protect new local questions.
+        beforeAnswer?.();
         await this.hand(lists, text);
         named = same();
         // If something else was saved in between, this has to be saved again.

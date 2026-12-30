@@ -23,21 +23,21 @@ function storage() {
 }
 
 /** The replacement is already there at startup. Only a late question tells B what happened. */
-async function pair(pending = false) {
+async function pair(pending = false, excluded = ['Private']) {
   const root = fs.mkdtempSync(path.join(tmpdir(), 'question-sync-')), dir = path.join(root, '.cfg'), a = storage(), b = storage();
   roots.push(root);
   for (const sub of ['Private', 'Away', '.cfg']) fs.mkdirSync(path.join(root, sub));
   fs.writeFileSync(path.join(root, moved), text);
   fs.writeFileSync(path.join(root, 'Private/New.md'), 'replacement');
   const source = noteLists(a, dir), lists = noteLists(b, dir);
-  source.save(none); lists.save(pending ? { open: ['Private'], missing: [] } : none);
+  source.save(none); lists.save(pending ? { open: [...excluded], missing: [] } : none);
   const own = path.join(dir, b.name()), foreign = path.join(dir, a.name());
   const shelf = withRaw({ notes: () => [moved, 'Private/New.md'], folders: () => ['Private', 'Away'], links: () => ({}),
     gone: diskLook(root), read: diskReader(root), stamp: diskStamp(root), version: () => 0 });
   const finder = new Finder(shelf, { pause: async () => {}, save: next => lists.save(next) });
   let scans = 0;
   const notes = new NotesConnector(finder, shelf, {
-    bounds: () => ({ whole: true, folders: [], excluded: ['Private'], fixed: ['.cfg'], chats: false, ...lists.read(['Private']) }),
+    bounds: () => ({ whole: true, folders: [], excluded, fixed: ['.cfg'], chats: false, ...lists.read(excluded) }),
     version: () => 0, about: () => ({}), allowed: () => true, always: () => [], unread: lists.unread, current: () => { scans++; return lists.current(); },
   });
   notes.refresh(); await finder.ready();
@@ -51,7 +51,7 @@ async function pair(pending = false) {
       save: () => notes.stillForUser(moved, user.print),
     };
   };
-  return { root, dir, own, foreign, lists, finder, notes, arrive, preview, scans: () => scans, restart: () => noteLists(b, dir).read(['Private']) };
+  return { root, dir, own, foreign, lists, finder, notes, arrive, preview, scans: () => scans, restart: () => noteLists(b, dir).read(excluded) };
 }
 
 test('a late question stops preview, packing and each independent final check, then loads at restart', async () => {
@@ -152,6 +152,69 @@ test('settings can check once before changing exclusions; a later arrival still 
     assert.equal(scans(), when === 'before' ? 1 : 2);
     assert.deepEqual(fs.readFileSync(it.own), before);
     assert.equal(finder.doubts()[0]!.print, shown);
+  }
+});
+
+test('even the first answer rechecks after yielding to the queue', async () => {
+  for (const change of ['none', 'foreign', 'already noticed']) {
+    const it = await pair(true), q = it.finder.doubts()[0]!, before = fs.readFileSync(it.own);
+    const answer = it.notes.confirm(q.entry, q.print);
+    if (change === 'none') {
+      assert.equal(await answer, true);
+      assert.deepEqual(it.restart().open, []);
+      continue;
+    }
+    it.arrive();
+    if (change === 'already noticed') assert.equal(it.notes.ensureQuestionsCurrent(), false);
+    await assert.rejects(answer, { message: RESTART });
+    assert.equal(it.notes.needsRestart(), true);
+    assert.deepEqual(fs.readFileSync(it.own), before);
+    assert.deepEqual(it.finder.doubts(), [q]);
+  }
+});
+
+test('two independent approvals wait in order; a foreign arrival after the first write stops only the second', async () => {
+  for (const late of [false, true]) {
+    const it = await pair(true, ['Private', 'Away']), [one, two] = it.finder.doubts();
+    assert.ok(one && two && one.entry !== two.entry);
+    const first = it.notes.confirm(one.entry, one.print), second = it.notes.confirm(two.entry, two.print);
+    await Promise.resolve();
+    const pending = fs.readFileSync(it.own, 'utf8');
+    assert.deepEqual(JSON.parse(pending).open, [two.entry]);
+    if (late) it.arrive();
+    assert.equal(await first, true);
+    if (late) {
+      await assert.rejects(second, { message: RESTART });
+      assert.equal(fs.readFileSync(it.own, 'utf8'), pending);
+      assert.deepEqual(it.finder.doubts(), [two]);
+      assert.deepEqual(it.restart().open.sort(), [...new Set([two.entry, 'Private'])].sort());
+    } else {
+      assert.equal(await second, true);
+      assert.deepEqual(it.finder.doubts(), []);
+      assert.deepEqual(it.restart().open, []);
+    }
+    assert.equal(it.notes.needsRestart(), late);
+  }
+});
+
+test('a local move saves its question even if the answer it interrupts must not retry', async () => {
+  for (const late of [false, true]) {
+    const it = await pair(true, ['Private', 'Away']), q = it.finder.doubts().find(one => one.entry === 'Private')!;
+    const answer = it.notes.confirm(q.entry, q.print);
+    await Promise.resolve();
+    assert.deepEqual(JSON.parse(fs.readFileSync(it.own, 'utf8')).open, ['Away']);
+    if (late) it.arrive();
+    it.notes.renamed('Away', 'Moved');
+    const pending = JSON.parse(fs.readFileSync(it.own, 'utf8'));
+    assert.deepEqual(pending.open.sort(), ['Away', 'Private']);
+    if (late) {
+      await assert.rejects(answer, { message: RESTART });
+      // The move can renew Away's mark again while the finder catches up.
+      const after = JSON.parse(fs.readFileSync(it.own, 'utf8'));
+      assert.deepEqual(after.open.sort(), pending.open);
+      assert.equal(new Map(after.asked).get('Private'), new Map(pending.asked).get('Private'));
+    } else assert.equal(await answer, true);
+    assert.deepEqual(it.restart().open.sort(), late ? ['Away', 'Private'] : ['Away']);
   }
 });
 

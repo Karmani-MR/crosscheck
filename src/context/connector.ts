@@ -130,12 +130,16 @@ export class NotesConnector implements Connector {
   drop(entry: string, shown: string) { return this.settle('drop', entry, shown); }
 
   private async settle(how: 'confirm' | 'corrected' | 'drop', entry: string, shown: string): Promise<boolean> {
-    if (this.stale()) throw new Error(RESTART);
+    const restart = new Error(RESTART);
+    const check = () => { if (this.stale()) throw restart; };
+    check();
     // The finder answers by his exclusions of now.
     this.refresh();
     // What was opened or shown before the question must not count again after it.
     this.forget();
-    try { return this.sure && await this.finder[how](entry, shown); } catch { throw new Error(NOT_SAVED); } finally {
+    try { return this.sure && await this.finder[how](entry, shown, check); } catch (error) {
+      throw error === restart ? restart : new Error(NOT_SAVED);
+    } finally {
       this.unlist();
       this.forget();
       // An exclusion that counted only for its question ends with it. The finder knows that already, but this gate was made before.
