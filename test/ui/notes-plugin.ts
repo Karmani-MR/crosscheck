@@ -25,6 +25,11 @@ class FakeNotes {
   seen: string[] = [];
   rules: NoteRules;
   constructor(private plugin: Plugin, private store: FakeStore) {
+    // LiveStore has restored configured providers before VaultNotes starts.
+    // FakeStore.saveOwn fills the list synchronously; only its notification is queued.
+    if (process.env.CROSSCHECK_TEST_DEMO === '1') {
+      void store.saveOwn({ kind: 'online', name: 'Demo', url: 'https://example.invalid/v1', key: { env: 'UNUSED' } }, 'one', 'own-demo');
+    }
     this.folder = path.join((plugin.app.vault.adapter as FileSystemAdapter).getBasePath(), '../private');
     mkdirSync(this.folder, { recursive: true });
     this.rules = new NoteRules({

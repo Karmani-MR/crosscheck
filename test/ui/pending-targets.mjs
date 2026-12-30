@@ -1,12 +1,12 @@
 // Real Settings, a synthetic provider store and the real private rules file.
-// No provider is contacted. Re-seed the same synthetic provider after restart.
+// No provider is contacted. Reopen with the provider present before rules.load.
 import assert from 'node:assert/strict';
 import { chmodSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { open } from '../obsidian/harness.mjs';
 
 const entry = 'test/ui/notes-plugin.ts', original = 'https://example.invalid/v1';
-for (const mode of ['address', 'blocked', 'model back', 'mixed', 'stale', 'unchanged']) {
+for (const mode of ['unchanged', 'address', 'blocked', 'model back', 'mixed', 'stale', 'removed']) {
   let o = await open({ entry }), s;
   const vault = o.vault, folder = path.join(vault, '../private');
   const disk = () => JSON.parse(readFileSync(path.join(folder, 'notes.json'), 'utf8'));
@@ -14,11 +14,14 @@ for (const mode of ['address', 'blocked', 'model back', 'mixed', 'stale', 'uncha
   const summary = () => s.locator('[data-cc="pending-permissions"]');
   const retry = () => s.locator('[data-cc="notes-retry"]');
   const mixed = mode === 'mixed', positive = mode === 'unchanged';
-  const show = async () => {
+  const seed = async () => {
     assert.ok(await o.page.evaluate(async url => {
       const { fake } = app.plugins.plugins.crosscheck;
       return (await fake.saveOwn({ kind: 'online', name: 'Demo', url, key: { env: 'UNUSED' } }, 'one', 'own-demo')).ok;
     }, original));
+  };
+  const show = async () => {
+    assert.equal(await o.page.evaluate(() => app.plugins.plugins.crosscheck.fake.providers.filter(it => it.id === 'own-demo').length), 1);
     s = await o.openSettings();
     await row().waitFor();
   };
@@ -55,13 +58,20 @@ for (const mode of ['address', 'blocked', 'model back', 'mixed', 'stale', 'uncha
       rules.choose({ scope: 'whole', excluded: ['Private'] });
       if (mixed) rules.allow('codex', true);
     }, mixed);
+    await seed();
     await show();
     assert.equal(await row().getAttribute('data-permission'), 'off');
     chmodSync(folder, 0o500);
     try { await row().locator('.checkbox-container').click(); await summary().waitFor(); }
     finally { chmodSync(folder, 0o700); }
     await check(true, true);
-    if (mode === 'stale') {
+    if (mode === 'removed') {
+      assert.ok(await o.page.evaluate(() => app.plugins.plugins.crosscheck.fake.removeOwn('own-demo').ok));
+      await row().waitFor({ state: 'detached' });
+      assert.doesNotMatch(await summary().innerText(), /Demo/);
+      await seed(); // Deliberately recycle the same synthetic ID before retry.
+      await row().waitFor();
+    } else if (mode === 'stale') {
       // Change the snapshot without notifying Settings, then press the old button.
       await o.page.evaluate(() => {
         window.app.plugins.plugins.crosscheck.fake.providers.find(p => p.id === 'own-demo').model = 'two';
@@ -85,7 +95,7 @@ for (const mode of ['address', 'blocked', 'model back', 'mixed', 'stale', 'uncha
     await check(false, positive);
     await o.closeSettings();
     await o.close({ keep: true });
-    o = await open({ entry, vault });
+    o = await open({ entry, vault, env: { CROSSCHECK_TEST_DEMO: '1' } });
     await show();
     await check(false, positive);
     console.log('PASS', o.version, mode, 'including restart');
