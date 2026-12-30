@@ -1,5 +1,5 @@
 import { digest } from '../agent-files/guard';
-import type { Connector, Kept, Packed, Refusal, Verdict, Who } from './contract';
+import type { Checked, Connector, Kept, Packed, Refusal, Verdict, Who } from './contract';
 import { Gate, judge, opening, type Bounds } from './gate';
 import { LIMITS, asBlock, originOf, type Ask, type Finder, type Findings, type Found, type Shelf } from './index';
 import { hideKeys, personalDetails } from './private';
@@ -121,12 +121,12 @@ export class NotesConnector implements Connector {
     return !about || isLockedOff(ai, { ...about, model });
   }
 
-  private listed?: { version: number; paths: Set<string> };
+  private listed?: { version: number; notes: Set<string>; folders: Set<string> };
   /** Only a path exactly as the vault itself lists it, so that another spelling of a folder cannot pass by an exclusion. */
-  private known(path: string) {
+  private known(path: string, kind: 'notes' | 'folders' = 'notes') {
     const version = this.shelf.version();
-    if (this.listed?.version !== version) this.listed = { version, paths: new Set(this.shelf.notes()) };
-    return this.listed!.paths.has(path);
+    if (this.listed?.version !== version) this.listed = { version, notes: new Set(this.shelf.notes()), folders: new Set(this.shelf.folders()) };
+    return this.listed![kind].has(path);
   }
 
   private path(path: string, folders?: string[]): Refusal | undefined {
@@ -136,6 +136,21 @@ export class NotesConnector implements Connector {
     if (!/\.md$/i.test(path) || ODD.test(path)) return 'unreadable';
     if (!this.known(path)) return 'missing';
     return gate.allows(path, folders) ? undefined : 'folder';
+  }
+
+  /** The gate answers for a note right in the folder, so that a folder and what is in it can never differ. */
+  private folder(folder: string, folders?: string[]): Refusal | undefined {
+    const inside = `${folder}/Note.md`;
+    if (this.gate!.excluded(inside)) return 'excluded';
+    if (!this.known(folder, 'folders')) return ODD.test(folder) ? 'unreadable' : 'missing';
+    if (!this.gate!.allows(inside, folders)) return 'folder';
+    // A name goes out as it is, so one with a key in it does not go out at all.
+    return ODD.test(folder) || hideKeys(folder).keys ? 'unreadable' : undefined;
+  }
+
+  mayName(folder: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal } {
+    const why = this.closed(who) ?? this.folder(folder, only(who));
+    return why ? { use: 'no', why } : { use: 'yes' };
   }
 
   mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal } {
@@ -266,7 +281,7 @@ export class NotesConnector implements Connector {
     const raws = new Map(kept.map(({ path }) => [path, this.shelf.raw(path)]));
     return {
       ok: true, lead: WITH_NOTES, block: asBlock(notes), notes: kept.map(({ path, print }) => ({ path, print })),
-      still: () => this.stands(who, [...raws.keys()], age, path => this.shelf.raw(path) === raws.get(path) && open().includes(path)),
+      still: () => this.stands(who, kept, age, ({ path }) => this.shelf.raw(path) === raws.get(path) && open().includes(path)),
     };
   }
 
@@ -274,20 +289,19 @@ export class NotesConnector implements Connector {
     // Also takes note of what is known about this AI now.
     this.closed(who);
     const { age } = this, asked = structuredClone(who);
-    return (checked: { path: string; print: string }[]) => {
-      const prints = new Map(checked.map(it => [it.path, it.print]));
-      return this.stands(asked, [...prints.keys()], age, path => {
-        const it = this.checked.get(key(path, prints.get(path)!)), now = this.shelf.raw(path);
-        return !it || now === it.read || now === it.raw;
-      });
-    };
+    return (checked: Checked[]) => this.stands(asked, checked, age, ({ path, print }) => {
+      const it = this.checked.get(key(path, print)), now = this.shelf.raw(path);
+      return !it || now === it.read || now === it.raw;
+    });
   }
 
   /** The last question before a text leaves. It names no note, because what it says is kept with the run. */
-  private stands(who: Who, paths: string[], since: number, same: (path: string) => boolean): string | undefined {
+  private stands<T extends Checked>(who: Who, checked: T[], since: number, same: (note: Exclude<T, { folder: string }>) => boolean): string | undefined {
     const closed = this.closed(who);
-    if (this.age !== since || (closed && paths.length)) return 'What you allowed for notes changed, so nothing was sent.';
-    if (paths.some(path => this.path(path, only(who)) || !same(path))) return 'A note changed, moved or may no longer be used, so nothing was sent.';
+    if (this.age !== since || (closed && checked.length)) return 'What you allowed for notes changed, so nothing was sent.';
+    for (const it of checked) {
+      if ('folder' in it) { if (this.folder(it.folder, only(who))) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, only(who)) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
+    }
     return;
   }
 }

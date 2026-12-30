@@ -746,3 +746,33 @@ test('no answer goes through the whole vault again while its paths stay the same
   notes.mayRead('Shop/Rain policy.md', CODEX);
   assert.ok(walks > once);
 });
+
+test('the name of a folder goes out only if a note in it could', () => {
+  const more = { ...files(), 'Shop/Inner/Deep.md': 'x', 'Private/Inner/Deep.md': 'x', 'Templates/Day.md': 'x', 'Crosscheck answers/One.md': 'x', [`Shop/${KEY}/Note.md`]: 'x' };
+  const it = setup({ files: more, bounds: bounds({ excluded: ['Private', 'Shop/Inner'] }), ais: ['codex', 'perplexity'] }), who: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] };
+  const may = (folder: string, as = who) => { const said = it.notes.mayName(folder, as); return said.use === 'yes' ? 'yes' : said.why; };
+  assert.equal(may('Shop'), 'yes', 'the parent of an excluded folder');
+  for (const [folder, why] of [['Shop/Inner', 'excluded'], ['Private', 'excluded'], ['Private/Inner', 'excluded'], ['Private/Gone', 'excluded'], ['Templates', 'excluded'], ['Crosscheck answers', 'excluded'], ['Kitchen', 'folder'], ['Shop/Gone', 'missing'], ['shop', 'missing'], ['Shop\\Inner', 'unreadable'], [`Shop/${KEY}`, 'unreadable']] as const) assert.equal(may(folder), why, folder);
+  for (const folder of ['Shop\u200b', 'Shop/Inner\u200b', 'Private ', 'Shop/', '', '/', '.', 'Shop/../Private']) assert.notEqual(may(folder), 'yes', JSON.stringify(folder));
+  assert.equal(may('Kitchen', CODEX), 'yes');
+  for (const as of [{ ...who, ai: 'perplexity' }, { ...who, ai: 'claude' }, { ...who, model: 'sonar' }]) assert.equal(may('Shop', as), 'ai');
+  assert.equal(may('Shop', { kind: 'agent', ai: 'codex' }), 'folder');
+  it.now.bounds = undefined;
+  assert.equal(may('Private'), 'not-chosen');
+  assert.deepEqual(it.shelf.asked, [], 'reads nothing');
+});
+
+test('a folder that is excluded or gone after watch stops an agent run', () => {
+  const who: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] };
+  for (const [change, says] of [
+    [(it: ReturnType<typeof setup>) => { it.now.bounds = bounds({ excluded: ['Private', 'Shop'] }); }, /allowed/],
+    [(it: ReturnType<typeof setup>) => { for (const path of Object.keys(it.shelf.files)) if (path.startsWith('Shop/')) delete it.shelf.files[path]; }, /^A folder/],
+  ] as const) {
+    const it = setup(), still = it.notes.watch(who);
+    assert.equal(it.notes.mayName('Shop', who).use, 'yes');
+    assert.equal(still([{ folder: 'Shop' }]), undefined);
+    assert.ok(still([{ folder: 'Shop' }, { folder: 'Private' }]));
+    change(it);
+    assert.match(still([{ folder: 'Shop' }]) ?? '', says);
+  }
+});

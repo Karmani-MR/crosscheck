@@ -31,9 +31,14 @@ export type Verdict =
 export interface Policy {
   /** Before a note is read: its path, the folders and the AI. */
   mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal };
+  /** Before the name of a folder goes to an AI. Only a folder exactly as the vault lists it, and only if a note in it could be read. */
+  mayName(folder: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal };
   /** On the text that was just read. Asks `mayRead` too. */
   mayUse(path: string, text: string, who: Who): Verdict;
 }
+
+/** What an agent run is about to send: a note with the print `mayUse` gave, or the name of a folder. */
+export type Checked = { path: string; print: string } | { folder: string };
 
 /** What the list showed for one note, or the whole text that was opened for this AI, exactly. */
 export interface Kept { path: string; print: string; text: string }
@@ -57,11 +62,11 @@ export interface Connector extends Policy {
   pack(who: Who, kept: Kept[], room?: number): Promise<Packed>;
   /**
    * For an agent run, called once before its first `mayRead`. What it returns is asked right before the text leaves, as `stillAllowed`:
-   * with the notes `mayUse` gave, it says why they may not go, or undefined. It answers at once and reads nothing.
+   * with the notes `mayUse` and the folders `mayName` allowed, it says why they may not go, or undefined. It answers at once and reads nothing.
    * Any choice that changed since `watch` stops it, also one that was taken back. Without notes only that counts.
    * An edit that nothing has read since then stays unnoticed.
    */
-  watch(who: Who): (checked: { path: string; print: string }[]) => string | undefined;
+  watch(who: Who): (checked: Checked[]) => string | undefined;
 }
 
 /** One part of what is sent beside the question. Notes are one; memory will be another. */
