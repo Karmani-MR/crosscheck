@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Agents answer in words, beside the changes they make. A task without notes is a plain question and changes nothing.
-- An agent gets its latest messages with the next task, five at most, so you can answer a question it asked. You see each one first and can leave it out. A message stays out by itself once a note or folder behind it is gone or closed to the agent.
+- An agent gets its latest messages with the next task, five at most, so you can answer a question it asked. You see each one first and can leave it out. A message stays out by itself once a note or folder behind it is gone or closed to the agent, or says something else than when it was sent, because the reply can quote words you removed. So does every later message that was given that one. The screen says why, and you can add such a message back for one task.
+- Right before Codex starts, Crosscheck checks once more that the agent, its folders and the notes are as they were when you pressed run. If not, nothing is sent.
 - Agents are asked to name every part of a task they did not do, and why. If one says nothing, the run says so. Crosscheck does not check whether a task was done in full.
 - If an agent wants to change a note that is only for reading, that one change is skipped and says why. The rest of the run goes on.
 - When the history of changes has no room for a run, the run no longer starts, so nothing is sent for it.

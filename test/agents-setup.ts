@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { FileGate } from '../src/agent-files';
 import { AgentRuns, type Around } from '../src/app/agents';
-import type { AgentRun } from '../src/app/agents-contract';
+import type { AgentRun, Plan } from '../src/app/agents-contract';
 import { run } from '../src/runtime/run';
 import { fixture, monday, op, reply } from './agent-files/fixture';
 
@@ -17,10 +17,16 @@ export const refused = (result: { ok: boolean; message?: string }, message: RegE
 export function setup(t: TestContext, answer: (prompt: string) => string = () => reply()) {
   const f = fixture(t), tool = join(f.dir, 'codex'), sent = join(f.dir, 'sent');
   let closed = false, toolPath = tool, asked = 0, answers = answer;
-  const answerFile = join(f.dir, 'answer'), goFile = join(f.dir, 'go');
+  const answerFile = join(f.dir, 'answer'), goFile = join(f.dir, 'go'), checking = join(f.dir, 'checking'), hold = join(f.dir, 'hold');
   writeFileSync(tool, `#!${process.execPath}
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
-if (process.argv[2] === 'login') { console.log('Logged in'); process.exit(0); }
+if (process.argv[2] === 'login') {
+  writeFileSync(${JSON.stringify(checking)}, '');
+  const end = () => { console.log('Logged in'); process.exit(0); };
+  if (!existsSync(${JSON.stringify(hold)})) end();
+  setInterval(() => { if (!existsSync(${JSON.stringify(hold)})) end(); }, 10);
+  return;
+}
 let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   writeFileSync(${JSON.stringify(sent)}, text); appendFileSync(${JSON.stringify(sent)} + '-args', JSON.stringify(process.argv.slice(2)) + '\\n');
   const go = setInterval(() => { if (!existsSync(${JSON.stringify(goFile)})) return; clearInterval(go);
@@ -40,6 +46,17 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   const release = () => { writeFileSync(answerFile, answers(readFileSync(sent, 'utf8'))); writeFileSync(goFile, ''); };
   const until = async (test: () => boolean, what = 'the run to get there') => { for (let i = 0; i < 1000 && !test(); i++) await wait(10); assert.ok(test(), `Waited in vain for ${what}`); };
   const begun = () => until(() => existsSync(`${sent}-args`), 'Codex to be asked');
+  /** Runs a plan, does something while its sign-in check still waits, and lets it end. Says what was sent, if anything. */
+  const duringSignIn = async (plan: Plan, change: () => void, from = agents) => {
+    for (const file of [checking, sent, `${sent}-args`]) rmSync(file, { force: true });
+    writeFileSync(hold, '');
+    value(from.run(plan));
+    await until(() => existsSync(checking), 'the sign-in check');
+    change();
+    writeFileSync(answerFile, answers('')); writeFileSync(goFile, ''); rmSync(hold);
+    await over(from);
+    return existsSync(sent) ? readFileSync(sent, 'utf8') : undefined;
+  };
   const last = (from = agents): AgentRun => from.get().runs[0]!;
   const over = (from = agents) => until(() => !['working', 'changing'].includes(last(from).state), 'the run to end');
   const on = () => { value(agents.turnOn(true)); return value(agents.saveAgent(draft)); };
@@ -52,7 +69,7 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   };
   /** Makes the stand-in wait again, for one more run with another answer. */
   const next = (answer: (prompt: string) => string) => { answers = answer; for (const file of [goFile, sent, `${sent}-args`]) rmSync(file, { force: true }); };
-  return { ...f, agents, around, draft, tool, sent, release, begun, over, last, on, go, until, next,
+  return { ...f, agents, around, draft, tool, sent, release, begun, over, duringSignIn, last, on, go, until, next,
     close: () => { closed = true; }, reopen: () => { closed = false; const next = new AgentRuns(around); next.start(); return next; },
     setTool: (path: string) => { toolPath = path; }, asked: () => asked, file: join(f.dir, 'agents.json'), local: () => JSON.parse(readFileSync(join(f.dir, 'agents.json'), 'utf8')) };
 }

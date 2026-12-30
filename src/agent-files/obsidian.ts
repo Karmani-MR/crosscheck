@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { App, FileSystemAdapter } from 'obsidian';
+import type { App, FileSystemAdapter, TextFileView } from 'obsidian';
 import { FileGate } from './index';
 import { check } from './guard';
 
@@ -24,6 +24,15 @@ export function templateFolders(app: App) {
   check(!plugins.enabledPlugins.has('templater-obsidian') || typeof templater === 'string',
     'Cannot verify the Templater folder.');
   return [folder, templater].filter((s): s is string => !!s);
+}
+
+/** What each open editor holds for a note, saved or not. */
+export function openTexts(workspace: Pick<App['workspace'], 'activeEditor' | 'iterateAllLeaves'>, path: string, Editor: typeof TextFileView): string[] {
+  const texts: string[] = [], active = workspace.activeEditor;
+  // A card being edited in a canvas has no tab of its own.
+  if (active?.file?.path === path && active.editor) texts.push(active.editor.getValue());
+  workspace.iterateAllLeaves(({ view }) => { if (view instanceof Editor && view.file?.path === path) texts.push(view.getViewData()); });
+  return texts;
 }
 
 export function obsidianFiles(app: App, history: string, localPilot: boolean, protectedPaths: () => string[]) {
@@ -67,11 +76,7 @@ export function obsidianFiles(app: App, history: string, localPilot: boolean, pr
       },
       drafts(path) {
         verify(path);
-        const { TextFileView } = require('obsidian') as typeof import('obsidian'), texts: string[] = [], active = workspace.activeEditor;
-        // A card being edited in a canvas has no tab of its own.
-        if (active?.file?.path === path && active.editor) texts.push(active.editor.getValue());
-        workspace.iterateAllLeaves(({ view }) => { if (view instanceof TextFileView && view.file?.path === path) texts.push(view.getViewData()); });
-        return texts;
+        return openTexts(workspace, path, (require('obsidian') as typeof import('obsidian')).TextFileView);
       },
       async process(path, compare) {
         const target = file(path);

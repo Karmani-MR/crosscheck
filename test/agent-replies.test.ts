@@ -25,6 +25,9 @@ async function again(s: Setup, agent: string, answer: (prompt: string) => string
   return { plan, run: s.last(agents) };
 }
 const planned = (s: Setup, agent: string, earlier: string[], ask: object = {}, agents = s.agents): Plan => value(agents.prepare({ agent, task: 'Next.', notes: [monday], ...ask, earlier }));
+/** With each one that is out of date added back, as the user would after reading it. */
+const addedBack = (s: Setup, agent: string, earlier: string[], ask: object = {}, agents = s.agents) =>
+  planned(s, agent, earlier, { ...ask, addBack: planned(s, agent, earlier, ask, agents).earlier.map(({ run, changed }) => ({ run, changed })) }, agents);
 
 // Reply
 
@@ -347,7 +350,10 @@ test('Earlier messages are sent only when asked for, word for word as shown, and
   assert.equal(plan.text.includes(runId), false);
   assert.ok(plan.text.endsWith('Task from the user:\nYes.'));
   const [entry] = plan.earlier;
-  assert.deepEqual({ ...entry, size: 0, startedAt: 0 }, { run: runId, startedAt: 0, task: 'Add owners.', included: true, reply: true, notes: ['Monday.md', 'Plan.md'], size: 0, message: '' });
+  const { at, ...rest } = entry!;
+  assert.equal(plan.text.slice(at!.start, at!.end).length, entry!.size);
+  assert.equal(plan.text.slice(at!.reply, at!.end), 'Ana owns it now.\nShall I tell her?');
+  assert.deepEqual({ ...rest, size: 0, startedAt: 0 }, { run: runId, startedAt: 0, task: 'Add owners.', included: true, reply: true, notes: ['Monday.md', 'Plan.md'], size: 0, message: '', changed: '' });
   assert.ok(entry!.size > 40 && entry!.size < 400);
   assert.equal(entry!.startedAt, s.agents.get().runs.find(r => r.id === runId)!.startedAt);
 });
@@ -552,10 +558,10 @@ for (const [what, change, reason] of [
   });
 }
 
-test('A note behind a message can be edited, by the agent too, and be open in a tab', async t => {
+test('A note behind a message can be edited by the agent and be open in a tab', async t => {
   const s = setup(t, p => says('Ana owns it.', op('append', { file: ids(p).file, text: '- Owner: Ana.' }))), { id, runId } = await s.go();
   assert.equal(s.last().noteChanges, 'some');
-  s.write(monday, `${text}More.\n`); s.busy.add(monday);
+  s.busy.add(monday);
   assert.equal(planned(s, id, [runId], { notes: [] }).earlier[0]!.included, true);
 });
 
@@ -596,7 +602,7 @@ test('An earlier message that changed after the text was shown stops the press',
   const s = setup(t, both), { id, runId, run } = await s.go(), plan = planned(s, id, [runId], { notes: ['Shop/April/Plan.md'] });
   value(await s.agents.undo(runId, run.version, { change: 0 }));
   refused(s.agents.run(plan), /earlier message .*Look at the text again/);
-  const next = planned(s, id, [runId], { notes: ['Shop/April/Plan.md'] });
+  const next = addedBack(s, id, [runId], { notes: ['Shop/April/Plan.md'] });
   assert.match(next.text, /- append Monday\.md: undone by the user/);
   assert.equal(s.asked(), 1);
 });
@@ -605,7 +611,7 @@ test('A change that could not be undone is not told as one that never happened',
   const s = setup(t, both), { id, runId, run } = await s.go();
   s.write(monday, `${s.read(monday)}- My own words.\n`);
   refused(await s.agents.undo(runId, run.version, { change: 0 }), /changed after this run/);
-  assert.match(planned(s, id, [runId]).text, /- append Monday\.md: made, at least in part\n/);
+  assert.match(addedBack(s, id, [runId]).text, /- append Monday\.md: made, at least in part\n/);
   assert.equal(s.last().noteChanges, 'some');
 });
 
@@ -636,7 +642,7 @@ test('Runs from before replies open as they are, and are never included: nobody 
   const s = setup(t, both), { id, runId } = await s.go();
   s.close();
   // As 0.3.0 wrote it.
-  const old = saved(s).map(({ reply: _, replyHash: __, from: ___, notes: ____, ...run }: Record<string, unknown>) => run);
+  const old = saved(s).map(({ reply: _, replyHash: __, from: ___, notes: ____, sent: _____, took: ______, ...run }: Record<string, unknown>) => run);
   assert.deepEqual(Object.keys(old[0]).sort(), ['agent', 'agentId', 'id', 'message', 'model', 'revision', 'stage', 'started', 'task']);
   writeFileSync(runsFile(s), JSON.stringify(old));
   const next = s.reopen();
@@ -652,7 +658,8 @@ test('A list of runs with a damaged reply is left alone, and agents stay off', a
   const s = setup(t, () => says('Hello.'));
   await s.go(); s.close();
   const [run] = saved(s);
-  for (const bad of [{ reply: 7 }, { reply: { text: 'x' } }, { replyHash: 7 }, { from: 'Shop' }, { from: [{ path: 'Shop' }] }, { from: [null] }]) {
+  for (const bad of [{ reply: 7 }, { reply: { text: 'x' } }, { replyHash: 7 }, { from: 'Shop' }, { from: [{ path: 'Shop' }] }, { from: [null] },
+    { sent: 'Shop/Monday.md' }, { sent: [{ path: monday }] }, { sent: [null] }, { took: 'x' }, { took: [7] }]) {
     const damaged = JSON.stringify([{ ...run, ...bad }]);
     writeFileSync(runsFile(s), damaged);
     const next = s.reopen();

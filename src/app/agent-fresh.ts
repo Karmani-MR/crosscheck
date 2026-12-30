@@ -57,6 +57,8 @@ export class Freshness {
     if (!run.sent || !run.took) add('There is no record of what its notes said then, so nobody can tell whether they were changed since.');
     if (this.unclear(run)) add('It is not clear what this run changed.', 'words that are in no note any more');
     if (this.receipts.get(run.id)?.entries.some(e => e.steps.some(s => s.state === 'undone'))) add('A change of this run was undone.', 'words that went with it');
+    // Every note behind it, so what the user added back is out again after a change in any of them, also without a fingerprint to compare.
+    for (const path of new Set(run.notes?.map(n => n.path))) state.push([path, this.look(path)]);
     // Each note as it was sent, or as this run left it.
     const left = new Map((run.sent ?? []).map(n => [n.path, n.print])), sent = new Set(left.keys());
     for (const { path, after } of this.steps(run.id)) if (after) left.set(path, after.hash); else left.delete(path);

@@ -148,7 +148,7 @@ An agent runs only when you press run, one at a time, for up to ten minutes. The
 
 ### What an agent sends
 
-The agent's name, job and instructions, your task, fixed rules, and the full text and file name of each note you picked, with whether it may be edited. For folders where it may make notes, only the folder's own name is sent. Crosscheck sends no paths. That text is sent once, when you press run. If a picked note changed since you looked, nothing is sent and you look again.
+The agent's name, job and instructions, your task, fixed rules, and the full text and file name of each note you picked, with whether it may be edited. For folders where it may make notes, only the folder's own name is sent. Crosscheck sends no paths. That text is sent once, when you press run. If a picked note, one behind an earlier message, a folder or the agent changed since you looked, nothing is sent and you look again. Crosscheck checks this once more right before Codex starts.
 
 Before you run, Crosscheck says if the text holds characters that do not show or that turn text around, and where: the task, the instructions, the agent's name or job, a folder name or a note. The exact text on screen marks each one, like `[U+200B]`. The original characters are sent. Emoji and scripts that need such characters are not counted, and neither are unusual spaces.
 
@@ -156,8 +156,10 @@ Earlier messages of the same agent go along too: the latest five that fit in 24,
 
 - A reply can quote notes that you did not pick this time. If you leave out one message, a later reply can still quote it.
 - A message stays out if a note or folder behind it was moved, renamed, deleted or replaced, or if the agent may no longer read it. This also holds for notes behind the messages it was given itself. A note put back by Undo, or by a program that saves a new file in place of the old one, counts as replaced.
+- A message also stays out by itself once a note behind it says something else than when it was sent, or is empty, because its reply can quote words you removed. So does every later message that was given such a message. The screen says why, and you can add it back for one task: you then see the exact text again, and adding it sends nothing.
+- A change that only this agent made to the note does not keep the message out, also when it removed lines and you approved that. Its reply can then still quote those lines. After Undo, the message of that run stays out by itself.
 - A message you keep out stays out of every later task until you add it back.
-- Messages from 0.3.0 are never sent along, because they hold no list of the notes behind them.
+- Messages from 0.3.0 are never sent along, because they hold no list of the notes behind them. Messages from builds before this check stay out by themselves, because nobody can tell whether their notes were changed since. You can add those back.
 
 A reply is only text. It can be wrong, or say that something was changed when it was not. What was changed is listed beside it, from Crosscheck's own record. The agent is asked to name every part of the task it did not do, and why. Crosscheck does not check that. If there is no reply, the run says: "The agent didn't say whether it finished everything."
 
@@ -201,7 +203,7 @@ Chats and answer files, hidden folders, your template folders, files that instru
 
 ### What agents keep on your computer
 
-Agents keep a private folder outside the vault: `~/Library/Application Support/Crosscheck` on a Mac, and `~/.local/state/crosscheck` on Linux, or `crosscheck` inside `XDG_STATE_HOME` if you set it. It holds the switch, your agents, their instructions and folders, your tasks, the replies, the paths of the notes behind each run, and the text of changed notes before and after. None of this is encrypted. It does not sync, and it stays when you remove the plugin.
+Agents keep a private folder outside the vault: `~/Library/Application Support/Crosscheck` on a Mac, and `~/.local/state/crosscheck` on Linux, or `crosscheck` inside `XDG_STATE_HOME` if you set it. It holds the switch, your agents, their instructions and folders, your tasks, the replies, the paths of the notes behind each run, a fingerprint (SHA-256) of the text of each note it was sent, and the text of changed notes before and after. A fingerprint does not give the text back, but someone who can read the folder can use it to test a guess, for example at a very short note. None of this is encrypted. It does not sync, and it stays when you remove the plugin.
 
 - If you move or rename the vault's folder, agents are off there, with no agents and an empty history. The old ones stay in the private folder.
 - If the number your computer gives the disk changes, agents stay off and earlier runs cannot be undone. macOS may do this after a restart.
