@@ -1,0 +1,23 @@
+import { Plugin, parseYaml } from 'obsidian';
+import { openNotes } from './app/note-shelf';
+import { refreshNotes, startNotes } from './app/shared-notes';
+import { LiveStore } from './app/live-store';
+import { VaultNotes } from './app/notes';
+import { registerUi } from './ui';
+
+export default class CrosscheckPlugin extends Plugin {
+  store!: LiveStore;
+
+  async onload() {
+    this.store = new LiveStore(this);
+    // Before anything can ask for notes. Until his choices are read, nobody gets any.
+    const notes = this.store.notes = new VaultNotes(this, this.store);
+    this.store.noteChoices = notes.choices;
+    startNotes(this, this.store, parseYaml, openNotes);
+    if (!await this.store.start()) return;
+    notes.start();
+    // On reload the layout can already be ready before the saved choices arrive.
+    refreshNotes(this.app);
+    registerUi(this, this.store, this.store.agents, undefined, notes);
+  }
+}

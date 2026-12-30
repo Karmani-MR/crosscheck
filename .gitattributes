@@ -1,0 +1,2 @@
+# The tests compare text line by line, so Windows must not change the line endings.
+* text=auto eol=lf

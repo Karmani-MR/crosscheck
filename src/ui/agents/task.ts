@@ -1,0 +1,382 @@
+import { setIcon } from 'obsidian';
+import type { AgentRun, AgentView, AgentsView, EarlierMessage, Plan } from '../../app/agents-contract';
+import type { Review } from '../../agent-files';
+import { safePath } from '../../agent-files/permission';
+import { markedText } from '../../hidden';
+import { button, fill, list, named, plural } from '../dom';
+import { ConfirmModal } from '../modals';
+import { Pane, type Desk, type TaskDraft } from './desk';
+import { earlierChoices } from './earlier';
+import { ExactText, explainMarks } from './exact';
+import { icon, live } from './progress';
+
+const LISTED = 50;
+
+function noteName(row: HTMLElement, path: string) {
+  const slash = path.lastIndexOf('/');
+  const name = row.createSpan({ cls: 'crosscheck-path' });
+  name.createSpan({ text: path.slice(slash + 1).replace(/\.md$/, '') });
+  name.createSpan({ cls: 'crosscheck-faint', text: path.slice(0, slash) });
+  return name;
+}
+
+/** The draft and the exact plan are both local to this tab. */
+export class TaskPane extends Pane {
+  private agent?: AgentView;
+  private task!: HTMLTextAreaElement;
+  private search!: HTMLInputElement;
+  private picker!: HTMLElement;
+  private add!: HTMLButtonElement;
+  private notes!: HTMLElement;
+  private chosen!: HTMLElement;
+  private sent!: HTMLElement;
+  private exact!: ExactText;
+  private start!: HTMLButtonElement;
+  private where!: HTMLElement;
+  private warning!: HTMLElement;
+  private busy!: HTMLElement;
+  private error!: HTMLElement;
+  private readonly draft: TaskDraft;
+  private history = '';
+  /** Consent is local to this task and this open tab. Never save it with the draft. */
+  private addBack: { run: string; changed: string }[] = [];
+  private plan?: Plan;
+  private added: Review[] = [];
+  private problem = '';
+  private timer = 0;
+
+  constructor(desk: Desk, private id: string, private tools: HTMLElement, private menu: HTMLElement) {
+    super(desk);
+    this.el.removeClass('crosscheck-pane');
+    this.el.addClass('crosscheck-next-task');
+    this.draft = this.draftFor(desk.drafts.tasks, id, { task: '', notes: [] }, () => desk.agents.get().agents.some(a => a.id === id));
+  }
+
+  onload() {
+    const { el, draft } = this;
+    const input = el.createDiv({ cls: 'crosscheck-task-input' });
+    const field = input.createEl('label', { cls: 'crosscheck-field' });
+    field.createSpan({ text: 'Next task' });
+    this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: 'Add an owner to each open point and make a handoff note.' } });
+    this.task.value = draft.task;
+    this.task.addEventListener('input', () => { draft.task = this.task.value; this.added = []; this.error.setText(''); this.later(); });
+
+    const files = input.createDiv({ cls: 'crosscheck-task-files' });
+    this.chosen = files.createDiv({ cls: 'crosscheck-chosen' });
+    this.add = button(files, { text: 'Add notes', icon: 'plus', cls: 'crosscheck-quiet', action: 'add-notes', run: () => this.togglePicker() });
+    this.add.setAttr('aria-expanded', 'false');
+    this.picker = el.createDiv({ cls: 'crosscheck-picker' });
+    this.picker.hide();
+    this.search = this.picker.createEl('input', { type: 'text', attr: { placeholder: 'Find a note', spellcheck: 'false' } });
+    named(this.search, 'Find a note');
+    this.search.addEventListener('input', () => this.drawNotes());
+    this.notes = this.picker.createDiv({ cls: 'crosscheck-notes' });
+    this.picker.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.preventDefault(); this.togglePicker(); }
+    });
+
+    const box = el.createDiv({ cls: 'crosscheck-plan' });
+    this.sent = box.createDiv({ cls: 'crosscheck-sent' });
+    const bar = createDiv({ cls: 'crosscheck-run-bar' });
+    const info = bar.createDiv({ cls: 'crosscheck-faint' });
+    this.where = info.createDiv();
+    this.warning = info.createDiv({ text: 'Earlier replies can quote notes you did not choose this time.' });
+    this.start = button(bar, { text: 'Check the text', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
+    this.exact = new ExactText(box, info, this.start, () => this.desk.hold());
+    const size = new ResizeObserver(() => this.exact.resized());
+    size.observe(el);
+    this.register(() => size.disconnect());
+    this.error = box.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
+    this.busy = box.createDiv({ cls: 'crosscheck-notice', attr: { role: 'status' } });
+    box.append(bar);
+
+    // A note open in another tab can't be used, even if it hasn't changed.
+    const { workspace, vault } = this.desk.app, again = () => this.later();
+    this.registerEvent(workspace.on('layout-change', again));
+    this.registerEvent(vault.on('create', again));
+    this.registerEvent(vault.on('modify', () => {
+      if (this.plan?.earlier.length || this.plan?.omitted.length) again();
+    }));
+    this.registerEvent(vault.on('delete', again));
+    this.registerEvent(vault.on('rename', again));
+    this.register(() => window.clearTimeout(this.timer));
+  }
+
+  draw({ agents, where, runs }: AgentsView) {
+    const agent = agents.find(a => a.id === this.id);
+    if (!agent) return false;
+    const changed = JSON.stringify(agent) !== JSON.stringify(this.agent);
+    this.agent = agent;
+    fill(this.tools, agent, () => this.drawTools(agent));
+    this.where.setText(where + ' · Codex, ' + (agent.model || 'default model'));
+    const active = runs.find(live);
+    fill(this.busy, active?.id, () => {
+      if (!active) return;
+      this.busy.createSpan({ text: active.agent + ' is working. You can prepare this task, but only one run can start at a time.' });
+      if (active.agentId !== this.id) button(this.busy, { text: 'Open run', cls: 'crosscheck-text', action: 'open-live', run: () => this.desk.go({ kind: 'run', id: active.id }) });
+    });
+    this.busy.toggle(!!active);
+    const history = JSON.stringify(runs.filter(r => r.agentId === this.id).map(r => [r.id, r.state, r.version, r.leftOut]));
+    if (changed || history !== this.history) {
+      this.history = history;
+      this.settled(runs);
+      this.refresh();
+    }
+    this.start.disabled = !!active || !this.plan;
+    return true;
+  }
+
+  shown() { this.refresh(); }
+  focus() { this.task.focus(); }
+
+  /** Never hide a missing-note warning on the strength of a reply, proposal or older deletion. */
+  private settled(runs: AgentRun[]) {
+    const { draft } = this;
+    if (!draft.pending) return;
+    draft.pending = draft.pending.filter(item => {
+      const run = runs.find(r => r.id === item.id);
+      if (!run) return false;
+      if (live(run)) return true;
+      item.notes = item.notes.filter(path => {
+        const change = run.changes.find(c => c.kind === 'delete' && c.steps[0]?.path === path);
+        if (change?.state === 'applied' && change.steps[0]?.state === 'done') draft.notes.remove(path);
+        return change?.state === 'held';
+      });
+      return item.notes.length > 0;
+    });
+    if (!draft.pending.length) delete draft.pending;
+  }
+
+  private drawTools(agent: AgentView) {
+    const { tools, menu, desk, id } = this;
+    menu.empty();
+    const toggle = button(menu, { text: '', icon: 'ellipsis', cls: 'crosscheck-quiet', action: 'agent-tools', run: () => {
+      const open = toggle.getAttribute('aria-expanded') !== 'true';
+      toggle.setAttr('aria-expanded', String(open));
+      tools.toggle(open);
+      if (open) tools.scrollIntoView({ block: 'nearest' });
+      this.desk.hold();
+    } });
+    named(toggle, 'Agent settings and folder access');
+    toggle.setAttr('aria-expanded', 'false');
+    tools.hide();
+    for (const f of agent.folders) tools.createDiv({ cls: 'crosscheck-faint', text: f.path + ': ' + (f.create ? 'read, edit and make new notes' : f.edit ? 'read and edit' : 'read only') });
+    const actions = tools.createDiv({ cls: 'crosscheck-actions' });
+    button(actions, { text: 'Change', action: 'edit', run: () => desk.go({ kind: 'edit', id }) });
+    button(actions, { text: 'Duplicate', action: 'copy', run: () => desk.go({ kind: 'copy', id }) });
+    button(actions, { text: 'Remove', cls: 'crosscheck-quiet', action: 'remove', run: event => this.remove(agent, event.currentTarget as HTMLElement) });
+  }
+
+  private togglePicker() {
+    const open = this.add.getAttribute('aria-expanded') !== 'true';
+    this.add.setAttr('aria-expanded', String(open));
+    this.add.lastElementChild!.setText(open ? 'Close the list' : 'Add notes');
+    setIcon(this.add.find('.crosscheck-icon'), open ? 'x' : 'plus');
+    this.picker.toggle(open);
+    this.desk.hold();
+    if (open) { this.drawNotes(); this.search.focus(); }
+    else this.add.focus();
+  }
+
+  private drawNotes() {
+    const { draft, plan } = this;
+    fill(this.chosen, [draft.notes, plan?.files, plan?.skipped], () => {
+      for (const path of draft.notes) {
+        const row = this.chosen.createDiv({ cls: 'crosscheck-pick', attr: { 'data-chosen': path } });
+        // The plan has the path without a likely key in it.
+        const shown = safePath(path), skipped = plan?.skipped.find(s => s.path === shown), file = plan?.files.find(f => f.path === shown);
+        icon(row, skipped ? 'circle-alert' : 'file-text');
+        const name = noteName(row, path);
+        if (skipped) name.createSpan({ cls: 'crosscheck-skipped', text: 'Not sent: ' + path + '. ' + skipped.message });
+        if (skipped?.review) this.offer(row, path, skipped.review);
+        if (file) row.createSpan({ cls: 'crosscheck-faint', text: file.edit ? 'Can edit' : 'Read only' + (file.reason ? ': ' + file.reason : '') });
+        const remove = button(row, { text: '', icon: 'x', cls: 'crosscheck-quiet', action: 'take-out', run: () => {
+          this.added = [];
+          draft.notes.remove(path);
+          for (const item of draft.pending ?? []) item.notes.remove(path);
+          this.refresh();
+          this.add.focus();
+        } });
+        named(remove, 'Take out ' + path);
+      }
+    });
+    if (this.add.getAttribute('aria-expanded') !== 'true') return;
+    const all = this.desk.agents.notes(this.id), query = this.search.value.trim().toLowerCase();
+    const found = all.filter(path => !draft.notes.includes(path) && path.toLowerCase().includes(query)), shown = found.slice(0, LISTED);
+    fill(this.notes, [shown, found.length, all.length, query], () => {
+      for (const path of shown) {
+        const add = button(this.notes, { text: '', icon: 'plus', cls: 'crosscheck-quiet', run: () => {
+          if (!draft.notes.includes(path)) draft.notes.push(path);
+          this.search.value = '';
+          this.refresh();
+          this.search.focus();
+          this.desk.say('Added ' + path);
+        } });
+        add.dataset.note = path;
+        noteName(add, path);
+      }
+      if (!shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: !all.length ? 'There are no notes in the folders of this agent.' : query ? 'No other note has this in its name.' : 'All available notes are selected.' });
+      if (found.length > shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: plural(found.length - shown.length, 'more note') + '. Type a name to find them.' });
+    });
+  }
+
+  /** Its text is shown only after the gate agreed, and it goes along only after it was shown. For one run. */
+  private offer(row: HTMLElement, path: string, review: Review) {
+    const current = () => this.plan?.skipped.some(s => s.review === review);
+    const again = () => { this.refresh(); this.error.setText('This note or its permissions changed. Check it again.'); };
+    const show = button(row, { text: 'Check this note', cls: 'crosscheck-text', action: 'check-note', run: async () => {
+      show.disabled = true;
+      const opened = await this.desk.agents.openReview(review);
+      // This row was drawn again meanwhile, with a button of its own.
+      if (!show.isConnected) return;
+      if (!opened || !current()) return again();
+      show.hide();
+      const body = row.createEl('textarea', { cls: 'crosscheck-exact-text', attr: { readonly: '', spellcheck: 'false' } });
+      body.value = markedText(review.text);
+      named(body, path);
+      body.focus();
+      button(row, { text: 'Add for this run', cls: 'crosscheck-text', action: 'add-note', run: () => {
+        if (!current()) return again();
+        this.added.push(review);
+        this.refresh();
+        this.add.focus();
+      } });
+    } });
+    named(show, 'Check ' + path);
+  }
+
+  /** A text that is a moment behind is never on screen as the one that goes out. */
+  private later() {
+    window.clearTimeout(this.timer);
+    // The vault can report a change after a refused Run. Do not lose the explanation.
+    this.plan = undefined;
+    this.start.disabled = true;
+    this.timer = window.setTimeout(() => this.refresh(), 250);
+  }
+
+  private refresh() {
+    const { notes, chosen } = this, top = notes.scrollTop, held = notes.doc.activeElement as HTMLElement | null;
+    const add = held?.dataset.note, remove = held?.closest<HTMLElement>('[data-chosen]')?.dataset.chosen;
+    this.prepare();
+    this.drawNotes();
+    notes.scrollTop = top;
+    // Restore only a button that this refresh removed, never another tab's focus.
+    if (!held || held.isConnected || notes.doc.activeElement !== notes.doc.body) return;
+    if (add) (notes.findAll('button').find(b => b.dataset.note === add) ?? this.search).focus({ preventScroll: true });
+    if (remove) (chosen.findAll('[data-chosen]').find(r => r.dataset.chosen === remove)?.find('button') ?? this.add).focus({ preventScroll: true });
+  }
+
+  private chooseEarlier(run?: AgentRun, restore?: EarlierMessage) {
+    if (!this.plan) return;
+    const ids = this.plan.earlier.map(e => e.run);
+    this.error.setText('');
+    if (!run) {
+      this.draft.earlier = [];
+      this.addBack = [];
+    } else {
+      const out = !restore && !run.leftOut && ids.includes(run.id);
+      const temporary = this.addBack.some(e => e.run === run.id);
+      this.addBack = this.addBack.filter(e => e.run !== run.id);
+      if (restore) this.addBack.push({ run: run.id, changed: restore.changed });
+      this.draft.earlier = ids.filter(id => id !== run.id);
+      if (!out || temporary) this.draft.earlier.push(run.id);
+      if ((out && !temporary) || run.leftOut) {
+        const saved = this.desk.agents.keepOut(run.id, out);
+        if (!saved.ok) this.error.setText(saved.message);
+      }
+    }
+    this.refresh();
+    if (restore) {
+      const entry = this.plan?.earlier.find(e => e.run === restore.run && e.included && e.changed === restore.changed);
+      if (entry) this.exact.open(entry);
+      else this.error.setText('This message could not be added back. Check the list again.');
+    }
+  }
+
+  private prepare() {
+    window.clearTimeout(this.timer);
+    this.timer = 0;
+    const { task, notes } = this.draft;
+    const earlier = this.draft.earlier ?? (task.trim() ? this.desk.agents.latest(this.id) : []);
+    const made = this.desk.agents.prepare({ agent: this.id, task, notes, earlier, addBack: this.addBack, added: this.added });
+    this.plan = made.ok ? made.value : undefined;
+    this.problem = made.ok ? '' : made.message;
+    const { plan, problem } = this, { adds, runs } = this.desk.agents.get();
+    this.start.disabled = !plan || runs.some(live);
+    // An added reply may be waiting for room. Never renew consent when the note changes again.
+    this.addBack = this.addBack.filter(added => plan?.earlier.some(e => e.run === added.run && (!e.changed || e.changed === added.changed)));
+    this.warning.toggle(!!plan?.earlier.some(e => e.reply));
+    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped, plan.invisible, plan.earlier, plan.omitted, plan.noChanges], this.history, problem, adds, !task.trim()], () => {
+      if (!plan) {
+        const why = this.sent.createDiv({ text: task.trim() ? problem : 'Write a task. Choose the notes it needs, if any.' });
+        why.createDiv({ cls: 'crosscheck-faint', text: adds });
+        return;
+      }
+      const line = (label: string, value: string, hint: string) => {
+        this.sent.createEl('strong', { text: label });
+        const details = this.sent.createDiv({ text: value });
+        details.createDiv({ cls: 'crosscheck-faint', text: hint });
+        return details;
+      };
+      const read = plan.files.filter(f => !f.edit).map(f => f.path);
+      const count = plan.earlier.filter(e => e.included).length;
+      const sends = line('Sends', 'Your task, ' + (plan.files.length ? plural(plan.files.length, plan.files.some(f => f.reason) ? 'note' : 'whole note') : 'no notes') + ' and ' +
+        (count ? plural(count, 'earlier message') : 'no earlier messages') + ' to Codex.',
+        'Also sent: the agent’s name, job and instructions' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
+      explainMarks(sends, plan);
+      earlierChoices(sends, plan, runs.filter(r => r.agentId === this.id && !live(r)),
+        (run, restore) => this.chooseEarlier(run, restore), entry => { if (this.plan) this.exact.open(entry); }, () => this.desk.hold());
+      const edits = plan.files.filter(f => f.edit).map(f => f.path);
+      const changes = [edits.length && 'It may change ' + list(edits) + '.', plan.folders.length && 'It may make new notes in ' + list([...plan.folders]) + '.'].filter(Boolean);
+      line('May change', [plan.noChanges || changes.join(' '), read.length && 'It may only read ' + list(read) + '.'].filter(Boolean).join(' '),
+        changes.length ? 'It can do this without asking first. Moves, deletions, removed lines and anything unclear wait for you.' : 'It cannot make new notes.');
+    });
+    this.exact.draw(plan, this.agent!, task, notes);
+    if (this.el.isShown()) this.desk.hold();
+  }
+
+  private run() {
+    if (this.timer) {
+      this.refresh();
+      this.error.setText(this.problem || 'The text changed just now. Check it, then run it.');
+      return;
+    }
+    const { plan } = this;
+    if (!plan) { this.error.setText(this.problem); if (!this.draft.task.trim()) this.task.focus(); return; }
+    if (!this.exact.checked(plan)) return;
+    const done = this.desk.agents.run(plan);
+    this.added = [];
+    if (done.ok) {
+      const notes = plan.files.filter(file => file.edit).map(file => file.path);
+      if (notes.length) (this.draft.pending ??= []).push({ id: done.value, notes });
+      delete this.draft.earlier;
+      this.addBack = [];
+      this.exact.reset();
+      this.error.setText('');
+      this.desk.go({ kind: 'run', id: done.value });
+      return;
+    }
+    // The plan may be used up or out of date, so what is on screen is made again.
+    this.refresh();
+    this.error.setText(done.message);
+    if (this.plan && this.plan.text !== plan.text) this.exact.open();
+    this.error.scrollIntoView({ block: 'nearest' });
+  }
+
+  private remove({ name }: AgentView, at: HTMLElement) {
+    const { desk, id } = this;
+    let removed = false;
+    new ConfirmModal(desk.app, at, {
+      title: `Remove ${name}?`, text: 'Its earlier runs stay, and you can still undo them. What still waits in them can then only be left out.', action: 'Remove',
+      run: async () => {
+        const done = desk.agents.removeAgent(id);
+        if (!done.ok) return done.message;
+        desk.drafts.tasks.delete(id);
+        removed = true;
+        return '';
+      },
+      // The button that had the focus is gone.
+      closed: () => { if (removed) desk.go(); },
+    }).open();
+  }
+}

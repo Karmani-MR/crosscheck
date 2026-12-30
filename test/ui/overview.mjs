@@ -1,0 +1,265 @@
+// Live overview and run review, backed by the real gate in a disposable vault.
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+
+const theme = process.argv.includes('light') ? 'light' : 'dark';
+const box = mkdtempSync(path.join(tmpdir(), 'agent-overview-')), script = path.join(box, 'script.json');
+const env = { FAKE_TOOL_SCRIPT: script, XDG_STATE_HOME: box };
+const o = await open({ env, dark: theme === 'dark', size: '1540x1790' }), { page } = o;
+const desk = page.locator('.crosscheck-desk');
+const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
+const press = name => action(name).click();
+const status = () => page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().runs[0], manifest.id);
+const until = async predicate => {
+  for (let i = 0; i < 100; i++) { if (await predicate()) return; await wait(75); }
+  throw Error('Timed out. ' + JSON.stringify(await status()));
+};
+const job = async (index, task, notes, operations, pause = false) => {
+  writeFileSync(script, JSON.stringify({ operations, delayMs: pause ? 60000 : 0 }));
+  const result = await page.evaluate(([id, i, task, notes]) => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    const plan = agents.prepare({ agent: agents.get().agents[i].id, task, notes });
+    return plan.ok ? agents.run(plan.value) : plan;
+  }, [manifest.id, index, task, notes]);
+  assert.ok(result.ok, result.message);
+  if (!pause) {
+    await until(async () => !['working', 'changing'].includes((await status()).state));
+    const r = await status();
+    assert.ok(['done', 'needs-you'].includes(r.state), r.message);
+  }
+  return result.value;
+};
+const shots = async (name, widths = [900, 450, 300]) => {
+  mkdirSync(path.join(root, 'artifacts'), { recursive: true });
+  for (const width of widths) {
+    await page.evaluate(w => { window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.containerEl.style.width = w + 'px'; }, width);
+    await wait(120);
+    await page.mouse.move(1, 1);
+    const sheet = desk.locator('.crosscheck-sheet');
+    await desk.evaluate(el => { el.scrollTop = 0; });
+    const clip = await desk.boundingBox();
+    assert.equal(clip.width, width);
+    clip.height = Math.ceil((await sheet.boundingBox()).height);
+    await page.screenshot({ clip, path: path.join(root, 'artifacts', name + '-' + width + '-' + theme + '.png') });
+    assert.deepEqual(await desk.evaluate(el => [...el.querySelectorAll('*')].filter(e => e.checkVisibility() && e.clientWidth && e.scrollWidth > e.clientWidth + 3 && !e.closest('.crosscheck-unseen, textarea, .crosscheck-live') && getComputedStyle(e).overflowX === 'visible').map(e => [e.className, e.scrollWidth, e.clientWidth])), []);
+  }
+};
+try {
+  console.log('Obsidian', o.version, theme);
+  const setup = await page.evaluate(async ([id, file]) => {
+    const { vault, plugins } = window.app, store = plugins.plugins[id].store;
+    await store.setProvider('codex', { file });
+    const agents = store.agents;
+    const on = agents.turnOn(true);
+    if (!on.ok) return [on];
+    const made = [];
+    for (const [name, job, folder] of [['Trip planner','Prepare trip notes','Trips'],['Editor','Update the guide','Guide'],['Booking assistant','Organize reservations','Bookings']]) {
+      await vault.createFolder(folder);
+      made.push(agents.saveAgent({name, job, instructions: '', model: '', enabled: true, folders: [{path: folder, edit: true, create: true}]}));
+    }
+    await vault.create('Guide/What to bring.md', '---\nseason: spring\n---\n# What to bring\n');
+    await vault.create('Guide/First trip.md', 'Bring a water bottle.\n');
+    await vault.create('Trips/Island tour.md', 'Meet by the dock.\n');
+    await vault.create('Bookings/Saturday.md', '# Saturday\n');
+    return made;
+  }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  assert.ok(setup.every(m => m.ok), JSON.stringify(setup));
+  const choices = await o.openSettings();
+  await choices.locator('[data-key="scope"] select:not([aria-hidden])').selectOption('whole');
+  await choices.locator('[data-key="ai:codex"][data-permission="off"] .checkbox-container').click();
+  await choices.locator('[data-key="ai:codex"][data-permission="on"]').waitFor();
+  await o.closeSettings();
+  // Opening up the vault starts the finder. Wait for these new folders without running any job.
+  await until(() => page.evaluate(id => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    return agents.get().agents.every(({ id: agent }) => agents.prepare({ agent, task: 'Check the destination.', notes: [] }).ok);
+  }, manifest.id));
+  await job(2, 'Start a list for Friday.', [], [{ kind: 'create', folder: 'Bookings', name: 'Friday.md', text: '# Friday' }]);
+  await job(0, 'Add the new meeting point.', ['Trips/Island tour.md'], [{ kind: 'append', file: 'Island tour.md', text: 'Meet at the south beach.' }]);
+  await job(1, 'Write a guide to tandem kayaks.', [], [{ kind: 'create', folder: 'Guide', name: 'Tandem kayaks.md', text: '# Tandem kayaks\nThe person in the back steers.' }]);
+  await job(2, 'Add pickup times.', ['Bookings/Saturday.md'], [{ kind: 'append', file: 'Saturday.md', text: 'Pickup at 9:30 AM by the dock.' }]);
+  const mixed = await job(1, 'Update the guide for summer and make a checklist for the dock.', ['Guide/What to bring.md', 'Guide/First trip.md'], [
+    { kind: 'replace', file: 'What to bring.md', text: '---\nseason: summer\n---\n# What to bring\n' },
+    { kind: 'append', file: 'First trip.md', text: 'Wear shoes that can get wet.' },
+    { kind: 'create', folder: 'Guide', name: 'Dock checklist.md', text: '# Dock checklist\n- Check the tide\n- Count life jackets\n- Pack spare paddles' },
+  ]);
+  console.log((await status()).changes.map(c => [c.state, c.reasons]));
+  await job(0, 'Plan a sunset paddle for six guests.', [], [], true);
+  await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
+  await action('stop').waitFor({timeout: 6000});
+  assert.equal(await action('undo-run').isDisabled(), true);
+  assert.match(await action('prepare').innerText(), /Working/);
+  const headings = await desk.locator('.crosscheck-desk-list .crosscheck-section > h2:visible')
+    .evaluateAll(els => els.map(el => el.firstChild.textContent));
+  assert.deepEqual(headings.slice(0, 4), ['Running now', 'Needs you', 'Your agents', 'Finished']);
+  await wait(1150);
+  await shots('agents');
+  // Exercise a long history through the same read-only view contract. No synthetic changes are applied.
+  await page.evaluate(id => {
+    const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view;
+    const agents = window.app.plugins.plugins[id].store.agents, get = agents.get, data = agents.get();
+    const [live, needs, done] = data.runs;
+    const runs = Array.from({ length: 200 }, (_, i) => ({
+      ...(i % 10 ? done : needs), id: 'sample-' + i, startedAt: done.startedAt - 86400000 * i,
+    }));
+    agents.get = () => ({ ...data, runs: [live, ...runs], historyProblems: ['A history entry could not be read.'] });
+    view.draw();
+    window.restoreHistory = () => { agents.get = get; view.draw(); };
+  }, manifest.id);
+  assert.match(await desk.innerText(), /A history entry could not be read/);
+  const counts = () => desk.locator('.crosscheck-section:visible .crosscheck-count').allTextContents();
+  assert.deepEqual(await counts(), ['', '20', '3', '180']);
+  assert.equal(await desk.locator('.crosscheck-pending:visible').count(), 4);
+  assert.equal(await desk.locator('.crosscheck-past:visible').count(), 2);
+  await press('more-waiting');
+  assert.equal(await desk.locator('.crosscheck-pending:visible').count(), 20);
+  await press('more-waiting');
+  await page.evaluate(() => window.restoreHistory());
+  await desk.locator('[data-place="task:' + setup[2].value + '"]:visible').click();
+  await desk.locator('[data-field="task"]:visible').fill('Make a checklist.');
+  await action('show-text').waitFor();
+  assert.equal(await action('run').isDisabled(), true);
+  await desk.locator('[data-field="task"]:visible').fill('');
+  await press('open-live');
+  await press('back');
+  await press('review');
+  assert.equal(await action('approve').isDisabled(), true);
+  assert.equal(await action('leave-out').isDisabled(), true);
+  await press('review');
+  await action('stop').focus();
+  await page.keyboard.press('Enter');
+  await until(async () => (await status()).state === 'stopped');
+  assert.equal(await page.evaluate(() => document.activeElement.tagName), 'H1');
+  await press('more-runs');
+  assert.equal(await desk.locator('.crosscheck-past:visible').count(), 5);
+  await desk.locator('[data-place="run:' + mixed + '"]:visible').click();
+  const turn = desk.locator('[data-turn="' + mixed + '"]:visible');
+  const onTurn = action => turn.locator('[data-action="' + action + '"]:visible').first().click();
+  await onTurn('review');
+  await action('approve').waitFor({timeout: 5000});
+  assert.equal(await desk.locator('input[data-allow="season"]:visible').isChecked(), false);
+  assert.equal(await desk.locator('.crosscheck-desk-main .crosscheck-diff:visible').count(), 1);
+  await shots('run');
+  await onTurn('expand');
+  assert.match(await desk.locator('.crosscheck-desk-main').innerText(), /Wear shoes/);
+  await onTurn('undo-run');
+  const modal = page.locator('.crosscheck-modal');
+  assert.match(await modal.innerText(), /Dock checklist.md/);
+  assert.match(await modal.innerText(), /will be canceled/);
+  await modal.getByRole('button', { name: 'Cancel' }).click();
+  // A confirmation must never silently follow a newer version of the same run.
+  await onTurn('undo-run');
+  const changed = await page.evaluate(async ([id, run]) => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    const {version} = agents.get().runs.find(r => r.id === run);
+    return agents.undo(run, version, {change: 1, trash: false});
+  }, [manifest.id, mixed]);
+  assert.ok(changed.ok);
+  await modal.getByRole('button', {name:'Undo', exact:true}).click();
+  await until(async () => /This run changed just now/.test(await desk.innerText()));
+  assert.match(o.read('Guide/Dock checklist.md'), /Count life jackets/);
+  assert.equal(await action('approve').count(), 1);
+  await press('back');
+  await press('review');
+  await press('approve');
+  await until(async () => o.read('Guide/What to bring.md').includes('season: summer'));
+  await until(async () => !await action('review').count());
+  await press('undo-run');
+  await modal.getByRole('button', {name:'Undo', exact:true}).click();
+  await until(async () => o.read('Guide/What to bring.md').includes('season: spring'));
+  await until(async () => /3 changes were undone/.test(await desk.innerText()));
+  await desk.locator('[data-place="task:' + setup[1].value + '"]:visible').click();
+  assert.equal(await action('run').isDisabled(), true);
+  await desk.locator('[data-field="task"]:visible').fill('Update the guide for summer and make a checklist for the dock.');
+  await until(async () => await action('run').isEnabled());
+  assert.match(await desk.innerText(), /no notes and (no|\d+) earlier messages? to Codex/);
+  await press('add-notes');
+  for (const name of ['What to bring', 'First trip']) {
+    const add = desk.locator('[data-note="Guide/' + name + '.md"]:visible');
+    await add.click();
+    assert.equal(await add.count(), 0);
+  }
+  await page.keyboard.press('Escape');
+  await shots('start');
+  await press('agent-tools');
+  await press('edit');
+  await shots('edit');
+  await desk.locator('summary:visible').click();
+  await desk.locator('textarea:visible').fill('Keep the headings and use short sentences.');
+  await shots('more');
+  await press('save');
+  assert.equal(await desk.locator('[data-chosen]:visible').count(), 2);
+  await press('show-text');
+  assert.match(await desk.locator('.crosscheck-exact-text:visible').inputValue(), /Keep the headings/);
+  await press('show-text');
+  const long = 'Guide/' + 'Kayaking'.repeat(19) + '.md';
+  await page.evaluate(async path => { await window.app.vault.create(path, 'Check the tide.'); }, long);
+  await press('add-notes');
+  await shots('picker', [300]);
+  await desk.locator('[data-note="' + long + '"]:visible').click();
+  await page.keyboard.press('Escape');
+  await shots('long-path', [300]);
+  assert.ok((await desk.innerText()).includes(long));
+  await press('back');
+  // The next write can start before a Playwright round trip. Press the real Stop control on the first progress notification.
+  await page.evaluate(id => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    const off = agents.subscribe(() => {
+      if (!agents.get().runs[0]?.written?.length) return;
+      off();
+      const row = document.querySelector('.crosscheck-desk-list .crosscheck-running');
+      window.afterWrite = row.innerText;
+      row.querySelector('button[data-action="stop"]').click();
+    });
+  }, manifest.id);
+  writeFileSync(script, JSON.stringify({operations:[
+    {kind:'create',folder:'Guide',name:'First.md',text:'# First'},
+    {kind:'create',folder:'Guide',name:'Second.md',text:'# Second'},
+  ]}));
+  const started = await page.evaluate(id => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    const plan = agents.prepare({agent: agents.get().agents[1].id,task:'Make two notes.',notes:[]});
+    return agents.run(plan.value);
+  }, manifest.id);
+  assert.ok(started.ok);
+  await until(async () => (await status()).state === 'stopped');
+  assert.match(await page.evaluate(() => window.afterWrite), /Written: Guide\/First.md/);
+  assert.deepEqual((await status()).changes.map(c => c.state), ['applied','stopped']);
+  // A copy inherits the original's setting but can be enabled independently.
+  const booking = desk.locator('.crosscheck-person:visible').filter({ hasText: 'Booking assistant' });
+  await booking.locator('[data-action="prepare"]').click();
+  await press('agent-tools');
+  await press('edit');
+  const more = desk.locator('summary:visible');
+  const enabled = desk.locator('.crosscheck-agent-form input[type="checkbox"]:visible');
+  await more.click();
+  await enabled.uncheck();
+  await press('save');
+  const sent = desk.locator('.crosscheck-sent:visible');
+  assert.match(await sent.innerText(), /Write a task/);
+  await desk.locator('[data-field="task"]:visible').fill('List the bookings.');
+  await until(async () => /This agent is turned off/.test(await sent.innerText()));
+  assert.equal(await action('run').isDisabled(), true);
+  await shots('turned-off', [300]);
+  await press('agent-tools');
+  await press('copy');
+  assert.match(await more.innerText(), /Turned off/);
+  await more.click();
+  assert.equal(await enabled.isChecked(), false);
+  await shots('duplicate', [300]);
+  await enabled.check();
+  await more.click();
+  assert.doesNotMatch(await more.innerText(), /Turned off/);
+  await press('save');
+  const states = await page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().agents.slice(-2).map(a => [a.name, a.enabled]), manifest.id);
+  assert.deepEqual(states, [['Booking assistant', false], ['Booking assistant copy', true]]);
+  assert.deepEqual(o.errors, []);
+  console.log('passed');
+} catch (e) {
+  await o.shot('overview-failure-' + theme);
+  console.error(o.errors, await desk.innerText({ timeout: 2000 }).catch(() => 'no desk'));
+  throw e;
+} finally { await o.close(); rmSync(box, { recursive: true, force: true }); }
