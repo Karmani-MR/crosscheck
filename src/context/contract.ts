@@ -1,4 +1,4 @@
-import type { Ask, Detail, Findings } from './index';
+import type { Ask, Detail, Findings, Found } from './index';
 
 /**
  * The one way for a chat, an agent or a call to get notes. It can only narrow what the user allowed.
@@ -53,7 +53,7 @@ export interface Connector extends Policy {
   /** The list for the screen. Reads nothing if this AI may not get notes. */
   find(who: Who, ask: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }>;
   /** The whole text as the user may see it, before he adds or marks it. */
-  open(who: Who, path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } | undefined>;
+  open(who: Who, path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } & Pick<Found, 'passwordLines' | 'passwordPlace'> | undefined>;
   /** The same for the user alone: to mark a note in the settings, or to remember something from it. No AI is about to get it, so it never counts as opened for one. */
   openForUser(path: string): ReturnType<Connector['open']>;
   /** Whether a note may be used now, as far as that can be told without reading it. No AI is asked about. */

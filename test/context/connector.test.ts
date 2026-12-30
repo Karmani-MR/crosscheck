@@ -10,7 +10,7 @@ import { MEMORIES_ONLY, NOTES_ONLY, WITH_BOTH, WITH_NOTES, WITHOUT_BOTH, WITHOUT
 import { wholeLines } from '../../src/context/whole-lines';
 import { chooseParts } from '../../src/context/parts';
 import { withRaw } from '../../src/context/raw';
-import { shelfOf } from './vault';
+import { chance, shelfOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' };
 // Made-up markers. None of them may ever reach an AI.
@@ -163,7 +163,9 @@ test('mayUse answers at once for every kind of text and reads nothing', () => {
   const it = setup(), all = files(), use = (path: keyof ReturnType<typeof files>) => it.notes.mayUse(path, all[path], CODEX);
   assert.equal(use('Shop/Rain policy.md').use, 'yes');
   const key = use('Shop/Booking tool.md');
-  assert.ok(key.use === 'keys-hidden' && key.hidden === 1 && !key.text.includes(KEY));
+  // Beside a key that was found there may be one that was missed, so he looks first.
+  assert.ok(key.use === 'left-out' && key.hidden === 1 && !key.text.includes(KEY));
+  assert.deepEqual(key.details, ['possible password']);
   const personal = use('People/Ada.md');
   assert.ok(personal.use === 'left-out' && personal.details.length);
   assert.deepEqual(use('Private/Diary.md'), { use: 'no', why: 'excluded' });
@@ -182,7 +184,7 @@ test('a note that is left out for personal details says that it has hidden keys 
 
 test('its print is the one of the list, so that both can be compared', async () => {
   const it = setup(), note = await it.notes.open(CODEX, 'Shop/Booking tool.md'), verdict = it.notes.mayUse('Shop/Booking tool.md', files()['Shop/Booking tool.md'], CODEX);
-  assert.ok(note && verdict.use === 'keys-hidden');
+  assert.ok(note && verdict.use === 'left-out');
   assert.equal(verdict.print, note.print);
 });
 
@@ -393,13 +395,13 @@ test('a personal note he only looked at in the settings, or opened without addin
 });
 
 test('a key that changed under the same hidden text stops the text', async () => {
-  const it = setup(), path = 'Shop/Booking tool.md', other = 'sk-proj-MARKERother99990123456789abcdefghijklmn', list = kept((await find(it)).notes).filter(note => note.path === path);
+  const it = setup(), path = 'Shop/Booking tool.md', other = 'sk-proj-MARKERother99990123456789abcdefghijklmn', seen = (await it.notes.open(CODEX, path))!, list = kept((await find(it, CODEX, undefined, { added: [{ path, print: seen.print }] })).notes).filter(note => note.path === path);
   assert.ok((await it.notes.pack(CODEX, list)).ok);
   const print = it.notes.mayUse(path, it.shelf.files[path]!, CODEX), read = it.shelf.read.bind(it.shelf);
   it.shelf.files[path] = it.shelf.files[path]!.replace(KEY, other);
   assert.deepEqual(it.notes.mayUse(path, it.shelf.files[path]!, CODEX), print, 'what an AI would get is the same');
   assert.deepEqual(why(await it.notes.pack(CODEX, list)), [{ path, why: 'changed' }]);
-  const again = kept((await find(it)).notes).filter(note => note.path === path);
+  const again = kept((await find(it, CODEX, undefined, { added: [{ path, print: seen.print }] })).notes).filter(note => note.path === path);
   assert.ok((await it.notes.pack(CODEX, again)).ok, 'after the list was made again');
   let left = 2;
   it.shelf.read = async (path, may) => { const text = await read(path, may); if (!--left) return text!.replace(other, KEY); return text; };
@@ -514,9 +516,9 @@ test('a note that is gone is missing, and every place gives the same reason in t
   await same(gone, 'missing');
   await same('Shop/Never there.md', 'missing');
   await same('Private/Gone.md', 'excluded');
-  for (const path of ['Shop/a\0b.md', 'Shop\\Rain policy.md', 'Shop/Picture.png']) await same(path, 'unreadable');
+  await same('Shop/Picture.png', 'unreadable');
   // The gate counts these as excluded, whatever they lead to.
-  for (const path of ['Shop//Wind policy.md', 'Shop/./Wind policy.md', 'Shop/../Shop/Wind policy.md']) await same(path, 'excluded');
+  for (const path of ['Shop/a\0b.md', 'Shop\\Rain policy.md', 'Shop//Wind policy.md', 'Shop/./Wind policy.md', 'Shop/../Shop/Wind policy.md']) await same(path, 'excluded');
   assert.deepEqual((await it.notes.pack(CODEX, list) as { changed: unknown[] }).changed, [{ path: gone, why: 'missing' }]);
   // Gone comes before outside the chosen folders.
   it.now.bounds = bounds({ whole: false, folders: ['Kitchen'] });
@@ -542,7 +544,7 @@ test('a shortened note of the search needs a mark wherever a line of it is missi
     const next = (to: number) => (n = n * 48271 % 2147483647) % to;
     const text = Array.from({ length: 60 }, (_, i) => next(5) === 0 ? `${'#'.repeat(1 + next(3))} Part ${i}\n\nAbout ${i}.` : `${next(3) ? 'Rice' : 'The kayak price'} ${'and more '.repeat(next(12))}${i}.`).join('\n');
     const { text: part } = chooseParts(text, 2000, words), lines = part.split('\n').filter(Boolean);
-    if (!wholeLines(text, part)) continue;
+    assert.ok(wholeLines(text, part), `${seed}: ${part}`);
     checked++;
     assert.ok(!wholeLines(text, lines.filter(line => line !== '[…]').join('\n')), String(seed));
     for (const [i, line] of lines.entries()) if (line !== '[…]' && lines[i - 1] !== '[…]' && lines[i + 1] !== '[…]') assert.ok(!wholeLines(text, lines.filter((_, at) => at !== i).join('\n')), `${seed}, without line ${i}`);
@@ -752,7 +754,7 @@ test('the name of a folder goes out only if a note in it could', () => {
   const it = setup({ files: more, bounds: bounds({ excluded: ['Private', 'Shop/Inner'] }), ais: ['codex', 'perplexity'] }), who: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] };
   const may = (folder: string, as = who) => { const said = it.notes.mayName(folder, as); return said.use === 'yes' ? 'yes' : said.why; };
   assert.equal(may('Shop'), 'yes', 'the parent of an excluded folder');
-  for (const [folder, why] of [['Shop/Inner', 'excluded'], ['Private', 'excluded'], ['Private/Inner', 'excluded'], ['Private/Gone', 'excluded'], ['Templates', 'excluded'], ['Crosscheck answers', 'excluded'], ['Kitchen', 'folder'], ['Shop/Gone', 'missing'], ['shop', 'missing'], ['Shop\\Inner', 'unreadable'], [`Shop/${KEY}`, 'unreadable']] as const) assert.equal(may(folder), why, folder);
+  for (const [folder, why] of [['Shop/Inner', 'excluded'], ['Private', 'excluded'], ['Private/Inner', 'excluded'], ['Private/Gone', 'excluded'], ['Templates', 'excluded'], ['Crosscheck answers', 'excluded'], ['Kitchen', 'folder'], ['Shop/Gone', 'missing'], ['shop', 'missing'], ['Shop\\Inner', 'excluded'], [`Shop/${KEY}`, 'unreadable']] as const) assert.equal(may(folder), why, folder);
   for (const folder of ['Shop\u200b', 'Shop/Inner\u200b', 'Private ', 'Shop/', '', '/', '.', 'Shop/../Private']) assert.notEqual(may(folder), 'yes', JSON.stringify(folder));
   assert.equal(may('Kitchen', CODEX), 'yes');
   for (const as of [{ ...who, ai: 'perplexity' }, { ...who, ai: 'claude' }, { ...who, model: 'sonar' }]) assert.equal(may('Shop', as), 'ai');
@@ -775,4 +777,68 @@ test('a folder that is excluded or gone after watch stops an agent run', () => {
     change(it);
     assert.match(still([{ folder: 'Shop' }]) ?? '', says);
   }
+});
+
+test('mayUse, the list and an opened note agree on what may hold a password', async () => {
+  const plain = 'A kayak tour in a thunderstorm is cancelled.';
+  const signs: Record<string, string> = { 'Passwords/Bank.md': plain, 'Shop/Wifi password.md': plain, 'Shop/Property.md': `---\nwifi_password: x\n---\n${plain}`, 'Shop/Text.md': `${plain}\nLogin: x`, 'Shop/Key.md': `${plain}\nThe box says ${KEY} today.` };
+  const mixed = { 'Shop/Mixed.md': `${plain}\nBirthday: 1990-03-04\nPassword: x` }, it = setup({ files: { ...files(), ...signs, ...mixed } }), found = await find(it);
+  for (const [path, text] of Object.entries({ ...signs, ...mixed })) {
+    const verdict = it.notes.mayUse(path, text, CODEX), row = found.notes.find(note => note.path === path), seen = await setup({ files: { ...files(), ...signs, ...mixed } }).notes.openForUser(path);
+    assert.ok(verdict.use === 'left-out' && verdict.why === 'personal', path);
+    assert.ok(verdict.details.includes('possible password'), path);
+    assert.equal(verdict.details.length, path in mixed ? 2 : 1, path);
+    if (path in mixed) assert.ok(seen!.personal.length === 2, 'both reasons');
+    assert.deepEqual([seen!.print, seen!.personal, seen!.hidden], [verdict.print, verdict.details, verdict.hidden], path);
+    // Never dropped without a word.
+    if (row) assert.deepEqual([row.state, row.why, row.personal], ['left-out', 'personal', verdict.details], path);
+    assert.deepEqual(why(await it.notes.pack(CODEX, [{ path, print: verdict.print, text: verdict.text }])), [{ path, why: 'changed' }], path);
+  }
+  assert.ok(found.notes.some(note => note.path in signs), 'at least one is in the list');
+  // The marks for the screen come through as the finder gives them.
+  const text = (await it.notes.openForUser('Shop/Text.md'))!, place = (await it.notes.open(CODEX, 'Passwords/Bank.md'))!;
+  assert.deepEqual(text.passwordLines!.map(({ from, to }) => text.text.slice(from, to)), ['Login: x']);
+  assert.ok(place.passwordPlace && !place.passwordLines);
+  assert.deepEqual(kept((await find(it, CODEX, undefined, { added: [{ path: 'Passwords/Bank.md', print: place.print }] })).notes).filter(note => note.path === 'Passwords/Bank.md').length, 1, 'once he has seen and added it');
+});
+
+test('a note that may hold a password loses what he saw of it when it changes', async () => {
+  const path = 'Shop/Login.md', it = setup({ files: { ...files(), [path]: 'kayak tour\nLogin: x' } }), seen = (await it.notes.open(CODEX, path))!;
+  const list = [{ path, print: seen.print, text: seen.text }];
+  assert.ok((await it.notes.pack(CODEX, list)).ok);
+  it.shelf.files[path] = 'kayak tour\nLogin: y';
+  assert.deepEqual(why(await it.notes.pack(CODEX, list)), [{ path, why: 'changed' }]);
+  const now = it.notes.mayUse(path, it.shelf.files[path]!, CODEX);
+  assert.ok(now.use === 'left-out');
+  assert.ok(!(await it.notes.pack(CODEX, [{ path, print: now.print, text: now.text }])).ok, 'the new text was never opened');
+});
+
+test('a folder he has with a character that does not show can be used, also one that is new, but no copy of an excluded one', async () => {
+  const it = setup({ files: { ...files(), 'Tours\u200b/Kayak.md': 'A kayak tour in a thunderstorm.', 'Private\u200b/Diary.md': EXCLUDED } });
+  const both = async (path: string, use: 'yes' | 'no') => { assert.equal(it.notes.mayRead(path, CODEX).use, use, JSON.stringify(path)); assert.equal(!!await it.notes.open(CODEX, path), use === 'yes', JSON.stringify(path)); };
+  await both('Tours\u200b/Kayak.md', 'yes');
+  await both('Private\u200b/Diary.md', 'no');
+  it.shelf.files['Later\u200b/New.md'] = 'New.';
+  await both('Later\u200b/New.md', 'yes');
+  delete it.shelf.files['Later\u200b/New.md'];
+  await both('Later\u200b/New.md', 'no');
+});
+
+test('every shortened note of the finder is whole lines with their marks', () => {
+  const next = chance(5), some = 'kayak rain boat seat. river paddle! do not send money, blue strap'.split(' ');
+  let cut = 0;
+  for (let n = 0; n < 400; n++) {
+    let text = next() < 0.3 ? '---\ntitle: x\n---\n' : '';
+    for (let i = next() * 25; i > 0; i--) {
+      const kind = next(), line = Array.from({ length: kind < 0.2 ? 0 : kind < 0.8 ? 10 : next() * 900 }, () => some[Math.floor(next() * some.length)]).join(next() < 0.1 ? '' : ' ');
+      text += `${line && next() < 0.3 ? `${'#'.repeat(1 + Math.floor(next() * 4))} ${line.slice(0, next() < 0.2 ? 400 : 40)}` : line}${next() < 0.1 ? '\r\n' : '\n'}`;
+    }
+    const out = chooseParts(text, Math.floor(50 + next() * 6000), new Map([['kayak', 1]]));
+    if (!out.shortened) continue;
+    // In so little room that nothing fits, there is nothing to send.
+    if (out.text === '[…]') { assert.ok(!wholeLines(text, out.text)); continue; }
+    cut++;
+    assert.ok(wholeLines(text, out.text), `${n}: ${JSON.stringify(text)} / ${JSON.stringify(out.text)}`);
+  }
+  assert.ok(cut > 50, String(cut));
 });

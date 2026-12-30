@@ -2,7 +2,7 @@ import { digest } from '../agent-files/guard';
 import type { Checked, Connector, Kept, Packed, Refusal, Verdict, Who } from './contract';
 import { Gate, judge, opening, type Bounds } from './gate';
 import { LIMITS, asBlock, originOf, type Ask, type Finder, type Findings, type Found, type Shelf } from './index';
-import { hideKeys, personalDetails } from './private';
+import { hideKeys, warnings } from './private';
 import type { Paths, Raw } from './raw';
 import { isLockedOff, type AiInfo } from './locked';
 import { wholeLines } from './whole-lines';
@@ -126,15 +126,17 @@ export class NotesConnector implements Connector {
   private known(path: string, kind: 'notes' | 'folders' = 'notes') {
     const version = this.shelf.version();
     if (this.listed?.version !== version) this.listed = { version, notes: new Set(this.shelf.notes()), folders: new Set(this.shelf.folders()) };
+    // He may have a folder with a character that does not show. The gate takes such a name only from this list.
+    if (this.gate) this.gate.listed = this.listed!.notes;
     return this.listed![kind].has(path);
   }
 
   private path(path: string, folders?: string[]): Refusal | undefined {
-    const gate = this.gate!;
+    const gate = this.gate!, listed = this.known(path);
     if (gate.excluded(path)) return 'excluded';
     // Never the path of a note, so it is not one that is gone either.
     if (!/\.md$/i.test(path) || ODD.test(path)) return 'unreadable';
-    if (!this.known(path)) return 'missing';
+    if (!listed) return 'missing';
     return gate.allows(path, folders) ? undefined : 'folder';
   }
 
@@ -167,7 +169,8 @@ export class NotesConnector implements Connector {
     const name = hideKeys(nameOf(path)), body = hideKeys(text), hidden = name.keys + body.keys;
     const rest = { print: digest(body.text), text: body.text };
     this.checked.set(key(path, rest.print), { raw: digest(text), read: this.shelf.raw(path) });
-    const details = personalDetails(`${name.text}\n${body.text}`);
+    // By the path too, because a folder called Passwords says as much as the text. A place where a key was hidden is also a sign.
+    const { details } = warnings(path, body.text);
     if (details.length) return { use: 'left-out', why: 'personal', details, ...rest, hidden };
     return hidden ? { use: 'keys-hidden', ...rest, hidden } : { use: 'yes', ...rest, hidden: 0 };
   }
