@@ -37,6 +37,7 @@ test('a key cannot be saved from the check by characters that do not show, or by
 
 test('a password is hidden however it is written down', () => {
   for (const [text, ...secrets] of [
+    ['Password Blue-Horse-77', 'Blue', 'Horse'], ['pw: Blue-Horse-77', 'Blue', 'Horse'], ['DB_PASS=Bluehorse77', 'Bluehorse'],
     ['pw: hunter22', 'hunter'], ['pass: hunter2', 'hunter'], ['Password hunter2', 'hunter'], ['login ada, password hunter2.', 'hunter'], ['pin 4821', '4821'], ['my pin is 4821', '4821'], ['pin: 48 21', '48 21'],
     ['pin for the shed 4821', '4821'], ['door code: 4821#', '4821'], ['export PGPASSWORD=hunter2', 'hunter'], ['DB_PASS=hunter2', 'hunter'], ['DB_PASSWORD_PROD=hunter2', 'hunter'], ['dbPassword: "hunter2"', 'hunter'],
     ['tool --password hunter2 --all', 'hunter'], ['tool --password=hunter2', 'hunter'], ['tool --db-pass "river otter"', 'river'], ['tool --token hunter', 'hunter'], ['curl -u name:hunter2 https://example.org', 'hunter'], ['curl -s --user name:hunter https://example.org', 'hunter'],
