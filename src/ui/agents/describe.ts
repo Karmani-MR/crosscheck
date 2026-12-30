@@ -449,7 +449,7 @@ export class Describe extends Component {
     fill(this.sent, [missing, notAll, plan && { ...plan, text: '' }, problem, filled, blank, folders?.length, !!last, hidden], () => {
       if (missing) return;
       if (!plan) { this.sent.createDiv({ cls: blank ? 'crosscheck-faint' : '', text: blank ? 'What is sent, and to whom, shows here once you write something.' : problem }); return; }
-      const parts = ['what you wrote here', filled && 'the name, job and instructions now in the form', last && 'your last message with the note it got', folders && `the ${plural(plan?.folders ?? folders.length, 'folder name')} in this vault that an agent may use`, 'fixed directions from Crosscheck'];
+      const parts = ['what you wrote here', filled && 'the name, job and instructions now in the form', last && 'your last message with the note it got', folders && `the ${plural(plan.folders?.length ?? 0, 'folder name')} in this vault that an agent may use`, 'fixed directions from Crosscheck'];
       this.sent.createDiv({ text: `${plan.name} gets ${list(parts.filter(p => typeof p === 'string'))}.` });
       this.sent.createDiv({ cls: 'crosscheck-faint', text: `Not sent: ${list(['your notes', ...folders ? [] : ['the list of your folders'], 'older messages', 'other agents'])}.` });
       if (hidden.length) this.sent.createDiv({ text: `The text has ${plural(hidden.length, 'character')} that ${hidden.length === 1 ? 'does' : 'do'} not show: ${codes(hidden)}. The exact text marks ${hidden.length === 1 ? 'it' : 'them'}.` });
@@ -550,7 +550,8 @@ export class Describe extends Component {
     const id = this.wish.provider = chosen!.id;
     const control = this.control = new AbortController(), entry = this.pending = this.entry(plan.name, to, text.value), { win } = this.el;
     this.open.push(entry);
-    const names = [...namesOf(this.folders ?? []), ...this.foreign()];
+    // Only what is in the text. A name that was left out must still be asked about before this AI gets it.
+    const names = [...namesOf(plan.folders ?? []), ...this.foreign()];
     const row = entry.answer.createDiv({ cls: 'crosscheck-describe-run' });
     row.createSpan({ cls: 'crosscheck-ring', attr: { 'aria-hidden': 'true' } });
     row.createSpan({ text: `${plan.name} is writing. It has ${DRAFT_SECONDS / 60} minutes.` });

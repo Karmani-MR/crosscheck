@@ -260,7 +260,7 @@ test('A folder name the note settings keep from this AI is not in the text, and 
   });
   const plan = value(drafter.prepare({ provider: 'codex', wish: 'Tidy', now: NOW, folders: ['Private', 'Trips'] }));
   assert.ok(plan.text.includes('"Trips"') && !plan.text.includes('Private'));
-  assert.equal(plan.folders, 1);
+  assert.deepEqual(plan.folders, ['Trips']);
   const done = await drafter.write(plan, new AbortController());
   assert.ok(!done.ok && /folder names .* changed. Nothing was sent/.test(done.message));
   assert.equal(asked.length, 1);

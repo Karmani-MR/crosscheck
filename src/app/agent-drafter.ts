@@ -21,8 +21,8 @@ export interface DraftPlan {
   readonly destination: string;
   /** The complete text that is sent. */
   readonly text: string;
-  /** How many folder names are in the text, after the ones this AI may not have were left out. */
-  readonly folders?: number;
+  /** The folders whose names are in the text, after the ones this AI may not have were left out. */
+  readonly folders?: readonly string[];
   /** Who gets it, where that is, what is sent besides the text, and what Crosscheck cannot prevent. */
   readonly name: string;
   readonly where: string;
@@ -79,7 +79,7 @@ export class AgentDrafter implements Drafter {
     const { provider } = ai, model = provider.model === 'none' ? '' : ai.model, problem = modelProblem(provider, model);
     if (problem) return no(problem);
     const destination = JSON.stringify([provider, ai.file]);
-    const { name, where, adds, limits } = provider, plan: DraftPlan = { text: draftText(wish, now, folders, last), folders: folders?.length, name, where, adds, limits, model, destination };
+    const { name, where, adds, limits } = provider, plan: DraftPlan = { text: draftText(wish, now, folders, last), folders: folders && [...folders], name, where, adds, limits, model, destination };
     this.plans.set(plan, { id, ai: JSON.stringify(ai), folders });
     return { ok: true, value: plan };
   }

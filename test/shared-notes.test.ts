@@ -7,7 +7,9 @@ import { obsidianFiles } from '../src/agent-files/obsidian';
 import { AgentRuns } from '../src/app/agents';
 import type { AgentsView } from '../src/app/agents-contract';
 import type { Choices, openNotes } from '../src/app/note-shelf';
-import { noteQuestions, notesFailed, refreshNotes, sharedNotes, startNotes } from '../src/app/shared-notes';
+import { mayNameForDraft, noteQuestions, notesFailed, refreshNotes, sharedNotes, startNotes } from '../src/app/shared-notes';
+import { AgentDrafter } from '../src/app/agent-drafter';
+import { providers } from '../src/providers';
 import type { Result } from '../src/app/store';
 import { NotesConnector } from '../src/context/connector';
 import { Finder } from '../src/context/index';
@@ -285,4 +287,48 @@ test('Changing a permission back never revives a launch, including agent folders
   const still = notes.watch(chat);
   s.state.version += 2; // Both saves took place between looks.
   assert.ok(still('nothing'));
+});
+
+test('A drafting AI gets the names the real connector lets it have, and no other', async t => {
+  const s = setup(t), codex = providers.find(p => p.id === 'codex')!;
+  Object.assign(s.shelf.files, { 'PublicKayak/Plan.md': 'Plan', 'PrivateKayak/Plan.md': 'Plan', 'QuietKayak/Plan.md': '---\ncrosscheck-context: false\n---\nPlan' });
+  const folders = s.shelf.folders;
+  s.shelf.folders = () => [...folders(), 'EmptyKayak'];
+  s.state.excluded = ['Private', 'PrivateKayak'];
+  s.store.noteChoices!.allowed = ai => ai === 'codex';
+  const sent: string[] = [];
+  const drafter = new AgentDrafter({
+    mayName: (folder, ai, model) => mayNameForDraft(s.app, folder, ai, model),
+    ai: id => ({ provider: providers.find(p => p.id === id)!, model: '' }), closed: () => false, explain: o => o.message,
+    runs: { holdForDraft: () => ({ ok: true as const, value: () => {} }) },
+    ask: async input => {
+      const refused = input.stillAllowed!();
+      if (refused) return { status: 'failed', message: refused, notSent: true, partial: '', mayStillBeRunning: false };
+      sent.push(input.prompt);
+      return { status: 'failed', message: 'No.', partial: '', mayStillBeRunning: false };
+    },
+  });
+  const plan = (provider = codex.id) => {
+    const made = drafter.prepare({ provider, wish: 'Tidy', now: { name: '', job: '', instructions: '' }, folders: s.shelf.folders() });
+    assert.ok(made.ok, made.ok ? '' : made.message);
+    return made.value;
+  };
+  assert.deepEqual(plan().folders, [], 'no names before the note settings are there');
+  s.start(); s.layout();
+  await s.finder().ready();
+  const shown = plan();
+  assert.deepEqual(shown.folders, ['Shop', 'PublicKayak']);
+  assert.ok(shown.text.includes('PublicKayak') && !/PrivateKayak|QuietKayak|EmptyKayak/.test(shown.text));
+  assert.deepEqual(plan('claude').folders, [], 'an AI that may get no notes gets no name');
+  await drafter.write(shown, new AbortController());
+  assert.deepEqual(sent, [shown.text]);
+  // Excluded after the preview: the approved text does not go, and the next one is without the name.
+  s.state.excluded = ['Private', 'PrivateKayak', 'PublicKayak'];
+  s.state.version++;
+  refreshNotes(s.app);
+  await s.finder().ready();
+  const refused = await drafter.write(shown, new AbortController());
+  assert.ok(!refused.ok && /Nothing was sent/.test(refused.message));
+  assert.equal(sent.length, 1);
+  assert.deepEqual(plan().folders, ['Shop']);
 });

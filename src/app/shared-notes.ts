@@ -14,6 +14,14 @@ const sessions = new WeakMap<App, Session>();
 /** Undefined until layout, after unload or in a vault without a local file adapter. */
 export const sharedNotes = (app: App) => sessions.get(app)?.opened?.notes;
 
+/**
+ * Whether the name of this folder may go to the AI that drafts an agent. The agent being written has no folders yet, so this is
+ * asked like a chat: only a folder with a note that AI may have. Asked as an agent without folders nothing passes, and asked with
+ * the folder itself, an empty one that nobody chose would pass. A no while there are no note settings.
+ */
+export const mayNameForDraft = (app: App, folder: string, ai: string, model: string): boolean =>
+  sharedNotes(app)?.mayName(folder, { kind: 'chat', ai, ...(model && { model }) }).use === 'yes';
+
 /** Keep the finder's own list and its errors, even when no notes may be sent. */
 export const noteQuestions = (app: App): Question[] | undefined => {
   const opened = sessions.get(app)?.opened;

@@ -25,7 +25,7 @@ import type { Choices } from './note-shelf';
 import type { VaultNotes } from './notes';
 import { neverWhy } from './notes-words';
 import { sentNotes } from './sent-notes';
-import { sharedNotes } from './shared-notes';
+import { mayNameForDraft } from './shared-notes';
 import type { Ask, LiveRun, Packet, PageSummary, PageView, ProviderView, Recipient, Result, Settings, Snapshot, Store, TaskNote } from './store';
 
 const RUN_SECONDS = 600;
@@ -121,8 +121,8 @@ export class LiveStore implements Store {
     this.drafter = new AgentDrafter({
       ai: id => { const provider = this.provider(id); return provider && { provider, file: this.prefs(provider).file, model: this.prefs(provider).model ?? '' }; },
       ask: input => this.ask(input), explain, closed: () => this.closed, runs: this.agents,
-      // The same question the agents ask before a folder's name goes out. Without the connector, no name goes.
-      mayName: (folder, ai, model) => sharedNotes(this.plugin.app)?.mayName(folder, { kind: 'agent', ai, ...(model && { model }) }).use === 'yes',
+      // Without the connector, no name goes.
+      mayName: (folder, ai, model) => mayNameForDraft(this.plugin.app, folder, ai, model),
     });
   }
 
