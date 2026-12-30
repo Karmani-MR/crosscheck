@@ -1,5 +1,5 @@
 import { opening } from './gate';
-import { originOf } from './index';
+import { fromWeb } from './origin';
 import { words } from './words';
 
 const START = String.raw`^\s*(?:(?:hey|hi|hello|ok|okay|so|well|hallo|also)[,\s]+)?(?:(?:please|bitte)[,\s]+)?(?:(?:can|could|would) you\s+|(?:kannst|könntest|koenntest) du\s+)?(?:(?:please|bitte)\s+)?`;
@@ -34,7 +34,7 @@ const PLAIN = set('notes note meeting meetings talk talks letter letters plan pl
 const ME = set('me myself self ich'), ABOUT_HIM = new Set(OWN.slice(0, 6));
 
 /** What the name and the properties of a note say about whose it is. Its text says nothing here, because anyone can have written it. */
-export interface Card { names: string[]; kinds: string[]; name: string[]; /** It says that it is about him. */ mine: boolean; /** It names him, which says so only in a profile: a task can have `owner: me` too. */ hints: string[]; person: boolean; /** Saved from a website, where "About me" is about whoever wrote it. */ saved: boolean }
+export interface Card { names: string[]; kinds: string[]; name: string[]; /** It says that it is about him. */ mine: boolean; /** It names him, which says so only in a profile: a task can have `owner: me` too. */ hints: string[]; person: boolean; /** Who owns or wrote it. */ by: string[]; /** Saved from the web, where "About me" is about whoever wrote it. */ saved: boolean }
 
 const value = (s: string) => s.trim().replace(/^["'](.*)["']$/, '$1').replace(/^\[\[([^\]|]*)(?:\|[^\]]*)?\]\]$/, '$1').trim();
 function properties(text: string) {
@@ -54,7 +54,7 @@ export function cardOf(path: string, text: string): Card {
   // A piece cut from a text keeps the whole text in memory, so what stays is copied.
   const copy = (list: string[]) => list.map(one => Buffer.from(one).toString());
   return {
-    names: copy([path.split('/').at(-1)!.replace(/\.md$/i, ''), ...of('title', 'alias', 'aliases')].filter(name => name.length < 200).slice(0, 20)), kinds: copy(kinds), name: copy(of('name', 'full name', 'person')), saved: originOf(text) === 'website',
+    names: copy([path.split('/').at(-1)!.replace(/\.md$/i, ''), ...of('title', 'alias', 'aliases')].filter(name => name.length < 200).slice(0, 20)), kinds: copy(kinds), name: copy(of('name', 'full name', 'person')), by: copy(of('owner', 'author', 'authors')), saved: fromWeb(text),
     mine: kinds.some(kind => ABOUT_HIM.has(kind)) || plain(of('about', 'self')).some(said => ME.has(said)) || plain(of('self')).includes('true'),
     hints: copy([...of('owner', 'person', 'name', 'full name'), ...kinds.filter(kind => ME.has(kind) || OWN.includes(kind))]),
     person: folders.some(folder => words(folder).some(word => OTHERS.has(word))) || kinds.some(kind => kind.split(' ').some(word => OTHERS.has(word))) || ['relationship', 'relation', 'how we met', 'met', 'contact'].some(key => all.has(key)),
@@ -92,7 +92,10 @@ export function whose(card: Card, me: readonly string[] = []): Whose | undefined
   if (card_ && card.hints.some(hint => is(hint) || ME.has(words(hint).join(' ')) || OWN.includes(words(hint).join(' ')))) sure = true;
   if (!sure && !card_ && !named) return;
   if (other) return { mine: false, why: 'other-person', reason: OTHER };
-  if (card.saved && (sure || (named && (clear || card_)))) return { mine: false, why: 'unsure', reason: 'saved from a website, so it may not be about you' };
+  if (sure || (named && (clear || card_))) {
+    if (card.saved) return { mine: false, why: 'unsure', reason: 'saved from the web, so it may not be about you' };
+    if (card.by.some(who => !is(who) && !ME.has(words(who).join(' ')) && !/^(?:true|false|yes|no)?$/i.test(who))) return { mine: false, why: 'other-person', reason: OTHER };
+  }
   if (sure) return { mine: true, reason: 'looks like a note about you' };
   if (named && (clear || card_)) return { mine: true, reason: 'has your name in its title' };
   return { mine: false, why: 'unsure', reason: named ? 'has your name in its title' : 'looks like a profile, but nothing says whose' };

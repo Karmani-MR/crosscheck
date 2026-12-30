@@ -2,6 +2,7 @@ import { digest } from '../agent-files/guard';
 import { Gate, judge, opening, type Bounds, type Kind } from './gate';
 import { chooseParts, type Part } from './parts';
 import { cardOf, isBroadAboutMe, OTHER, whose, type Card, type Whose } from './broad';
+import { originOf } from './origin';
 import { hideKeys, unseen, warnings, type Detail, type Warnings } from './private';
 import { WordIndex } from './word-index';
 import { asked, stopped, words } from './words';
@@ -10,6 +11,7 @@ export type { Bounds } from './gate';
 export type { Part } from './parts';
 export type { Detail } from './private';
 export { diskReader } from './disk';
+export { originOf } from './origin';
 
 /**
  * Finds the notes that fit a question. It works for chats and for agents, and draws nothing, saves nothing and sends nothing.
@@ -98,15 +100,6 @@ const WEAK_SHARE = 0.34, WEAK_SCORE = 0.5;
 const reasons = (path: string, text: string) => { const { details: personal, ...password } = warnings(path, text); return { personal, ...password }; };
 interface Read { name: string; text: string; hidden: number }
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
-
-/** Where a note says it comes from. */
-export function originOf(text: string): Found['origin'] {
-  const properties = opening(text) ?? '';
-  const source = /^(?:source|url|link|author|created-by|created_by|via|from|quelle)\s*:.*(?:\r?\n[ \t]*- .*)*/gim;
-  const said = (properties.match(source) ?? []).join('\n');
-  if (/\b(?:chatgpt|openai|claude|anthropic|gemini|perplexity|copilot|grok|deepseek|mistral)\b/i.test(said) || /^(?:#+ |\*\*)(?:chatgpt|claude|gemini|perplexity|copilot|grok)\b[^\n]{0,20}:/im.test(text)) return 'ai';
-  return /https?:\/\/|\bwww\./i.test(said) ? 'website' : 'unknown';
-}
 
 export class Finder {
   private index = new WordIndex();
@@ -339,7 +332,7 @@ export class Finder {
     if (out.length >= LIMITS.suggested) return out.slice(0, LIMITS.suggested * 2);
     // Only links from notes that may be used themselves.
     const from = new Map<string, string[]>();
-    for (const path of this.index.paths) if (usable(path)) for (const to of Object.keys(this.shelf.links(path))) if (to !== path && !seen.has(to) && usable(to)) from.set(to, [...(from.get(to) ?? []), path]);
+    for (const path of this.index.paths) if (usable(path)) for (const to of Object.keys(this.shelf.links(path))) if (to !== path && !seen.has(to) && usable(to)) { const sources = from.get(to); if (sources) sources.push(path); else from.set(to, [path]); }
     let centrals = 0;
     for (const [path, sources] of [...from].filter(([, all]) => all.length >= CENTRAL).sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1)).slice(0, CENTRALS * 2)) {
       let links = 0;

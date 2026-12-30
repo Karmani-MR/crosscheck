@@ -82,11 +82,35 @@ test('a property that only names him says nothing, unless the note is a profile'
   for (const one of ['about: true', 'owner: true', 'person: true', 'name: true', 'self: false', 'about: boats']) assert.deepEqual((await suggested({ 'Plain text.md': `---\n${one}\n---\nx` })).list, [], one);
 });
 
-test('a note about him that was saved from a website starts left out', async () => {
-  const web = '---\nsource: https://example.org/anna\n---\nx', reason = 'saved from a website, so it may not be about you';
+test('a note about him that was saved from the web starts left out', async () => {
+  const web = '---\nsource: https://example.org/anna\n---\nx', reason = 'saved from the web, so it may not be about you';
   for (const path of ['About me.md', 'My CV.md', 'Mira Sandoval.md', 'CV Mira Sandoval.md']) assert.deepEqual((await suggested({ [path]: web }, { me: ME })).list, [unsure(path, reason)], path);
+  // Whatever else its source says, also the name of an AI.
+  for (const lines of ['author: Claude Dupont\nsource: https://example.org', 'source: https://example.org/claude-monet', 'source: https://chatgpt.com/share/1', 'url: www.example.org', 'via: example.org/anna', 'source:\n  - "https://example.org"'])
+    assert.deepEqual((await suggested({ 'About me.md': `---\n${lines}\n---\nx` })).list, [unsure('About me.md', reason)], lines);
+  for (const line of ['source: "[[Plan.md]]"', 'source: my diary', 'from: ada@example']) assert.deepEqual((await suggested({ 'About me.md': `---\n${line}\n---\nx` })).list, [included('About me.md')], line);
   assert.deepEqual((await suggested({ 'About me.md': 'My page is https://example.org' })).list, [included('About me.md')]);
   assert.deepEqual((await suggested({ 'People/About me.md': web })).list, [other('People/About me.md')]);
+});
+
+test('a note that looks like his, but that someone else owns or wrote, starts left out', async () => {
+  for (const who of ['owner: Anna Lee', 'author: Anna Lee', 'author: "[[Anna Lee]]"', 'authors: [Mira Sandoval, Anna Lee]', 'author:\n  - Anna Lee']) for (const path of ['My CV.md', 'Mira Sandoval.md']) assert.deepEqual((await suggested({ [path]: `---\n${who}\n---\nx` }, { me: ME })).list, [other(path)], who);
+  for (const who of ['owner: me', 'author: Mira Sandoval', 'author: "[[mira sandoval]]"', 'author:']) assert.deepEqual((await suggested({ 'My CV.md': `---\n${who}\n---\nx` }, { me: ME })).list, [included('My CV.md')], who);
+  // Nobody knows that this is him.
+  assert.deepEqual((await suggested({ 'My CV.md': '---\nauthor: Mira Sandoval\n---\nx' })).list, [other('My CV.md')]);
+  assert.deepEqual((await suggested({ 'Boiler.md': '---\nowner: Anna Lee\n---\nx' }, { me: ME })).list, []);
+});
+
+test('a note that thousands link to does not slow the question down', async () => {
+  const files: Record<string, string> = { 'Hub.md': 'x' }, shelf = shelfOf(files);
+  for (let i = 0; i < 5000; i++) files[`Work/${i}.md`] = 'x';
+  shelf.links = (path): Record<string, number> => path === 'Hub.md' ? {} : { 'Hub.md': 1 };
+  const finder = new Finder(shelf);
+  finder.use({ ...WHOLE, excluded: [] });
+  await finder.ready();
+  const start = performance.now(), { notes } = await finder.find(asking(ASK));
+  assert.deepEqual(notes.map(n => n.reason), ['100 or more notes link to it']);
+  assert.ok(performance.now() - start < 1500);
 });
 
 test('an unclear note that he added stays included with the next question', async () => {
