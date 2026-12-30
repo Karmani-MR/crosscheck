@@ -117,8 +117,6 @@ export class Describe extends Component {
   private pending?: Entry;
   /** Those whose words are not in the form in any way yet, oldest first: under way, failed, stopped, or with an answer that waits or was not used. */
   private open: Entry[] = [];
-  /** The AI that was asked first. The one for chats may change meanwhile, and that must not send this conversation elsewhere. */
-  private asking = '';
   /** The one that was chosen because none is used in chats yet. */
   private start = '';
   /** An answer that is here, but not in the form. */
@@ -130,7 +128,7 @@ export class Describe extends Component {
   private notHis: Set<string>;
   /** Every folder name each AI was sent. */
   private seen: Map<string, Set<string>>;
-  /** The AI and the names he was shown, before they go to one that has not seen them. */
+  /** One confirmation for the next Ask, only for this recipient, these names and this text. */
   private shown = '';
   /** Suggested folders. Never part of the draft: each becomes a right only when the user presses it. */
   private ideas: Offer[] = [];
@@ -154,10 +152,15 @@ export class Describe extends Component {
     // Words from anywhere else: nobody knows who wrote them.
     if (PARTS.some(p => words[p].trim()) && names?.form !== JSON.stringify(words)) this.blame(words, namesOf(desk.agents.folders()));
 
+    let down: number | undefined, pointer = -1, space = -1;
     // Before the button hears of it. Enter and Space come as a click too. Without the mousedown, the focus stays where it is.
     for (const type of ['mousedown', 'click'] as const) el.addEventListener(type, event => {
       const pressed = (event.target as Element).closest('button'), since = pressed && this.since.get(pressed);
-      if (typeof since === 'number' && performance.now() - since < SETTLE) { event.preventDefault(); event.stopPropagation(); }
+      if (typeof since === 'number' && performance.now() - since < SETTLE) {
+        if (pressed === this.ask && type === 'click') { down = undefined; this.again(); }
+        event.preventDefault();
+        event.stopPropagation();
+      }
     }, true);
 
     this.log = el.createDiv({ cls: 'crosscheck-describe-log' });
@@ -199,18 +202,25 @@ export class Describe extends Component {
     this.error = el.createDiv({ cls: 'crosscheck-error' });
     const actions = el.createDiv({ cls: 'crosscheck-actions' });
     this.ask = button(actions, { text: 'Ask', cls: 'crosscheck-main', action: 'ask-draft', run: () => { void this.send(); } });
-    let down = -1, pointer = -1, space = -1;
     const begin = () => performance.now() - (this.since.get(this.ask) ?? -SETTLE) < SETTLE ? -1 : this.revision;
     this.ask.addEventListener('pointerdown', e => { down = begin(); pointer = e.pointerId; });
     this.ask.addEventListener('pointercancel', () => { down = -1; });
     this.ask.addEventListener('click', e => {
-      if (!e.detail) return; // Keyboard and assistive technology.
-      const valid = e.detail === 1 && down === this.revision && (!('pointerId' in e) || e.pointerId === pointer);
-      down = -1;
-      if (!valid) { e.preventDefault(); e.stopImmediatePropagation(); }
+      // Voice control can send a single click without any pointer events.
+      const valid = !e.detail || (e.detail === 1 && (down === undefined || (down === this.revision && (!('pointerId' in e) || e.pointerId === pointer))));
+      down = undefined;
+      if (!valid) { this.again(); e.preventDefault(); e.stopImmediatePropagation(); }
     }, true);
+    // Ask moves focus to the message box while Enter may still be down.
+    let enter = false;
+    el.addEventListener('keydown', e => {
+      if (e.key !== 'Enter') return;
+      if (!e.repeat) enter = e.target === this.ask;
+      else if (enter) e.preventDefault();
+    }, true);
+    el.addEventListener('keyup', e => { if (e.key === 'Enter') enter = false; });
     this.ask.addEventListener('keydown', e => { if (e.key === ' ' && !e.repeat) space = begin(); });
-    this.ask.addEventListener('keyup', e => { if (e.key === ' ' && space !== this.revision) e.preventDefault(); });
+    this.ask.addEventListener('keyup', e => { if (e.key === ' ' && space !== this.revision) { this.again(); e.preventDefault(); } });
     this.mic = this.addChild(new Mic({ voice: help.voice, say: message => desk.say(message), isReading: () => false }, actions, {
       about: this, began: () => this.wrong(''), visible: () => this.mic.visible(), words: text => this.said(text),
     }));
@@ -238,8 +248,6 @@ export class Describe extends Component {
     this.closed = true;
     this.control?.abort();
     const over = this.form.over();
-    // Reopened, the draft stays with the same AI, whatever is used in chats by then.
-    this.wish.provider ||= this.asking;
     const words = this.words();
     this.wish.names = { notHis: this.notHis, seen: this.seen, form: JSON.stringify(words) };
     if (!over && (this.wish.text || this.wish.provider || this.seen.size || PARTS.some(p => words[p].trim()))) this.waiting.push(this.wish);
@@ -278,7 +286,7 @@ export class Describe extends Component {
   private said(words: string) {
     const add = (text: string) => [text.trimEnd(), words].filter(Boolean).join(' '), { text } = this, was = text.value;
     if (this.closed) {
-      const left = this.waiting.pop() ?? { text: '', provider: this.wish.provider || this.asking, asked: this.wish.asked };
+      const left = this.waiting.pop() ?? { text: '', provider: this.wish.provider, asked: this.wish.asked };
       this.waiting.push({ ...left, text: add(left.text) });
       new Notice('What you said is kept, and will be there when you open this agent form again.');
       return;
@@ -303,7 +311,7 @@ export class Describe extends Component {
     return this.offered().find(p => p.id === wanted);
   }
   private wanted() {
-    const own = this.wish.provider || this.asking || this.help.store.get().settings.provider || this.start, offered = this.offered();
+    const own = this.wish.provider || this.help.store.get().settings.provider || this.start, offered = this.offered();
     if (own) return own;
     // Nobody was asked anything yet. One that is ready is chosen once, and then stays.
     const ready = offered.find(p => ['answered', 'signed-in'].includes(p.state));
@@ -316,7 +324,7 @@ export class Describe extends Component {
   private whyNone() {
     if (!this.offered().length) return 'None of your AIs can write drafts. You can still fill in the form yourself and save it.';
     const { providers, settings } = this.help.store.get(), wanted = this.wanted(), locked = providers.find(p => p.id === wanted);
-    const his = this.wish.provider || this.asking, asked = !!his && his === this.wish.asked;
+    const his = this.wish.provider, asked = !!his && his === this.wish.asked;
     if (!locked) return `The AI ${asked ? 'of this conversation' : his ? 'you chose here' : settings.provider ? 'you use in chats' : 'chosen here'} is no longer set up. Choose another one.`;
     const { name } = locked;
     return `${asked ? `This conversation was with ${name}, but it` : his ? `You chose ${name}, but it` : settings.provider ? `You use ${name} in chats, but it` : name} cannot write drafts. Choose another AI for this. Your words stay here.`;
@@ -390,6 +398,7 @@ export class Describe extends Component {
     const model = !!(before && plan && before.model !== plan.model);
     const wordsChanged = before?.text !== plan?.text;
     if (moved || model || wordsChanged) this.revision++;
+    if (moved || model || wordsChanged || from) this.shown = '';
     const changed = from !== 'choose' && (moved || model || from === 'speech' || (!from && drawn && wordsChanged));
     if (changed && plan) this.openText(true);
     const names = this.foreign(), notAll = !!plan && this.mayMiss(plan);
@@ -443,7 +452,18 @@ export class Describe extends Component {
     if (message) this.desk.say(message);
   }
 
+  private again() {
+    if (!this.plan || this.control) return;
+    const retry = 'Nothing was sent. Press Ask again.';
+    const why = this.error.textContent ?? '';
+    if (!why.endsWith(retry)) this.error.setText([why, retry].filter(Boolean).join(' '));
+    this.error.show();
+    this.desk.say(retry);
+  }
+
   private async send() {
+    const confirmed = this.shown;
+    this.shown = '';
     if (this.control) return;
     if (this.mic.busy) { this.wrong('Finish talking first. What you said is still being written down.'); return; }
     this.look();
@@ -452,26 +472,23 @@ export class Describe extends Component {
     if (this.missing) { this.desk.say(this.missing); return; }
     if (!plan) { this.wrong(this.problem); if (!text.value.trim()) text.focus(); return; }
     if (chosen && !usable(chosen)) { this.wrong(chosen.message); return; }
-    const news = this.news(plan), to = this.receiver(plan), key = JSON.stringify([to, news]);
-    if (news.length && this.shown !== key) {
+    const news = this.news(plan), to = this.receiver(plan), key = JSON.stringify([to, news, plan.text]);
+    if (news.length && confirmed !== key) {
       this.shown = key;
       this.openText(true);
       this.draw();
-      this.wrong(`Nothing was sent yet. The form has folder names that an AI may have written and that ${plan.name} has not seen: ${writtenNames(this.words(), news).join(', ')}. They are marked in the exact text. Other spellings are not marked. Press again to send them.`);
+      this.wrong(`Nothing was sent yet. The form has folder names that an AI may have written and that ${plan.name} may not have seen: ${writtenNames(this.words(), news).join(', ')}. They are marked in the exact text. Other spellings are not marked. Press again to send them.`);
       this.exact.find('mark')?.scrollIntoView({ block: 'nearest' });
       this.hold(this.ask);
       return;
     }
 
-    if (changed) return;
-    if (this.held) {
-      this.say(this.held, 'This answer was not used.');
-      this.held = undefined;
-    }
-    this.asking = this.wish.asked = chosen!.id;
+    if (changed) { this.again(); return; }
+    // Keep his selection even on failure. Only an answer makes it a conversation.
+    const id = this.wish.provider = chosen!.id;
     const control = this.control = new AbortController(), entry = this.pending = this.entry(plan.name, to, text.value), { win } = this.el;
     this.open.push(entry);
-    this.seen.set(to, new Set([...this.seen.get(to) ?? [], ...namesOf(this.folders ?? []), ...this.foreign()]));
+    const names = [...namesOf(this.folders ?? []), ...this.foreign()];
     const row = entry.answer.createDiv({ cls: 'crosscheck-describe-run' });
     row.createSpan({ cls: 'crosscheck-ring', attr: { 'aria-hidden': 'true' } });
     row.createSpan({ text: `${plan.name} is writing. It has ${DRAFT_SECONDS / 60} minutes.` });
@@ -489,11 +506,21 @@ export class Describe extends Component {
     const done = await this.help.drafter.write(plan, control).catch((error: unknown) => ({ ok: false as const, message: `${error instanceof Error ? error.message : String(error)} Nothing was filled in.` }));
     win.clearInterval(clock);
     this.control = this.pending = undefined;
+    // Closed tabs share this map. Only an answer confirms that these names arrived.
+    if (done.ok) {
+      this.wish.asked = id;
+      this.seen.set(to, new Set([...this.seen.get(to) ?? [], ...names]));
+    }
     if (this.closed) return;
     const onStop = stop.doc.activeElement === stop;
     this.keepBox(() => {
       if (!done.ok) this.failed(entry, done.message);
       else {
+        if (this.held) {
+          this.say(this.held, 'This answer was not used.');
+          this.held = undefined;
+          this.drawChoice();
+        }
         entry.reply = done.value;
         const { note } = done.value.reply;
         if (this.touched(entry).length || this.moved(entry).length || this.form.inUse()) {

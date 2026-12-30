@@ -82,7 +82,9 @@ export function readDraft(raw: string, folders = false, explain?: (reason: strin
     if (typeof value !== 'string') return undefined;
     // Before trimming or joining lines: a gap can push a second instruction out of sight.
     const normalized = value.replace(/\r\n?/g, '\n').replace(/\t/g, ' ');
-    if (/\p{Zs}{21}|(?:^|\n)(?:\p{Zs}*\n){3}/u.test(normalized)) {
+    // Joining signs belong in words, but cannot make a blank line look occupied.
+    const gaps = normalized.replace(/[\u200c\u200d\ufe0e\ufe0f]/g, '');
+    if (/\p{Zs}{21}|(?:^|\n)(?:\p{Zs}*\n){3}/u.test(gaps)) {
       explain?.('The answer had too much blank space, so nothing was filled in.');
       return undefined;
     }

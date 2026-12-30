@@ -78,6 +78,42 @@ for (const mode of ['good', 'broken', 'failing', 'hang'] as const) test(`Nothing
   assert.deepEqual([agents.get().on, agents.get().agents, agents.get().runs], [true, [], []]);
 });
 
+test('The address path is shown but not copied to a prompt, failed chat, record or log', async () => {
+  const { AgentDrafter } = await import('../src/app/agent-drafter'), { AgentLog } = await import('../src/app/agent-log');
+  const { ownAi } = await import('../src/providers/own'), { run } = await import('../src/runtime/run'), { memory } = await import('./page/memory');
+  // @ts-expect-error The server shared with Obsidian tests is plain JavaScript.
+  const { fakeServer } = await import('./fixtures/fake-server.mjs');
+  const it = await fakeServer(), url = it.url + '/' + MARKER;
+  await it.close(); // A refused connection puts the address in an outcome that can be saved.
+  const provider = ownAi('own-00000002', { kind: 'server', name: 'Harbor', url }), model = 'kayak-red';
+  const { agents } = await setup('good'), log = new AgentLog(home), before = log.load();
+  let prompt = '';
+  const drafter = new AgentDrafter({
+    ai: () => ({ provider, model }), explain: o => o.message, closed: () => false, runs: agents,
+    ask: input => { prompt = input.prompt; return run(input); },
+  });
+  const plan = value(drafter.prepare({ provider: provider.id, now: { name: '', job: '', instructions: '' }, wish: 'Sort trips' }));
+  assert.ok(plan.where.includes(url) && plan.destination.includes(MARKER));
+  const reply = await drafter.write(plan, new AbortController());
+  assert.ok(!reply.ok);
+  assert.ok(reply.message.includes('did not answer at ' + new URL(url).host + '.'));
+  assert.equal(prompt, plan.text);
+  const chat = memory(), turn = { at: '2026-12-29 09:14', by: provider.name, question: 'Check the dates' };
+  const start = chat.begin(chat.create({ title: 'Trips', goal: 'Check dates', date: '2026-12-29' }), turn, { device: 'dock', until: '2026-12-29T10:14:00Z' });
+  assert.ok(start.ok);
+  const failure = await run({ provider, model, prompt: turn.question, timeoutSeconds: 10 });
+  assert.ok(failure.status === 'missing');
+  const saved = chat.finish(start.text, start.value, turn, { state: 'failed', message: failure.message, partial: '' });
+  assert.ok(saved.ok);
+  const reopened = chat.parse(saved.text);
+  assert.ok(reopened.ok);
+  assert.equal(reopened.page.turns[0]?.message, failure.message);
+  assert.ok(failure.message.includes('did not answer at ' + new URL(url).host + '.'));
+  assert.deepEqual(log.load(), before);
+  assert.equal(JSON.stringify([prompt, reply, failure, saved.text, ...chat.files, agents.get().runs, log.load()]).includes(MARKER), false);
+  assert.deepEqual(traces(), []);
+});
+
 test('The search finds a marker that is there', () => {
   const file = join(vault, 'note.md');
   writeFileSync(file, `# ${MARKER}`);

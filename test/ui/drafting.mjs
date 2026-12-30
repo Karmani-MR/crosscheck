@@ -635,7 +635,7 @@ try {
     assert.deepEqual(await askedOf(), ['own-00000004']);
     await field('draft-ai').selectOption('codex');
     await press('ask-draft');
-    await has(/Codex has not seen: Bookings\/Archive\./);
+    await has(/Codex may not have seen: Bookings\/Archive\./);
     await next(say());
     await press('ask-draft');
     await has(/Changed the/);
@@ -695,12 +695,12 @@ try {
     await field('draft-ai').selectOption('claude');
     await field('wish').fill('Shorter');
     await press('ask-draft');
-    await has(/Claude has not seen: Bookings\/Archive\./);
+    await has(/Claude may not have seen: Bookings\/Archive\./);
     await reopenAll(1);
     await openForm();
     await instructions().fill('- Read bookings/archive again.');
     await press('ask-draft');
-    await has(/Claude has not seen: bookings\/archive\./);
+    await has(/Claude may not have seen: bookings\/archive\./);
     assert.deepEqual(await askedOf(), ['codex', 'codex']);
   });
 
@@ -725,7 +725,7 @@ try {
     await openForm();
     await instructions().fill('- Read Trips.\n- Read Bookings/Archive first.');
     await press('ask-draft');
-    await has(/Claude has not seen: Bookings\/Archive\. They are marked/);
+    await has(/Claude may not have seen: Bookings\/Archive\. They are marked/);
     assert.deepEqual(await at('.crosscheck-exact-text mark').allTextContents(), ['Bookings/Archive']);
     assert.deepEqual(await askedOf(), ['codex']);
     await next(say());
@@ -740,11 +740,11 @@ try {
     await make();
     await field('wish').fill('Shorter');
     await press('ask-draft');
-    await has(/Codex has not seen: Trips\./);
+    await has(/Codex may not have seen: Trips\./);
     assert.deepEqual(await askedOf(), []);
     await reopenAll(0);
     await press('ask-draft');
-    await has(/Codex has not seen: Trips\./);
+    await has(/Codex may not have seen: Trips\./);
     assert.deepEqual(await askedOf(), []);
   });
 
@@ -774,7 +774,7 @@ try {
       await field('draft-ai').selectOption('claude');
       await field('wish').fill('Shorter');
       await press('ask-draft');
-      await has(/Nothing was sent yet\. The form has folder names that an AI may have written and that Claude has not seen: Bookings\/Archive\./);
+      await has(/Nothing was sent yet\. The form has folder names that an AI may have written and that Claude may not have seen: Bookings\/Archive\./);
       assert.deepEqual(await at('.crosscheck-exact-text mark').allTextContents(), ['Bookings/Archive']);
       assert.doesNotMatch(await at('.crosscheck-exact-text mark').evaluate(e => getComputedStyle(e).backgroundColor), /^(transparent|rgba\(0, 0, 0, 0\)|rgb\(255, 255, 0\))$/, "Obsidian's own highlight, in this version too");
       const exact = await exactText();
@@ -789,6 +789,202 @@ try {
       await has(/Changed the|Nothing was changed/);
       assert.deepEqual(await askedOf(), ['codex', 'claude', 'claude']);
     }
+  });
+
+  for (const closed of [false, true]) await check('Remembered: an early refusal with names on, closed tab ' + closed, async () => {
+    await make();
+    await field('draft-ai').selectOption('own-00000004');
+    await field('folder-names').check();
+    await t(() => { window.t.state.working = true; });
+    await ask('Sort it');
+    await has(/An agent is working/);
+    await t(() => { window.t.state.working = false; });
+    if (closed) await reopenAll(0);
+    await field('draft-ai').selectOption('codex');
+    await field('folder-names').check();
+    await ask('Sort it', JSON.stringify({ ...JSON.parse(archive), suggestedFolders: [] }));
+    await has(/Filled in/);
+    await field('folder-names').uncheck();
+    await field('draft-ai').selectOption('own-00000004');
+    await ask('Shorter');
+    assert.deepEqual(await askedOf(), ['codex']);
+    assert.deepEqual(await at('.crosscheck-exact-text mark').allTextContents(), ['Bookings/Archive']);
+  });
+
+  for (const between of ['refusal', 'another AI used', 'another AI chosen', 'edit', 'edit and restore']) {
+    await check('Remembered: a confirmation expires after ' + between, async () => {
+      await withList();
+      await field('folder-names').uncheck();
+      await field('draft-ai').selectOption('own-00000004');
+      await ask('Shorter');
+      assert.deepEqual(await askedOf(), ['codex']);
+      if (between === 'refusal') {
+        await t(() => { window.t.state.working = true; });
+        await press('ask-draft');
+        await has(/An agent is working/);
+        await t(() => { window.t.state.working = false; });
+      } else if (between.startsWith('another')) {
+        await field('draft-ai').selectOption('codex');
+        if (between === 'another AI used') await ask('Shorter', archive);
+        await field('draft-ai').selectOption('own-00000004');
+        if (between === 'another AI used') await field('wish').fill('Even shorter');
+      } else {
+        await field('wish').fill('Keep dates');
+        if (between === 'edit and restore') await field('wish').fill('Shorter');
+      }
+      const before = await askedOf();
+      await press('ask-draft');
+      assert.deepEqual(await askedOf(), before);
+      assert.match(await at('.crosscheck-describe .crosscheck-error').innerText(), /Bookings\/Archive/);
+      await press('ask-draft');
+      assert.deepEqual(await askedOf(), [...before, 'own-00000004']);
+    });
+  }
+
+  await check('Remembered: a refused request leaves a waiting answer usable', async () => {
+    await make();
+    await ask('Sort it');
+    await field('name').fill('Mine');
+    await answer(say());
+    await has(/not in the form yet/);
+    await t(() => { window.t.state.working = true; });
+    await ask('Make it shorter');
+    await has(/An agent is working/);
+    assert.ok(await at('[data-action="keep-mine"]').isVisible());
+    await press('keep-mine');
+    assert.equal(await field('name').inputValue(), 'Mine');
+    assert.equal(await field('job').inputValue(), JSON.parse(say()).job);
+  });
+
+  await check('Remembered: a refused AI is not the AI of this conversation', async () => {
+    await router();
+    await t(() => { window.t.state.working = true; });
+    await press('ask-draft');
+    await has(/An agent is working/);
+    await t(() => { window.t.providers.splice(window.t.providers.findIndex(p => p.id === 'own-00000004'), 1); window.t.tell(); });
+    assert.doesNotMatch(await text(), /AI of this conversation/);
+    await has(/The AI you chose here is no longer set up/);
+    assert.deepEqual(await askedOf(), []);
+  });
+
+  for (const why of ['address', 'address with list', 'locked', 'busy', 'another draft', 'early change', 'early lock', 'missing', 'signed-out', 'key', 'stop', 'closed tab', 'failed', 'previous names']) {
+    await check('Folder retry: ' + why, async () => {
+      await withList();
+      const id = 'own-00000004', old = why === 'previous names';
+      if (why !== 'address with list') await field('folder-names').uncheck();
+      await field('draft-ai').selectOption(id);
+      if (old) {
+        await ask('Shorter');
+        await next(archive);
+        await press('ask-draft');
+        await field('draft-ai').selectOption('codex');
+        await ask('Add a second folder', say({ ...JSON.parse(archive), instructions: '- Read Bookings/Archive and Trips.' }));
+        await field('draft-ai').selectOption(id);
+      }
+      const count = (await askedOf()).length;
+      await ask('Keep dates');
+      assert.equal((await askedOf()).length, count);
+      assert.ok(await at('.crosscheck-exact-text mark').count());
+      await page.evaluate(why => {
+        const t = window.t;
+        if (why === 'busy' || why === 'previous names') t.state.working = true;
+        else if (why === 'another draft') t.state.holding = new AbortController();
+        else if (['missing', 'signed-out', 'key'].includes(why)) {
+          t.ai.refusal = { status: why === 'key' ? 'failed' : why, message: why === 'key' ? 'Could not read the key.' : 'Tool unavailable.', partial: '', mayStillBeRunning: false };
+        } else if (why.startsWith('early')) {
+          const write = t.drafter.write.bind(t.drafter);
+          t.drafter.write = (...args) => {
+            t.drafter.write = write;
+            if (why === 'early lock') t.models['own-00000004'] = 'auto';
+            else t.move('own-00000004', 'https://harbor.example/different');
+            return write(...args);
+          };
+        } else if (why === 'failed') t.ai.broken = 'No answer.';
+        else t.ai.wait = true;
+      }, why);
+      await press('ask-draft');
+      if (why === 'stop') await press('stop-draft');
+      if (why === 'closed tab') await t(() => window.t.close(0));
+      await page.evaluate(why => {
+        const t = window.t;
+        if (why === 'another draft') t.state.holding = undefined;
+        if (why === 'locked') t.models['own-00000004'] = 'auto';
+        if (why.startsWith('address') || why === 'closed tab') t.move('own-00000004', 'https://harbor.example/different');
+        t.ai.start();
+      }, why);
+      await page.waitForFunction(() => !window.t.state.holding);
+      await t(() => {
+        const t = window.t;
+        t.ai.broken = ''; t.ai.wait = t.state.working = false; t.ai.refusal = undefined;
+        t.move('own-00000004', 'https://openrouter.ai/api/v1');
+        delete t.models['own-00000004'];
+        t.tell();
+      });
+      if (why === 'closed tab') { await t(() => window.t.open()); await make(1); }
+      await t(() => { window.t.models['own-00000004'] = 'auto'; window.t.tell(); });
+      assert.doesNotMatch(await text(), /This conversation was with Router/);
+      await t(() => { delete window.t.models['own-00000004']; window.t.tell(); });
+      if (why === 'address with list') await field('folder-names').uncheck();
+      const sent = count + Number(why === 'failed');
+      assert.equal((await askedOf()).length, sent);
+      await ask('Keep prices too');
+      assert.equal((await askedOf()).length, sent, 'one press cannot send the names after a failed request');
+      assert.ok(await at('.crosscheck-exact-text mark').count());
+      const warning = await at('.crosscheck-describe .crosscheck-error').innerText();
+      assert.match(warning, old ? /may not have seen: Trips\./ : /may not have seen: Bookings\/Archive\./);
+      if (old) assert.doesNotMatch(warning, /Bookings/);
+      if (why === 'address') await shot('draft-retry-names');
+      await next(say());
+      await press('ask-draft');
+      assert.equal((await askedOf()).length, sent + 1);
+    });
+  }
+
+  await check('Accessible Ask: holding Enter sends once and writes no blank lines', async () => {
+    await router();
+    await next(say());
+    await at('[data-action="ask-draft"]').focus();
+    await page.keyboard.down('Enter');
+    await has(/Filled in/);
+    assert.equal(await focused(), 'wish');
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+    assert.equal(await field('wish').inputValue(), '');
+    await page.keyboard.press('Enter');
+    assert.equal(await field('wish').inputValue(), '\n');
+  });
+
+  for (const how of ['touch', 'without pointer', 'held pointer', 'held Space']) await check('Accessible Ask: ' + how, async () => {
+    await router();
+    const button = at('[data-action="ask-draft"]');
+    await button.focus();
+    await page.clock.pauseAt(Date.now() + 60_000);
+    const click = () => button.evaluate((el, how) => {
+      if (how === 'touch') {
+        for (const type of ['pointerdown', 'pointerup', 'click']) el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'touch', pointerId: 8, detail: type === 'click' ? 1 : 0 }));
+      } else el.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    }, how);
+    if (how === 'held pointer') await button.dispatchEvent('pointerdown', { pointerId: 2 });
+    if (how === 'held Space') await page.keyboard.down('Space');
+    await t(() => { window.t.models['own-00000004'] = 'kayak-green'; window.t.tell(); });
+    if (how.startsWith('held')) await page.clock.runFor(710);
+    if (how === 'held Space') await page.keyboard.up('Space');
+    else if (how === 'held pointer') await button.evaluate(el => el.dispatchEvent(new PointerEvent('click', { pointerId: 2, bubbles: true, detail: 1 })));
+    else await click();
+    assert.deepEqual(await askedOf(), []);
+    assert.equal(await spoken(), 'Nothing was sent. Press Ask again.');
+    assert.match(await text(), /Nothing was sent\. Press Ask again\./);
+    if (how === 'without pointer') await shot('draft-retry-ask');
+    if (!how.startsWith('held')) {
+      await page.clock.runFor(690);
+      await click();
+      assert.deepEqual(await askedOf(), []);
+      await page.clock.runFor(20);
+    }
+    await click();
+    assert.deepEqual(await askedOf(), ['own-00000004']);
   });
 
   await check('Words are kept when the request itself breaks, and when the tab closes on an answer that waits', async () => {

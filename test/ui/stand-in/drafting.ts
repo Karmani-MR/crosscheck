@@ -1,6 +1,7 @@
 // The real agents page and the real drafter, with a stand-in for the AI, the microphone and the store. Shown in a headless browser by drafting.mjs.
 import { notices, picker } from './obsidian';
 import { AgentDrafter } from '../../../src/app/agent-drafter';
+import type { Outcome } from '../../../src/providers/types';
 import type { AgentDraft, Agents, AgentsView, AgentView } from '../../../src/app/agents-contract';
 import { codex } from '../../../src/providers/codex';
 import { claude } from '../../../src/providers/claude';
@@ -51,17 +52,24 @@ const store = { get: () => ({ providers, settings }), subscribe, checkProvider: 
 
 /** What the stand-in was asked, and how it answers: at once, or when the test calls `answer`. */
 const asked: { provider: string; prompt: string; memory?: boolean; signal?: AbortSignal }[] = [];
-const ai = { next: undefined as string | undefined, cloud: false, broken: '', answer: (_: string) => {} };
+const ai = { next: undefined as string | undefined, cloud: false, broken: '', answer: (_: string) => {}, wait: false, start: () => {}, refusal: undefined as Outcome | undefined };
 const drafter = new AgentDrafter({
   ai: id => { const provider = all.find(p => p.id === id); return provider && { provider, model: provider.model === 'needed' ? models[id] ?? 'example' : '' }; },
-  ask: input => new Promise((resolve, reject) => {
-    asked.push({ provider: input.provider.id, prompt: input.prompt, memory: input.memory });
-    if (ai.broken) reject(new Error(ai.broken));
-    const answer = (text: string) => resolve({ status: 'answered', text } as never);
-    ai.answer = answer;
-    input.signal?.addEventListener('abort', () => resolve({ status: 'stopped', message: 'You stopped it.', partial: '', mayStillBeRunning: ai.cloud }));
-    if (ai.next !== undefined) { answer(ai.next); ai.next = undefined; }
-  }),
+  ask: async input => {
+    if (ai.refusal) return ai.refusal;
+    if (ai.wait) await new Promise<void>(resolve => { ai.start = resolve; });
+    if (input.signal?.aborted) return { status: 'stopped', message: 'Stopped.', partial: '', mayStillBeRunning: false };
+    const message = input.stillAllowed?.();
+    if (message) return { status: 'failed', message, notSent: true, partial: '', mayStillBeRunning: false };
+    return new Promise<Outcome>((resolve, reject) => {
+      asked.push({ provider: input.provider.id, prompt: input.prompt, memory: input.memory });
+      if (ai.broken) reject(new Error(ai.broken));
+      const answer = (text: string) => resolve({ status: 'answered', text });
+      ai.answer = answer;
+      input.signal?.addEventListener('abort', () => resolve({ status: 'stopped', message: 'You stopped it.', partial: '', mayStillBeRunning: ai.cloud }));
+      if (ai.next !== undefined) { answer(ai.next); ai.next = undefined; }
+    });
+  },
   explain: o => o.mayStillBeRunning ? `${o.message} It may still be working in the cloud. Check there before asking again.` : o.message,
   closed: () => false, runs: agents as never,
 });
@@ -98,4 +106,4 @@ function bare(key = 'new:') {
   return Object.assign(window, { bare: Object.assign(it, { talk, close() { talk.unload(); pane.parentElement!.parentElement!.remove(); } }) }) && undefined;
 }
 const close = (i: number) => { views[i]!.unload(); views[i]!.containerEl.parentElement!.remove(); };
-Object.assign(window, { t: { bare, drafts, state, calls, asked, ai, voice, agents, notices, picker, providers, views, open, close, tell, settings, models, move } });
+Object.assign(window, { t: { bare, drafts, state, calls, asked, ai, voice, agents, notices, picker, providers, views, open, close, tell, settings, models, move, drafter } });

@@ -44,6 +44,17 @@ test('A draft cannot hide words behind blank lines or long gaps', () => {
   assert.equal(readDraft(json({ instructions: ' '.repeat(21) + 'A' })), undefined);
 });
 
+for (const code of ['\u200c', '\u200d', '\ufe0e', '\ufe0f']) test('A joining sign cannot break up a gap: ' + code.codePointAt(0)!.toString(16), () => {
+  for (const gap of [('\n' + code).repeat(100), (' ' + code).repeat(200), ' '.repeat(20) + code + ' '.repeat(20)]) {
+    assert.equal(readDraft(json({ instructions: 'A' + gap + 'B' })), undefined);
+  }
+});
+
+test('Joining signs stay in words and pictures', () => {
+  const instructions = 'می\u200cروم \u{1f469}\u200d\u{1f373}\ufe0f';
+  assert.equal(readDraft(json({ instructions }))?.instructions, instructions);
+});
+
 test('Text that does not show is refused', () => {
   // Everything that Unicode says may be ignored, but for the four that some scripts and emoji need.
   const allowed = [0x200c, 0x200d, 0xfe0e, 0xfe0f];
