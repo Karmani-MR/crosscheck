@@ -76,7 +76,8 @@ test('a renamed or missing exclusion stops everything until it is confirmed', as
   const stopped = await finder.find(asking('heron'));
   assert.deepEqual([stopped.state, stopped.missing, stopped.notes], ['confirm', ['Private'], []]);
   assert.ok(!shelf.asked.includes('Private 2/x.md'));
-  finder.use({ ...WHOLE, excluded: ['Private', 'Private 2'], missing: ['private'] });
+  finder.use({ ...WHOLE, excluded: ['Private', 'Private 2'] });
+  assert.equal(await finder.confirm('Private'), true);
   await finder.ready();
   assert.deepEqual(await paths(finder, 'heron'), ['Open/y.md']);
   finder.use({ ...WHOLE, excluded: ['../x'] });
@@ -295,7 +296,8 @@ test('an exclusion written as "./X", "X/" or "/X" is read as X, also when it was
   // One that names nothing can be confirmed, and the screen can tell it from one that cannot be read.
   const { finder } = await finderOf({ 'Q/b.md': 'heron' }, { excluded: ['./Gone', '../x'] }), { missing, unreadable } = await finder.find(asking('heron'));
   assert.deepEqual([missing, unreadable], [['../x', './Gone'], ['../x']]);
-  finder.use({ ...WHOLE, excluded: ['./Gone'], missing: ['./Gone'] });
+  assert.deepEqual([await finder.confirm('../x'), await finder.confirm('./Gone')], [false, true]);
+  finder.use({ ...WHOLE, excluded: ['./Gone'] });
   await finder.ready();
   assert.deepEqual(await paths(finder, 'heron'), ['Q/b.md']);
 });
@@ -321,7 +323,7 @@ test('a note of which only marks for missing parts would be left is not sent', a
 });
 
 test('6: a renamed protected folder stops the finder, and a confirmation ends once the folder is back', async () => {
-  const { shelf, finder } = await finderOf({ 'Open.md': 'heron' }, { excluded: ['Vault rules', 'My templates'], missing: ['vault rules', 'My templates'] });
+  const { shelf, finder } = await finderOf({ 'Open.md': 'heron' }, { excluded: ['Vault rules', 'My templates'], missing: ['Vault rules', 'My templates'] });
   const move = (from: string, to: string) => { shelf.files[to] = shelf.files[from] ?? 'heron MARKERRULES'; delete shelf.files[from]; finder.changed(from); finder.changed(to); };
   assert.deepEqual(await paths(finder, 'heron'), ['Open.md']);
   move('none', 'Vault rules/a.md');
@@ -387,8 +389,13 @@ test('9: right notes stay after saving, after a read that failed, and after an e
   assert.deepEqual([fail, await paths(finder, 'zebrafish')], [false, ['A.md']]);
   const kept = shelf.files['Private/x.md']!;
   delete shelf.files['Private/x.md'];
+  shelf.files['Old/x.md'] = kept;
+  finder.renamed('Private', 'Old');
   assert.equal((await finder.find(asking('otter'))).state, 'confirm');
   shelf.files['Private/x.md'] = kept;
+  delete shelf.files['Old/x.md'];
+  finder.renamed('Old', 'Private');
+  assert.equal(await finder.confirm('Private'), true);
   // A note is saved first, so not all of them are known yet, and the finder says so.
   finder.changed('B.md');
   const early = await finder.find(asking('otter'));

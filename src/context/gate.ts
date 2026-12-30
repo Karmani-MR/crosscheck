@@ -10,12 +10,8 @@ export interface Bounds {
   excluded: string[];
   /** More that is always excluded. Nobody checks whether it still exists, so nothing that comes from the settings belongs here. */
   fixed: string[];
-  /**
-   * Exclusions that he has confirmed. One that cannot be read is never settled by this.
-   * It answers the question that is open now, and no later one. So the caller takes an entry out, and calls `use`, as soon as `Findings.missing` names it, and puts it in once he confirms.
-   */
+  /** The two lists as the finder last gave them to `save`. They count only at the first `use` after a start. He answers with `confirm`, never through them. */
   missing: string[];
-  /** Exclusions that still waited for his answer when Obsidian was closed, as `Findings.missing` gave them. They wait again, whatever has their name by now. */
   open?: string[];
   /** Whether other Crosscheck chats may be used. */
   chats: boolean;
@@ -34,9 +30,9 @@ const within = (path: string, folder: string) => path === folder || path.startsW
 /** Why he has to say something about an exclusion. For the screen only, never for an AI. */
 export interface Question {
   entry: string;
-  /** It cannot be read or is not plain, it or something in it has a new path, something else has its name or only a part of it is left, or it names nothing. */
-  why: 'unreadable' | 'moved' | 'other' | 'gone';
-  /** The new paths, if they are known. */
+  /** It cannot be read or is not plain, it or something in it has a new path, only the note "X.md" is there for "X", something else has its name or only a part of it is left, or it names nothing. */
+  why: 'unreadable' | 'moved' | 'note' | 'other' | 'gone';
+  /** What to exclude instead: the new paths, if they are known (not after a restart), and the note "X.md" if only that is there for "X". With the exclusion itself, if things only left it: then it stays, and he confirms it too. */
   now: string[];
 }
 
@@ -44,10 +40,11 @@ export interface Question {
 export class Gate {
   private entries: Entry[];
   private closed: Entry[];
-  /** Exclusions that protect nothing as they are written, such as "../x", or "Private!" next to a folder "Private". He can only correct or remove them. */
+  /** Exclusions that he can only correct or remove: they protect nothing as they are written, such as "../x", or "Private!" next to a folder "Private", or they name only a note "X.md" as "X", which is no proof that no folder was renamed. */
   unreadable: ReadonlySet<string> = new Set();
   questions: Question[] = [];
-  private confirmed: Set<string>;
+  /** What each exclusion named at the last look. */
+  named = new Map<string, Named>();
   private folded = new Map<string, { key: string; shape?: string; hits: Entry[] }>();
   /** The vault's own list. A name in it may have a character that does not show, because he may have such a folder. */
   listed: ReadonlySet<string> = new Set();
@@ -55,12 +52,11 @@ export class Gate {
   constructor(private bounds: Bounds, private memory = new Memory()) {
     // Choices that cannot be read allow nothing.
     for (const list of [bounds.folders, bounds.excluded, bounds.fixed, bounds.missing, bounds.open ?? []]) if (!Array.isArray(list) || !list.every(one => typeof one === 'string')) throw new Error('These choices cannot be read.');
-    this.confirmed = new Set(bounds.missing.map(fold));
     // An empty line in the settings names nothing.
     const read = (list: string[]) => [...new Set(list)].filter(raw => raw.trim()).map(entryOf);
     this.entries = read(bounds.excluded);
     this.closed = [...this.entries, ...read(bounds.fixed)];
-    memory.use(this.entries, this.confirmed, bounds.open ?? []);
+    memory.use(this.entries, { open: bounds.open ?? [], missing: bounds.missing });
   }
 
   get chosen() { return this.bounds.whole === true || this.bounds.folders.some(folder => !!folder.replace(/\//g, '')); }
@@ -77,22 +73,24 @@ export class Gate {
     }
     let shapes: Set<string | undefined> | undefined;
     const alike = (raw: string) => { const shape = shapeOf(raw); return !!shape && (shapes ??= new Set([...paths, ...notes].map(path => this.fold(path).shape ??= shapeOf(path)))).has(shape); };
-    const bad = new Set(this.closed.filter(entry => !entry.key).map(entry => entry.raw)), missing: string[] = [];
-    this.memory.look(paths);
-    for (const [{ raw, key }, now] of found) {
+    const bad = new Set(this.closed.filter(entry => !entry.key).map(entry => entry.raw)), questions: Question[] = [...bad].map(entry => ({ entry, why: 'unreadable', now: [] }));
+    for (const [entry, now] of found) {
+      const { raw, key } = entry;
       if (!key) continue;
-      const waits = this.memory.waits(raw, now), named = now.folders.length + now.notes.length, sure = this.confirmed.has(fold(raw));
+      const waits = this.memory.waits(raw, now), named = now.folders.length + now.notes.length;
+      if (named) this.memory.missing.delete(raw);
       // It names nothing. That can only be confirmed if it is plain what it says, and nothing there looks like it.
       const odd = !named && (!plainly(raw, key) || alike(raw));
-      // A note "X.md" is no proof that the folder "X" was not renamed while nobody looked.
-      const only = !now.folders.length && !now.notes.some(path => this.fold(path).key === key) && !this.memory.get(raw)?.notes.length;
-      if (!waits && (odd || (!sure && only))) this.memory.ask(raw, now);
+      const note = !!named && !now.folders.length && !now.notes.some(path => this.fold(path).key === key);
+      if (!waits && (odd || note || (!named && !this.memory.missing.has(raw)))) this.memory.ask(raw, now);
       else if (!waits) { this.memory.keep(raw, now); continue; }
-      if (odd) bad.add(raw); else missing.push(raw);
+      const moved = this.memory.moved(entry);
+      questions.push({ entry: raw, why: odd ? 'unreadable' : moved.length ? 'moved' : note ? 'note' : named ? 'other' : 'gone', now: note ? [...new Set([...moved, ...now.notes])] : moved });
+      if (odd || note) bad.add(raw);
     }
     this.unreadable = bad;
-    const left = new Map([...found].map(([entry, now]) => [entry.raw, now.folders.length + now.notes.length]));
-    this.questions = [...bad, ...missing].map(entry => { const now = this.memory.moved(entry); return { entry, why: bad.has(entry) ? 'unreadable' : now.length ? 'moved' : left.get(entry) ? 'other' : 'gone', now }; });
+    this.named = new Map([...found].map(([entry, now]) => [entry.raw, now]));
+    this.questions = questions;
     return this.questions.map(one => one.entry);
   }
 
@@ -112,7 +110,6 @@ export class Gate {
     }
     return parts.some(part => !part.trim() || part.trimStart().startsWith('.') || reserved(part) || reserved(keyOf(part)))
       || key.split('/').slice(0, -1).includes('templates')
-      || this.memory.held.has(path)
       || this.closed.some(entry => covers(entry, key));
   }
 

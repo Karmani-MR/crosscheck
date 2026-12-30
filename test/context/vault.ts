@@ -55,6 +55,7 @@ export function shelfOf(files: Record<string, string>) {
     files, asked: read, linksOf: linked,
     notes: () => Object.keys(files),
     folders: () => [...new Set(Object.keys(files).flatMap(path => path.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/'))))],
+    gone(paths) { const there = new Set([...shelf.notes(), ...shelf.folders()]); return paths.filter(path => !there.has(path)); },
     links(path) {
       linked.push(path);
       const out: Record<string, number> = {};

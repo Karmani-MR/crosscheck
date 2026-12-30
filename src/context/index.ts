@@ -1,6 +1,6 @@
 import { digest } from '../agent-files/guard';
 import { Gate, judge, opening, type Bounds, type Kind, type Question } from './gate';
-import { Memory } from './named';
+import { Memory, type Saved } from './named';
 import { chooseParts, type Part } from './parts';
 import { cardOf, isBroadAboutMe, OTHER, whose, type Card, type Whose } from './broad';
 import { originOf } from './origin';
@@ -9,9 +9,10 @@ import { WordIndex } from './word-index';
 import { asked, stopped, words } from './words';
 
 export type { Bounds, Question } from './gate';
+export type { Saved } from './named';
 export type { Part } from './parts';
 export type { Detail } from './private';
-export { diskReader } from './disk';
+export { diskLook, diskReader } from './disk';
 export { originOf } from './origin';
 
 /**
@@ -22,6 +23,8 @@ export interface Shelf {
   /** Paths of the Markdown files. */
   notes(): string[];
   folders(): string[];
+  /** Which of these folders and notes are not on the disk now by exactly this name, also in capitals. Only asked for what exclusions name, and without waiting. Fails if that cannot be told. */
+  gone(paths: string[]): string[];
   /** Where a note links to, and how often. Only asked for notes that may be used, and for the chat itself. */
   links(path: string): Record<string, number>;
   /** Reads the opening properties first, and the rest only if `may` agrees. Null if it does not. */
@@ -83,7 +86,7 @@ export interface Findings {
   state: 'off' | 'confirm' | 'ready';
   /** The exclusions to confirm or to correct. For the screen only, never for an AI. */
   missing: string[];
-  /** Those of `missing` that protect nothing as they are written. He can only correct or remove them: confirming them changes nothing. */
+  /** Those of `missing` that he can only correct or remove. `confirm` refuses them. */
   unreadable: string[];
   /** With 'confirm': why each of `missing` waits, and where its things are now, if that is known. For the screen only. */
   questions?: Question[];
@@ -111,55 +114,107 @@ export class Finder {
   private cards = new Map<string, Card>();
   private gate?: Gate;
   private memory = new Memory();
-  private settling?: Promise<void>;
   private run = 0;
   private waiting = new Set<string>();
   private work?: Promise<void>;
+  /** The note that is being read for the index, so that what the index has of it is from before. */
+  private reading?: string;
   /** Nothing was read yet, or all of it was forgotten. */
   private empty = true;
   /** Whether the exclusions were compared with the vault since the last change. */
   private checked = false;
   /** The vault's list could not be read. Then nothing is tried again until the next change or search. */
   private broken = false;
+  /** Whether the disk was asked about them since the last change. */
+  private looked = false;
   /** The vault's own list of notes at the last check. A path that is not exactly one of them is not read. */
   private there = new Set<string>();
 
-  constructor(private shelf: Shelf, private options: { parseYaml?: (text: string) => unknown; pause?: () => Promise<void> } = {}) {}
+  /** What `save` was last given, or nothing if that failed. */
+  private saved?: string;
 
-  /** What may be used from now on. Without it, or if it cannot be read, the finder is off and forgets everything. */
+  /**
+   * `save` gets the two lists that `use` needs after a restart, at once whenever one of them changes, also while the finder is off.
+   * What it was given last counts. If it throws or rejects, the next change or search tries again.
+   */
+  constructor(private shelf: Shelf, private options: { parseYaml?: (text: string) => unknown; pause?: () => Promise<void>; save?: (lists: Saved) => unknown } = {}) {}
+
+  /**
+   * What may be used from now on. Without it, or if it cannot be read, the finder is off and forgets everything but the open questions.
+   * To notice what happens to the exclusions while it is off, it needs them too, with `whole` false and no folders. First called once the vault's list is complete.
+   */
   use(bounds?: Bounds) {
     this.forget();
     this.gate = undefined;
+    const { fresh } = this.memory;
     try { this.gate = bounds && new Gate(structuredClone(bounds), this.memory); } catch { return; }
+    if (!this.gate) return;
+    if (fresh) this.saved = JSON.stringify({ open: bounds!.open ?? [], missing: bounds!.missing });
+    this.tell();
     // A search tries again, and says so if it still fails.
-    if (this.gate?.chosen) try { this.check(); } catch { /* broken is set */ }
+    try { this.check(); } catch { /* broken is set */ }
   }
 
   close() { this.use(); this.memory = new Memory(); }
 
+  /** The two lists, if they are not what was saved last. */
+  private tell() {
+    const lists = this.memory.lists(), text = JSON.stringify(lists);
+    if (this.memory.fresh || text === this.saved) return;
+    void this.hand(lists, text).catch(() => { /* Tried again later. */ });
+  }
+
+  private async hand(lists: Saved, text: string) {
+    this.saved = text;
+    try { await this.options.save?.(lists); } catch { if (this.saved === text) this.saved = undefined; throw new Error('This could not be saved.'); }
+  }
+
+  /**
+   * He says that an exclusion that waits is right as it is now. True once that is saved.
+   * False if nothing waits, if he can only correct or remove it, or if something changed in the meantime, so that he has to look again. Fails if it could not be saved.
+   */
+  async confirm(entry: string): Promise<boolean> {
+    const { memory } = this, now = async () => {
+      const { gate } = this;
+      if (!gate || memory !== this.memory) return;
+      this.check();
+      const question = gate.questions.find(one => one.entry === entry), named = gate.named.get(entry);
+      return question && named && !gate.unreadable.has(entry) ? { named, text: JSON.stringify([question, named.folders, named.notes, [...named.under]]) } : undefined;
+    };
+    const before = await now();
+    if (!before) return false;
+    const { open, missing } = memory.lists(), { folders, notes } = before.named;
+    const lists = { open: open.filter(raw => raw !== entry), missing: folders.length || notes.length ? missing : [...missing, entry] };
+    let done = false;
+    try {
+      await this.hand(lists, JSON.stringify(lists));
+      const after = await now();
+      if (after?.text === before.text) { memory.answer(entry, after.named); done = true; }
+    } finally { if (memory === this.memory) this.tell(); }
+    if (done) { this.checked = false; this.start(); }
+    return done;
+  }
+
   /**
    * A folder or a note has a new path, for each such event of Obsidian and also while the finder is off. Other files are not passed on.
-   * The events of one rename can come in any order, also mixed with `changed`, as long as they come in the same turn.
-   * Known limit: if an excluded folder is renamed or swapped while Obsidian is closed, or by another program in one step, and something else then has its old name, nobody can notice.
+   * Obsidian sends the folder first and its notes a moment later. They can also come in another order, or mixed with `changed`.
+   * They tell where the things are now. Only `confirm`, or another exclusion, closes a question, also if they are back.
+   * Known limit: if an excluded folder is renamed or swapped while Obsidian is closed, and something else then has its old name, nobody can notice. The same if another program swaps two folders, or copies one and deletes the old one later.
+   * A single note that another program takes out of an excluded folder can be found until Obsidian says that it is gone from there, about a tenth of a second.
    */
   renamed(from: string, to: string) {
     const { memory } = this, all = () => [...this.shelf.folders(), ...this.shelf.notes()];
     // If a question opens, a search that is under way ends too.
     if (memory.renamed(from, to, path => !!this.gate?.closes(path) || memory.closes(path), all)) this.forget();
-    if (memory.held.size && !this.settling) this.settling = new Promise<void>(done => setTimeout(done)).then(() => {
-      this.settling = undefined;
-      const { opened, free } = this.memory.settle(() => ({ folders: this.shelf.folders(), notes: this.shelf.notes() }));
-      if (opened) this.forget();
-      for (const path of free) this.changed(path);
-    });
-    if (this.gate?.chosen) { this.checked = this.broken = false; this.start(); }
+    this.tell();
+    if (this.gate) { this.checked = this.looked = this.broken = false; this.start(); }
   }
 
   /** A note is new, changed or gone. A renamed one is both gone and new, and so is each note of a renamed folder. */
   changed(path: string) {
-    if (!this.gate?.chosen) return;
-    this.checked = false;
-    this.broken = false;
+    if (!this.gate) return;
+    this.checked = this.looked = this.broken = false;
+    if (!this.gate.chosen) return this.start();
     // The vault's list is from before this change. So `look` decides with a new one, by the path before anything of the note.
     if (!this.gate.allows(path)) this.drop(path);
     this.waiting.add(path);
@@ -167,14 +222,59 @@ export class Finder {
   }
 
   /** Resolves when everything known so far is in the index. */
-  async ready() { while (this.work || this.settling) await (this.settling ?? this.work); }
+  async ready() { while (this.work) await this.work; }
 
   /** The whole text of one note as he may see it, for the moment before he adds or marks it. For an agent, only from its folders. */
   async open(path: string, only?: string[]): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[]; passwordLines?: Warnings['passwordLines']; passwordPlace?: true } | undefined> {
-    try { if (!this.gate?.chosen || this.check().length) return; } catch { return; }
+    if (!this.safe()) return;
     const run = this.run, read = await this.look(path, only);
-    if (run !== this.run || typeof read === 'string') return;
+    if (typeof read === 'string' || !this.safe() || run !== this.run) return;
     return { ...read, print: digest(read.text), unseen: unseen(read.name + read.text), ...reasons(path, read.text) };
+  }
+
+  /** Whether notes may be given out now. For the moment right before something is sent, with nothing awaited in between. */
+  safe(): boolean { try { return !!this.gate?.chosen && this.onDisk(); } catch { return false; } }
+
+  /** The open questions as of now, right after `renamed` too, also while the finder is off. It answers without waiting and reads no note. Fails if the vault's list cannot be read. */
+  doubts(): Question[] {
+    if (!this.gate) return [];
+    if (!this.checked) this.check();
+    return structuredClone(this.gate.questions);
+  }
+
+  /**
+   * Whether at least one note in this folder may be used, as far as is known now, so that its name may go to an AI. It answers without waiting and reads nothing.
+   * A note that is new, or changed since it was read, does not count until it was read again. It does not look at the disk, so `safe` still comes last.
+   */
+  holds(folder: string, only?: string[]): boolean {
+    try {
+      const { gate } = this;
+      if (!gate?.chosen || this.doubts().length) return false;
+      for (const path of this.index.paths) if (gate.allows(path, [folder]) && gate.allows(path, only) && this.there.has(path) && !this.waiting.has(path) && path !== this.reading) return true;
+    } catch { /* The vault's list could not be read. */ }
+    return false;
+  }
+
+  /**
+   * Whether all that the exclusions name is still on the disk, and no question is open. If another program renames a folder, Obsidian lists the
+   * new one first and drops the old one later. Fails if the disk cannot be read.
+   */
+  private onDisk(): boolean {
+    const { gate } = this;
+    if (!gate) return false;
+    if (!this.checked) this.check();
+    if (gate.questions.length) return false;
+    const named = [...gate.named].map(([raw, now]) => [raw, [...now.folders, ...now.notes]] as const);
+    let gone: Set<string>;
+    try { gone = new Set(this.shelf.gone(named.flatMap(([, paths]) => paths))); } catch { throw new Error(NO_LIST); }
+    const lost = named.filter(([, paths]) => paths.some(path => gone.has(path)));
+    if (!lost.length) return true;
+    // It may only have another spelling, and Obsidian knows by now.
+    this.check();
+    for (const [raw] of lost) { const now = gate.named.get(raw)!; if ([...now.folders, ...now.notes].some(path => gone.has(path))) this.memory.gone(raw); }
+    this.forget();
+    this.check();
+    return !gate.questions.length;
   }
 
   /** The exclusions that name nothing. While there is one, nothing is known. Once there is none, everything is read again. */
@@ -187,6 +287,8 @@ export class Finder {
     this.gate!.listed = this.there;
     const missing = this.gate!.unsure(folders, this.there);
     this.checked = true;
+    this.tell();
+    if (!this.gate!.chosen) return missing;
     if (missing.length) { if (!this.empty) this.forget(); this.waiting.clear(); this.checked = true; }
     else if (this.empty) {
       this.empty = false;
@@ -203,13 +305,14 @@ export class Finder {
     this.index = new WordIndex();
     this.cards.clear();
     this.waiting.clear();
+    this.reading = undefined;
     this.there.clear();
     this.empty = true;
-    this.checked = this.broken = false;
+    this.checked = this.looked = this.broken = false;
   }
 
   private start() {
-    if (this.work || this.broken || !(this.waiting.size || (this.gate?.chosen && !this.checked))) return;
+    if (this.work || this.broken || !(this.waiting.size || (this.gate && !this.checked))) return;
     const work = this.fill().catch(() => { this.broken = true; }).finally(() => {
       if (this.work === work) this.work = undefined;
       this.start();
@@ -223,15 +326,20 @@ export class Finder {
     await null; // Many notes can change at once, and one check is enough for all of them.
     let since = performance.now();
     for (let path = this.first(); path !== undefined || !this.checked; path = this.first()) {
-      if (!this.gate?.chosen) return;
+      if (!this.gate) return;
       // What is waiting stays, if the list cannot be read. An exclusion that is gone clears it.
       if (!this.checked) { this.check(); continue; }
+      // Before anything new is read. A folder with a new name could be an excluded one.
+      if (!this.looked) { this.looked = true; try { this.onDisk(); } catch (error) { this.looked = false; throw error; } continue; }
       if (path === undefined) return;
       this.waiting.delete(path);
-      const run = this.run, read = await this.look(path);
+      const run = this.run;
+      this.reading = path;
+      const read = await this.look(path);
       if (run === this.run) {
         if (typeof read !== 'string') { this.index.put(path, read.name, read.text); this.cards.set(path, cardOf(path, read.text)); }
         else this.drop(path);
+        this.reading = undefined;
       }
       if (performance.now() - since > SLICE) { await pause(); since = performance.now(); this.checked = false; }
     }
@@ -268,12 +376,14 @@ export class Finder {
   async find(ask: Ask): Promise<Findings> {
     const none: Findings = { state: 'off', missing: [], unreadable: [], building: false, broad: false, notes: [], refused: [] };
     const gate = this.gate;
+    this.tell();
     if (!gate?.chosen) return none;
     const missing = this.check();
     if (missing.length) return { ...none, state: 'confirm', missing, unreadable: missing.filter(raw => gate.unreadable.has(raw)), questions: gate.questions };
 
     this.start(); // After a failure something may still be waiting.
 
+    if (!this.onDisk()) return this.find(ask);
     // The gate of this run, because the finder can be closed or changed at every wait below.
     const run = this.run, building = !!this.work, only = ask.agent?.folders, may = (path: string) => gate.allows(path, only);
     const terms = asked(ask.question), weights = new Map([...terms.keys()].map(term => [term, this.index.weight(term)]));
@@ -340,7 +450,7 @@ export class Finder {
       }
     }
     // What may be used changed in the meantime, so nothing from before counts.
-    if (run !== this.run) return this.find(ask);
+    if (run !== this.run || !this.onDisk() || run !== this.run) return this.find(ask);
     if (this.broken) throw new Error(NO_LIST);
     return { state: 'ready', missing: [], unreadable: [], building, broad: self && !marked && !ask.agent, notes, refused };
   }

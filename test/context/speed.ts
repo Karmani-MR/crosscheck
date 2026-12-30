@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { diskReader, Finder } from '../../src/context/index';
+import { diskLook, diskReader, Finder } from '../../src/context/index';
 import { QUESTIONS } from './questions';
 import { asking, WHOLE } from './rate';
 import { bigVault, shelfOf } from './vault';
@@ -14,7 +14,7 @@ try {
   console.log('notes', sizes.length, 'characters', sizes.reduce((a, b) => a + b, 0), 'half under', sizes[sizes.length >> 1], '9 in 10 under', sizes[Math.floor(sizes.length * 0.9)], 'longest', sizes.at(-1));
   const memory = shelfOf(files), heap = () => { (globalThis as { gc?: () => void }).gc?.(); (globalThis as { gc?: () => void }).gc?.(); return process.memoryUsage().heapUsed / 1048576; };
   const links = new Map(Object.keys(files).map(path => [path, memory.links(path)]));
-  const finder = new Finder({ ...memory, links: path => links.get(path) ?? {}, read: diskReader(root) }), before = heap();
+  const finder = new Finder({ ...memory, links: path => links.get(path) ?? {}, read: diskReader(root), gone: diskLook(root) }), before = heap();
   // Runs whenever the finder lets go, as typing would.
   let last = performance.now(), on = true;
   const gaps: number[] = [], beat = () => { const now = performance.now(); gaps.push(now - last); last = now; if (on) setImmediate(beat); };
