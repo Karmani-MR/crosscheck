@@ -139,7 +139,7 @@ This is a pilot:
 2. Run **Crosscheck: Open agents (pilot)**, or press **Agents** above the list of chats.
 3. Press **New agent**. Give it a name, a job and instructions. Add each folder it may use with **Add a folder**, choose **Read only**, **Read and edit** or **Read, edit and make new notes**, and press **Save**. A folder includes the folders inside it. Under **Model**, keep the default of Codex, pick one from the list, or choose **Another model…** and type a name. You can save while the list is still loading. To read the list, Crosscheck starts Codex, which may contact OpenAI. That sends no text of yours.
 4. Write the **Task** and tick the notes under **Notes it gets**.
-5. **Show the exact text** shows what will be sent. Then press **Run**, which carries the agent's name.
+5. Press **Check the text**. It opens the exact text that will be sent, and the button then says **Run** with the agent's name. If what would be sent changes while the text is closed, for example because you changed the task or a picked note, you have to open it again. While it is open it shows the new version, and **Run** waits a moment.
 6. Read what changed. Under **Needs you**, press **Approve** or **Leave out** for each change that waits. After each change on the page, these buttons are dimmed for a moment and do nothing, so that a double click settles only one. **Undo this file** and **Undo the whole run** take changes back.
 
 If an agent was changed in another tab, an older form says so, and its first **Save** writes nothing. It lists which folder rights would change and whether the agent would be turned on or off, and offers **Load the saved version** or **Save anyway**, which replaces the whole saved agent with what is in the form, instructions included. An out-of-date draft from a closed tab is not loaded by itself: the form offers **Open older draft**.
@@ -150,6 +150,8 @@ An agent runs only when you press run, one at a time, for up to ten minutes. The
 
 The agent's name, job and instructions, your task, fixed rules, and the full text and file name of each note you picked, with whether it may be edited. For folders where it may make notes, only the folder's own name is sent. Crosscheck sends no paths. That text is sent once, when you press run. If a picked note changed since you looked, nothing is sent and you look again.
 
+Before you run, Crosscheck says if the text holds characters that do not show or that turn text around, and where: the task, the instructions, the agent's name or job, a folder name or a note. The exact text on screen marks each one, like `[U+200B]`. The original characters are sent. Emoji and scripts that need such characters are not counted, and neither are unusual spaces.
+
 Codex gets a fixed reply format with it, and adds its own instructions, your global `AGENTS.md`, if you have one, and [some details of its own](#what-is-sent-where). Its memory is always off for agents. Codex runs with the same settings as for a chat, so the same limits apply: see [What each tool can still reach](#what-each-tool-can-still-reach).
 
 ### What changes without asking
@@ -157,12 +159,15 @@ Codex gets a fixed reply format with it, and adds its own instructions, your glo
 - Adding text at the end of a picked note, or changing lines and simple properties in it, if you allowed editing in that folder.
 - Making a new note, if you allowed that in that folder.
 
+A change that adds a web address is not one of these: it waits.
+
 Changes like these can still be wrong. A changed line can have another amount, name or meaning. The run shows the text before and after each change.
 
 ### What waits for you
 
 - Moving or deleting a note, or writing over one. Moving a note does not update links to it.
 - Removing lines, emptying a note, reordering lines, or rewriting a line so much that it no longer matches the old one.
+- Adding a web address that is not already in that note, with or without a label, also in a new note. The reason shows the full address. A plain e-mail address does not wait, and neither does a bare site name such as `kayak.example`, with no `https://`, `www.` or path. Letters that look like others in a site name are not pointed out.
 - Anything that could run, load, hide, share or publish something, as far as the check can tell. This includes some Markdown and properties.
 - Removing a property or its value, changing what type it is, or adding or changing one that the check does not know. For some, you can tick **Always allow this property**.
 - Long or complex Markdown.
