@@ -24,6 +24,7 @@
 - Folder names for a drafting AI: asked like a chat, so only a folder with a note that AI may have. Excluded, opted-out and empty folders are left out. After an answer only the names that were in the text count as seen.
 - Late dictation returns only to the form that recorded it. The same change is branch agent-describe-ride4 (66c18daf). One window test now expects the words in the reopened form instead of a third tab.
 - Window-test harnesses `agent-address.mjs`, `closing.mjs`, `drafting.mjs` updated. None were run here.
+- Closing a New Agent form while the microphone is starting or listening cancels: nothing is transcribed and no sound file is made. Unit tests with the real form and `Voice` on a stand-in page: `test/agent-dictation-close.test.ts` (758922b0). No app code changed for this. Not tried in a window or with a real microphone. Standalone agent-describe-ride4 does not have this cancel.
 
 ## What is not in it
 
