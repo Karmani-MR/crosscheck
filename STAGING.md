@@ -14,6 +14,17 @@
 | 3 | Describe an agent, merged with base 3af2d72a05288f20d42d0d6a8f72dfee35eb4f2e | d2a94f8c588e0487f1f0722989631e8d10a5fa47 | 97da00ac085746ba94c678307520933f009e06f3 |
 | 4 | Talk and dictation (Talk is not wired to anything) | be3d504c05911bfc7cedc870b6dc8288cec05ce3 | 021b7c7f78da2d2a94b6e2c8f00a1d37a4a85d09 |
 
+## Fixes after the first review of 9c5b1852 (unreviewed)
+
+- 6c73fd6760c29f5b68dfd422c3553b1b229daffa Give a drafting AI the folder names it may have, and record only those as seen
+- 7da4e14adc4045085d86d7ebaee0dcbd893d3391 Keep the press-again check as wide as before the folder filter, and test it
+- 526710ce66c4ded30baca8719a9effe1700278dd Describe an agent: late dictation returns only to the form that recorded it (from 66c18daf)
+- e70233484f2d622e14cc6e189053906374d7cb28 Test only: bring window-test harnesses up to the merged code
+
+- Folder names for a drafting AI: asked like a chat, so only a folder with a note that AI may have. Excluded, opted-out and empty folders are left out. After an answer only the names that were in the text count as seen.
+- Late dictation returns only to the form that recorded it. The same change is branch agent-describe-ride4 (66c18daf). One window test now expects the words in the reopened form instead of a third tab.
+- Window-test harnesses `agent-address.mjs`, `closing.mjs`, `drafting.mjs` updated. None were run here.
+
 ## What is not in it
 
 - Shared memory (0881057e is blocked).
@@ -32,7 +43,7 @@
 - `agent-files/guard.ts`: both sides' checks.
 - Note settings: an agent file's fingerprint covers the copy on disk and every different open copy; both the sent and the own lookup are kept, with their refusals; the stricter removed-line rule is kept.
 - Four expected messages in `test/agent-fresh.test.ts` now match the settings side's wording, "A note, its permissions or an earlier message changed. Look at the text again."
-- New code: folder names offered to the AI that drafts an agent are limited to names the note settings let that AI have. Without that answer no name is sent, and they are checked again before sending (`app/agent-drafter.ts`, `app/live-store.ts`, `ui/agents/describe.ts`). The test stand-ins for the drafter allow every name; one new test covers the refusal.
+- New code, changed again by the fixes below: folder names offered to the AI that drafts an agent are limited to names the note settings let that AI have. Without that answer no name is sent, and they are checked again before sending (`app/agent-drafter.ts`, `app/live-store.ts`, `ui/agents/describe.ts`). The test stand-ins for the drafter allow every name; one new test covers the refusal.
 - Still open: words you typed, or an earlier draft exchange, can contain a folder name and are sent as shown on screen.
 
 ## Joining code from the settings snapshot (unreviewed)
