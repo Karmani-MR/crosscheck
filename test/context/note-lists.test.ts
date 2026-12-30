@@ -225,6 +225,25 @@ test('a question of another computer is written here before anything else, and a
   }
 });
 
+test('if no write works from the moment a question opens until a restart, every exclusion is asked', async () => {
+  for (const name of ['rmSync', 'openSync', 'writeFileSync', 'fsyncSync', 'renameSync', 'readFileSync'] as const) for (const kept of [false, true]) {
+    const files: Record<string, string> = { 'Private/Diary.md': 'kayak MARKER-PRIVATE', 'Shop/Rain.md': 'A kayak tour is cancelled.' }, app = computer();
+    // With and without a file from before. One from before says that nothing is open.
+    if (kept) noteLists(app, app.folder).save({ open: [], missing: [] });
+    const it = start(app, files);
+    await it.finder.ready();
+    const undo = failing(name, refuse);
+    try {
+      files['Moved/Diary.md'] = files['Private/Diary.md']!;
+      delete files['Private/Diary.md'];
+      it.notes.renamed('Private', 'Moved');
+      await closed(it, ['Private'], name);
+    } finally { undo(); }
+    if (kept) continue; // Then the old file is still a good one, which is a limit in contract.ts.
+    await closed(start(app, { ...files, 'Private/New.md': 'x' }), ['Private'], name);
+  }
+});
+
 test('a lost ID: every open question is asked again, no confirmation counts, and no other file is touched', async () => {
   for (const lost of [undefined, 'null', '"../../data"', '5', '{}']) {
     const { app } = start(), before = app.file(), text = fs.readFileSync(before, 'utf8');
