@@ -1,6 +1,7 @@
 import { Component, Notice, setIcon } from 'obsidian';
 import type { Speech } from '../voice/voice';
 import { button, fill, tell } from './dom';
+import { guard } from './mic-guard';
 import type { Host } from './host';
 
 const BARS = 5;
@@ -23,13 +24,20 @@ export class Mic extends Component {
   }
 
   onload() {
-    // If this chat cannot draw while it records, Voice turns the microphone off; this says so another way.
-    this.register(this.host.voice.subscribe(() => {
-      try { this.draw(); } catch (error) {
-        if (this.mine && this.host.voice.step !== 'idle') new Notice('Crosscheck turned the microphone off because this chat could not show it. Nothing was written down.');
-        throw error;
-      }
-    }, this.speech.about));
+    // If this chat cannot draw, Voice turns its recording off; the guard says so once, redraws once, then falls back to a plain state.
+    const draw = guard({
+      draw: () => this.draw(),
+      recording: () => this.mine && this.host.voice.step !== 'idle',
+      notice: text => { new Notice(text); },
+      fallback: () => {
+        this.stopClock?.();
+        this.line.hide();
+        this.button.setAttr('aria-disabled', String(this.host.voice.step !== 'idle'));
+        this.button.setAttr('aria-label', 'Talk');
+      },
+      later: (run, ms) => { const id = this.line.win.setTimeout(run, ms); this.register(() => this.line.win.clearTimeout(id)); },
+    });
+    this.register(this.host.voice.subscribe(draw, this.speech.about));
     this.register(() => this.stopClock?.());
     this.draw();
   }
