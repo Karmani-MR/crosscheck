@@ -50,7 +50,11 @@ export const codex: Provider = {
     args: ['debug', 'models'],
     read: ({ stdout }) => (json(stdout.trim())?.models ?? [])
       .filter((m: any) => m?.visibility === 'list' && typeof m.slug === 'string')
-      .map((m: any) => ({ id: m.slug, name: String(m.display_name ?? m.slug) })),
+      .map((m: any) => {
+        // The slug is what gets sent, so it is shown where the display name does not already say it.
+        const name = String(m.display_name ?? m.slug);
+        return { id: m.slug, name: name.toLowerCase() === m.slug.toLowerCase() ? name : `${name} (${m.slug})` };
+      }),
   },
   memory: {
     off: 'Codex answers without its own memory.',

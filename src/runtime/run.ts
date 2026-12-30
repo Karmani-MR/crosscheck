@@ -84,7 +84,7 @@ export async function listModels(provider: AnyAi, setting = '', on: Host = host)
   if (!('args' in provider.models)) return provider.models;
   const located = await locate(provider, setting, on);
   if (!located.found) return [];
-  const result = await exec(located.file, provider.models.args, await envFor(located.file, on), tmpdir(), 15000);
+  const result = await exec(located.file, provider.models.args, await envFor(located.file, on), tmpdir(), 15000, undefined, provider.models.input);
   try { return provider.models.read(result); } catch { return []; }
 }
 
@@ -190,6 +190,7 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
     const parts = new Map<string, string>();
     let session: Session | undefined;
     let end: Extract<ProviderEvent, { type: 'end' }> | undefined;
+    let model: string | undefined;
     let remoteEnded = false, settled = false, exited = false, unread = false;
     let why: 'stopped' | 'timed-out' | 'flooded' | undefined;
 
@@ -225,6 +226,7 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
         }
         if (event.type === 'session') session = { id: event.id, url: event.url, shortLived: event.shortLived };
         if (event.type === 'remote-ended') remoteEnded = true;
+        if (event.type === 'model') model = event.id;
         if (event.type === 'end' && !end) {
           end = event;
           // It said it is done. Do not wait forever for it to exit.
@@ -303,7 +305,7 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
       const long = answer.length > MAX_ANSWER;
       if (long) { answer = answer.slice(0, MAX_ANSWER); why = 'flooded'; }
       // A finished answer wins over a stop that arrived a moment too late.
-      if (end?.ok && answer.trim() && !long && !unread) return resolve({ status: 'answered', text: answer, session });
+      if (end?.ok && answer.trim() && !long && !unread) return resolve({ status: 'answered', text: answer, session, ...model && { model } });
       if (why === 'stopped') return fail('stopped', mayStillBeRunning ? 'You stopped waiting for this answer.' : 'You stopped this run.');
       if (why === 'timed-out' || (code === 124 && parse)) return fail('timed-out', `${provider.name} did not finish in ${input.timeoutSeconds} seconds.`);
       if (why === 'flooded') return fail('failed', `${provider.name} sent more output than can be handled.`);

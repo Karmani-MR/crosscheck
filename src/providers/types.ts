@@ -39,7 +39,7 @@ export interface Provider extends Ai {
   /** A quick, free command that reports whether the user is signed in. */
   auth: { args: string[]; read(result: ExecResult): AuthState };
   /** Models to offer in the picker: a fixed list, or a free command that lists them. */
-  models?: readonly Model[] | { args: string[]; read(result: ExecResult): Model[] };
+  models?: readonly Model[] | { args: string[]; /** Written to its standard input. */ input?: string; read(result: ExecResult): Model[] };
   /**
    * Arguments for one run. The prompt is always sent on standard input, so it
    * is deliberately not available here. Never read note content in this method.
@@ -62,6 +62,18 @@ export interface Model { id: string; name: string; group?: string; called?: stri
 export const MAX_MODEL_LENGTH = 256;
 /** It can become an argument, so it must never look like a flag. */
 export const isModelName = (name: string) => /^\w[\w./:@-]*$/.test(name);
+/** A model ID as a tool or server reported it, or nothing where it could not be one. */
+export const reportedModel = (value: unknown) =>
+  typeof value === 'string' && value.length <= MAX_MODEL_LENGTH && isModelName(value) ? value : undefined;
+/**
+ * What a chat calls the model of an answer. `asked` is what was sent. A plain word is an alias, and a date
+ * after the same ID is the same model. Anything else that differs is said, so a swap is never silent.
+ */
+export function answeredBy(asked: string, used: string) {
+  const same = !asked || /^[a-z]+$/.test(asked) || used === asked
+    || (used.startsWith(asked) && /^[-:@](\d{8}|\d{4}-\d{2}-\d{2}|latest)$/.test(used.slice(asked.length)));
+  return same ? used : `${used}; you chose ${asked}`;
+}
 export type AuthState = 'signed-in' | 'signed-out' | 'unknown';
 /** `ended` is when the process is really gone, which can be a moment after it was stopped. */
 export interface ExecResult { code: number | null; stdout: string; stderr: string; ended?: Promise<void> }
@@ -80,6 +92,8 @@ export type ProviderEvent =
   /** The whole answer so far, or with `part` the whole of one part of it. Parts are put together once, at the end. */
   | { type: 'answer'; text: string; part?: string }
   | { type: 'activity'; label: string }
+  /** The exact model the tool says is answering. The last one counts. */
+  | { type: 'model'; id: string }
   /** The provider confirmed that nothing is left running in the cloud, however it ended. */
   | { type: 'remote-ended' }
   | { type: 'end'; ok: true }
@@ -90,7 +104,7 @@ export interface Session { id: string; url?: string; shortLived?: boolean }
 
 /** The only ways a run can finish. 'answered' needs both text and the provider's own end signal. */
 export type Outcome =
-  | { status: 'answered'; text: string; session?: Session; /** Shown with the answer. */ doubt?: string }
+  | { status: 'answered'; text: string; session?: Session; /** The exact model that answered, if it was said. */ model?: string; /** Shown with the answer. */ doubt?: string }
   | {
       status: 'missing' | 'signed-out' | 'needs-you' | 'failed' | 'timed-out' | 'stopped';
       message: string;
