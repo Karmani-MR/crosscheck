@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import { NotesConnector, type Rules } from '../../src/context/connector';
 import type { Kept, Who } from '../../src/context/contract';
@@ -172,6 +172,31 @@ test('a changed or deleted note stops the text, and nothing of it goes out', asy
   assert.deepEqual(why(await it.notes.pack(CODEX, list)), [{ path, why: 'unreadable' }]);
 });
 
+test('other chats switched off while the notes are read stop the text', async () => {
+  const it = setup({ bounds: bounds({ chats: true }) }), list = kept((await find(it)).notes), read = it.shelf.read.bind(it.shelf);
+  assert.ok(list.some(note => note.path === 'Chats/Old chat.md'));
+  let left = list.length * 2;
+  // Right after the very last reading, so only the state from the start can tell.
+  it.shelf.read = async (path, may) => { const text = await read(path, may); if (!--left) it.now.bounds = bounds(); return text; };
+  const packed = await it.notes.pack(CODEX, list);
+  assert.equal(left, 0);
+  assert.ok(why(packed).length);
+});
+
+test('a note that changes while a later one is read stops the text', async () => {
+  const it = setup(), read = it.shelf.read.bind(it.shelf), list: Kept[] = [], [first, second] = ['Shop/Rain policy.md', 'Shop/Wind policy.md'];
+  for (const path of [first!, second!]) { const seen = await it.notes.open(CODEX, path); list.push({ path, print: seen!.print, text: seen!.text }); }
+  it.shelf.read = async (path, may) => { const text = await read(path, may); if (path === second) it.shelf.files[first!] = LATER; return text; };
+  assert.deepEqual(why(await it.notes.pack(CODEX, list)), [{ path: first, why: 'changed' }]);
+});
+
+test('room for something else makes the limit for notes smaller, never larger', async () => {
+  const it = setup(), path = 'Shop/Rain policy.md', seen = await it.notes.open(CODEX, path), list = [{ path, print: seen!.print, text: seen!.text }];
+  assert.ok((await it.notes.pack(CODEX, list, seen!.text.length)).ok);
+  assert.ok(!(await it.notes.pack(CODEX, list, seen!.text.length - 1)).ok);
+  assert.ok(!(await it.notes.pack(CODEX, list, -1)).ok);
+});
+
 test('text that is not in the note cannot go out under its name', async () => {
   const it = setup(), [first] = kept((await find(it)).notes);
   for (const text of [`${first!.text}\n${LATER}`, LATER, '', '[…]\nmore']) assert.equal(why(await it.notes.pack(CODEX, [{ ...first!, text }]))[0]!.why, 'changed');
@@ -247,4 +272,18 @@ test('marking a note needs no permission for an AI, but keeps every exclusion', 
 test('only the block asks for text, and the connector writes nothing', () => {
   const source = readFileSync('src/context/connector.ts', 'utf8');
   assert.doesNotMatch(source, /console\.|node:fs|localStorage|writeFile|saveData/);
+});
+
+test('nothing but the connector can get text of notes for an AI', () => {
+  const all = readdirSync('src', { recursive: true, encoding: 'utf8' }).map(file => file.replaceAll('\\', '/')).filter(file => file.endsWith('.ts'));
+  // It creates the finder and hands it to the connector, and does nothing else with it but tell it what changed.
+  const maker = 'app/notes.ts', own = (file: string) => file.startsWith('context/');
+  const has = (file: string, what: RegExp) => what.test(readFileSync(`src/${file}`, 'utf8'));
+  for (const file of all) {
+    if (file !== 'context/connector.ts' && file !== 'context/index.ts') assert.ok(!has(file, /\basBlock\b/), `${file} makes a block`);
+    if (own(file) || file === maker) continue;
+    assert.ok(!has(file, /\b(?:Finder|diskReader|NotesConnector|chooseParts)\b/), `${file} reads past the connector`);
+    assert.ok(!has(file, /\.mayUse\(/) || file.startsWith('agent-files/') || file === 'app/agents.ts', `${file} takes text from mayUse`);
+  }
+  if (all.includes(maker)) assert.ok(!has(maker, /finder\.(?:open|find)\b/), 'only the connector asks the finder');
 });

@@ -45,8 +45,8 @@ export interface Connector extends Policy {
   find(who: Who, ask: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }>;
   /** The whole text as the user may see it, before he adds or marks it. */
   open(who: Who, path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } | undefined>;
-  /** Checks everything again and gives the exact text to send. Without notes it gives the sentence that says so. */
-  pack(who: Who, kept: Kept[]): Promise<Packed>;
+  /** Checks everything again and gives the exact text to send. Without notes it gives the sentence that says so. `room` is as in `find`. */
+  pack(who: Who, kept: Kept[], room?: number): Promise<Packed>;
 }
 
 /** One part of what is sent beside the question. Notes are one; memory will be another. */

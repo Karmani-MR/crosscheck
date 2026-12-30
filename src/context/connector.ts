@@ -117,11 +117,14 @@ export class NotesConnector implements Connector {
     return note;
   }
 
-  async pack(who: Who, kept: Kept[]): Promise<Packed> {
+  async pack(who: Who, kept: Kept[], room: number = LIMITS.all): Promise<Packed> {
     // Also for an AI without permission: it only learns that it got none, never that some were left out.
     if (!kept.length) return { ok: true, lead: WITHOUT_NOTES, block: '', notes: [] };
     const changed: { path: string; why: Refusal | 'changed' }[] = [], notes: Pick<Found, 'name' | 'origin' | 'text' | 'shortened' | 'state'>[] = [];
     const paths = new Set<string>(), known = new Set([...this.seen, ...this.rules.always().map(({ path, print }) => `${path}\n${print}`)]);
+    const most = Math.max(0, Math.min(room, LIMITS.all));
+    this.look();
+    const { used } = this;
     let size = 0;
     for (const { path, print, text } of kept) {
       const may = this.mayRead(path, who);
@@ -131,15 +134,23 @@ export class NotesConnector implements Connector {
       if (!note) { changed.push({ path, why: 'unreadable' }); continue; }
       size += text.length;
       const right = note.print === print && partOf(note.text, text) && (!note.personal.length || known.has(`${path}\n${print}`));
-      if (!right || paths.has(path) || paths.size >= LIMITS.notes || size > LIMITS.all) { changed.push({ path, why: 'changed' }); continue; }
+      if (!right || paths.has(path) || paths.size >= LIMITS.notes || size > most) { changed.push({ path, why: 'changed' }); continue; }
       paths.add(path);
       notes.push({ name: note.name, origin: originOf(note.text), text, shortened: text !== note.text, state: 'included' });
     }
-    // Reading takes time, and the last word on what may be used is the newest.
+    // Reading takes time. An early note can have changed while a later one was read.
+    for (const { path, print } of kept) {
+      if (changed.some(it => it.path === path)) continue;
+      this.refresh();
+      if ((await this.finder.open(path, only(who)))?.print !== print) changed.push({ path, why: 'changed' });
+    }
+    // The last word on what may be used is the newest, and nothing is waited for after it.
     for (const { path } of kept) {
       const may = this.mayRead(path, who);
       if (may.use === 'no' && !changed.some(it => it.path === path)) changed.push({ path, why: may.why });
     }
+    // Also a choice that names no path, such as the one about other chats.
+    if (!changed.length && this.used !== used) changed.push(...kept.map(({ path }) => ({ path, why: 'changed' as const })));
     if (changed.length) return { ok: false, changed };
     return { ok: true, lead: WITH_NOTES, block: asBlock(notes), notes: kept.map(({ path, print }) => ({ path, print })) };
   }
