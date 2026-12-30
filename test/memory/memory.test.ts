@@ -13,7 +13,7 @@ import {
 
 const OWNER = ['Sam', 'Rivera'];
 function fakes() {
-  const files = new Map<string, string>(), priv = new Map<string, string>(), trashed: { path: string; where: string }[] = [];
+  const files = new Map<string, string>(); cur = files; const priv = new Map<string, string>(), trashed: { path: string; where: string }[] = [];
   const vault: VaultIO = {
     read: async p => files.get(p) ?? null, write: async (p, t) => { files.set(p, t); },
     trash: async (p, where) => { trashed.push({ path: p, where }); files.delete(p); },
@@ -25,7 +25,8 @@ function fakes() {
 let clock = Date.parse('2026-12-29T12:00:00Z');
 const now = () => new Date(clock += 60_000);
 const typed: Source = { kind: 'typed', path: '', origin: 'marc' };
-const ctx = { excluded: () => false, ownerNames: OWNER };
+let cur = new Map<string, string>();
+const ctx = { excluded: () => false, ownerNames: OWNER, standing: (p: string) => cur.has(p) ? 'yes' : 'missing', openForUser: (p: string) => cur.has(p) ? { text: cur.get(p)! } : undefined };
 async function book(f = fakes(), vaultPath = '/vaults/test', chatFolder = 'Crosscheck') {
   return { f, b: await MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath, chatFolder, now }) };
 }
@@ -345,7 +346,7 @@ test('with unreadable records, approve and forget change nothing in the vault', 
 
 test('approve rechecks an excluded source at press time', async () => {
   const { b } = await book(); let off = false;
-  const c2 = { excluded: () => off, ownerNames: OWNER };
+  const c2 = { ...ctx, excluded: () => off };
   const d = b.draft('Owns a kayak.', { kind: 'note', path: 'Life/Gear.md', origin: 'marc' }, c2);
   off = true; assert.deepEqual(await b.approve(d.id, c2), { ok: false, why: 'excluded-source' });
 });
@@ -368,7 +369,7 @@ test('a source excluded or deleted later stops the memory without any event', as
   const { b, f } = await book(); f.files.set('Life/Gear.md', 'gear');
   await remember(b, 'Owns a kayak.', { kind: 'note', path: 'Life/Gear.md', origin: 'marc' });
   assert.equal((await b.usable(ctx)).memories.length, 1);
-  assert.equal((await b.usable({ excluded: p => p.startsWith('Life/') })).memories.length, 0);
+  assert.equal((await b.usable({ ...ctx, excluded: p => p.startsWith('Life/') })).memories.length, 0);
   f.files.delete('Life/Gear.md'); assert.equal((await b.usable(ctx)).memories.length, 0);
 });
 
@@ -416,7 +417,7 @@ test('keep after a really deleted source works; an excluded source always pauses
   f.files.delete('Life/Gear.md'); await b.sourceRemoved('Life/Gear.md');
   assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['paused']);
   await b.keepAfterSourceRemoved(m.id, ctx); assert.equal((await b.usable(ctx)).memories.length, 1);
-  assert.deepEqual((await b.usable({ excluded: () => true })).needsApproval.map(n => n.why), ['source-excluded']);
+  assert.deepEqual((await b.usable({ ...ctx, excluded: () => true })).needsApproval.map(n => n.why), ['source-excluded']);
 });
 test('isMemoryNote: BOM and quoted key count; a later rule in the body does not', () => {
   assert.equal(isMemoryNote('\uFEFF---\ncrosscheck-memory: true\n---\nFact'), true);
@@ -453,7 +454,7 @@ test('with the connector\'s standing(), memory reads no source note itself', asy
   const { b, f } = await book(); f.files.set('N.md', 'n');
   const m = await remember(b, 'From N.', { kind: 'note', path: 'N.md', origin: 'marc' });
   const reads: string[] = []; const read = f.vault.read; f.vault.read = async p => { reads.push(p); return read(p); };
-  assert.equal((await b.usable({ ...ctx, standing: () => 'yes' })).memories.length, 1);
+  assert.equal((await b.usable({ ...ctx, standing: () => 'yes', openForUser: () => ({ text: 'n' }) })).memories.length, 1);
   assert.ok(!reads.includes('N.md'));
   assert.deepEqual((await b.usable({ ...ctx, standing: () => 'excluded' })).needsApproval.map(n => n.why), ['source-excluded']);
   assert.deepEqual((await b.usable({ ...ctx, standing: () => 'missing' })).needsApproval.map(n => n.why), ['paused']);
@@ -466,4 +467,22 @@ test('odd characters and path spellings from the connector review', () => {
   assert.equal(isMemoryPath('Crosscheck\\Memory\\Memory a.md', 'Crosscheck'), true);
   assert.equal(isMemoryPath('Crosscheck /Memory./Memory a.md', 'Crosscheck'), true);
   assert.equal(isMemoryPath('My Chats/Memory/x.md', 'My Chats. '), true);
+});
+
+test('standing() reasons: only missing counts as deleted; yes still checks the note\'s own opt-out', async () => {
+  const { b, f } = await book(); f.files.set('N.md', 'n');
+  await remember(b, 'From N.', { kind: 'note', path: 'N.md', origin: 'marc' });
+  for (const why of ['confirm', 'not-chosen', 'folder', 'unreadable', 'excluded'])
+    assert.deepEqual((await b.usable({ ...ctx, standing: () => why })).needsApproval.map(n => n.why), ['source-excluded'], why);
+  assert.deepEqual((await b.usable({ ...ctx, standing: () => 'yes', openForUser: () => ({ text: '---\ncrosscheck-context: false\n---\nn' }) })).needsApproval.map(n => n.why), ['source-excluded']);
+  assert.deepEqual((await b.usable({ ...ctx, standing: () => 'yes', openForUser: () => undefined })).needsApproval.map(n => n.why), ['source-excluded']);
+});
+
+test('keep uses the connector\'s standing() when given, without reading the source', async () => {
+  const { b, f } = await book(); f.files.set('N.md', 'n');
+  const m = await remember(b, 'From N.', { kind: 'note', path: 'N.md', origin: 'marc' });
+  const reads: string[] = []; const read = f.vault.read; f.vault.read = async p => { reads.push(p); return read(p); };
+  assert.equal(await b.keepAfterSourceRemoved(m.id, { ...ctx, standing: () => 'folder' }), 'excluded');
+  assert.equal(await b.keepAfterSourceRemoved(m.id, { ...ctx, standing: () => 'missing' }), 'kept');
+  assert.ok(!reads.includes('N.md'));
 });

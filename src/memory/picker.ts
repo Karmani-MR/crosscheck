@@ -62,5 +62,5 @@ export function pick(i: PickInput): PickResult {
 /** Agents get only the memories Marc picked for that agent or run, never by folder access or matching. */
 export function pickForAgent(i: { memories: Memory[]; chosen: Set<string>; ai: AiId; aiInfo?: AiInfo; memoryOn: (ai: AiId) => boolean }): PickResult {
   if (isLockedOff(i.ai, i.aiInfo) || i.memoryOn(i.ai) !== true) return { picked: [], leftOut: [], used: 0 };
-  return pick({ question: '', memories: i.memories.filter(m => i.chosen.has(m.id)), ai: i.ai, memoryOn: () => true, added: i.chosen });
+  return pick({ question: '', memories: i.memories.filter(m => i.chosen.has(m.id)), ai: i.ai, aiInfo: i.aiInfo, memoryOn: () => true, added: i.chosen });
 }

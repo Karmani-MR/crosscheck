@@ -1,6 +1,7 @@
 // What the memory screens show and do, kept apart from Obsidian so it can be tested in the cloud.
 import type { Context, DeletedFiles, Draft, MemoryBook } from './lifecycle';
 import type { Origin, Source } from './types';
+import { mayRemember } from './context-adapter';
 
 export const REFUSED: Record<string, string> = {
   empty: 'Write the memory first.',
@@ -12,6 +13,7 @@ export const REFUSED: Record<string, string> = {
   'memory-gone': 'The memory this corrects was forgotten, so there is nothing to correct.',
   'changed-since-shown': 'The note changed after you looked. Look again before approving.',
   missing: 'The note is missing.',
+  'not-in-note': "Crosscheck couldn't match this to the note. Select it in the editor, or type it yourself.",
   'note-changed': 'The note changed. Look again.',
   changed: 'Changed outside Crosscheck. Approve the new wording to use it.',
   moved: 'Needs approval again.',
@@ -53,8 +55,12 @@ export class Card {
 export const writeMemory = (book: MemoryBook, ctx: Context) => new Card(book, book.draft('', { kind: 'typed', path: '', origin: 'marc' }, ctx), ctx);
 
 /** Remember this on text Marc selected himself, in a chat answer or a permitted note. */
-export function rememberSelection(book: MemoryBook, ctx: Context, at: { selection: string; path: string; chatAi?: string; turn?: number; origin?: Origin }): Card | string {
+export async function rememberSelection(book: MemoryBook, ctx: Context, at: { selection: string; path: string; chatAi?: string; turn?: number; origin?: Origin }): Promise<Card | string> {
   if (!at.selection.trim()) return 'Select the text to remember first.';
+  // Every source goes through the connector first, so no button can skip the check.
+  const opened = await ctx.openForUser(at.path);
+  const ok = mayRemember(opened, opened?.text ?? '', at.selection, ctx.parseYaml);
+  if (!ok.ok) return REFUSED[ok.why === 'not-in-note' ? 'not-in-note' : ok.why === 'secret' ? 'secret' : 'excluded-source']!;
   const source: Source = at.chatAi
     ? { kind: 'chat', path: at.path, ai: at.chatAi, turn: at.turn, origin: 'ai' }
     : { kind: 'note', path: at.path, origin: at.origin ?? 'unknown' };
@@ -83,7 +89,7 @@ export async function reapprovalList(book: MemoryBook, ctx: Context) {
   for (const n of needsApproval) {
     if (n.why === 'paused' && n.id) {
       const id = n.id; let done = false;
-      const why = (await book.sourceIsBack(id)) ? 'Its source note is back. Keep using it?' : REFUSED[n.why] ?? n.why;
+      const why = (await book.sourceIsBack(id, ctx)) ? 'Its source note is back. Keep using it?' : REFUSED[n.why] ?? n.why;
       rows.push({ path: n.path, text: null as string | null, source: '', warnings: [] as string[], why, approve: null as null | (() => Promise<string>),
         keep: async () => {
           if (done) return REFUSED['already-settled']!; done = true;

@@ -4,12 +4,13 @@ import test from 'node:test';
 import { refusal, MemoryBook, rememberSelection, writeMemory, correctMemory, forgetQuestion, reapprovalList, Card, type VaultIO, type PrivateIO } from '../../src/memory';
 
 function fakes() {
-  const files = new Map<string, string>(), priv = new Map<string, string>();
+  const files = new Map<string, string>(); cur = files; const priv = new Map<string, string>();
   const vault: VaultIO = { read: async p => files.get(p) ?? null, write: async (p, t) => { files.set(p, t); }, trash: async p => { files.delete(p); }, list: async f => [...files.keys()].filter(k => k.startsWith(f + '/')) };
   const io: PrivateIO = { read: async n => priv.get(n) ?? null, write: async (n, t) => { priv.set(n, t); } };
   return { files, vault, io };
 }
-const ctx = { excluded: (p: string) => p.startsWith('Private/'), ownerNames: ['Sam'] };
+let cur = new Map<string, string>();
+const ctx = { excluded: (p: string) => p.startsWith('Private/'), ownerNames: ['Sam'], standing: (p: string) => cur.has(p) ? 'yes' : 'missing', openForUser: (p: string) => cur.has(p) ? { text: cur.get(p)! } : undefined };
 const open = (f = fakes(), vaultPath = '/v') => MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath, chatFolder: 'Crosscheck' });
 
 test('write a memory: empty refused, then one press saves one, a second press does nothing', async () => {
@@ -22,14 +23,14 @@ test('write a memory: empty refused, then one press saves one, a second press do
 });
 
 test('Remember this on a chat answer keeps the AI as source; on a note of unknown origin says so', async () => {
-  const b = await open();
-  const c = rememberSelection(b, ctx, { selection: ' Prefers trains. ', path: 'Crosscheck/Trip.md', chatAi: 'Claude', turn: 3 }) as Card;
+  const f = fakes(); const b = await open(f); f.files.set('Crosscheck/Trip.md', 'Claude: Prefers trains.'); f.files.set('Life/Gear.md', 'Owns a kayak.'); f.files.set('Private/Diary.md', 'Secret diary.');
+  const c = (await rememberSelection(b, ctx, { selection: ' Prefers trains. ', path: 'Crosscheck/Trip.md', chatAi: 'Claude', turn: 3 })) as Card;
   c.setText('Prefers trains to planes.');
   assert.equal(c.view().source, "From Claude's answer in Trip"); assert.equal(c.view().untrusted, true); assert.ok(c.view().note);
-  const n = rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md' }) as Card;
+  const n = (await rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md' })) as Card;
   assert.match(n.view().source, /can't tell who wrote it/);
-  assert.equal(typeof rememberSelection(b, ctx, { selection: '  ', path: 'x.md' }), 'string');
-  const ex = rememberSelection(b, ctx, { selection: 'Secret diary.', path: 'Private/Diary.md' }) as Card;
+  assert.equal(typeof (await rememberSelection(b, ctx, { selection: '  ', path: 'x.md' })), 'string');
+  const ex = (await rememberSelection(b, ctx, { selection: 'Secret diary.', path: 'Private/Diary.md' })) as Card;
   assert.equal(ex.view().canApprove, false); assert.match(ex.view().refused!, /left out/);
 });
 
@@ -67,14 +68,16 @@ test('re-approval list: one row per memory, each press approves only its own', a
   assert.equal((await moved.usable(ctx)).memories.length, 1);
 });
 
-import { pick, memoryGroup, memoryPart, mayRemember, type Memory } from '../../src/memory';
+import { pick, memoryGroup, memoryPart, mayRemember, WITH_MEMORIES, type Memory } from '../../src/memory';
 test('vault-context adapter: Memory group lists included and left-out; no picks means no Memory part', () => {
   const m = (id: string, text: string): Memory => ({ id, path: `Crosscheck/Memory/Memory ${id}.md`, text, record: { id, path: '', hash: '', source: { kind: 'typed', path: '', origin: 'marc' }, scope: null, approved: '2026-12-01' } });
   const r = pick({ question: 'tell me everything you know about me', memories: [m('a', 'Studies economics.'), m('b', 'Lives at 12 Maple Street.')], ai: 'claude', memoryOn: () => true });
   const g = memoryGroup(r, { open() {}, remove() {}, add() {} });
   assert.deepEqual(g.rows.map(x => x.state), ['included', 'left-out']); assert.match(g.say ?? '', /1 memory included, 1 left out/);
-  assert.match(memoryPart(r)!.block, /Studies economics/); assert.ok(!memoryPart(r)!.block.includes('Maple'));
-  assert.equal(memoryPart({ picked: [], leftOut: [], used: 0 }), null);
+  const lead = `Lead. ${WITH_MEMORIES}`;
+  assert.match(memoryPart(r, lead)!.block, /Studies economics/); assert.ok(!memoryPart(r, lead)!.block.includes('Maple'));
+  assert.equal(memoryPart({ picked: [], leftOut: [], used: 0 }, ''), null);
+  assert.throws(() => memoryPart(r, 'This question comes from Crosscheck.'), /approved memory sentence/);
 });
 
 test('Remember this on a note goes through the connector: refused notes, hidden keys, bare key selections', () => {
@@ -104,10 +107,10 @@ test('a memory changed outside Crosscheck can be approved again in the list, wit
 });
 
 test('paused rows offer Keep (one press) and Forget; keep only works once the source is gone', async () => {
-  const f = fakes(); const b = await open(f); f.files.set('Life/Gear.md', 'gear');
-  const c = rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md', origin: 'marc' }) as Card; await c.approve();
+  const f = fakes(); const b = await open(f); f.files.set('Life/Gear.md', 'Owns a kayak.');
+  const c = (await rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md', origin: 'marc' })) as Card; await c.approve();
   const id = (await b.usable(ctx)).memories[0]!.id;
-  assert.equal(await b.keepAfterSourceRemoved(id, { excluded: () => true }), 'excluded');
+  assert.equal(await b.keepAfterSourceRemoved(id, { ...ctx, excluded: () => true }), 'excluded');
   f.files.delete('Life/Gear.md');
   const rows = await reapprovalList(b, ctx);
   assert.equal(rows[0]!.forgetId, id); assert.equal(await rows[0]!.keep!(), ''); assert.match(await rows[0]!.keep!(), /already/);
@@ -115,11 +118,11 @@ test('paused rows offer Keep (one press) and Forget; keep only works once the so
 });
 
 test('a source that comes back is used again; a gone one needs Keep', async () => {
-  const f = fakes(); const b = await open(f); f.files.set('N.md', 'n');
-  const c = rememberSelection(b, ctx, { selection: 'Fact from N.', path: 'N.md', origin: 'marc' }) as Card; await c.approve();
+  const f = fakes(); const b = await open(f); f.files.set('N.md', 'Fact from N.');
+  const c = (await rememberSelection(b, ctx, { selection: 'Fact from N.', path: 'N.md', origin: 'marc' })) as Card; await c.approve();
   await b.sourceRemoved('N.md');
   assert.equal((await b.usable(ctx)).memories.length, 1, 'source still there and allowed: used');
-  assert.deepEqual((await b.usable({ excluded: p => p === 'N.md' })).needsApproval.map(n => n.why), ['source-excluded']);
+  assert.deepEqual((await b.usable({ ...ctx, excluded: p => p === 'N.md' })).needsApproval.map(n => n.why), ['source-excluded']);
   assert.equal((await b.usable(ctx)).memories.length, 1, 'allowed again: used');
   f.files.delete('N.md');
   const rows = await reapprovalList(b, ctx); assert.equal(rows[0]!.why, 'Its source note was deleted. Choose whether to keep it.');
@@ -133,7 +136,7 @@ test('Remember this and usable() honour a note\'s own opt-out', async () => {
   for (const props of ['crosscheck-context: false # private', 'crosscheck-context: 0', 'crosscheck-context: n', '{crosscheck-context: false}', 'crosscheck-context: !!bool false'])
     assert.deepEqual(mayRemember({ text: 'x' }, `---\n${props}\n---\nx`, 'x'), { ok: false, why: 'excluded-source' }, props);
   const f = fakes(); const b = await open(f); f.files.set('Life/Gear.md', 'Owns a kayak.');
-  const c = rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md', origin: 'marc' }) as Card; await c.approve();
+  const c = (await rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md', origin: 'marc' })) as Card; await c.approve();
   f.files.set('Life/Gear.md', opted);
   assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['source-excluded']);
   f.files.set('Life/Gear.md', '---\ncrosscheck-context: false # private\n---\nOwns a kayak.');
@@ -165,4 +168,64 @@ test('Forget from a row reports done so the row can go', async () => {
   const f = fakes(); const b = await open(f); const w = writeMemory(b, ctx); w.setText('Fact.'); await w.approve();
   const id = (await b.usable(ctx)).memories[0]!.id; let gone = false;
   assert.equal(await forgetQuestion(b, id, 'Fact.', 'system', () => { gone = true; }).run(), ''); assert.equal(gone, true);
+});
+
+test('Remember this on text selected in reading view is not mistaken for a key', () => {
+  const note = '# Hobbies\n- I like **rowing** a lot, see [[Boats|my boats]] and [club](https://x.example).';
+  assert.deepEqual(mayRemember({ text: note }, note, 'I like rowing a lot, see my boats and club.'), { ok: true });
+  assert.deepEqual(mayRemember({ text: note }, note, 'Something not there'), { ok: false, why: 'not-in-note' });
+  assert.deepEqual(mayRemember({ text: 'Password: [hidden]' }, 'Password: Blue-Horse-77', 'Blue-Horse-77'), { ok: false, why: 'secret' });
+});
+
+// From the Privacy Reviewer's check of 6c790dd. Permanent.
+import { isMemoryPath, pickForAgent, hasPersonalDetails } from '../../src/memory';
+test('nothing in src/memory reads a note outside the memory folder itself', async () => {
+  const f = fakes(); const outside: string[] = [];
+  const read = f.vault.read; f.vault.read = async p => { if (!p.startsWith('Crosscheck/Memory/')) outside.push(p); return read(p); };
+  f.files.set('Life/Gear.md', 'Owns a kayak.'); f.files.set('Crosscheck/Chat.md', 'Claude: Likes tea.');
+  const b = await open(f);
+  const c = (await rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md', origin: 'marc' })) as Card; await c.approve();
+  const d = (await rememberSelection(b, ctx, { selection: 'Likes tea.', path: 'Crosscheck/Chat.md', chatAi: 'Claude' })) as Card; await d.approve();
+  const id = (await b.usable(ctx)).memories[0]!.id;
+  await b.sourceRemoved('Life/Gear.md'); f.files.delete('Life/Gear.md'); await b.usable(ctx); await reapprovalList(b, ctx);
+  await b.keepAfterSourceRemoved(id, ctx); await b.forget(id, 'system');
+  assert.deepEqual(outside, []);
+});
+test('Remember this cannot skip the check: opted-out notes and bare keys are refused', async () => {
+  const f = fakes(); const b = await open(f);
+  f.files.set('Opt.md', '---\ncrosscheck-context: false\n---\nOwns a kayak.');
+  assert.equal(typeof (await rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Opt.md' })), 'string');
+  const hidden = { ...ctx, openForUser: () => ({ text: 'Password: [hidden]' }) };
+  assert.match(String(await rememberSelection(b, hidden, { selection: 'Blue-Horse-77', path: 'Keys.md' })), /key or password/);
+  const plainNote = { ...ctx, openForUser: () => ({ text: '- I like **rowing** a lot.' }) };
+  assert.ok((await rememberSelection(b, plainNote, { selection: 'I like rowing a lot.', path: 'H.md', origin: 'marc' })) instanceof Card);
+  assert.match(String(await rememberSelection(b, plainNote, { selection: 'Something else', path: 'H.md' })), /couldn't match/);
+  assert.equal((await b.usable(ctx)).memories.length, 0);
+});
+test('personal details from the connector list are held back too', () => {
+  for (const t of ['Born on 4 May 1990.', 'Email is sam@example.com', 'I was diagnosed with asthma.', 'Lives at Hauptstraße 12.'])
+    assert.equal(hasPersonalDetails(t), true, t);
+});
+test('a combining accent does not hide a key label', () => {
+  assert.equal(refusal('Pas\u0300sword: hunter22'), 'secret');
+  assert.equal(refusal('Pass\u0300word: hunter22'), 'secret');
+});
+test('pickForAgent passes what Crosscheck knows about an added AI', () => {
+  const m: Memory = { id: 'a', path: 'Crosscheck/Memory/Memory a.md', text: 'Fact.', record: { id: 'a', path: '', hash: '', source: { kind: 'typed', path: '', origin: 'marc' }, scope: null, approved: '2026-12-01' } };
+  assert.equal(pickForAgent({ memories: [m], chosen: new Set(['a']), ai: 'own-1', aiInfo: { address: 'http://localhost:11434/v1', model: 'llama3' }, memoryOn: () => true }).picked.length, 1);
+  assert.equal(pickForAgent({ memories: [m], chosen: new Set(['a']), ai: 'own-1', memoryOn: () => true }).picked.length, 0);
+});
+test('disguised memory folder paths still count as the memory folder', () => {
+  for (const p of ['W/../Crosscheck/Memory/x.md', 'Crosscheck/Mem\u200Bory/x.md', 'Cross\u0000check/Memory/x.md', './Crosscheck/Memory/x.md'])
+    assert.equal(isMemoryPath(p, 'Crosscheck'), true, JSON.stringify(p));
+});
+test('Forget trashes the note in both the old and the new folder', async () => {
+  const f = fakes(); const trashed: string[] = []; f.vault.trash = async p => { trashed.push(p); f.files.delete(p); };
+  const b = await MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath: '/v', chatFolder: 'Crosscheck' });
+  const w = writeMemory(b, ctx); w.setText('Fact.'); await w.approve();
+  const old = [...f.files.keys()][0]!; f.files.set(old.replace('Crosscheck/', 'Chats/'), f.files.get(old)!);
+  const r = await MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath: '/v', chatFolder: 'Chats' });
+  const id = JSON.parse((await f.io.read('memory-records.json'))!).memories[0].id;
+  await forgetQuestion(r, id, 'Fact.', 'system').run();
+  assert.deepEqual(trashed.sort(), [old.replace('Crosscheck/', 'Chats/'), old].sort());
 });

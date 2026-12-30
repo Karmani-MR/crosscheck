@@ -1,5 +1,5 @@
 // Checks on wording before it can become a memory. All local, fixed rules, no AI call.
-import { hideKeys } from '../context/private';
+import { hideKeys, personalDetails } from '../context/private';
 
 /** Characters that can hide or reorder text: zero-width, bidi controls, tag characters, soft hyphen. */
 const HIDDEN = /[\u0085\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u2800\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{1D173}-\u{1D17A}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u;
@@ -27,7 +27,9 @@ export const SECRET_PATTERNS: RegExp[] = [
   /\b(hf_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xai-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16})/,
 ];
 /** Wording that looks like a key or password. It can never be approved. */
-export const looksLikeSecret = (text: string) => SECRET_PATTERNS.some(r => r.test(text)) || hideKeys(text).keys > 0;
+/** Accents and other combining marks don't hide a key from either list. */
+const bare = (t: string) => t.normalize('NFD').replace(/\p{M}+/gu, '');
+export const looksLikeSecret = (text: string) => [text, bare(text)].some(t => SECRET_PATTERNS.some(r => r.test(t)) || hideKeys(t).keys > 0);
 
 const PERSONAL = [
   /\b\d{1,5}\s+[A-Z][a-z]+(\s[A-Z][a-z]+)*\s(St|Street|Ave|Avenue|Rd|Road|Blvd|Lane|Ln|Dr|Drive|Ct|Court|Way|Pl|Place)\b\.?/,
@@ -35,7 +37,7 @@ const PERSONAL = [
   /\b(?:\d[ -]?){13,19}\b/, /\b(account|acct|routing|iban)\s*(number|no\.?|#)?\s*[:#]?\s*[A-Z0-9-]{6,}/i,
 ];
 /** Details such as an address, phone or account number. Such memories start left out. */
-export const hasPersonalDetails = (text: string) => PERSONAL.some(r => r.test(text));
+export const hasPersonalDetails = (text: string) => PERSONAL.some(r => r.test(text)) || personalDetails(text).length > 0;
 
 /** A capitalized two-word name that isn't the owner's. Shows a warning before approval. */
 export function mentionsOtherPeople(text: string, ownerNames: string[]) {
