@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import nodeTest, { type TestContext } from 'node:test';
 import { FileGate, type Control, type Host, type Operation, type RecoveryControl } from '../../src/agent-files';
+import type { Policy } from '../../src/context/contract';
 
 export const monday = 'Shop/Monday.md';
 export const text = '# Monday\n- Check for closures.\n';
@@ -63,7 +64,14 @@ export function fixture(t: TestContext) {
     },
   };
   const excluded = ['Shop/Custom templates', 'Shop/Answers'];
-  const options = { root, history, host, localPilot: true, excluded: () => excluded };
+  // These tests exercise the file gate itself. Only tests may unconditionally allow notes.
+  const policy: Policy & { watch(): () => undefined } = {
+    watch: () => () => undefined,
+    mayName: () => ({ use: 'yes' }),
+    mayRead: () => ({ use: 'yes' }),
+    mayUse: (_, text) => ({ use: 'yes', text, hidden: 0, print: text }),
+  };
+  const options = { root, history, host, localPilot: true, excluded: () => excluded, policy };
   const gate = new FileGate(options);
   const grants = [gate.bind('Shop', true, true), gate.bind('Archive')];
   const preview = (paths = [monday]) => gate.preview(grants, paths);

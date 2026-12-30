@@ -1,9 +1,11 @@
 import * as obsidian from 'obsidian';
 import { PluginSettingTab, Setting, type App, type BaseComponent, type ButtonComponent, type Plugin } from 'obsidian';
 import type { Agents } from '../app/agents-contract';
+import type { Notes } from '../app/notes-contract';
 import type { OwnSetup, ProviderView, Settings, Store } from '../app/store';
 import { starters } from '../providers/own';
 import { SYNC, Watch, fill, named, tell } from './dom';
+import { NotesSettings } from './notes-settings';
 
 /** Obsidian's own field for choosing a key. It hands over only the key's name, so Crosscheck never has a field with a key in it. Since Obsidian 1.11.4. */
 type KeyField = new (app: App, el: HTMLElement) => BaseComponent & { setValue(name: string): unknown; onChange(done: (name: string) => void): unknown };
@@ -20,9 +22,12 @@ export class CrosscheckSettings extends PluginSettingTab {
   private formEl!: HTMLElement;
   /** Kept when the settings close, so a form that is not finished is still there next time. */
   private draft?: Draft;
+  private notesPart?: NotesSettings;
+  /** Kept in the same way: an exclusion that is half typed is not in use, and not lost. */
+  private notesDraft = { exclude: '' };
   private stopListening?: () => void;
   private stopAgents?: () => void;
-  constructor(app: App, plugin: Plugin, private store: Store, private agents?: Agents) { super(app, plugin); }
+  constructor(app: App, plugin: Plugin, private store: Store, private agents?: Agents, private notes?: Notes) { super(app, plugin); }
 
   display() {
     this.hide();
@@ -35,6 +40,7 @@ export class CrosscheckSettings extends PluginSettingTab {
     this.added = el.createDiv();
     this.formEl = el.createDiv({ cls: 'crosscheck-own-form' });
     this.drawForm();
+    if (this.notes) this.notesPart = new NotesSettings(this.app, el, this.notes, store, this.notesDraft);
 
     new Setting(el).setName('Folders').setHeading();
     const { folder, answers, taskFolder } = store.get().settings;
@@ -52,6 +58,8 @@ export class CrosscheckSettings extends PluginSettingTab {
     this.stopListening = undefined;
     this.stopAgents?.();
     this.stopAgents = undefined;
+    this.notesPart?.close();
+    this.notesPart = undefined;
     this.containerEl.findAll('input[type="text"]').forEach(el => el.dispatchEvent(new Event('change')));
     super.hide();
   }

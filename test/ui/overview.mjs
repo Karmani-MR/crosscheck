@@ -67,6 +67,16 @@ try {
     return made;
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
   assert.ok(setup.every(m => m.ok), JSON.stringify(setup));
+  const choices = await o.openSettings();
+  await choices.locator('[data-key="scope"] select:not([aria-hidden])').selectOption('whole');
+  await choices.locator('[data-key="ai:codex"][data-permission="off"] .checkbox-container').click();
+  await choices.locator('[data-key="ai:codex"][data-permission="on"]').waitFor();
+  await o.closeSettings();
+  // Opening up the vault starts the finder. Wait for these new folders without running any job.
+  await until(() => page.evaluate(id => {
+    const agents = window.app.plugins.plugins[id].store.agents;
+    return agents.get().agents.every(({ id: agent }) => agents.prepare({ agent, task: 'Check the destination.', notes: [] }).ok);
+  }, manifest.id));
   await job(2, 'Start a list for Friday.', [], [{ kind: 'create', folder: 'Bookings', name: 'Friday.md', text: '# Friday' }]);
   await job(0, 'Add the new meeting point.', ['Trips/Island tour.md'], [{ kind: 'append', file: 'Island tour.md', text: 'Meet at the south beach.' }]);
   await job(1, 'Write a guide to tandem kayaks.', [], [{ kind: 'create', folder: 'Guide', name: 'Tandem kayaks.md', text: '# Tandem kayaks\nThe person in the back steers.' }]);

@@ -15,6 +15,8 @@ type Setup = ReturnType<typeof setup>;
 const april = 'Archive/April.md';
 const runsFile = (s: Setup) => join(s.dir, 'runs.json');
 const repliesDir = (s: Setup) => join(s.dir, 'replies');
+/** The disk, the file and when it was made. */
+const identityOf = (s: Setup, path: string) => { const { dev, ino, birthtimeNs } = statSync(join(s.root, path), { bigint: true }); return [dev, ino, birthtimeNs].join(':'); };
 const saved = (s: Setup) => JSON.parse(readFileSync(runsFile(s), 'utf8'));
 /** One more run, from the text to its end. */
 async function again(s: Setup, agent: string, answer: (prompt: string) => string, ask: { task?: string; notes?: string[]; earlier?: string[] } = {}, agents = s.agents) {
@@ -522,7 +524,7 @@ test('A folder that is protected now is not drawn on through an earlier message'
 
 test('Each run records the notes behind it, and that list is never sent', async t => {
   const s = setup(t, () => says('Fine.')), { runId } = await s.go([monday, 'Shop/April/Plan.md']), [run] = saved(s);
-  assert.deepEqual(run.notes, [monday, 'Shop/April/Plan.md'].map(path => ({ path, identity: s.gate.identify(s.grants, path) })));
+  assert.deepEqual(run.notes, [monday, 'Shop/April/Plan.md'].map(path => ({ path, identity: identityOf(s, path), hidden: 0 })));
   const { text } = planned(s, run.agentId, [runId], { notes: [] });
   assert.match(text, /Fine\./);
   for (const { path, identity } of run.notes) assert.ok(!text.includes(path) && !text.includes(identity));

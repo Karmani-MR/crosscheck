@@ -1,5 +1,8 @@
 import { setIcon } from 'obsidian';
 import type { AgentRun, AgentView, AgentsView, EarlierMessage, Plan } from '../../app/agents-contract';
+import type { Review } from '../../agent-files';
+import { safePath } from '../../agent-files/permission';
+import { markedText } from '../../hidden';
 import { button, fill, list, named, plural } from '../dom';
 import { ConfirmModal } from '../modals';
 import { Pane, type Desk, type TaskDraft } from './desk';
@@ -38,6 +41,7 @@ export class TaskPane extends Pane {
   /** Consent is local to this task and this open tab. Never save it with the draft. */
   private addBack: { run: string; changed: string }[] = [];
   private plan?: Plan;
+  private added: Review[] = [];
   private problem = '';
   private timer = 0;
 
@@ -55,7 +59,7 @@ export class TaskPane extends Pane {
     field.createSpan({ text: 'Next task' });
     this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: 'Add an owner to each open point and make a handoff note.' } });
     this.task.value = draft.task;
-    this.task.addEventListener('input', () => { draft.task = this.task.value; this.error.setText(''); this.later(); });
+    this.task.addEventListener('input', () => { draft.task = this.task.value; this.added = []; this.error.setText(''); this.later(); });
 
     const files = input.createDiv({ cls: 'crosscheck-task-files' });
     this.chosen = files.createDiv({ cls: 'crosscheck-chosen' });
@@ -179,12 +183,15 @@ export class TaskPane extends Pane {
     fill(this.chosen, [draft.notes, plan?.files, plan?.skipped], () => {
       for (const path of draft.notes) {
         const row = this.chosen.createDiv({ cls: 'crosscheck-pick', attr: { 'data-chosen': path } });
-        const skipped = plan?.skipped.find(s => s.path === path), file = plan?.files.find(f => f.path === path);
+        // The plan has the path without a likely key in it.
+        const shown = safePath(path), skipped = plan?.skipped.find(s => s.path === shown), file = plan?.files.find(f => f.path === shown);
         icon(row, skipped ? 'circle-alert' : 'file-text');
         const name = noteName(row, path);
         if (skipped) name.createSpan({ cls: 'crosscheck-skipped', text: 'Not sent: ' + path + '. ' + skipped.message });
-        if (file) row.createSpan({ cls: 'crosscheck-faint', text: file.edit ? 'Can edit' : 'Read only' });
+        if (skipped?.review) this.offer(row, path, skipped.review);
+        if (file) row.createSpan({ cls: 'crosscheck-faint', text: file.edit ? 'Can edit' : 'Read only' + (file.reason ? ': ' + file.reason : '') });
         const remove = button(row, { text: '', icon: 'x', cls: 'crosscheck-quiet', action: 'take-out', run: () => {
+          this.added = [];
           draft.notes.remove(path);
           for (const item of draft.pending ?? []) item.notes.remove(path);
           this.refresh();
@@ -213,6 +220,32 @@ export class TaskPane extends Pane {
     });
   }
 
+  /** Its text is shown only after the gate agreed, and it goes along only after it was shown. For one run. */
+  private offer(row: HTMLElement, path: string, review: Review) {
+    const current = () => this.plan?.skipped.some(s => s.review === review);
+    const again = () => { this.refresh(); this.error.setText('This note or its permissions changed. Check it again.'); };
+    const show = button(row, { text: 'Check this note', cls: 'crosscheck-text', action: 'check-note', run: async () => {
+      show.disabled = true;
+      const opened = await this.desk.agents.openReview(review);
+      // This row was drawn again meanwhile, with a button of its own.
+      if (!show.isConnected) return;
+      if (!opened || !current()) return again();
+      show.hide();
+      const body = row.createEl('textarea', { cls: 'crosscheck-exact-text', attr: { readonly: '', spellcheck: 'false' } });
+      body.value = markedText(review.text);
+      named(body, path);
+      body.focus();
+      button(row, { text: 'Add for this run', cls: 'crosscheck-text', action: 'add-note', run: () => {
+        if (!current()) return again();
+        this.added.push(review);
+        this.refresh();
+        this.add.focus();
+      } });
+    } });
+    named(show, 'Check ' + path);
+  }
+
+  /** A text that is a moment behind is never on screen as the one that goes out. */
   private later() {
     window.clearTimeout(this.timer);
     // The vault can report a change after a refused Run. Do not lose the explanation.
@@ -265,7 +298,7 @@ export class TaskPane extends Pane {
     this.timer = 0;
     const { task, notes } = this.draft;
     const earlier = this.draft.earlier ?? (task.trim() ? this.desk.agents.latest(this.id) : []);
-    const made = this.desk.agents.prepare({ agent: this.id, task, notes, earlier, addBack: this.addBack });
+    const made = this.desk.agents.prepare({ agent: this.id, task, notes, earlier, addBack: this.addBack, added: this.added });
     this.plan = made.ok ? made.value : undefined;
     this.problem = made.ok ? '' : made.message;
     const { plan, problem } = this, { adds, runs } = this.desk.agents.get();
@@ -287,7 +320,7 @@ export class TaskPane extends Pane {
       };
       const read = plan.files.filter(f => !f.edit).map(f => f.path);
       const count = plan.earlier.filter(e => e.included).length;
-      const sends = line('Sends', 'Your task, ' + (plan.files.length ? plural(plan.files.length, 'whole note') : 'no notes') + ' and ' +
+      const sends = line('Sends', 'Your task, ' + (plan.files.length ? plural(plan.files.length, plan.files.some(f => f.reason) ? 'note' : 'whole note') : 'no notes') + ' and ' +
         (count ? plural(count, 'earlier message') : 'no earlier messages') + ' to Codex.',
         'Also sent: the agent’s name, job and instructions' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
       explainMarks(sends, plan);
@@ -312,6 +345,7 @@ export class TaskPane extends Pane {
     if (!plan) { this.error.setText(this.problem); if (!this.draft.task.trim()) this.task.focus(); return; }
     if (!this.exact.checked(plan)) return;
     const done = this.desk.agents.run(plan);
+    this.added = [];
     if (done.ok) {
       const notes = plan.files.filter(file => file.edit).map(file => file.path);
       if (notes.length) (this.draft.pending ??= []).push({ id: done.value, notes });

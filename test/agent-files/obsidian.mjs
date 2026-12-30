@@ -14,8 +14,17 @@ try {
   const result = await o.page.evaluate(async ([id, history, original]) => {
     await app.vault.createFolder('Pilot');
     const note = await app.vault.create('Pilot/One.md', original);
-    const gate = app.plugins.plugins[id].gate(history);
+    const plugin = app.plugins.plugins[id], gate = plugin.gate(history);
     const grants = [gate.bind('Pilot', true, true)];
+    const chat = plugin.shared(), { policy, who } = gate.access(grants);
+    if (chat !== policy || !(await chat.openForUser(note.path))) throw new Error('No shared connector.');
+    const check = () => [policy.mayRead(note.path, who).use, chat.mayRead(note.path, { kind: 'chat', ai: 'codex' }).use];
+    const before = check();
+    plugin.exclude([note.path]);
+    const blocked = check();
+    plugin.exclude([]);
+    if (!(await chat.openForUser(note.path))) throw new Error('Note was not available again.');
+    const after = check();
     const control = { signal: new AbortController().signal, authorized: () => true };
     const recovery = { recovery: true, signal: new AbortController().signal, authorized: () => true };
     const apply = async (field) => {
@@ -34,13 +43,21 @@ try {
     const published = await apply('status: published');
     const untouched = await app.vault.read(note);
     const updated = await apply('owner: Kim\ndue: 2026-12-30');
-    const p = gate.preview(grants, []);
+    // Obsidian just notified the finder of a write to the only note in Pilot.
+    const destination = async () => {
+      for (let i = 0; i < 200; i++) {
+        if (policy.mayName('Pilot', who).use === 'yes') return gate.preview(grants, []);
+        await new Promise(done => setTimeout(done, 20));
+      }
+      throw new Error('The finder never verified the destination.');
+    };
+    const p = await destination();
     const create = { kind: 'create', file: null, folder: p.folders[0].id, name: 'New.md',
       text: 'See [[One]].', removeProperties: [] };
     const made = await gate.apply(p, JSON.stringify({ reply: '', operations: [create] }), control);
     const undone = await gate.undo(made, recovery, true);
     const embed = async (name) => {
-      const p = gate.preview(grants, []);
+      const p = await destination();
       const change = { ...create, folder: p.folders[0].id, name: 'Reference.md', text: '![[' + name + ']]' };
       const run = await gate.apply(p, JSON.stringify({ reply: '', operations: [change] }), control);
       await gate.undo(run, recovery, true);
@@ -77,11 +94,14 @@ try {
     await gate.leaveOut(approved, control, [0]);
     const saved = gate.history().find(r => r.id === held.id);
     await gate.undoEntry(saved, recovery, 1);
-    return { approved: approved.entries.map(e => e.state), saved: saved.entries.map(e => e.state),
+    return { before, blocked, after, approved: approved.entries.map(e => e.state), saved: saved.entries.map(e => e.state),
       kept: await app.vault.read(note), broken, lost, nested, type, published, untouched, updated, undo: undone.entries[0].state, unknown, local,
       changed, applied: run.entries[0].state, busy: busy.entries[0].state, retry: retry.entries[0].state,
       message: retry.entries[0].message, originalMatches: (await app.vault.read(second)) === keys };
   }, [manifest.id, join(dir, 'history'), original]);
+  assert.deepEqual(result.before, ['yes', 'yes']);
+  assert.deepEqual(result.blocked, ['no', 'no']);
+  assert.deepEqual(result.after, ['yes', 'yes']);
   assert.match(result.broken, /Invalid properties/);
   assert.equal(result.lost, 'held');
   assert.equal(result.nested, 'held');
@@ -105,6 +125,19 @@ try {
     return data?.owner === 'Kim' && data.private === true && data.cssclasses === 'wide' &&
       data.people.join(',') === 'Ana,Bob' && data.due === '2026-12-30';
   });
+  const reload = await o.page.evaluate(async id => {
+    const old = app.plugins.plugins[id].shared();
+    let stale = 0, current = 0;
+    const changed = old.changed.bind(old);
+    old.changed = path => { if (path === 'Pilot/Only once.md') stale++; changed(path); };
+    await app.plugins.disablePlugin(id);
+    await app.plugins.enablePlugin(id);
+    const next = app.plugins.plugins[id].shared(), notify = next.changed.bind(next);
+    next.changed = path => { if (path === 'Pilot/Only once.md') current++; notify(path); };
+    await app.vault.create('Pilot/Only once.md', 'Once');
+    return { different: next !== old, stale, current, revoked: old.mayRead('Pilot/One.md', { kind: 'chat', ai: 'codex' }).use };
+  }, manifest.id);
+  assert.deepEqual(reload, { different: true, stale: 0, current: 1, revoked: 'no' });
   assert.deepEqual(o.errors, []);
   console.log('Templates, typed YAML, note resolution, immediate Undo and retry after closing the note passed.');
 } finally {

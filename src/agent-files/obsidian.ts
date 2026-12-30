@@ -2,6 +2,8 @@ import { join } from 'node:path';
 import type { App, FileSystemAdapter, TextFileView } from 'obsidian';
 import { FileGate } from './index';
 import { check } from './guard';
+import { disconnected, type AgentPolicy } from './permission';
+import { sharedNotes } from '../app/shared-notes';
 
 // The public API exposes file access but not template settings. Isolate
 // these two plugin-specific shapes and fail closed when their shape changes.
@@ -35,7 +37,7 @@ export function openTexts(workspace: Pick<App['workspace'], 'activeEditor' | 'it
   return texts;
 }
 
-export function obsidianFiles(app: App, history: string, localPilot: boolean, protectedPaths: () => string[]) {
+export function obsidianFiles(app: App, history: string, localPilot: boolean, protectedPaths: () => string[], policy?: AgentPolicy) {
   const { vault, workspace } = app;
   const adapter = vault.adapter as FileSystemAdapter;
   check(typeof adapter.getBasePath === 'function', 'A desktop filesystem vault is required.');
@@ -51,14 +53,14 @@ export function obsidianFiles(app: App, history: string, localPilot: boolean, pr
     return found;
   }
   return new FileGate({
-    root, history, localPilot,
+    root, history, localPilot, policy: policy ?? (() => sharedNotes(app) ?? disconnected),
     excluded: () => [vault.configDir, ...templateFolders(app), ...protectedPaths()],
     host: {
       resolvesNote(name, source) {
         const dest = app.metadataCache.getFirstLinkpathDest(name, source);
         return !!dest && dest.extension === 'md' && vault.getFileByPath(dest.path) === dest;
       },
-      parseYaml: (require('obsidian') as typeof import('obsidian')).parseYaml,
+      parseYaml: text => (require('obsidian') as typeof import('obsidian')).parseYaml(text),
       busy(path) {
         verify(path);
         // A card being edited in a canvas has no tab of its own.

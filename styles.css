@@ -312,6 +312,11 @@
 .crosscheck-composer .crosscheck-error { margin: 0 0 8px; }
 .crosscheck-packet { display: contents; }
 .crosscheck-packet > textarea { flex: 0 1 clamp(120px, 34cqh, 340px); width: 100%; min-height: 3em; margin: 6px 0 8px; resize: none; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); line-height: 1.55; }
+/* With notes he is asked to read the text, so it keeps some lines in a narrow pane; the list above scrolls away instead. */
+.crosscheck-composer:has(> .crosscheck-context) > .crosscheck-packet > textarea { min-height: 9em; }
+/* Out of sight and without a height: the text is laid out here only to find a line in it. */
+.crosscheck-measure { position: absolute; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.crosscheck-measure > div { white-space: pre-wrap; overflow-wrap: break-word; }
 .crosscheck-packet-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--font-ui-small); line-height: 1.5; }
 .crosscheck-look { margin-bottom: 8px; padding: 2px 0 2px 10px; border-inline-start: 2px solid var(--crosscheck-blue); font-size: var(--font-ui-small); line-height: 1.5; }
 .crosscheck-look:focus { outline: 2px solid var(--crosscheck-blue); outline-offset: 4px; }
@@ -757,7 +762,21 @@
 .crosscheck-provider .setting-item-info { margin: 0; }
 .crosscheck-provider .setting-item-control { flex-wrap: wrap; justify-content: start; }
 .crosscheck-provider .setting-item-control input { flex: 1 1 200px; width: auto; }
+/* Older versions of Obsidian show a switch that cannot be used like any other. */
+.crosscheck-settings [data-permission='never'] .checkbox-container { opacity: 0.4; }
 
 /* In a notice: a chat that was not opened, and words whose edit field is gone. */
 .crosscheck-offer, .crosscheck-kept { display: grid; gap: 8px; justify-items: start; }
 .crosscheck-kept-words { font-weight: var(--font-medium); overflow-wrap: anywhere; }
+
+/* What goes with the question, above Send. It grows upwards and scrolls by itself, so Send stays where it is. */
+.crosscheck-context { max-height: min(38cqh, 270px); margin-bottom: 8px; overflow-y: auto; overscroll-behavior: contain; color: var(--text-muted); font-size: var(--font-ui-small); line-height: 1.4; }
+.crosscheck-context-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.crosscheck-context-label { color: var(--text-normal); font-weight: var(--font-medium); }
+.crosscheck-context-part { margin-top: 10px; color: var(--text-normal); font-size: var(--font-ui-smaller); font-weight: var(--font-medium); }
+.crosscheck-context ul { display: grid; gap: 8px; margin: 4px 0 0; padding: 0; list-style: none; }
+.crosscheck-context li { display: flex; align-items: baseline; gap: 10px; }
+.crosscheck-context li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* A long name goes on in the next line, so Remove and Add stay in reach. */
+.crosscheck-view .crosscheck-context li > div > .crosscheck-button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+.crosscheck-note-text { width: 100%; height: min(50vh, 420px); resize: vertical; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); line-height: 1.55; }

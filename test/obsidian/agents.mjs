@@ -69,6 +69,19 @@ try {
   assert.ok((await agents('notes', agent)).every(p => p.startsWith('Harbor/')));
   assert.equal((await start(agent, 'x', [WEATHER])).ok, false);
 
+  step('the agent switch grants no notes or destination names until the note settings allow them');
+  const noNotes = { ok: false, message: 'Choose which notes Crosscheck may use in settings first.' };
+  assert.deepEqual(await start(agent, 'Read the selection.', [PLAN]), noNotes);
+  assert.deepEqual(await start(agent, 'Make a new note.', []), noNotes);
+  assert.deepEqual((await agents('get')).runs, []);
+  assert.deepEqual(asked(), []);
+
+  const choices = await o.openSettings();
+  await choices.locator('[data-key="scope"] select:not([aria-hidden])').selectOption('whole');
+  await choices.locator('[data-key="ai:codex"][data-permission="off"] .checkbox-container').click();
+  await choices.locator('[data-key="ai:codex"][data-permission="on"]').waitFor();
+  await o.closeSettings();
+
   step('two changes go straight in, one waits, and what was shown is what was sent');
   const before = o.read(PLAN), fleet = o.read(FLEET), weather = o.read(WEATHER);
   tool({ reply: 'Ana owns the plan now.', operations: [{ kind: 'append', file: 'Kayak rental plan.md', text: '- Owner: Ana.' }, { kind: 'create', folder: 'Harbor', name: 'Handoff.md', text: '# Handoff\nCall Ana.' }, { kind: 'delete', file: 'Fleet.md' }] });

@@ -142,7 +142,7 @@ export interface ListRow {
   reason: string;
   size: number;
   state: 'included' | 'left-out';
-  /** Why it is left out, shortened or marked, in words for the screen. */
+  /** The one line below the name, in words for the screen. Without it, the reason stands there. */
   say?: string;
   open(): void;
   /** Only for an included row. */

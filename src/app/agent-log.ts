@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import type { NoteBehind } from './earlier-notes';
 
 /** What is kept about a run besides the gate's receipt. `revision` is that of the agent when it ran. */
 export interface SavedRun {
@@ -21,10 +22,10 @@ export interface SavedRun {
   from?: { path: string; identity: string }[];
   /**
    * Every note whose text was sent, also the ones behind earlier messages, so a list is passed on and never gets shorter. For checks only, never sent.
-   * A later version can add to a note, for example how many keys were hidden in it. Such values are kept and passed on as they are.
+   * Anything else a note holds here is kept and passed on as it is.
    */
-  notes?: { path: string; identity: string }[];
-  /** The notes this run itself was sent, each with the SHA-256 of its text. The text is not kept here. Without it, as in runs from before, nobody can tell whether a note was changed since. */
+  notes?: NoteBehind[];
+  /** The notes this run itself was sent, each with the SHA-256 of its text as it was sent, so with likely keys hidden. The text is not kept here. Without it, as in runs from before, nobody can tell whether a note was changed since. */
   sent?: { path: string; print: string }[];
   /** The IDs of the earlier runs that went along. If one of them is out of date, so is this one. */
   took?: string[];

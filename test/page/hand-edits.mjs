@@ -12,8 +12,10 @@ const { page } = o;
 const shot = name => o.shot('page-' + o.version + '-' + name);
 page.setDefaultTimeout(12000);
 const visible = selector => page.locator('.workspace-leaf.mod-active ' + selector + ':visible');
-const call = (method, ...args) => page.evaluate(([id, method, args]) =>
-  app.plugins.plugins[id].store[method](...args), [manifest.id, method, args]);
+const call = (method, ...args) => page.evaluate(([id, method, args]) => {
+  const { store } = app.plugins.plugins[id];
+  return store[method](...args, ...method === 'send' ? [store.recipient(args[0])] : []);
+}, [manifest.id, method, args]);
 async function good(method, ...args) {
   const result = await call(method, ...args);
   assert.ok(result.ok, result.message);

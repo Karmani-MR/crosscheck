@@ -1,4 +1,5 @@
 import type { HiddenKind } from '../hidden';
+import type { Review } from '../agent-files';
 import type { Result } from './store';
 
 /**
@@ -13,7 +14,7 @@ export interface Agents {
   turnOn(on: boolean): Result;
 
   /** Folders that can be chosen. The gate refuses hidden, protected and ambiguous ones. */
-  folders(): string[];
+  folders(refused?: (path: string, reason: string) => void): string[];
   /** Notes in the folders this agent may read. */
   notes(agent: string): string[];
   /** Adds one, or changes the one with this ID. After any change but `enabled`, what still waits in its earlier runs can only be left out. Undo stays. To copy one, save its fields without an ID. */
@@ -23,18 +24,21 @@ export interface Agents {
 
   /**
    * Free: reads the chosen notes and builds exactly what `run` would send. Nothing runs. `earlier` are IDs of runs of this agent to send along.
-   * Each goes only if every folder and note behind it is still there and open to this agent.
+   * Each goes only if every folder and note behind it is still there and open to this agent and to the AI.
    * One whose notes say something else now, or that took such a one along, stays out unless `addBack` has it too, with the `changed` it had on screen. That counts for this one text only.
+   * `added` are left-out notes the user has looked at and added, from `Plan.skipped`, for one run only.
    * Without `earlier` nothing earlier is sent, so begin with `latest`. With no notes and no folder for new ones it can still answer, but change nothing.
    */
-  prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[]; addBack?: { run: string; changed: string }[] }): Result<Plan>;
+  prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[]; addBack?: { run: string; changed: string }[]; added?: readonly Review[] }): Result<Plan>;
+  /** Before the text of a left-out note is shown, and only on the user's press. False if it is not that text any more or may not be shown: then prepare again. */
+  openReview(review: Review): Promise<boolean>;
   /** The runs to send along unless the user says otherwise, newest first: the last five of this agent that may go and fit. Ask again for each new task. */
   latest(agent: string): string[];
   /** Keeps one run out of every later task, or takes it back. Nothing else about it changes. To send none with one task only, call `prepare` without `earlier`. */
   keepOut(run: string, out: boolean): Result;
   /**
-   * Only for the very plan that was on screen, and once. Refused if a note, one behind an earlier message in it, the agent or Codex's path has changed since. One run at a time.
-   * All of that is checked once more right before Codex starts. If something changed by then, nothing is sent and the run ends as 'failed', which `message` explains.
+   * Only for the very plan that was on screen, and once. Refused if a note, its permissions, one behind an earlier message in it, the agent or Codex's path has changed since. One run at a time.
+   * All of that is watched until right before Codex starts. If something changed by then, nothing is sent and the run ends as 'failed', which `message` explains.
    */
   run(plan: Plan): Result<string>;
   stop(run: string): void;
@@ -85,11 +89,11 @@ export interface AgentsView {
 export interface Plan {
   /** The complete text that goes to Codex. Show it as it is. It can't be edited. */
   readonly text: string;
-  readonly files: readonly { path: string; edit: boolean }[];
+  readonly files: readonly { path: string; edit: boolean; reason?: string }[];
   /** Folders where it may make new notes. */
   readonly folders: readonly string[];
   /** Chosen notes that are not included, and why. Show them before Run. */
-  readonly skipped: readonly { path: string; message: string }[];
+  readonly skipped: readonly { path: string; message: string; review?: Review }[];
   /** Characters in `text` that do not show or that turn it around. They are sent as they are. Show this before Run. */
   readonly invisible: readonly HiddenIn[];
   /** 'It may change nothing.' when that is so, otherwise empty. The gate then refuses any change. */

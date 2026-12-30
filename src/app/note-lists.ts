@@ -69,20 +69,32 @@ function track(folder: string) {
       return true;
     } catch { return false; }
   };
+  // Even with notes off, the first grant must compare against startup, not the first read.
+  // A missing folder is empty only for this snapshot. A check still requires a readable folder.
+  let unknown = false, listed = false;
+  try {
+    const files = names();
+    listed = true;
+    for (const name of files) record(path.join(folder, name));
+    unknown = known.size !== files.length;
+  } catch (error) { unknown = listed || (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+  const verify = () => {
+    const files = names();
+    if (files.length !== known.size || !files.every(name => same(path.join(folder, name)))) changed = true;
+    return files;
+  };
   return {
+    // No later read can establish what was present at startup. Do not write either.
+    unknown,
     load() {
-      const files = names();
-      known.clear();
-      for (const name of files) record(path.join(folder, name));
+      if (unknown) throw new Error(NOT_SAVED);
+      const files = verify();
+      if (changed) throw new Error(NOT_SAVED);
       return files;
     },
     current() {
-      if (changed) return false;
-      try {
-        const files = names();
-        if (files.length !== known.size) { changed = true; return false; }
-        return files.every(name => same(path.join(folder, name)));
-      } catch { return false; }
+      if (unknown || changed) return false;
+      try { verify(); return !changed; } catch { return false; }
     },
     same, record,
     installed(file: string, version: Stamp) { known.set(file, { key: version.key }); },
@@ -264,6 +276,7 @@ export function noteLists(storage: Storage, folder: string) {
       if (mark) next.seen.set(name, [mark]);
     }
     writeLists(fileOf(id), next, begun ? tracked : undefined, installed);
+    if (!begun) tracked.record(fileOf(id));
     now = next;
     wanted = undefined;
     const forms = new Set([...next.asked.keys()].map(formOf));
@@ -283,7 +296,10 @@ export function noteLists(storage: Storage, folder: string) {
         if (installed) {
           let restored = false;
           try { writeLists(fileOf(id), failed, begun ? tracked : undefined, () => { restored = true; }); } catch { /* Verification can fail again. */ }
-          if (restored) return false;
+          if (restored) {
+            if (!begun) tracked.record(fileOf(id));
+            return false;
+          }
         }
         const file = fileOf(id), there = readLists(file), { open, missing } = failed;
         // After an answer that failed, the old file still says all of that.
@@ -298,6 +314,7 @@ export function noteLists(storage: Storage, folder: string) {
     }
   };
   const save = ({ open, missing, revisions }: Saved) => {
+    if (tracked.unknown) throw new Error(NOT_SAVED);
     const before = wanted ?? now ?? none(), news = open.filter(entry => !before.open.includes(entry) || (revisions?.get(entry) ?? 0) !== (counts.get(entry) ?? 0)), forms = new Set(news.map(formOf));
     // After failure the mark is in wanted. A retry with the same count must not make another one.
     if (revisions) for (const [entry, count] of revisions) counts.set(entry, count);
@@ -319,7 +336,7 @@ export function noteLists(storage: Storage, folder: string) {
     /** Fails if it is not there afterwards. */
     save,
     /** False after another writer changes any question file. Restart to read the new state. */
-    current: () => !begun || tracked.current(),
+    current: tracked.current,
     /** Whether the last look could not read the folder. Then no notes are used, and he has no question to answer, so the screen has to say why. */
     unread: () => unread,
   };

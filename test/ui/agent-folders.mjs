@@ -1,0 +1,39 @@
+// Run the form against the built gate in a fresh demo vault. No model or user vault.
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { manifest, open } from '../obsidian/harness.mjs';
+
+const box = mkdtempSync(path.join(tmpdir(), 'agent-folder-picker-'));
+const o = await open({ env: { XDG_STATE_HOME: box } });
+const { page } = o;
+const pane = selector => page.locator('.crosscheck-pane:visible ' + selector);
+const add = pane('[data-action="add-folder"]');
+try {
+  const keycap = '1\ufe0f\u20e3 Inbox';
+  await page.evaluate(async ([id, folder]) => {
+    const app = window.app;
+    await app.vault.createFolder('AGENTS.md');
+    await app.vault.createFolder(folder);
+    const result = app.plugins.plugins[id].store.agents.turnOn(true);
+    if (!result.ok) throw new Error(result.message);
+    app.commands.executeCommandById('crosscheck:open-agents');
+  }, [manifest.id, keycap]);
+  await pane('button').first().click();
+  await add.click();
+  await page.locator('.prompt-input').fill('AGENTS.md');
+  await page.locator('.suggestion-note').filter({ hasText: /Unavailable:.*reserved/i }).first().waitFor();
+  await page.keyboard.press('Enter');
+  await pane('[role="alert"]').filter({ hasText: /Cannot add AGENTS\.md.*reserved/i }).waitFor();
+  assert.equal(await pane('[data-folder]').count(), 0);
+  await add.click();
+  await page.locator('.prompt-input').fill('Inbox');
+  await page.keyboard.press('Enter');
+  assert.equal(await pane('[data-folder="' + keycap + '"] select').inputValue(), 'read');
+  assert.deepEqual(o.errors, []);
+  console.log('Obsidian', o.version, 'explains a refused folder, does not add it, and adds a keycap folder as read only.');
+} finally {
+  await o.close();
+  rmSync(box, { recursive: true, force: true });
+}

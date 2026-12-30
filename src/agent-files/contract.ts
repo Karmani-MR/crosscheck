@@ -25,9 +25,10 @@ export interface Operation {
   removeProperties: string[];
 }
 
+export interface Review { readonly id: string; readonly text: string }
 export interface Preview {
-  skipped?: { path: string; message: string }[];
-  files: { id: string; path: string; text: string; edit: boolean }[];
+  skipped?: { path: string; message: string; review?: Review }[];
+  files: { id: string; path: string; text: string; edit: boolean; hidden: number; added: boolean; reason?: string }[];
   folders: { id: string; path: string; create: boolean }[];
 }
 

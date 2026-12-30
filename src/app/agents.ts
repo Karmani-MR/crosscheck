@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { CHANGE_SCHEMA, parseReply, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl } from '../agent-files';
+import { CHANGE_SCHEMA, parseReply, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl, type Review } from '../agent-files';
+import { notSent, safePath, vaultProblem } from '../agent-files/permission';
+import { expectedFor } from '../agent-files/send-check';
 import { countHidden, hiddenCharacters } from '../hidden';
 import { codex } from '../providers/codex';
 import { isModelName, type Outcome } from '../providers/types';
@@ -9,6 +11,8 @@ import { fingerprint, Freshness, type Seen } from './agent-fresh';
 import { AgentLog, readFile, saveFile, type SavedRun } from './agent-log';
 import { agentText, mayChange, type Earlier } from './agent-packet';
 import type { AgentChange, AgentDraft, AgentRun, Agents, AgentsView, EarlierMessage, HiddenIn, Plan } from './agents-contract';
+import { noteProblem, notShared, shared, type NoteBehind, type NoteNow } from './earlier-notes';
+import { firstRefusal, type LastCheck } from './last-check';
 import type { Result } from './store';
 
 const RUN_SECONDS = 600;
@@ -26,6 +30,9 @@ const UNSAID = "The agent didn't say whether it finished everything.";
 const CLOSED = 'Crosscheck is closing.';
 const NO_ROOM = 'The history of changes on this computer has no room for this run, so it cannot start. Nothing was sent. Pick fewer notes, or make room in the history first.';
 const OFF = 'Turn agents on in the settings first.';
+const CHANGED = 'The agent was changed or turned off.';
+const NOT_SENT = 'Nothing was sent.';
+const NOWHERE: Seen = { identity: '', prints: [] };
 
 /** What agents need from the rest of the app. */
 export interface Around {
@@ -41,11 +48,13 @@ export interface Around {
 
 /** `revision` is new after every change but turning it on or off. `tool` is the path set for Codex when it was saved. */
 interface Agent { id: string; revision: string; name: string; job: string; instructions: string; model: string; enabled: boolean; tool: string; grants: Grant[] }
-interface Job { agent: Agent; task: string; text: string; preview: Preview; earlier: string[]; addBack: AddBack }
+/** `unusable` says that notes were chosen and none of them is in the text. */
+interface Job { agent: Agent; task: string; text: string; preview: Preview; expected: ReturnType<typeof expectedFor>; earlier: string[]; addBack: AddBack; unusable: string }
 /** Runs that are out of date and that the user added back, each as it was on screen. */
 type AddBack = { run: string; changed: string }[];
-/** One look at the disk, so nothing is read twice for one text. */
-interface Look { folders: Map<string, string>; note(path: string): Seen; fresh: Freshness }
+type Watched = ReturnType<FileGate['watch']>;
+/** One look at the disk, so nothing is read twice for one text. `note` is one that was sent, `own` one that the agent wrote. `gone` are notes that only their name is left of. */
+interface Look { gone: Set<string>; folders: Map<string, string>; names: Map<string, string>; watched?: Watched; blocked?: string; note(path: string): NoteNow; own(path: string): Seen; fresh: Freshness }
 interface Active { run: SavedRun; job: Job; control: AbortController; activity: string; written: string[] }
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
@@ -145,10 +154,10 @@ export class AgentRuns implements Agents {
 
   // Agents
 
-  folders() {
+  folders(refused?: (path: string, reason: string) => void) {
     const { gate } = this;
     if (!gate) return [];
-    return this.around.tree().folders.filter(path => { try { gate.bind(path); return true; } catch { return false; } }).sort();
+    return gate.selectableFolders(this.around.tree().folders, refused).sort();
   }
 
   notes(id: string) {
@@ -173,7 +182,7 @@ export class AgentRuns implements Agents {
     if (draft.folders.length > 32) return no('Choose at most 32 folders.');
     let grants: Grant[];
     // Bound again only because the user pressed Save. A folder that was replaced is never taken over silently.
-    try { grants = draft.folders.map(f => gate.bind(f.path, f.edit, f.create)); gate.preview(grants, []); }
+    try { grants = draft.folders.map(f => gate.bind(f.path, f.edit, f.create)); gate.preview(grants, [], []); }
     catch (error) { return no(why(error)); }
     const agent: Agent = { id: id ?? randomUUID(), revision: '', name, job, instructions, model, enabled: draft.enabled, tool: this.around.tool(), grants };
     const same = (a: Agent) => JSON.stringify({ ...a, revision: '', enabled: true });
@@ -197,7 +206,7 @@ export class AgentRuns implements Agents {
 
   // Running
 
-  prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[]; addBack?: AddBack }): Result<Plan> {
+  prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[]; addBack?: AddBack; added?: readonly Review[] }): Result<Plan> {
     const agent = this.agent(ask.agent), task = ask.task.trim(), { gate } = this;
     if (!this.on || !gate) return no(OFF);
     if (!agent) return no('Choose an agent first.');
@@ -206,26 +215,42 @@ export class AgentRuns implements Agents {
     if (!task) return no('Write a task first.');
     if (task.length > LONGEST.task) return no(`The task is too long. It can have ${LONGEST.task.toLocaleString('en')} characters.`);
     try {
-      const preview = gate.preview(agent.grants, ask.notes);
-      if (ask.notes.length && !preview.files.length) return no(`None of the chosen notes can be used. ${preview.skipped?.[0]?.message ?? ''}`.trim());
+      const preview = gate.preview(agent.grants, ask.notes, undefined, ask.added, agent.model);
+      const unusable = ask.notes.length && !preview.files.length ? `None of the chosen notes can be used. ${(preview.skipped ?? [])
+        .filter(row => ask.notes.includes(row.path)).map(row => notSent(row.path, row.message)).join(' ')}`.trim() : '';
+      // One the user can still add is shown first. Without it nothing runs either.
+      if (unusable && !preview.skipped?.some(s => s.review)) return no(unusable);
+      // Every place for new notes is refused. It was not meant as a plain question.
+      if (!ask.notes.length && !preview.folders.length && preview.skipped?.length) return no(preview.skipped[0]!.message);
       if (!gate.hasRoom(preview)) return no(NO_ROOM);
       const ids = [...new Set(ask.earlier)], addBack = (ask.addBack ?? []).map(({ run, changed }) => ({ run, changed })), look = this.look(agent), earlier = this.earlier(agent, ids, addBack, look);
       if (!earlier) return no('Choose only earlier messages of this agent.');
+      if (look.blocked) return no(look.blocked);
       const { text, at } = agentText(agent, task, gate.packet(preview, this.control(agent)), earlier);
+      const named = [...this.written(earlier.texts.map(e => e.run))];
+      const expected = expectedFor(preview, [...earlier.behind.map(n => n.path), ...named.filter(path => !look.gone.has(path))],
+        earlier.from.map(f => f.path), named.filter(path => look.gone.has(path)));
       const place = (part: HiddenIn['part'], path = '') => ({ part, path }), nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
       const plan: Plan = {
         invisible: countHidden([
           [place('task'), task], [place('instructions'), agent.instructions], [place('role'), `${agent.name}. ${agent.job}`],
-          ...preview.folders.map(f => [place('folder', f.path), nameOf(f.path)] as const), ...preview.files.map(f => [place('note', f.path), `${nameOf(f.path)}\n${f.text}`] as const),
+          ...preview.folders.map(f => [place('folder', safePath(f.path)), safePath(nameOf(f.path))] as const), ...preview.files.map(f => [place('note', safePath(f.path)), `${safePath(nameOf(f.path))}\n${f.text}`] as const),
           ...earlier.texts.map(e => [place('earlier', e.run), e.body] as const).reverse(),
         ]),
-        text, files: preview.files.map(({ path, edit }) => ({ path, edit })), folders: preview.folders.map(f => f.path), skipped: preview.skipped ?? [],
-        noChanges: mayChange(preview) ? '' : 'It may change nothing.', 
+        text, files: preview.files.map(({ path, edit, reason }) => ({ path: safePath(path), edit, ...(reason && { reason }) })),
+        folders: preview.folders.map(f => safePath(f.path)), skipped: (preview.skipped ?? []).map(s => ({ ...s, path: safePath(s.path) })),
+        noChanges: mayChange(preview) ? '' : 'It may change nothing.',
         earlier: earlier.messages.map(m => ({ ...m, at: at.get(m.run) ?? null })), omitted: this.omitted(agent, ids, look),
       };
-      this.plans.set(plan, { agent, task, text, preview, earlier: ids, addBack });
+      this.plans.set(plan, { agent, task, text, preview, expected, earlier: ids, addBack, unusable });
       return ok(plan);
     } catch (error) { return no(why(error)); }
+  }
+
+  async openReview(review: Review) {
+    const { gate } = this;
+    if (!this.on || !gate || this.around.closed()) return false;
+    try { return await gate.openReview(review); } catch { return false; }
   }
 
   run(plan: Plan): Result<string> {
@@ -237,15 +262,21 @@ export class AgentRuns implements Agents {
     if (!job) return no('This text was already used. Look at the new one first.');
     this.plans.delete(plan);
     const { agent } = job, control = new AbortController();
-    let from: Origin, notes: Origin, took: string[];
+    if (!this.allowed(agent)) return no(`${CHANGED} Look at the text again.`);
+    if (job.unusable) return no(job.unusable);
+    let watched: Watched, from: Origin, notes: NoteBehind[], took: string[], gone: Set<string>;
     try {
-      const earlier = this.recheck(job, gate);
-      if (typeof earlier === 'string') return no(`${earlier} Look at the text again.`);
-      took = earlier.texts.map(e => e.run);
+      // Before any question about a note, so that nothing taken away and given back in between goes unnoticed.
+      watched = gate.watch(job.preview, job.expected);
+      const earlier = this.recheck(job, gate, watched);
+      if (!earlier) return no(changedSince(job));
       if (!gate.hasRoom(job.preview)) return no(NO_ROOM);
+      took = earlier.texts.map(e => e.run);
+      gone = earlier.gone;
       from = this.origin(job.preview, earlier.from);
-      notes = distinct([...earlier.behind, ...job.preview.files.map(({ path }) => ({ path, identity: gate.identify(agent.grants, path) }))]);
-    } catch (error) { return no(`${why(error)} Look at the text again.`); }
+      notes = distinct([...earlier.behind, ...gate.sources(job.preview)]);
+    } catch { return no(changedSince(job)); }
+    if (!gate.takeAdditions(job.preview)) return no('Check the left-out notes again.');
     const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '', from, notes,
       sent: job.preview.files.map(({ path, text }) => ({ path, print: fingerprint(text) })), took };
     try { log.ready(); log.save([...this.runs, run]); }
@@ -254,19 +285,38 @@ export class AgentRuns implements Agents {
     const active: Active = { run, job, control, activity: '', written: [] };
     this.active = active;
     this.emit();
-    void this.work(active, gate);
+    void this.work(active, gate, watched, gone);
     return ok(run.id);
   }
 
-  /** Whether everything is still as it was on screen: the agent, its rights, the notes, and the notes behind each earlier message. If not, a sentence that says so. It can also throw one. */
-  private recheck(job: Job, gate: FileGate) {
-    const { agent, preview } = job;
-    if (!this.allowed(agent)) return 'The agent was changed or turned off.';
+  /**
+   * At Run: whether everything is still as it was on screen, with every note read again and every permission asked again. What it reads is watched from here on.
+   * Gives the earlier messages, or nothing if something changed. It can also throw.
+   */
+  private recheck({ agent, task, text, preview, earlier: ids, addBack }: Job, gate: FileGate, watched: Watched) {
     // Also the folders that no chosen note is in.
     gate.preview(agent.grants, [], []);
-    const earlier = this.earlier(agent, job.earlier, job.addBack);
-    return earlier && agentText(agent, job.task, gate.packet(preview, this.control(agent)), earlier).text === job.text ? earlier
-      : `A note ${job.earlier.length ? 'or an earlier message ' : ''}was changed.`;
+    const first = this.look(agent), earlier = this.earlier(agent, ids, addBack, first);
+    if (first.blocked || !earlier || agentText(agent, task, gate.packet(preview, this.control(agent), watched), earlier).text !== text) return undefined;
+    // Once more for those that go, because only their notes may be watched. A change between the two reads shows here.
+    const look = this.look(agent, watched), again = this.earlier(agent, earlier.texts.map(e => e.run), addBack, look);
+    return !look.blocked && again && again.texts.length === earlier.texts.length ? { ...earlier, gone: look.gone } : undefined;
+  }
+
+  /**
+   * Right before Codex starts, after the sign-in check, which can take seconds. The last thing before the start, so nothing may be waited for in it or after it.
+   * Anything else that goes into a text adds its own check to this list. No permission is asked again here: the watch knows of any change since Run, also one that was taken back.
+   */
+  private lastChecks(job: Job, gate: FileGate, watched: Watched, gone: Set<string>, run: SavedRun): LastCheck[] {
+    const { agent } = job, folders = new Map<string, string>(), since = changedSince(job);
+    const out = (id: string) => { const run = this.runs.find(r => r.id === id); return !run || keptOut(run); };
+    return [
+      () => gate === this.gate && this.allowed(agent) || `${CHANGED} Look at the text again.`,
+      // A note that is back was never asked about, and could not be watched.
+      () => !run.took!.some(out) && run.from!.every(folder => this.reads(agent, folder, folders)) && [...gone].every(path => gate.absent(agent.grants, path)) || since,
+      // What the watch says stays out of the record: it could tell what was found in a note.
+      () => watched.changed(gone) === undefined || since,
+    ];
   }
 
   stop(id: string) {
@@ -275,18 +325,24 @@ export class AgentRuns implements Agents {
     this.emit();
   }
 
-  private async work(active: Active, gate: FileGate) {
+  /** Lets the connector catch up before the start. What it says if it fails could hold words of a note, so that is not kept. */
+  private ready(asked: Promise<void>, signal: AbortSignal) {
+    return Promise.race([asked.then(() => true, () => false), new Promise<boolean>(done => {
+      if (signal.aborted) done(true); else signal.addEventListener('abort', () => done(true), { once: true });
+    })]);
+  }
+
+  private async work(active: Active, gate: FileGate, watched: Watched, gone: Set<string>) {
     const { run, job, control } = active, { agent, text, preview } = job;
     // Codex can name what it is doing thousands of times a second.
     let due: ReturnType<typeof setTimeout> | undefined;
-    const outcome = await this.around.ask({
+    const ready = !watched.ready || await this.ready(watched.ready(), control.signal);
+    const outcome: Outcome = !ready ? { status: 'failed', message: `The notes could not be checked once more. ${NOT_SENT}`, partial: '', mayStillBeRunning: false } : await this.around.ask({
       provider: codex, prompt: text, schema: CHANGE_SCHEMA, model: agent.model || undefined, memory: false, file: agent.tool || undefined,
       timeoutSeconds: RUN_SECONDS, signal: control.signal,
-      // The sign-in check before the start can take seconds.
       stillAllowed: () => {
-        let problem: ReturnType<AgentRuns['recheck']>;
-        try { problem = this.recheck(job, gate); } catch (error) { problem = why(error); }
-        return typeof problem === 'string' ? `${problem} That was right before Codex started, so nothing was sent.` : undefined;
+        const problem = firstRefusal(this.lastChecks(job, gate, watched, gone, run), changedSince(job));
+        return problem && `${NOT_SENT} ${problem}`;
       },
       onEvent: event => {
         if (event.type !== 'activity') return;
@@ -350,10 +406,10 @@ export class AgentRuns implements Agents {
   // Earlier messages
 
   /** What earlier runs add to a text, from how things are right now. Nothing if one of them is not a run of this agent. */
-  private earlier(agent: Agent, ids: string[], addBack: AddBack, look = this.look(agent)): Earlier & { messages: Omit<EarlierMessage, 'at'>[]; from: Origin; behind: Origin } | undefined {
+  private earlier(agent: Agent, ids: string[], addBack: AddBack, look = this.look(agent)): Earlier & { messages: Omit<EarlierMessage, 'at'>[]; from: Origin; behind: NoteBehind[] } | undefined {
     const runs = this.runs.filter(r => r.agentId === agent.id && ids.includes(r.id)).sort((a, b) => b.started - a.started);
     if (runs.length !== ids.length) return undefined;
-    const texts: Earlier['texts'] = [], messages: Omit<EarlierMessage, 'at'>[] = [], from: Origin = [], behind: Origin = [];
+    const texts: Earlier['texts'] = [], messages: Omit<EarlierMessage, 'at'>[] = [], from: Origin = [], behind: NoteBehind[] = [];
     let room = EARLIER.all, full = false;
     for (const run of runs) {
       const { problem, changed } = this.outcome(agent, run, look);
@@ -384,17 +440,28 @@ export class AgentRuns implements Agents {
     return omitted;
   }
 
-  private look(agent: Agent): Look {
-    const notes = new Map<string, Seen>(), note = (path: string) => {
-      let seen = notes.get(path);
+  /** With `watched`, each note and folder it is asked about is watched from then on. Only for messages that go along, or one that stays out could stop the run. */
+  private look(agent: Agent, watched?: Watched): Look {
+    const gate = this.gate!, sent = new Map<string, NoteNow>(), written = new Map<string, Seen>();
+    const note = (path: string) => {
+      if (!sent.has(path)) {
+        let now: NoteNow;
+        try { now = gate.recall(agent.grants, path, agent.model, watched); } catch { /* Gone, or no longer a note the agent can have. */ }
+        sent.set(path, now);
+      }
+      return sent.get(path);
+    };
+    const own = (path: string) => {
+      let seen = written.get(path);
       if (!seen) {
-        try { seen = this.gate!.fingerprint(agent.grants, path); } catch { seen = { identity: '', prints: [] }; }
-        notes.set(path, seen);
+        try { seen = gate.fingerprint(agent.grants, path, watched); } catch { seen = NOWHERE; }
+        written.set(path, seen);
       }
       return seen;
     };
     const runs = this.runs.filter(r => r.agentId === agent.id && r !== this.active?.run);
-    return { folders: new Map(), note, fresh: new Freshness(runs, this.receipts, note, run => unclear(run, this.receipts.get(run.id))) };
+    const seen = (path: string) => { const now = note(path); return !now || 'refused' in now ? NOWHERE : now; };
+    return { gone: new Set(), folders: new Map(), names: new Map(), watched, note, own, fresh: new Freshness(runs, this.receipts, seen, own, run => unclear(run, this.receipts.get(run.id))) };
   }
 
   /** `problem` is empty if a run may go along. With `changed`, all that is wrong is that it is out of date, and the user can add it back. */
@@ -403,23 +470,56 @@ export class AgentRuns implements Agents {
     return stale ? { problem: `${stale.what} This ${run.reply ? 'reply' : 'message'} can quote ${stale.quotes}.`, changed: stale.state } : { problem, changed: '' };
   }
 
-  /** Why a run may not go into a new task of its agent now, whatever the user says. Empty if it may: then every folder and note behind it is known, still the same, and open to this agent. */
+  /** A later reply can repeat a note name from an earlier record of changes, even when no note text went along. */
+  private written(ids: string[]) {
+    const seen = new Set(ids), paths = new Set<string>();
+    for (const id of seen) {
+      for (const prior of this.runs.find(run => run.id === id)?.took ?? []) seen.add(prior);
+      for (const entry of this.receipts.get(id)?.entries ?? []) for (const { grant, name } of entry.steps) paths.add(grant.path + '/' + name);
+    }
+    return paths;
+  }
+
+  /** Why a run may not go into a new task of its agent now, whatever the user says. Empty if it may: then every folder and note behind it is known, still the same, and open to this agent and the AI. */
   private mayNotGo(agent: Agent, run: SavedRun, look: Look): string {
     if (this.active?.run === run) return 'this run is still working.';
     if (keptOut(run)) return 'you keep this message out.';
     if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
     const closed = run.from.find(folder => !this.reads(agent, folder, look.folders));
-    if (closed) return `the agent may no longer read ${closed.path}.`;
-    const gone = run.notes.find(note => look.note(note.path).identity !== note.identity);
-    if (!gone) return '';
-    const trashed = this.runs.some(r => this.receipts.get(r.id)?.entries.some(e => e.kind === 'delete' && e.steps.some(s =>
-      s.state === 'done' && `${s.grant.path}/${s.name}` === gone.path && s.before?.stamp.startsWith(`${gone.identity}:`))));
-    return `${gone.path} ${look.note(gone.path).identity ? 'is not the same file as then.' : trashed ? 'was moved to the trash.' : 'was moved or deleted, or the agent can no longer read it.'}${run.reply ? ' Its reply can quote words from it.' : ''}`;
+    if (closed) return `the agent may no longer read ${safePath(closed.path)}.`;
+    const refusal = (why: string) => { if (vaultProblem(why)) look.blocked = why; return why; };
+    const current = (path: string) => {
+      const now = look.note(path);
+      if (now && 'refused' in now) refusal(now.refused);
+      return now;
+    };
+    for (const note of run.notes) {
+      const problem = noteProblem(note, current(note.path), !!run.reply, this.trashed(note) ? 'was moved to the trash.' : '');
+      if (problem) return problem;
+    }
+    // Names go out too: those of folders for new notes, and of notes it made or moved, though their text never did.
+    for (const { path } of run.from) {
+      if (!look.names.has(path)) look.names.set(path, this.gate!.refusalName(agent.grants, path, agent.model, look.watched));
+      if (refusal(look.names.get(path)!)) return notShared(path);
+    }
+    for (const path of this.written([run.id])) {
+      const now = current(path);
+      // Of a note that is surely gone, only the path is left to ask about. One that merely cannot be read could be anything.
+      if (now ? !shared(now) : !this.gate!.absent(agent.grants, path) || refusal(this.gate!.refusal(agent.grants, path, agent.model))) return notShared(path);
+      if (!now) look.gone.add(path);
+    }
+    return '';
+  }
+
+  /** Whether a run put this very file into the trash. */
+  private trashed({ path, identity }: NoteBehind) {
+    return this.runs.some(r => this.receipts.get(r.id)?.entries.some(e => e.kind === 'delete' && e.steps.some(s =>
+      s.state === 'done' && `${s.grant.path}/${s.name}` === path && s.before?.stamp.startsWith(`${identity}:`))));
   }
 
   latest(id: string) {
     const agent = this.agent(id), ids: string[] = [];
-    if (!this.on || !agent) return ids;
+    if (!this.on || !agent || !this.gate) return ids;
     const look = this.look(agent);
     for (const run of this.runs.filter(r => r.agentId === id).sort((a, b) => b.started - a.started)) {
       if (ids.length === LATEST) break;
@@ -457,7 +557,7 @@ export class AgentRuns implements Agents {
     };
     const lines = entries.map(entry => {
       // The new place of a moved note comes first in its steps.
-      const names = entry.steps.map(s => s.name).reverse();
+      const names = entry.steps.map(s => safePath(s.name)).reverse();
       for (const name of names) notes.add(name);
       return `- ${[entry.kind, names.join(' to ')].filter(Boolean).join(' ')}: ${told(entry)}`;
     });
@@ -487,7 +587,7 @@ export class AgentRuns implements Agents {
       const run = this.runs.find(r => r.id === id), agent = run && this.agent(run.agentId);
       const problem = this.noApproval(run);
       if (problem || !agent) throw new Error(problem);
-      return gate.approve(receipt, { ...this.control(agent, signal), runId: id }, [change], allow);
+      return gate.approve(receipt, { ...this.control(agent, signal), runId: id }, [change], allow, agent.grants, agent.model);
     }, entry => entry.state === 'applied');
   }
 
@@ -616,7 +716,7 @@ const keptOut = (run: SavedRun) => run.leftOut !== undefined && run.leftOut !== 
 
 type Origin = NonNullable<SavedRun['from']>;
 /** The same folder or note counts once, but not if anything recorded about it differs. */
-const distinct = (list: Origin) => [...new Map(list.map(it => [JSON.stringify(it), it])).values()];
+const distinct = <T>(list: T[]): T[] => [...new Map(list.map(it => [JSON.stringify(it), it])).values()];
 
 /** How a run ended and what became of a change, as a later task is told. */
 const ENDED: Record<AgentRun['state'], string> = {
@@ -662,6 +762,7 @@ function named(run: SavedRun) {
   return { run: run.id, startedAt: run.started, task: words.length > 80 ? `${cut(words, 79)}…` : words };
 }
 const leftOut = (run: SavedRun, problem: string, changed = '') => ({ ...named(run), included: false, reply: false, notes: [], size: 0, message: `Left out: ${problem}`, changed });
+const changedSince = ({ earlier }: Job) => `${earlier.length ? 'A note, its permissions or an earlier message' : 'A note or its permissions'} changed. Look at the text again.`;
 const minute = (time: number) => new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');
 
 function changeOf(entry: Entry): AgentChange {

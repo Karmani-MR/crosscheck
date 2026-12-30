@@ -108,7 +108,7 @@ test('Added back while a tab still shows the old text: one more change in that t
   const ask = { earlier: [runId], addBack: [{ run: runId, changed: out(look(s, id), runId, CHANGED).changed }] }, shown = look(s, id, ask);
   assert.match(shown.text, /SECRET4200/);
   drafts = ['# Monday\n'];
-  refused(s.agents.run(shown), /earlier message was changed/);
+  refused(s.agents.run(shown), /A note, its permissions or an earlier message changed\. Look at the text again\./);
   drafts = [without];
   assert.match(look(s, id, ask).text, /SECRET4200/);
 });
@@ -285,7 +285,7 @@ test('Added back after a removal, it is out again after one more, and an approva
   assert.match(fresh.text, /SECRET4200/);
   value(await s.agents.approve(waiting.id, waiting.version, 0));
   const asked = s.asked();
-  refused(s.agents.run(fresh), /earlier message was changed\. Look at the text again/);
+  refused(s.agents.run(fresh), /A note, its permissions or an earlier message changed\. Look at the text again\./);
   const { changed } = out(look(s, id), runId, AGENT), ask = { earlier: [runId], addBack: [{ run: runId, changed }] };
   assert.match(look(s, id, ask).text, /SECRET4200/);
   assert.equal(s.asked(), asked);
@@ -293,7 +293,7 @@ test('Added back after a removal, it is out again after one more, and an approva
   const shown = look(s, id, ask);
   assert.match(shown.text, /SECRET4200/, 'nothing more is removed yet');
   await approve(s);
-  refused(s.agents.run(shown), /earlier message was changed/);
+  refused(s.agents.run(shown), /A note, its permissions or an earlier message changed\. Look at the text again\./);
   assert.notEqual(out(look(s, id, ask), runId, AGENT).changed, changed);
 });
 
@@ -306,7 +306,7 @@ test('Through a second message too: added back after a removal, one more removal
   assert.match(shown.text, /SECRET4200/);
   await again(s, id, replace('# Monday\n'), { notes: [monday], earlier: [] });
   await approve(s);
-  refused(s.agents.run(shown), /earlier message was changed/);
+  refused(s.agents.run(shown), /A note, its permissions or an earlier message changed\. Look at the text again\./);
   out(look(s, id, ask), second, /that one is out of date/);
 });
 
@@ -472,7 +472,7 @@ test('Added back counts for exactly what was on screen: after one more change it
   s.write(monday, without);
   const { changed } = out(look(s, id), runId, CHANGED), ask = { earlier: [runId], addBack: [{ run: runId, changed }] }, shown = look(s, id, ask);
   s.write(monday, '# Monday\n');
-  refused(s.agents.run(shown), /earlier message was changed\. Look at the text again/);
+  refused(s.agents.run(shown), /earlier message changed\. Look at the text again/);
   assert.notEqual(out(look(s, id, ask), runId, CHANGED).changed, changed);
   // A made-up or empty one adds nothing, and one that may not go for another reason cannot be added.
   for (const wrong of ['', 'x']) out(look(s, id, { earlier: [runId], addBack: [{ run: runId, changed: wrong }] }), runId, CHANGED);
@@ -488,7 +488,7 @@ test('A note behind the message behind it counts too: another change there takes
   const { changed } = look(s, id, { earlier: [second] }).earlier[0]!, ask = { earlier: [second], addBack: [{ run: second, changed }] }, shown = look(s, id, ask);
   assert.equal(shown.earlier[0]!.included, true);
   s.write(monday, '# Monday\n');
-  refused(s.agents.run(shown), /earlier message was changed/);
+  refused(s.agents.run(shown), /earlier message changed/);
   assert.equal(look(s, id, ask).earlier[0]!.included, false);
 });
 
@@ -516,25 +516,26 @@ test('A line deleted between the look and the press: nothing starts', async t =>
   const { s, id } = await quoted(t), shown = look(s, id), asked = s.asked();
   assert.match(shown.text, /SECRET4200/);
   s.write(monday, without);
-  refused(s.agents.run(shown), /A note or an earlier message was changed\. Look at the text again/);
+  refused(s.agents.run(shown), /A note, its permissions or an earlier message changed\. Look at the text again\./);
   assert.equal(s.asked(), asked);
 });
 
+const CHANGE = /A note, its permissions or an earlier message changed\./;
 const also = (s: Setup) => s.write(plan, 'Plan. Shorter.');
-for (const [what, change, said] of [
-  ['a line deleted from a note behind an earlier message', s => s.write(monday, without), /A note or an earlier message was changed\./],
-  ['a line deleted outside Obsidian while a tab still shows it', s => { s.host.drafts = path => path === monday ? [before] : []; s.write(monday, without); }, /A note or an earlier message was changed\./],
-  ['the note behind it emptied', s => s.write(monday, ''), /A note or an earlier message was changed\./],
-  ['the note behind it moved', s => renameSync(s.path(monday), s.path('Shop/Tuesday.md')), /A note or an earlier message was changed\./],
-  ['the note behind it protected', s => { s.excluded.push(monday); }, /A note or an earlier message was changed\./],
-  ['a chosen note changed', also, /changed, unavailable or no longer allowed/],
-  ['a chosen note moved', s => renameSync(s.path(plan), s.path('Shop/Plan.md')), /changed, unavailable or no longer allowed|missing/],
-  ['a chosen note opened in a tab', s => { s.busy.add(plan); }, /A note is open/],
-  ['the right to a folder taken away', s => { s.excluded.push('Shop/April'); }, /\w/],
-  ['a folder no chosen note is in replaced', s => { renameSync(s.path('Archive'), s.path('Old')); mkdirSync(s.path('Archive')); }, /\w/],
+for (const [what, change, said = CHANGE] of [
+  ['a line deleted from a note behind an earlier message', s => s.write(monday, without)],
+  ['a line deleted outside Obsidian while a tab still shows it', s => { s.host.drafts = path => path === monday ? [before] : []; s.write(monday, without); }],
+  ['the note behind it emptied', s => s.write(monday, '')],
+  ['the note behind it moved', s => renameSync(s.path(monday), s.path('Shop/Tuesday.md'))],
+  ['the note behind it protected', s => { s.excluded.push(monday); }],
+  ['a chosen note changed', also],
+  ['a chosen note moved', s => renameSync(s.path(plan), s.path('Shop/Plan.md'))],
+  ['a chosen note opened in a tab', s => { s.busy.add(plan); }],
+  ['the right to a folder taken away', s => { s.excluded.push('Shop/April'); }],
+  ['a folder no chosen note is in replaced', s => { renameSync(s.path('Archive'), s.path('Old')); mkdirSync(s.path('Archive')); }],
   ['the agent changed: another path for Codex', s => s.setTool(join(s.dir, 'other')), /The agent was changed or turned off\./],
-  ['the earlier message left out', s => { value(s.agents.keepOut(s.agents.get().runs.at(-1)!.id, true)); }, /A note or an earlier message was changed\./],
-] as [string, (s: Setup) => void, RegExp][]) {
+  ['the earlier message left out', s => { value(s.agents.keepOut(s.agents.get().runs.at(-1)!.id, true)); }],
+] as [string, (s: Setup) => void, RegExp?][]) {
   test(`During the sign-in check, ${what}: nothing is sent, and one sentence says so`, async t => {
     const { s, id } = await quoted(t), shown = look(s, id);
     assert.match(shown.text, /SECRET4200/);
@@ -542,7 +543,7 @@ for (const [what, change, said] of [
     const { state, message, noteChanges, reply } = s.last();
     assert.deepEqual([state, noteChanges, reply], ['failed', 'none', '']);
     assert.match(message, said);
-    assert.match(message, /nothing was sent\. No notes were changed\.$/);
+    assert.match(message, /^Nothing was sent\. .*Look at the text again\. No notes were changed\.$/);
   });
 }
 
@@ -596,7 +597,7 @@ test('A run from before fingerprints opens, says so, stays out by itself and can
   assert.match(shown.text, /SECRET4200/);
   // Even that one press is only for how the note is now.
   s.write(monday, without);
-  refused(next.run(shown), /earlier message was changed/);
+  refused(next.run(shown), /earlier message changed/);
 });
 
 // Obsidian's editors, with stand-ins for its windows

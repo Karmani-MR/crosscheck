@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Receipt } from '../agent-files';
+import { safePath } from '../agent-files/permission';
 import type { SavedRun } from './agent-log';
 
 /** Only this is kept of what a note said. It gives no text back, but someone with the list of runs can test a guess against it. */
@@ -36,8 +37,11 @@ export class Freshness {
   private texts = new Map<string, string>();
   private known = new Map<string, Stale | undefined>();
 
-  /** `runs` are those of one agent. `unclear`: nobody knows whether this run changed something, or what became of one of its changes. */
-  constructor(runs: SavedRun[], private receipts: ReadonlyMap<string, Receipt>, private look: (path: string) => Seen, private unclear: (run: SavedRun) => boolean) {
+  /**
+   * `runs` are those of one agent. `look` is for a note that was sent, `own` for one that the agent wrote and nobody sent.
+   * `unclear`: nobody knows whether this run changed something, or what became of one of its changes.
+   */
+  constructor(runs: SavedRun[], private receipts: ReadonlyMap<string, Receipt>, private look: (path: string) => Seen, private own: (path: string) => Seen, private unclear: (run: SavedRun) => boolean) {
     this.runs = new Map(runs.map(r => [r.id, r]));
     for (const { id } of runs) for (const { path, before, after, stamp } of this.steps(id)) {
       if (!before || !after) continue;
@@ -72,21 +76,22 @@ export class Freshness {
     // Undo that only put lines back took nothing away that the reply could quote.
     if (this.receipts.get(run.id)?.entries.some(e => e.steps.some(s => s.state === 'undone' && losesLines(s.after?.text ?? '', s.before?.text ?? '')))) add('A change of this run was undone.', 'words that went with it');
     // Every note behind it, so what the user added back is out again after a change in any of them, also without a fingerprint to compare.
+    const sent = new Set((run.sent ?? []).map(n => n.path));
     // Of one with a fingerprint only what differs counts, so saving an open editor changes nothing more.
-    const other = (path: string, print?: string) => { const now = this.look(path); return [path, now.identity, now.prints.filter(p => p !== print)]; };
-    for (const path of new Set(run.notes?.map(n => n.path))) state.push(other(path, run.sent?.find(n => n.path === path)?.print));
+    const other = (look: (path: string) => Seen, path: string, print?: string) => { const now = look(path); return [path, now.identity, now.prints.filter(p => p !== print)]; };
+    for (const path of new Set(run.notes?.map(n => n.path))) state.push(other(this.look, path, run.sent?.find(n => n.path === path)?.print));
     // Each note as it was sent, and as this run left it. The reply can quote both.
-    const sent = new Set((run.sent ?? []).map(n => n.path)), said = (run.sent ?? []).map(n => [n.path, n.print] as const);
+    const said = (run.sent ?? []).map(n => [n.path, n.print] as const);
     for (const { path, after } of this.steps(run.id)) if (after) said.push([path, after.hash]);
     for (const [path, print] of said) {
-      const now = this.look(path);
-      state.push(other(path, print));
-      if (!now.identity) add(`${path}${sent.has(path) ? '' : ', which this run wrote,'} was moved or deleted since, or the agent can no longer read it.`, 'words from it');
+      const look = sent.has(path) ? this.look : this.own, now = look(path);
+      state.push(other(look, path, print));
+      if (!now.identity) add(`${safePath(path)}${sent.has(path) ? '' : ', which this run wrote,'} was moved or deleted since, or the agent can no longer read it.`, 'words from it');
       // The file and every open editor have to hold what it said. One that is behind says nothing about the others.
       for (const text of now.prints) {
-        if (!this.leads(path, print, text, run)) add(text === EMPTY ? `${path} is empty now.` : `${path} was changed since.`);
+        if (!this.leads(path, print, text, run)) add(text === EMPTY ? `${safePath(path)} is empty now.` : `${safePath(path)} was changed since.`);
         // Every text on the way is in the record, so both of these are.
-        else if (print !== text && losesLines(this.texts.get(print)!, this.texts.get(text)!)) add(`The agent removed or replaced lines in ${path}.`, 'them');
+        else if (print !== text && losesLines(this.texts.get(print)!, this.texts.get(text)!)) add(`The agent removed or replaced lines in ${safePath(path)}.`, 'them');
       }
     }
     for (const id of run.took ?? []) {

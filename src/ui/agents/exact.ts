@@ -6,7 +6,7 @@ import { when } from './progress';
 
 export function explainMarks(parent: HTMLElement, { invisible, earlier }: Plan) {
   if (!invisible.length) return;
-  const part = { task: 'the task', instructions: 'the instructions', role: 'the agent’s name or job', folder: 'a folder', note: 'a note' };
+  const part = { task: 'the task', instructions: 'the instructions', role: 'the agent’s name or job', folder: 'a folder', note: 'a note', earlier: 'an earlier message' };
   const row = parent.createDiv({ cls: 'crosscheck-marks' });
   row.createEl('strong', { text: 'Also sent: ' + hiddenWords(invisible) + '. ' });
   const places = new Set(invisible.map(e => {

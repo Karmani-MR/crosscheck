@@ -1,4 +1,4 @@
-import { FuzzySuggestModal, type App } from 'obsidian';
+import { FuzzySuggestModal, type App, type FuzzyMatch } from 'obsidian';
 import type { AgentDraft, AgentView } from '../../app/agents-contract';
 import type { ModelChoice } from '../../app/store';
 import { button, named } from '../dom';
@@ -168,9 +168,12 @@ export class AgentForm extends Pane {
 
   private addFolder() {
     const { folders } = this.draft;
-    const free = this.desk.agents.folders().filter(path => !folders.some(f => f.path === path));
-    if (!free.length) { this.wrong('There is no other folder an agent may use.'); return; }
-    new FolderPicker(this.desk.app, free, path => {
+    const refused = new Map<string, string>();
+    const free = this.desk.agents.folders((path, reason) => refused.set(path, reason)).filter(path => !folders.some(f => f.path === path));
+    if (!free.length && !refused.size) { this.wrong('There is no other folder an agent may use.'); return; }
+    new FolderPicker(this.desk.app, free, refused, path => {
+      const reason = refused.get(path);
+      if (reason) { this.wrong('Cannot add ' + path + '. ' + reason); return; }
       folders.push({ path, edit: false, create: false });
       this.drawFolders();
       // The picker gives the focus back to the button when it closes.
@@ -245,8 +248,16 @@ export class AgentForm extends Pane {
 }
 
 class FolderPicker extends FuzzySuggestModal<string> {
-  constructor(app: App, private folders: string[], private choose: (path: string) => void) { super(app); this.setPlaceholder('Choose a folder'); }
-  getItems() { return this.folders; }
+  constructor(app: App, private folders: string[], private refused: Map<string, string>, private choose: (path: string) => void) {
+    super(app);
+    this.setPlaceholder('Choose a folder');
+  }
+  getItems() { return [...this.folders, ...this.refused.keys()]; }
+  renderSuggestion(match: FuzzyMatch<string>, el: HTMLElement) {
+    super.renderSuggestion(match, el);
+    const reason = this.refused.get(match.item);
+    if (reason) el.createDiv({ cls: 'suggestion-note', text: 'Unavailable: ' + reason });
+  }
   getItemText(path: string) { return path; }
   onChooseItem(path: string) { this.choose(path); }
 }

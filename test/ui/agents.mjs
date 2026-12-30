@@ -153,6 +153,11 @@ const noOverflow = async () => assert.deepEqual(await page.evaluate(() => [...do
 try {
   step('nothing of it shows until the pilot is turned on');
   await page.evaluate(([id, file]) => window.app.plugins.plugins[id].store.setProvider('codex', { file }), [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  const choices = await o.openSettings();
+  await choices.locator('[data-key="scope"] select:not([aria-hidden])').selectOption('whole');
+  await choices.locator('[data-key="ai:codex"][data-permission="off"] .checkbox-container').click();
+  await choices.locator('[data-key="ai:codex"][data-permission="on"]').waitFor();
+  await o.closeSettings();
   await command('open-agents');
   await wait(300);
   assert.equal(await page.locator('.crosscheck-desk').count(), 0);
