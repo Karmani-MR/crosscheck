@@ -1,89 +1,104 @@
 import { fold, reserved } from '../agent-files/guard';
 import { invisible, UNSEEN } from '../agent-files/markdown';
+import { covers, entryOf, keyOf, Memory, type Entry, type Named } from './named';
 
 export interface Bounds {
   /** The whole vault without the exclusions. It has to be chosen: an empty list of folders never means everything. */
   whole: boolean;
   folders: string[];
-  /** Folders or notes he excluded, a note also without its ending, and the protected and template folders from the settings. If one is renamed, the finder stops and asks. */
+  /** Folders or notes he excluded, and the protected and template folders from the settings. If one is renamed, the finder stops and asks. */
   excluded: string[];
   /** More that is always excluded. Nobody checks whether it still exists, so nothing that comes from the settings belongs here. */
   fixed: string[];
-  /** Exclusions that match nothing, and that he has confirmed. One that cannot be read is never settled by this. Once one exists again, its confirmation has ended: the caller also takes it out of the saved list. */
+  /**
+   * Exclusions that he has confirmed. One that cannot be read is never settled by this.
+   * It answers the question that is open now, and no later one. So the caller takes an entry out, and calls `use`, as soon as `Findings.missing` names it, and puts it in once he confirms.
+   */
   missing: string[];
+  /** Exclusions that still waited for his answer when Obsidian was closed, as `Findings.missing` gave them. They wait again, whatever has their name by now. */
+  open?: string[];
   /** Whether other Crosscheck chats may be used. */
   chats: boolean;
 }
 
 const same = (path: string) => path.normalize('NFC');
-/** Windows takes "Private " and "Private." for "Private", so such ends never count. */
-const bare = (part: string) => part.replace(/[\s.]+$/, '').trimStart();
-/** The parts of a path as they are compared. Folded first, because that can make a slash or a dot out of another character. */
-const partsOf = (path: string) => fold(path).replace(/\\/g, '/').split('/').map(part => part.trim()).filter(Boolean);
-const keyOf = (path: string) => partsOf(path).map(bare).filter(Boolean).join('/');
 /** A backslash is a second way to write a folder, and a character that does not show makes one name look like another. An emoji keeps the ones it is made of. */
 export const oddPath = (path: string) => path.includes('\\') || invisible(path.replace(/\p{Zs}/gu, ' '));
 const HIDDEN_CHARS = new RegExp(`[${UNSEEN}]`, 'gu');
 /** Only the letters and digits, without the ending of a note. Two names with the same ones look alike, whatever stands between them. */
 const shapeOf = (path: string) => fold(path.replace(HIDDEN_CHARS, '')).replace(/\.md$/, '').replace(/[^\p{L}\p{N}]/gu, '');
-/** How an exclusion is compared, or nothing if it cannot be read. "./X" and "X/*" mean X. A part that is gone or leads elsewhere would protect nothing. */
-function exclusion(raw: string) {
-  const parts = partsOf(raw.replace(/^\s*(?:\.[\\/]+\s*)+/, ''));
-  while (/^\*{1,2}$/.test(parts.at(-1) ?? '')) parts.pop();
-  return parts.every(bare) ? parts.map(bare).join('/') : '';
-}
-/** A name anyone could type and mean. Quotes, brackets and patterns are not one, and neither is a character he cannot see. */
+/** A name anyone could type and mean. Quotes, brackets and patterns are not one, and neither is a character he cannot see. Known limit: a letter of another alphabet that looks the same, another accent ("Priváte") and another place ("Vault/Private") name another folder. */
 const plainly = (raw: string, key: string) => !invisible(raw.trim().replace(/\p{Zs}/gu, ' ')) && !/\p{Default_Ignorable_Code_Point}/u.test(raw) && /^[\p{L}\p{M}\p{N} /_.&+()'’-]*$/u.test(key) && !/(?:^|\/)['’]|['’](?:\/|$)/.test(key);
 const within = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
 
+/** Why he has to say something about an exclusion. For the screen only, never for an AI. */
+export interface Question {
+  entry: string;
+  /** It cannot be read or is not plain, it or something in it has a new path, something else has its name or only a part of it is left, or it names nothing. */
+  why: 'unreadable' | 'moved' | 'other' | 'gone';
+  /** The new paths, if they are known. */
+  now: string[];
+}
+
 /** Decides by its path alone whether a note may be used. Nothing of a note is read before this. */
 export class Gate {
-  private closed: string[] = [];
-  private bad: string[] = [];
+  private entries: Entry[];
+  private closed: Entry[];
   /** Exclusions that protect nothing as they are written, such as "../x", or "Private!" next to a folder "Private". He can only correct or remove them. */
   unreadable: ReadonlySet<string> = new Set();
+  questions: Question[] = [];
   private confirmed: Set<string>;
-  private folded = new Map<string, { key: string; shape: string }>();
+  private folded = new Map<string, { key: string; shape?: string; hits: Entry[] }>();
   /** The vault's own list. A name in it may have a character that does not show, because he may have such a folder. */
   listed: ReadonlySet<string> = new Set();
 
-  constructor(private bounds: Bounds) {
+  constructor(private bounds: Bounds, private memory = new Memory()) {
     // Choices that cannot be read allow nothing.
-    for (const list of [bounds.folders, bounds.excluded, bounds.fixed, bounds.missing]) if (!Array.isArray(list) || !list.every(one => typeof one === 'string')) throw new Error('These choices cannot be read.');
+    for (const list of [bounds.folders, bounds.excluded, bounds.fixed, bounds.missing, bounds.open ?? []]) if (!Array.isArray(list) || !list.every(one => typeof one === 'string')) throw new Error('These choices cannot be read.');
     this.confirmed = new Set(bounds.missing.map(fold));
-    for (const raw of [...bounds.excluded, ...bounds.fixed]) {
-      if (!raw.trim()) continue; // An empty line in the settings names nothing.
-      const key = exclusion(raw);
-      if (key) this.closed.push(key); else this.bad.push(raw);
-    }
+    // An empty line in the settings names nothing.
+    const read = (list: string[]) => [...new Set(list)].filter(raw => raw.trim()).map(entryOf);
+    this.entries = read(bounds.excluded);
+    this.closed = [...this.entries, ...read(bounds.fixed)];
+    memory.use(this.entries, this.confirmed, bounds.open ?? []);
   }
 
   get chosen() { return this.bounds.whole === true || this.bounds.folders.some(folder => !!folder.replace(/\//g, '')); }
   get chats() { return this.bounds.chats === true; }
+  closes(path: string) { const key = keyOf(path); return this.closed.some(entry => covers(entry, key)); }
 
-  /** Exclusions that cannot be read, and those that name nothing in the vault any more. A renamed folder would lose its protection without a word. */
-  unsure(there: Iterable<string>) {
-    const exact = new Set(there);
-    let loose: { keys: Set<string>; shapes: Set<string> } | undefined;
-    // Most are there just as they are written. Only for the others every name is compared loosely, and folded once.
-    const all = () => loose ??= (list => ({ keys: new Set(list.map(one => one.key)), shapes: new Set(list.map(one => one.shape)) }))([...exact].map(path => this.fold(path)));
-    const known = (raw: string) => exact.has(raw) || ['', '.md'].some(end => all().keys.has(exclusion(raw) + end));
-    const unreadable = new Set(this.bad), missing = this.bounds.excluded.filter(raw => {
-      if (!raw.trim() || unreadable.has(raw)) return false;
-      // It exists again, so a later rename has to be confirmed anew.
-      if (known(raw)) { this.confirmed.delete(fold(raw)); return false; }
+  /** The exclusions he has to answer for: those that cannot be read, and those that no longer name what they did. A renamed folder would lose its protection without a word. */
+  unsure(folders: Iterable<string>, notes: Iterable<string>) {
+    const paths = new Set(folders), found = new Map<Entry, Named>(this.entries.map(entry => [entry, { folders: [], notes: [], under: new Set() }]));
+    for (const path of paths) for (const entry of this.fold(path).hits) if (this.fold(path).key === entry.key) found.get(entry)!.folders.push(path);
+    for (const path of notes) {
+      const { key, hits } = this.fold(path);
+      for (const entry of hits) { const now = found.get(entry)!; if (key.startsWith(`${entry.key}/`)) now.under.add(key); else if (!entry.folder) now.notes.push(path); }
+    }
+    let shapes: Set<string | undefined> | undefined;
+    const alike = (raw: string) => { const shape = shapeOf(raw); return !!shape && (shapes ??= new Set([...paths, ...notes].map(path => this.fold(path).shape ??= shapeOf(path)))).has(shape); };
+    const bad = new Set(this.closed.filter(entry => !entry.key).map(entry => entry.raw)), missing: string[] = [];
+    this.memory.look(paths);
+    for (const [{ raw, key }, now] of found) {
+      if (!key) continue;
+      const waits = this.memory.waits(raw, now), named = now.folders.length + now.notes.length, sure = this.confirmed.has(fold(raw));
       // It names nothing. That can only be confirmed if it is plain what it says, and nothing there looks like it.
-      const shape = shapeOf(raw);
-      if (!plainly(raw, exclusion(raw)) || (shape && all().shapes.has(shape))) { unreadable.add(raw); return false; }
-      return !this.confirmed.has(fold(raw));
-    });
-    this.unreadable = unreadable;
-    return [...unreadable, ...missing];
+      const odd = !named && (!plainly(raw, key) || alike(raw));
+      // A note "X.md" is no proof that the folder "X" was not renamed while nobody looked.
+      const only = !now.folders.length && !now.notes.some(path => this.fold(path).key === key) && !this.memory.get(raw)?.notes.length;
+      if (!waits && (odd || (!sure && only))) this.memory.ask(raw, now);
+      else if (!waits) { this.memory.keep(raw, now); continue; }
+      if (odd) bad.add(raw); else missing.push(raw);
+    }
+    this.unreadable = bad;
+    const left = new Map([...found].map(([entry, now]) => [entry.raw, now.folders.length + now.notes.length]));
+    this.questions = [...bad, ...missing].map(entry => { const now = this.memory.moved(entry); return { entry, why: bad.has(entry) ? 'unreadable' : now.length ? 'moved' : left.get(entry) ? 'other' : 'gone', now }; });
+    return this.questions.map(one => one.entry);
   }
 
   private fold(path: string) {
     let one = this.folded.get(path);
-    if (!one) this.folded.set(path, one = { key: keyOf(path), shape: shapeOf(path) });
+    if (!one) { const key = keyOf(path); this.folded.set(path, one = { key, hits: this.entries.filter(entry => covers(entry, key)) }); }
     return one;
   }
 
@@ -95,9 +110,10 @@ export class Gate {
       const bareOf = (put: string) => path.replace(HIDDEN_CHARS, put).replace(/ +(?=\/|$)/g, '');
       if (bareOf('') === path || this.excluded(bareOf('')) || this.excluded(bareOf(' '))) return true;
     }
-    return parts.some(part => !part.trim() || part.trimStart().startsWith('.') || reserved(part) || reserved(bare(part)))
+    return parts.some(part => !part.trim() || part.trimStart().startsWith('.') || reserved(part) || reserved(keyOf(part)))
       || key.split('/').slice(0, -1).includes('templates')
-      || this.closed.some(one => within(key, one) || key === `${one}.md`);
+      || this.memory.held.has(path)
+      || this.closed.some(entry => covers(entry, key));
   }
 
   /** Exclusions are compared loosely and what is allowed exactly, so that a doubt never lets a note in. */

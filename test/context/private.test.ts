@@ -154,10 +154,10 @@ test('1 and 2: a path that hides where it leads is refused, and ordinary names w
 });
 
 test('an exclusion either protects its folder or stops everything, however its name is disguised', () => {
-  const said = (raw: string, there: string[], missing: string[]) => { const gate = new Gate({ ...WHOLE, excluded: [raw], fixed: [], missing }), list = gate.unsure(there); return { gate, list, unreadable: gate.unreadable.has(raw) }; };
-  const holds = (raw: string, folder: string) => { for (const missing of [[], [raw]]) { const note = `${folder}/x.md`, { gate, list, unreadable } = said(raw, [folder, note], missing); assert.ok(list.length ? unreadable && list.includes(raw) : !gate.allows(note), `${JSON.stringify(raw)} ${JSON.stringify(missing)}`); } };
+  const said = (raw: string, there: string[], missing: string[]) => { const gate = new Gate({ ...WHOLE, excluded: [raw], fixed: [], missing }), list = gate.unsure(there.filter(path => !path.endsWith('.md')), there.filter(path => path.endsWith('.md'))); return { gate, list, unreadable: gate.unreadable.has(raw) }; };
+  const holds = (raw: string, folder: string) => { for (const missing of [[], [raw]]) { const note = `${folder}/x.md`, { gate, list, unreadable } = said(raw, [folder, note], missing); assert.ok(list.length ? list.includes(raw) && (unreadable || !missing.length) : !gate.allows(note), `${JSON.stringify(raw)} ${JSON.stringify(missing)}`); } };
   for (const raw of ['Private/...', '\uff0e/Private', '\u2026/Private', '\u2025/Private', '../Private', 'Private/../Private', 'Pri\u200bvate', 'Private\u00ad', 'Private/\u200b', '.\uff0fPrivate', 'Private/*.md', 'Private!', 'Private\u2215', '.Private', 'Private/. .', 'Private/\u2026', '\u2024/Private', 'Private\u2044x.md', '\u200bPrivate', 'Priv\0ate', '"Private"', '[[Private]]', '~/Private', 'Private\u2215x', '\'Private\'', 'Private, Health', 'file:Private', '%50rivate', '!Private', 'Private#', 'Private;Other', '#Private', 'Private;', 'Private?', '*', '**', '.', '\u2026']) { holds(raw, 'Private'); assert.ok(said(raw, ['Private', 'Private/x.md'], [raw]).unreadable, raw); }
-  for (const raw of ['./Private', 'Private/', '/Private', '.\\Private', 'Private\\', '//Private//', '\ufeffPrivate', 'Private/x', 'Private/x.md', 'private/X', 'Private\uff0f', '\uff0fPrivate', 'Private\uff3c', 'Private/*', 'Private/**', 'Private/**/*', 'Private.', '\uff30rivate', 'PRIVATE ']) { holds(raw, 'Private'); assert.deepEqual(said(raw, ['Private', 'Private/x.md'], []).list, [], raw); }
+  for (const raw of ['./Private', 'Private/', '/Private', '.\\Private', 'Private\\', '//Private//', '\ufeffPrivate', 'Private/x.md', 'Private\uff0f', '\uff0fPrivate', 'Private\uff3c', 'Private/*', 'Private/**', 'Private/**/*', 'Private.', '\uff30rivate', 'PRIVATE ']) { holds(raw, 'Private'); assert.deepEqual(said(raw, ['Private', 'Private/x.md'], []).list, [], raw); }
   holds('Private\uff3cHealth', 'Private/Health');
   // A folder that really has such a name can be excluded.
   for (const real of ['A*b', 'Pri\u200bvate', '\u{1f469}\u200d\u{1f469}\u200d\u{1f467} Us', '\u2764\ufe0f Family', '\u{1f4c1}', '\uff0fPrivate', 'A\uff0fB', 'Caf\u00e9/M\u00fcller']) {
@@ -167,8 +167,8 @@ test('an exclusion either protects its folder or stops everything, however its n
   }
   // One that is really gone can be confirmed.
   assert.deepEqual([said('Private', ['Open'], []).list, said('Private', ['Open'], ['Private']).list, said('Private', ['Private 2'], ['Private']).list, said('Anna\'s notes (old) & more/2026_a-b+c', ['Open'], ['Anna\'s notes (old) & more/2026_a-b+c']).list], [['Private'], [], [], []]);
-  // Without its ending it is also the note, and gone only if neither is there.
-  for (const there of [['Work/Plan.md'], ['Work/Plan', 'Work/Plan/a.md']]) { const { gate, list } = said('Work/Plan', there, ['Work/Plan']); assert.deepEqual([list, gate.allows(there.at(-1)!), gate.allows('Work/Plan 2.md')], [[], false, true]); }
+  // Without its ending the note is protected too. If only the note is there he is asked once, because it is no proof that no folder was renamed.
+  for (const raw of ['Private/x', 'private/X']) { const first = said(raw, ['Private', 'Private/x.md'], []), then = said(raw, ['Private', 'Private/x.md'], [raw]); assert.deepEqual([first.list, first.unreadable, then.list, then.gate.allows('Private/x.md')], [[raw], false, [], false]); }
   // Known limit: these are names of other folders, so they can be confirmed.
   for (const raw of ['\u0420rivate', 'Priv\u00e1te', 'Vault/Private']) assert.deepEqual(said(raw, ['Private', 'Private/x.md'], []).gate.unreadable.size, 0, raw);
 

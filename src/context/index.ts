@@ -1,5 +1,6 @@
 import { digest } from '../agent-files/guard';
-import { Gate, judge, opening, type Bounds, type Kind } from './gate';
+import { Gate, judge, opening, type Bounds, type Kind, type Question } from './gate';
+import { Memory } from './named';
 import { chooseParts, type Part } from './parts';
 import { cardOf, isBroadAboutMe, OTHER, whose, type Card, type Whose } from './broad';
 import { originOf } from './origin';
@@ -7,7 +8,7 @@ import { hideKeys, unseen, warnings, type Detail, type Warnings } from './privat
 import { WordIndex } from './word-index';
 import { asked, stopped, words } from './words';
 
-export type { Bounds } from './gate';
+export type { Bounds, Question } from './gate';
 export type { Part } from './parts';
 export type { Detail } from './private';
 export { diskReader } from './disk';
@@ -78,12 +79,14 @@ export interface Found {
 }
 
 export interface Findings {
-  /** Nothing chosen yet, or an exclusion that names nothing any more and has to be confirmed. */
+  /** Nothing chosen yet, or an exclusion that no longer names what it did and has to be confirmed. */
   state: 'off' | 'confirm' | 'ready';
   /** The exclusions to confirm or to correct. For the screen only, never for an AI. */
   missing: string[];
   /** Those of `missing` that protect nothing as they are written. He can only correct or remove them: confirming them changes nothing. */
   unreadable: string[];
+  /** With 'confirm': why each of `missing` waits, and where its things are now, if that is known. For the screen only. */
+  questions?: Question[];
   building: boolean;
   /** A question about himself, and no note about him is marked. The notes are then only a guess at which ones could be about him. */
   broad: boolean;
@@ -107,6 +110,8 @@ export class Finder {
   private index = new WordIndex();
   private cards = new Map<string, Card>();
   private gate?: Gate;
+  private memory = new Memory();
+  private settling?: Promise<void>;
   private run = 0;
   private waiting = new Set<string>();
   private work?: Promise<void>;
@@ -125,12 +130,30 @@ export class Finder {
   use(bounds?: Bounds) {
     this.forget();
     this.gate = undefined;
-    try { this.gate = bounds && new Gate(structuredClone(bounds)); } catch { return; }
+    try { this.gate = bounds && new Gate(structuredClone(bounds), this.memory); } catch { return; }
     // A search tries again, and says so if it still fails.
     if (this.gate?.chosen) try { this.check(); } catch { /* broken is set */ }
   }
 
-  close() { this.use(); }
+  close() { this.use(); this.memory = new Memory(); }
+
+  /**
+   * A folder or a note has a new path, for each such event of Obsidian and also while the finder is off. Other files are not passed on.
+   * The events of one rename can come in any order, also mixed with `changed`, as long as they come in the same turn.
+   * Known limit: if an excluded folder is renamed or swapped while Obsidian is closed, or by another program in one step, and something else then has its old name, nobody can notice.
+   */
+  renamed(from: string, to: string) {
+    const { memory } = this, all = () => [...this.shelf.folders(), ...this.shelf.notes()];
+    // If a question opens, a search that is under way ends too.
+    if (memory.renamed(from, to, path => !!this.gate?.closes(path) || memory.closes(path), all)) this.forget();
+    if (memory.held.size && !this.settling) this.settling = new Promise<void>(done => setTimeout(done)).then(() => {
+      this.settling = undefined;
+      const { opened, free } = this.memory.settle(() => ({ folders: this.shelf.folders(), notes: this.shelf.notes() }));
+      if (opened) this.forget();
+      for (const path of free) this.changed(path);
+    });
+    if (this.gate?.chosen) { this.checked = this.broken = false; this.start(); }
+  }
 
   /** A note is new, changed or gone. A renamed one is both gone and new, and so is each note of a renamed folder. */
   changed(path: string) {
@@ -144,7 +167,7 @@ export class Finder {
   }
 
   /** Resolves when everything known so far is in the index. */
-  async ready() { while (this.work) await this.work; }
+  async ready() { while (this.work || this.settling) await (this.settling ?? this.work); }
 
   /** The whole text of one note as he may see it, for the moment before he adds or marks it. For an agent, only from its folders. */
   async open(path: string, only?: string[]): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[]; passwordLines?: Warnings['passwordLines']; passwordPlace?: true } | undefined> {
@@ -162,7 +185,7 @@ export class Finder {
     this.broken = false;
     this.there = there;
     this.gate!.listed = this.there;
-    const missing = this.gate!.unsure([...folders, ...this.there]);
+    const missing = this.gate!.unsure(folders, this.there);
     this.checked = true;
     if (missing.length) { if (!this.empty) this.forget(); this.waiting.clear(); this.checked = true; }
     else if (this.empty) {
@@ -247,7 +270,7 @@ export class Finder {
     const gate = this.gate;
     if (!gate?.chosen) return none;
     const missing = this.check();
-    if (missing.length) return { ...none, state: 'confirm', missing, unreadable: missing.filter(raw => gate.unreadable.has(raw)) };
+    if (missing.length) return { ...none, state: 'confirm', missing, unreadable: missing.filter(raw => gate.unreadable.has(raw)), questions: gate.questions };
 
     this.start(); // After a failure something may still be waiting.
 
