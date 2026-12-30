@@ -35,7 +35,7 @@ try {
   const task = desk.locator('[data-field="task"]:visible');
   const start = action('run');
   const preview = desk.locator('.crosscheck-exact-text');
-  const unseen = desk.getByText("You haven't opened the exact text.", {exact: true});
+  const unseen = desk.getByText('Check the exact text before you run.', {exact: true});
   await task.fill('Check the guide.');
   await unseen.waitFor();
   assert.equal((await start.innerText()).trim(), 'Check the text');
@@ -66,8 +66,13 @@ try {
   await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Check this guide.'));
   assert.equal(await task.evaluate(el => document.activeElement === el), true);
   assert.equal(await preview.isVisible(), true);
+  assert.equal((await start.innerText()).trim(), 'Check the text');
+  assert.equal(await unseen.isVisible(), true);
+  assert.equal(await start.isDisabled(), true);
+  await start.click();
   assert.equal((await start.innerText()).trim(), 'Run Editor');
   assert.equal(await start.isDisabled(), true);
+  assert.equal(existsSync(log), false);
   await action('show-text').click();
   assert.equal(await unseen.isVisible(), false);
   await task.fill('Check\u2060 the guide.\u202e\u{e0061}');

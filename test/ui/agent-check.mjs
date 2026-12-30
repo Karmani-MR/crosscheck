@@ -15,6 +15,7 @@ try {
     await store.setProvider('codex', { file });
     await vault.createFolder('Guide');
     await vault.create('Guide/Map.md', 'Original map.\n');
+    await vault.create('Guide/Pier.md', 'Meet at the pier.\u200b\n');
     const agents = store.agents;
     agents.turnOn(true);
     window.attempts = 0;
@@ -85,6 +86,44 @@ try {
     assert.ok(saved.ok, saved.message);
     await check(change + ' changed', () => start.click());
   }
+  // Leave the preview open, scroll away from it and select another note.
+  await page.evaluate(() => {
+    const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view;
+    view.containerEl.style.width = '300px';
+    const desk = view.containerEl.querySelector('.crosscheck-desk');
+    desk.style.height = '580px';
+    desk.scrollTop = desk.querySelector('.crosscheck-desk-main').scrollTop = 0;
+  });
+  if (await action('add-notes').count()) await action('add-notes').click();
+  await desk.locator('[data-note="Guide/Pier.md"]:visible').click();
+  if (await action('add-notes').count()) await action('add-notes').click();
+  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Meet at the pier.'));
+  assert.ok(await text.isVisible());
+  assert.ok(await text.evaluate(el => {
+    const host = el.closest('.crosscheck-desk');
+    const bar = host.querySelector('.crosscheck-run-bar');
+    return el.getBoundingClientRect().top >= Math.min(host.getBoundingClientRect().bottom, bar.getBoundingClientRect().top);
+  }));
+  await o.shot('check-offscreen');
+  await check('Note added with preview offscreen', () => start.click());
+  assert.ok(await text.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return el.ownerDocument.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
+  }), 'The check brings the preview into view');
+  assert.equal((await start.innerText()).trim(), 'Run Editor');
+  assert.ok(await start.isDisabled());
+  const before = await attempts();
+  await wait(350);
+  await start.evaluate(el => el.click());
+  assert.equal(await attempts(), before);
+  // A change during the new guard must not leave Run armed when that guard expires.
+  await task.fill('Find the jetty and the pier.');
+  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('jetty and the pier.'));
+  assert.equal((await start.innerText()).trim(), 'Check the text');
+  assert.ok(await start.isDisabled());
+  assert.ok(await task.evaluate(el => document.activeElement === el));
+  await check('Task changed during the guard', () => start.click());
+  await o.shot('check-reopened');
   assert.deepEqual(o.errors, []);
   assert.deepEqual(failures, []);
   console.log('passed');
