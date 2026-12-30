@@ -595,8 +595,8 @@ const signs = new Intl.Segmenter('en');
 export function cut(text: string, length: number) {
   if (text.length <= length) return text;
   const { index } = signs.segment(text).containing(length)!;
-  // Someone can pile up marks on one letter without end. Then the cut goes between two of them.
-  let kept = text.slice(0, length - index < 100 ? index : length).replace(/[\ud800-\udbff]$/, '');
+  // Someone can pile up marks on one letter without end, or on the first one. Then the cut goes between two of them.
+  let kept = text.slice(0, index && length - index < 100 ? index : length).replace(/[\ud800-\udbff]$/, '');
   const known = new Set(hiddenCharacters(text).map(it => it.index));
   for (let torn; (torn = hiddenCharacters(kept).find(it => !known.has(it.index)));) kept = text.slice(0, torn.index);
   return kept;

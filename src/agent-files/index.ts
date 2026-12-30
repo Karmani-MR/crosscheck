@@ -182,15 +182,17 @@ export class FileGate {
         return prepared.text;
       };
       const source = op.file === null ? undefined : snapshot.files.get(op.file);
-      if (op.kind !== 'create') {
-        check(source, 'Only selected, editable notes can be changed.');
-        // Never written: it gets no steps, here or later.
+      const grant = op.folder === null ? undefined : snapshot.folders.get(op.folder);
+      // Both IDs before anything below can skip just this change: an answer with an unknown one is refused whole.
+      check(op.kind === 'create' || source, 'Only selected, editable notes can be changed.');
+      check((op.kind !== 'create' && op.kind !== 'move') || (grant?.create && grant.edit),
+        'Choose an existing allowed destination folder. New folders are not supported.');
+      if (source) {
+        // Never written, so it gets no steps and takes no place.
         if (!source.grant.edit) return refuse(source.name, new Error('This note is only for reading.'));
         reserve(pathOf(source));
       }
-      if (op.kind === 'create' || op.kind === 'move') {
-        const grant = snapshot.folders.get(op.folder!);
-        check(grant?.create && grant.edit, 'Choose an existing allowed destination folder. New folders are not supported.');
+      if (grant) {
         const name = op.name!;
         try { noteName(name); }
         catch (error) { return refuse(name, error); }

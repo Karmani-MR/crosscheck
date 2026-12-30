@@ -114,6 +114,7 @@ test('A cut never goes through an emoji, a flag or a joined letter, so it leaves
   assert.equal(cut('a\u200b\u200bcd', 3), 'a\u200b\u200b');
   // Marks piled on one letter do not take the whole text with them.
   assert.equal(cut(`a${'\u0301'.repeat(30000)}`, 20000).length, 20000);
+  assert.equal(cut(`a${'\u0301'.repeat(90)}`, 79).length, 79);
 });
 
 test('A long reply cut beside an emoji, a flag or a joined letter: nothing hidden is kept, sent or warned about', async t => {
@@ -226,6 +227,40 @@ test('A change to a note that is only for reading is skipped with the reason, an
     const { run: unknown } = await again(s, id, p => says('Done.', op('delete', { file: 'made-up' }), add(p)), { notes: [monday, april] });
     assert.deepEqual([unknown.state, unknown.changes], ['failed', []]);
     assert.deepEqual(before(s), was);
+  }
+});
+
+type Make = (p: string) => ReturnType<typeof op>;
+const fileOf = (p: string, name: string) => new RegExp(` id="([^"]+)" name="${name}\\.md"`).exec(p)![1]!;
+const addOwner: Make = p => op('append', { file: fileOf(p, 'Monday'), text: '- Owner: Ana.' });
+
+test('An unknown ID refuses the whole answer, also in a change that would only be skipped, before or after a sound one', async t => {
+  const s = setup(t, () => reply()), id = s.on();
+  // Archive is only for reading, and Other is not the agent's at all. Neither gets an ID, and an ID of a note is not one of a folder.
+  const folders: Make[] = ['made-up', 'Archive', 'Other'].map(folder => p => op('move', { file: fileOf(p, 'April'), folder, name: 'Moved.md' }));
+  for (const bad of [
+    ...folders, p => op('move', { file: fileOf(p, 'April'), folder: fileOf(p, 'April'), name: 'Moved.md' }), p => op('move', { file: fileOf(p, 'April'), folder: 'made-up', name: 'a/b.md' }),
+    p => op('move', { file: 'made-up', folder: ids(p).folder, name: 'a/b.md' }), p => op('move', { file: fileOf(p, 'Plan'), folder: 'made-up', name: 'a/b.md' }),
+    () => op('create', { folder: 'made-up', name: 'a/b.md', text: 'x' }), () => op('append', { file: 'made-up', text: 'x' }),
+    () => op('replace', { file: 'made-up', text: 'x' }), () => op('delete', { file: 'made-up' }),
+  ] as Make[]) for (const order of [[bad, addOwner], [addOwner, bad]]) {
+    const { run } = await again(s, id, p => says('Done.', ...order.map(make => make(p))), { notes: [monday, april, 'Shop/April/Plan.md'] });
+    assert.deepEqual([run.state, run.changes, run.noteChanges], ['failed', [], 'none']);
+    assert.match(run.message, /Only selected, editable notes can be changed|Choose an existing allowed destination folder/);
+    assert.deepEqual([s.read(monday), s.read(april), s.read('Shop/April/Plan.md')], [text, 'Look only', 'Plan']);
+    for (const path of ['Shop/Moved.md', 'Archive/Moved.md', 'Other/Moved.md']) assert.equal(s.exists(path), false);
+  }
+});
+
+test('A skipped move takes no place: another change to the note at its destination is still made', async t => {
+  for (const flip of [false, true]) {
+    const s = setup(t, p => {
+      const both = [op('move', { file: fileOf(p, 'April'), folder: ids(p).folder, name: 'Monday.md' }), addOwner(p)];
+      return says('Done.', ...flip ? both.reverse() : both);
+    }), { run } = await s.go([monday, april]);
+    assert.deepEqual(run.changes.map(c => c.state), flip ? ['applied', 'conflict'] : ['conflict', 'applied']);
+    assert.match(s.read(monday), /^# Monday\n[^]*Owner: Ana/);
+    assert.equal(s.read(april), 'Look only');
   }
 });
 
