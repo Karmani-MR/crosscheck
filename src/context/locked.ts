@@ -12,5 +12,5 @@ const PERPLEXITY = /perplexity|sonar|pplx/i;
 export function isLockedOff(ai: string, info: AiInfo = {}): boolean {
   const { address, model, program } = info;
   return program === true || [ai, address, model].some(it => it !== undefined && PERPLEXITY.test(it))
-    || (/^own-/.test(ai) && (address === undefined || model === undefined));
+    || (/^own-/i.test(ai) && (!address?.trim() || model === undefined));
 }

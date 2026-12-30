@@ -7,6 +7,8 @@ import type { Bounds } from '../../src/context/gate';
 import { Finder, LIMITS, type Found } from '../../src/context/index';
 import { isLockedOff } from '../../src/context/locked';
 import { MEMORIES_ONLY, NOTES_ONLY, WITH_BOTH, WITH_NOTES, WITHOUT_BOTH, WITHOUT_BOTH_LOCKED, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from '../../src/context/sentences';
+import { wholeLines } from '../../src/context/whole-lines';
+import { withRaw } from '../../src/context/raw';
 import { shelfOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' };
@@ -31,8 +33,9 @@ function setup(more: { bounds?: Bounds | undefined; ais?: string[]; always?: { p
   const shelf = shelfOf(more.files ?? files());
   const now = { bounds: 'bounds' in more ? more.bounds : bounds(), ais: new Set(more.ais ?? ['codex']), always: more.always ?? [], broken: false };
   const rules: Rules = { bounds: () => { if (now.broken) throw new Error('unknown'); return now.bounds; }, about: more.about ?? (() => ({})), allowed: ai => now.ais.has(ai), always: () => now.always };
-  const finder = new Finder(shelf, { pause: async () => {} });
-  return { shelf, now, finder, notes: new NotesConnector(finder, shelf, rules) };
+  // Not the shelf itself, whose `read` some tests replace later.
+  const below = withRaw({ ...shelf, read: (path, may) => shelf.read(path, may) }), finder = new Finder(below, { pause: async () => {} });
+  return { shelf, now, finder, notes: new NotesConnector(finder, below, rules) };
 }
 const asking = (question: string, more = {}) => ({ question, always: [], last: [], added: [], removed: [], written: {}, ...more });
 const kept = (notes: Found[]): Kept[] => notes.filter(note => note.state === 'included').map(({ path, print, text }) => ({ path, print, text }));
@@ -111,6 +114,7 @@ test('an added AI is locked off by its address, its model or for being a program
     ['a program with an address', { address, program: true }, model, false],
     ['a model nobody named', { address }, undefined, false],
     ['an address nobody knows', {}, model, false],
+    ['an empty address', { address: ' ' }, '', false],
     ['no such AI', undefined, model, false],
   ];
   for (const [name, about, model, open] of cases) {
@@ -138,7 +142,7 @@ test('an added AI that is pointed at Perplexity after the list was shown gets no
 test('if it cannot be told where an AI sends the text, it is locked off', () => {
   const it = setup({ about: () => { throw new Error('unknown'); } });
   assert.deepEqual(it.notes.mayRead('Shop/Rain policy.md', CODEX), { use: 'no', why: 'ai' });
-  assert.ok(isLockedOff('own-1a2b3c4d') && isLockedOff('perplexity') && !isLockedOff('codex'));
+  assert.ok(isLockedOff('OWN-1a2b3c4d') && isLockedOff('own-1a2b3c4d') && isLockedOff('perplexity') && !isLockedOff('codex'));
 });
 
 test('the permission of one AI does not cover another, or a call', () => {
@@ -157,12 +161,12 @@ test('mayUse answers at once for every kind of text and reads nothing', () => {
   assert.deepEqual(use('Shop/Quiet.md'), { use: 'no', why: 'excluded' });
   assert.deepEqual(use('Shop/Broken.md'), { use: 'no', why: 'unreadable' });
   assert.deepEqual(it.notes.mayUse('Shop/Picture.png', 'x', CODEX), { use: 'no', why: 'unreadable' });
-  assert.deepEqual(it.notes.mayUse('Shop/New.md', 'a\0b', CODEX), { use: 'no', why: 'unreadable' });
+  assert.deepEqual(it.notes.mayUse('Shop/Rain policy.md', 'a\0b', CODEX), { use: 'no', why: 'unreadable' });
   assert.deepEqual(it.shelf.asked, []);
 });
 
 test('a note that is left out for personal details says that it has hidden keys too', () => {
-  const verdict = setup().notes.mayUse('Shop/Guest.md', `Birthday: 1990-03-04\nThe key is ${KEY}.`, CODEX);
+  const text = `Birthday: 1990-03-04\nThe key is ${KEY}.`, verdict = setup({ files: { ...files(), 'Shop/Guest.md': text } }).notes.mayUse('Shop/Guest.md', text, CODEX);
   assert.ok(verdict.use === 'left-out' && verdict.hidden === 1);
   assert.ok(!verdict.text.includes(KEY) && verdict.text.includes('[hidden]'));
 });
@@ -250,6 +254,7 @@ test('room for something else makes the limit for notes smaller, never larger', 
   assert.ok((await it.notes.pack(CODEX, list, seen!.text.length)).ok);
   assert.ok(!(await it.notes.pack(CODEX, list, seen!.text.length - 1)).ok);
   assert.ok(!(await it.notes.pack(CODEX, list, -1)).ok);
+  assert.ok(!(await it.notes.pack(CODEX, list, Number.NaN)).ok);
 });
 
 test('text that is not in the note cannot go out under its name', async () => {
@@ -286,18 +291,20 @@ test('without notes an AI gets the same sentence with and without permission, an
 });
 
 test('every allowed AI gets exactly the same text', async () => {
-  const it = setup({ ais: ['codex', 'claude'] }), list = kept((await find(it)).notes);
-  assert.deepEqual(await it.notes.pack(CODEX, list), await it.notes.pack({ kind: 'chat', ai: 'claude' }, list));
+  const it = setup({ ais: ['codex', 'claude'] }), list = kept((await find(it)).notes), claude: Who = { kind: 'chat', ai: 'claude' };
+  assert.ok(!(await it.notes.pack(claude, list)).ok, 'not before the list was made for it');
+  assert.deepEqual(kept((await find(it, claude)).notes), list);
+  assert.deepEqual(await it.notes.pack(CODEX, list), await it.notes.pack(claude, list));
 });
 
-test('a shortened note says so, and more of it may go up to the limit of all notes', async () => {
+test('a shortened note says so, and no other piece of it may go', async () => {
   const path = 'Shop/Long.md', text = Array.from({ length: 900 }, (_, i) => `Kayak paddle line ${i} about varnish.`).join('\n\n');
   const it = setup({ files: { [path]: text }, bounds: bounds({ excluded: [] }) }), list = kept((await find(it, CODEX, 'Which varnish is on the kayak paddle?')).notes);
   assert.ok(list[0]!.text.length <= LIMITS.note);
   const packed = await it.notes.pack(CODEX, list);
   assert.ok(packed.ok && packed.block.includes('only parts of it'));
-  const whole = await it.notes.open(CODEX, path), more = whole!.text.slice(0, LIMITS.note * 2);
-  assert.ok((await it.notes.pack(CODEX, [{ path, print: whole!.print, text: more }])).ok);
+  const whole = await it.notes.open(CODEX, path), more = whole!.text.slice(0, LIMITS.note);
+  assert.deepEqual(why(await it.notes.pack(CODEX, [{ path, print: whole!.print, text: more }])), [{ path, why: 'changed' }]);
   assert.deepEqual(why(await it.notes.pack(CODEX, [{ path, print: whole!.print, text: whole!.text }])), [{ path, why: 'changed' }]);
 });
 
@@ -321,8 +328,8 @@ test('a note cannot close its block or give itself permission', async () => {
 
 test('marking a note needs no permission for an AI, but keeps every exclusion', async () => {
   const it = setup({ ais: [] });
-  assert.ok((await it.notes.openToMark('Shop/Rain policy.md'))?.text);
-  for (const path of ['Private/Diary.md', 'Shop/Quiet.md', 'Chats/Old chat.md']) assert.equal(await it.notes.openToMark(path), undefined);
+  assert.ok((await it.notes.openForUser('Shop/Rain policy.md'))?.text);
+  for (const path of ['Private/Diary.md', 'Shop/Quiet.md', 'Chats/Old chat.md']) assert.equal(await it.notes.openForUser(path), undefined);
 });
 
 test('only the block asks for text, and the connector writes nothing', () => {
@@ -342,4 +349,142 @@ test('nothing but the connector can get text of notes for an AI', () => {
     assert.ok(!has(file, /\.mayUse\(/) || file.startsWith('agent-files/') || file === 'app/agents.ts', `${file} takes text from mayUse`);
   }
   if (all.includes(maker)) assert.ok(!has(maker, /finder\.(?:open|find)\b/), 'only the connector asks the finder');
+});
+
+test('a chat that is being opened when other chats are switched off does not come back', async () => {
+  const it = setup({ bounds: bounds({ chats: true }) }), path = 'Chats/Old chat.md', read = it.shelf.read.bind(it.shelf);
+  assert.ok(await it.notes.open(CODEX, path));
+  it.shelf.read = async (path, may) => { const text = await read(path, may); it.now.bounds = bounds(); return text; };
+  assert.equal(await it.notes.open(CODEX, path), undefined);
+  it.now.bounds = bounds({ chats: true });
+  assert.equal(await it.notes.openForUser(path), undefined);
+});
+
+test('a piece of a line, a changed order or a piece nobody chose cannot go out', async () => {
+  const path = 'Shop/Pay.md', text = 'Do not send money.\nAsk first.\n\nThe kayak costs ten.', it = setup({ files: { ...files(), [path]: text } });
+  const list = kept((await find(it, CODEX, 'What does the kayak cost, and may I send money?')).notes).filter(note => note.path === path);
+  assert.ok((await it.notes.pack(CODEX, list)).ok);
+  for (const text of ['send money.', 'Ask first.\nDo not send money.', '[…]\n\nsend money.', 'Do not send money.\nThe kayak costs ten.', 'Do not send money.'])
+    assert.deepEqual(why(await it.notes.pack(CODEX, [{ ...list[0]!, text }])), [{ path, why: 'changed' }], text);
+});
+
+test('a personal note he only looked at in the settings, or opened without adding it, does not go to an AI', async () => {
+  const it = setup({ ais: ['codex', 'claude'] }), path = 'People/Ada.md', claude: Who = { kind: 'chat', ai: 'claude' };
+  const seen = await it.notes.openForUser(path), one = { path, print: seen!.print, text: seen!.text };
+  await find(it, CODEX, undefined, { added: [{ path, print: seen!.print }] });
+  assert.deepEqual(why(await it.notes.pack(CODEX, [one])), [{ path, why: 'changed' }], 'looked at in the settings');
+  await it.notes.open(CODEX, path);
+  await find(it, claude);
+  assert.deepEqual(why(await it.notes.pack(claude, [one])), [{ path, why: 'changed' }], 'opened for another AI and not added');
+  const added = await find(it, claude, undefined, { added: [{ path, print: seen!.print }] });
+  assert.ok((await it.notes.pack(claude, kept(added.notes))).ok, 'added, and in the list for this AI');
+  it.now.always = [{ path, print: seen!.print }];
+  const marked = setup({ always: it.now.always }), list = await find(marked, CODEX, undefined, { always: it.now.always });
+  assert.ok((await marked.notes.pack(CODEX, kept(list.notes))).ok, 'a mark is a reason of its own');
+});
+
+test('a key that changed under the same hidden text stops the text', async () => {
+  const it = setup(), path = 'Shop/Booking tool.md', other = 'sk-proj-MARKERother99990123456789abcdefghijklmn', list = kept((await find(it)).notes).filter(note => note.path === path);
+  assert.ok((await it.notes.pack(CODEX, list)).ok);
+  const print = it.notes.mayUse(path, it.shelf.files[path]!, CODEX), read = it.shelf.read.bind(it.shelf);
+  it.shelf.files[path] = it.shelf.files[path]!.replace(KEY, other);
+  assert.deepEqual(it.notes.mayUse(path, it.shelf.files[path]!, CODEX), print, 'what an AI would get is the same');
+  assert.deepEqual(why(await it.notes.pack(CODEX, list)), [{ path, why: 'changed' }]);
+  const again = kept((await find(it)).notes).filter(note => note.path === path);
+  assert.ok((await it.notes.pack(CODEX, again)).ok, 'after the list was made again');
+  let left = 2;
+  it.shelf.read = async (path, may) => { const text = await read(path, may); if (!--left) return text!.replace(other, KEY); return text; };
+  assert.deepEqual(why(await it.notes.pack(CODEX, again)), [{ path, why: 'changed' }], 'also while it is read for the last time');
+});
+
+test('standing answers without reading, and without an AI', () => {
+  const it = setup({ ais: [] }), at = (path: string) => it.notes.standing(path);
+  assert.deepEqual(['Shop/Rain policy.md', 'Private/Diary.md', 'Shop/Picture.png'].map(at), ['yes', 'excluded', 'unreadable']);
+  it.now.bounds = bounds({ whole: false, folders: ['Kitchen'] });
+  assert.equal(at('Shop/Rain policy.md'), 'folder');
+  it.now.bounds = bounds({ excluded: ['Renamed'] });
+  assert.equal(at('Shop/Rain policy.md'), 'confirm');
+  it.now.bounds = undefined;
+  assert.equal(at('Shop/Rain policy.md'), 'not-chosen');
+  assert.deepEqual(it.shelf.asked, []);
+});
+
+test('only a path exactly as the vault lists it can be used', async () => {
+  const it = setup(), odd = ['Private /Diary.md', 'Private./Diary.md', 'PRIVATE/Diary.md', 'Private\\Diary.md', 'Shop\\..\\Private\\Diary.md', 'Shop/../Private/Diary.md', 'Private\u200b/Diary.md', './Private/Diary.md', 'Shop/a\0b.md', 'shop/Rain policy.md', 'Shop//Rain policy.md'];
+  for (const path of odd) {
+    assert.deepEqual(it.notes.mayRead(path, CODEX), { use: 'no', why: 'unreadable' }, path);
+    assert.equal(it.notes.mayUse(path, 'x', CODEX).use, 'no', path);
+    assert.notEqual(it.notes.standing(path), 'yes', path);
+    assert.equal(await it.notes.open(CODEX, path), undefined, path);
+    assert.equal(await it.notes.openForUser(path), undefined, path);
+    assert.ok(!(await it.notes.pack(CODEX, [{ path, print: 'x', text: 'x' }])).ok, path);
+  }
+  assert.deepEqual(it.shelf.asked, []);
+});
+
+test('a renamed note is refused under its old name', async () => {
+  const it = setup(), path = 'Shop/Rain policy.md', list = kept((await find(it)).notes);
+  it.shelf.files['Shop/Storm policy.md'] = it.shelf.files[path]!;
+  delete it.shelf.files[path];
+  assert.deepEqual(why(await it.notes.pack(CODEX, list)).map(it => it.path), [path]);
+});
+
+test('a shortened text is whole lines in their order, and every cut is marked', () => {
+  const note = '# Pay\n\nDo not send money.\nAsk first.\n\n## Prices\nAsk first.\n  The kayak costs ten. Never eleven.\nThe end.';
+  for (const text of [note, 'Do not send money.\nAsk first.\n\n[…]', '# Pay\nDo not send money.\n\n[…]\n\n## Prices\nThe kayak costs ten. Never eleven.\nThe end.',
+    '[…]\n\nAsk first.\nThe kayak costs ten. Never eleven.\n\n[…]', '[…]\n[…] send money.\nAsk first.\n[…]', 'Do not send […]\n[…] money.\n[…]', '[…]\n[…] costs ten. […]\n[…]']) assert.ok(wholeLines(note, text), text);
+  for (const text of ['', '[…]', '# Pay', 'send money.', '[…]\n\nsend money.\n\n[…]', 'Do not send\n\n[…]', 'Do not send money.', 'Do not send money.\nThe kayak costs ten. Never eleven.\n[…]', 'The end.\nDo not send money.\n[…]',
+    'Ask first.\nDo not send money.\n[…]', '[…]\nThe kayak costs ten.\n[…]', '## Never\nThe end.', 'Do not send […]\nmoney.\n[…]', '[…] Do not pay. […]']) assert.ok(!wholeLines(note, text), text);
+});
+
+test('a note whose long line was cut in the middle without a mark is left out', async () => {
+  const path = 'Shop/Letter.md', text = `${'a '.repeat(746)}Do not send kayak money.${' z'.repeat(3000)}`;
+  const it = setup({ files: { ...OTHERS, 'Private/Diary.md': EXCLUDED, [path]: text } }), found = (await find(it, CODEX, 'Where does the kayak money go?')).notes.find(note => note.path === path);
+  assert.ok(found?.shortened);
+  if (found.state === 'left-out') assert.equal(found.why, 'no-room'); else assert.ok(wholeLines(text, found.text));
+});
+
+test('what was opened or shown before a permission changed no longer counts', async () => {
+  const changes: [string, (it: ReturnType<typeof setup>) => void, (it: ReturnType<typeof setup>) => void][] = [
+    ['the AI', it => { it.now.ais.delete('codex'); }, it => { it.now.ais.add('codex'); }],
+    ['the exclusions', it => { it.now.bounds = bounds({ excluded: ['Private', 'Kitchen'] }); }, it => { it.now.bounds = bounds(); }],
+    ['a choice that cannot be read', it => { it.now.broken = true; }, it => { it.now.broken = false; }],
+  ];
+  for (const [name, change, back] of changes) {
+    const it = setup(), path = 'People/Ada.md', note = (await it.notes.open(CODEX, path))!, list = [{ path, print: note.print, text: note.text }];
+    assert.ok((await it.notes.pack(CODEX, list)).ok, name);
+    change(it);
+    it.notes.mayRead(path, CODEX);
+    back(it);
+    assert.deepEqual(why(await it.notes.pack(CODEX, list)), [{ path, why: 'changed' }], name);
+    await it.notes.open(CODEX, path);
+    assert.ok((await it.notes.pack(CODEX, list)).ok, `${name}, opened again`);
+  }
+});
+
+test('a permission that was taken away and given back unseen counts as a change', async () => {
+  const shelf = shelfOf(files()), below = withRaw(shelf);
+  let version = 1;
+  const rules: Rules = { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => version };
+  const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, rules), path = 'People/Ada.md';
+  const note = (await notes.open(CODEX, path))!, list = [{ path, print: note.print, text: note.text }];
+  assert.ok((await notes.pack(CODEX, list)).ok);
+  version += 2;
+  assert.deepEqual(why(await notes.pack(CODEX, list)), [{ path, why: 'changed' }]);
+});
+
+test('room that is not a number is no room, in the search too', async () => {
+  for (const room of [Number.NaN, Infinity, 'much' as unknown as number]) {
+    const it = setup(), found = await find(it, CODEX, undefined, { room });
+    assert.deepEqual(kept(found.notes), [], String(room));
+  }
+});
+
+test('a note opened for one AI counts for another only when its list shows it', async () => {
+  const it = setup({ ais: ['codex', 'claude'] }), path = 'People/Ada.md', claude: Who = { kind: 'chat', ai: 'claude' };
+  const note = (await it.notes.open(CODEX, path))!, list = [{ path, print: note.print, text: note.text }];
+  assert.ok(!(await it.notes.pack(claude, list)).ok);
+  const found = await find(it, claude, undefined, { added: [{ path, print: note.print }] });
+  assert.equal(found.notes.find(it => it.path === path)?.state, 'included');
+  assert.ok((await it.notes.pack(claude, kept(found.notes))).ok);
 });

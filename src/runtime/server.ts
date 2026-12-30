@@ -24,6 +24,9 @@ const lookup: LookupFunction = (_name, options, done) => {
 /** Always resolves. Redirects are not followed, so the text and the key go to the address in the settings and nowhere else. */
 async function call(server: Server, path: string, body: string | undefined, seconds: number, vault?: Vault, signal?: AbortSignal, stillAllowed?: () => string | undefined): Promise<Reply> {
   if (!server.key) return send(server, path, body, seconds, undefined, signal, stillAllowed);
+  // The key is not read for a text that may not leave. Asked once more right before the request.
+  const refused = signal?.aborted ? undefined : refusal(stillAllowed);
+  if (refused !== undefined) return { problem: 'not-sent', message: refused };
   // Reading it can mean waiting for a login shell. Once stopped, it is not read at all.
   const key = signal?.aborted ? undefined : await unlessStopped(readKey(server.key, vault), signal);
   if (!key) return { problem: 'stopped', message: 'Stopped before it started.' };

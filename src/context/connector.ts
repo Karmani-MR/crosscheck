@@ -3,7 +3,9 @@ import type { Connector, Kept, Packed, Refusal, Verdict, Who } from './contract'
 import { Gate, judge, opening, type Bounds } from './gate';
 import { LIMITS, asBlock, originOf, type Ask, type Finder, type Findings, type Found, type Shelf } from './index';
 import { hideKeys, personalDetails } from './private';
+import type { Raw } from './raw';
 import { isLockedOff, type AiInfo } from './locked';
+import { wholeLines } from './whole-lines';
 import { WITH_NOTES, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from './sentences';
 
 /** What the user allowed on this computer. Asked again each time, so that a permission that is taken away counts at once. */
@@ -16,10 +18,11 @@ export interface Rules {
   allowed(ai: string): boolean;
   /** Notes he marked as always relevant, with the print of the text he saw. */
   always(): { path: string; print: string }[];
+  /** New with every change of what is allowed, so that one that was taken back in between is noticed too. */
+  version?(): number;
 }
 
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
-const GAP = '[…]';
 
 /** The only way for a chat, an agent or a call to get text of notes for an AI. A thin layer around the finder, which alone reads. */
 export class NotesConnector implements Connector {
@@ -28,10 +31,15 @@ export class NotesConnector implements Connector {
   private used?: string;
   private followed?: string;
   private sure = true;
-  /** Texts he had on screen since Obsidian started, by path and print. A note with personal details needs that. */
-  private seen = new Set<string>();
+  /** One more with every change of what is allowed. Everything opened or shown before it no longer counts. */
+  private age = 0;
+  private ais = new Map<string, string>();
+  /** Notes he opened for an AI since Obsidian started, by path and print. A note with personal details needs that, and to be in the list of the AI that gets it. */
+  private opened = new Set<string>();
+  /** What the list showed as included, by AI, path, print and text, and what he opened. Each with the print of the text with its keys. */
+  private shown = new Map<string, string | undefined>();
 
-  constructor(private finder: Finder, private shelf: Pick<Shelf, 'notes' | 'folders'>, private rules: Rules, private parseYaml?: (text: string) => unknown) {}
+  constructor(private finder: Finder, private shelf: Pick<Shelf, 'notes' | 'folders'> & { /** New whenever a path is. */ version?(): number } & Raw, private rules: Rules, private parseYaml?: (text: string) => unknown) {}
 
   /** Has the finder follow what is allowed now. Call it after a change, so that it forgets at once what may no longer be used. */
   refresh() {
@@ -46,21 +54,52 @@ export class NotesConnector implements Connector {
     let bounds: Bounds | undefined;
     this.sure = true;
     try { bounds = this.rules.bounds(); } catch { this.sure = false; }
-    const now = JSON.stringify(bounds ?? null);
+    let version: number | undefined;
+    try { version = this.rules.version?.(); } catch { this.sure = false; }
+    const now = JSON.stringify([bounds ?? null, version, this.sure]);
     if (now === this.used) return;
     this.used = now;
+    this.forget();
     this.bounds = bounds && structuredClone(bounds);
     this.gate = this.bounds && new Gate(this.bounds);
+  }
+
+  private forget() {
+    this.age++;
+    this.opened.clear();
+    this.shown.clear();
+  }
+
+  /** Whether this AI may get notes. Notices when the answer, or what is known about the AI, is not the last one. */
+  private may(who: Who) {
+    let about: ReturnType<Rules['about']>, allowed = false;
+    try { about = this.rules.about(who.ai); allowed = this.rules.allowed(who.ai); } catch { /* then it gets nothing */ }
+    const now = JSON.stringify([about, allowed]), before = this.ais.get(who.ai);
+    if (now !== before) this.ais.set(who.ai, now);
+    if (before !== undefined && now !== before) this.forget();
+    return allowed && !this.locked(who);
   }
 
   /** Why nothing at all may be used, whatever the note. */
   private closed(who?: Who): Refusal | undefined {
     this.look();
+    // Asked first, so that a change is noticed whatever the answer is.
+    const may = !who || this.may(who);
     if (!this.sure) return 'confirm';
     if (!this.gate?.chosen) return 'not-chosen';
-    if (this.gate.unsure([...this.shelf.folders(), ...this.shelf.notes()]).length) return 'confirm';
-    if (who && (this.locked(who) || !this.rules.allowed(who.ai))) return 'ai';
+    if (this.missing().length) return 'confirm';
+    if (!may) return 'ai';
     return;
+  }
+
+  private gone?: { gate: Gate; version: number; missing: string[] };
+  /** Goes through every path, so it is only done again when one has changed. */
+  private missing(): string[] {
+    const gate = this.gate!, version = this.shelf.version?.();
+    if (version !== undefined && this.gone?.gate === gate && this.gone.version === version) return this.gone.missing;
+    const missing = gate.unsure([...this.shelf.folders(), ...this.shelf.notes()]);
+    if (version !== undefined) this.gone = { gate, version, missing };
+    return missing;
   }
 
   /** Whatever he allowed. Asked again each time, because the address of an added AI can change. */
@@ -70,8 +109,17 @@ export class NotesConnector implements Connector {
     return !about || isLockedOff(ai, { ...about, model });
   }
 
+  private listed?: { version: number; paths: Set<string> };
+  /** Only a path exactly as the vault itself lists it, so that another spelling of a folder cannot pass by an exclusion. */
+  private known(path: string) {
+    const version = this.shelf.version?.();
+    if (version === undefined || this.listed?.version !== version) this.listed = { version: version ?? NaN, paths: new Set(this.shelf.notes()) };
+    return this.listed!.paths.has(path);
+  }
+
   private path(path: string, folders?: string[]): Refusal | undefined {
     const gate = this.gate!;
+    if (!this.known(path)) return 'unreadable';
     if (gate.excluded(path)) return 'excluded';
     if (!/\.md$/i.test(path)) return 'unreadable';
     return gate.allows(path, folders) ? undefined : 'folder';
@@ -98,40 +146,59 @@ export class NotesConnector implements Connector {
   async find(who: Who, ask: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }> {
     const none = (refusal: Refusal): Findings & { refusal: Refusal } => ({
       state: refusal === 'not-chosen' ? 'off' : refusal === 'confirm' ? 'confirm' : 'ready', refusal,
-      missing: refusal === 'confirm' && this.sure ? this.gate!.unsure([...this.shelf.folders(), ...this.shelf.notes()]) : [],
+      missing: refusal === 'confirm' && this.sure ? this.missing() : [],
       building: false, broad: false, notes: [], refused: [],
     });
     const before = this.closed(who);
     if (before) return none(before);
     this.refresh();
-    const folders = only(who), found = await this.finder.find({ ...ask, ...(folders ? { agent: { folders } } : {}) });
+    const { age } = this, room = ask.room === undefined || Number.isFinite(ask.room) ? ask.room : 0;
+    const folders = only(who), found = await this.finder.find({ ...ask, ...(room === undefined ? {} : { room }), ...(folders ? { agent: { folders } } : {}) });
     // It can be taken away while the notes are read.
     const after = this.closed(who);
-    if (!after && this.used !== this.followed) return this.find(who, ask);
-    return after ? none(after) : { ...found, notes: found.notes.filter(note => !this.path(note.path, folders)) };
+    if (!after && this.age !== age) return this.find(who, ask);
+    if (after) return none(after);
+    const notes = found.notes.filter(note => !this.path(note.path, folders));
+    for (const note of notes) {
+      if (note.state !== 'included' || !note.shortened) continue;
+      const whole = await this.finder.open(note.path, folders);
+      // A line that was cut without a mark could say the opposite. Better no note than half a sentence.
+      if (whole?.print !== note.print || !wholeLines(whole.text, note.text)) Object.assign(note, { state: 'left-out', why: 'no-room' });
+    }
+    const last = this.closed(who);
+    if (last || this.age !== age) return last ? none(last) : this.find(who, ask);
+    for (const { path, print, text, state } of notes) if (state === 'included') this.shown.set(key(who.ai, path, print, text), this.shelf.raw(path));
+    return { ...found, notes };
   }
 
-  async open(who: Who, path: string) { return this.mayRead(path, who).use === 'yes' ? this.show(path, only(who), who) : undefined; }
+  async open(who: Who, path: string) {
+    if (this.mayRead(path, who).use === 'no') return;
+    const note = await this.show(path, only(who), who);
+    if (!note) return;
+    this.opened.add(key(path, note.print));
+    this.shown.set(key(who.ai, path, note.print, note.text), this.shelf.raw(path));
+    return note;
+  }
 
-  /** The same for the settings, where he marks a note and no AI is about to get it. Everything but the permission of an AI counts. */
-  async openToMark(path: string) { return this.closed() || this.path(path) ? undefined : this.show(path); }
+  async openForUser(path: string) { return this.standing(path) === 'yes' ? this.show(path) : undefined; }
+
+  standing(path: string): 'yes' | Refusal { return this.closed() ?? this.path(path) ?? 'yes'; }
 
   private async show(path: string, folders?: string[], who?: Who) {
     this.refresh();
-    const note = await this.finder.open(path, folders);
-    if (!note || this.closed(who) || this.path(path, folders)) return;
-    this.seen.add(`${path}\n${note.print}`);
-    return note;
+    const { age } = this, note = await this.finder.open(path, folders);
+    // What was chosen may have changed while it was read, also in a way that names no path.
+    return !note || this.closed(who) || this.path(path, folders) || this.age !== age ? undefined : note;
   }
 
   async pack(who: Who, kept: Kept[], room: number = LIMITS.all): Promise<Packed> {
     // Also for an AI without permission: it only learns that it got none, never that some were left out.
     if (!kept.length) return { ok: true, lead: this.locked(who) ? WITHOUT_NOTES_LOCKED : WITHOUT_NOTES, block: '', notes: [] };
     const changed: { path: string; why: Refusal | 'changed' }[] = [], notes: Pick<Found, 'name' | 'origin' | 'text' | 'shortened' | 'state'>[] = [];
-    const paths = new Set<string>(), known = new Set([...this.seen, ...this.rules.always().map(({ path, print }) => `${path}\n${print}`)]);
-    const most = Math.max(0, Math.min(room, LIMITS.all));
-    this.look();
-    const { used } = this;
+    const paths = new Set<string>(), marked = new Set(this.rules.always().map(({ path, print }) => key(path, print)));
+    const most = Number.isFinite(room) ? Math.max(0, Math.min(room, LIMITS.all)) : 0;
+    this.closed(who);
+    const { age } = this;
     let size = 0;
     for (const { path, print, text } of kept) {
       const may = this.mayRead(path, who);
@@ -140,16 +207,18 @@ export class NotesConnector implements Connector {
       const note = await this.finder.open(path, only(who));
       if (!note) { changed.push({ path, why: 'unreadable' }); continue; }
       size += text.length;
-      const right = note.print === print && partOf(note.text, text) && (!note.personal.length || known.has(`${path}\n${print}`));
+      // Only what the list for this AI showed, or the whole text he opened for it, so that no other piece can go out under its name.
+      const at = key(who.ai, path, print, text), right = note.print === print && (text === note.text || wholeLines(note.text, text)) && this.shown.has(at) && this.shown.get(at) === this.shelf.raw(path)
+        && (!note.personal.length || this.opened.has(key(path, print)) || marked.has(key(path, print)));
       if (!right || paths.has(path) || paths.size >= LIMITS.notes || size > most) { changed.push({ path, why: 'changed' }); continue; }
       paths.add(path);
       notes.push({ name: note.name, origin: originOf(note.text), text, shortened: text !== note.text, state: 'included' });
     }
     // Reading takes time. An early note can have changed while a later one was read.
-    for (const { path, print } of kept) {
+    for (const { path, print, text } of kept) {
       if (changed.some(it => it.path === path)) continue;
       this.refresh();
-      if ((await this.finder.open(path, only(who)))?.print !== print) changed.push({ path, why: 'changed' });
+      if ((await this.finder.open(path, only(who)))?.print !== print || this.shown.get(key(who.ai, path, print, text)) !== this.shelf.raw(path)) changed.push({ path, why: 'changed' });
     }
     // The last word on what may be used is the newest, and nothing is waited for after it.
     for (const { path } of kept) {
@@ -157,7 +226,7 @@ export class NotesConnector implements Connector {
       if (may.use === 'no' && !changed.some(it => it.path === path)) changed.push({ path, why: may.why });
     }
     // Also a choice that names no path, such as the one about other chats.
-    if (!changed.length && this.used !== used) changed.push(...kept.map(({ path }) => ({ path, why: 'changed' as const })));
+    if (!changed.length && this.age !== age) changed.push(...kept.map(({ path }) => ({ path, why: 'changed' as const })));
     if (changed.length) return { ok: false, changed };
     return { ok: true, lead: WITH_NOTES, block: asBlock(notes), notes: kept.map(({ path, print }) => ({ path, print })) };
   }
@@ -166,7 +235,4 @@ export class NotesConnector implements Connector {
 /** An agent that brings no folders gets nothing, instead of everything. */
 const only = ({ kind, folders }: Who) => kind === 'agent' ? folders ?? [] : folders;
 
-/** Whether every line of it is in the note as it is now, so that nothing else can go out under its name. */
-function partOf(whole: string, part: string) {
-  return part === whole || (!!part.trim() && part.split('\n').every(line => !line.trim() || line === GAP || whole.includes(line)));
-}
+const key = (...parts: string[]) => digest(JSON.stringify(parts));

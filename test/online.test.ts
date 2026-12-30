@@ -132,6 +132,10 @@ test('What is taken away while the key is read is not sent, and the key stays he
     const outcome = await ask(ai, { stillAllowed: () => why, vault: { get: () => { why = 'It was taken away.'; return KEY; } } });
     assert.deepEqual([outcome.status, outcome.notSent, outcome.message], ['failed', true, 'It was taken away.']);
     assert.deepEqual([it.seen, it.keys], [[], []]);
+    let read = 0;
+    const early = await ask(ai, { stillAllowed: () => 'Not allowed.', vault: { get: () => { read++; return KEY; } } });
+    assert.deepEqual([early.status, early.notSent, early.message, read], ['failed', true, 'Not allowed.', 0]);
+    assert.deepEqual([it.seen, it.keys], [[], []]);
   } finally { await it.close(); https.request = real; }
 });
 

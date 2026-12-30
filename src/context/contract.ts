@@ -35,7 +35,7 @@ export interface Policy {
   mayUse(path: string, text: string, who: Who): Verdict;
 }
 
-/** What the list showed for one note, exactly. */
+/** What the list showed for one note, or the whole text that was opened for this AI, exactly. */
 export interface Kept { path: string; print: string; text: string }
 
 export type Packed =
@@ -49,6 +49,10 @@ export interface Connector extends Policy {
   find(who: Who, ask: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }>;
   /** The whole text as the user may see it, before he adds or marks it. */
   open(who: Who, path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } | undefined>;
+  /** The same for the user alone: to mark a note in the settings, or to remember something from it. No AI is about to get it, so it never counts as opened for one. */
+  openForUser(path: string): ReturnType<Connector['open']>;
+  /** Whether a note may be used now, as far as that can be told without reading it. No AI is asked about. */
+  standing(path: string): 'yes' | Refusal;
   /** Checks everything again and gives the exact text to send. Without notes it gives the sentence that says so. `room` is as in `find`. */
   pack(who: Who, kept: Kept[], room?: number): Promise<Packed>;
 }
@@ -56,7 +60,8 @@ export interface Connector extends Policy {
 /** One part of what is sent beside the question. Notes are one; memory will be another. */
 export interface ContextPart { name: 'notes' | 'memory'; block: string }
 /** For `buildPacket`: the sentence first, then the parts, all outside the question. */
-export interface SentContext { lead: string; parts: ContextPart[] }
+/** `pieces` are the names and texts in the parts, with the name the user knows each by. They are only used to tell him about characters that do not show. */
+export interface SentContext { lead: string; parts: ContextPart[]; pieces?: { place: string; text: string }[] }
 
 /** The list above Send. Each source of context gives one group, and the list draws them the same way. */
 export interface ListRow {
@@ -73,4 +78,5 @@ export interface ListRow {
   /** Only for a row that is left out. Opens its text first if it was never seen. */
   add?(): void;
 }
-export interface ListGroup { id: 'notes' | 'memory'; label: string; rows: ListRow[]; say?: string }
+/** `say` is one sentence about the whole group. `actions` stay in reach when it has no rows. */
+export interface ListGroup { id: 'notes' | 'memory'; label: string; rows: ListRow[]; say?: string; actions?: { label: string; run(): void }[] }
