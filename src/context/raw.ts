@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, opendirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { digest } from '../agent-files/guard';
 import type { Shelf } from './index';
@@ -16,6 +16,8 @@ export interface Raw {
   follow(): Readings;
   /** Whether the last reading gave the text of this note, and its file is still that one, by this path and behind no link. It answers without waiting. */
   unchanged(path: string): boolean;
+  /** Whether this folder is on the disk, behind no link, and no note is in it or below. It answers without waiting, and with no whenever that cannot be told. */
+  empty(folder: string): boolean;
 }
 
 /** `print`: that of this note, if every reading of it that began since gave the same. Otherwise nobody can tell which of them a text is from, and there is none. */
@@ -25,7 +27,11 @@ export interface Readings { print(path: string): string | undefined; end(): void
 export interface Paths { version(): number }
 
 /** `stamp` is new whenever the file of a note is. Undefined if that cannot be told, and then the note counts as changed. */
-export interface Stamps { stamp(path: string): string | undefined }
+export interface Stamps {
+  stamp(path: string): string | undefined;
+  /** Without it no folder counts as empty. */
+  empty?(folder: string): boolean;
+}
 
 /** The finder hides keys before anything else sees a text, so only the shelf below it can tell that a hidden one changed. */
 export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
@@ -65,6 +71,7 @@ export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
       return { print: path => { const all = one.prints.get(path); return all?.size === 1 ? [...all][0] : undefined; }, end: () => { followed.delete(one); } };
     },
     unchanged,
+    empty: folder => shelf.empty?.(folder) === true,
     raw(path) {
       const last = known.get(path);
       if (!last?.text) return last?.print;
@@ -73,16 +80,48 @@ export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
   };
 }
 
-/** For files of one vault: size, times and file number. A changed text with the old time put back still has another `ctime`. The same rules as in `diskReader`, so that no link leads elsewhere. */
+/** Where a path of the vault is on the disk. Undefined if a link is on the way. The same rules as in `diskReader`, so that no link leads elsewhere. */
+function placeOf(root: string, path: string) {
+  const parts = path.split('/');
+  if (path.includes('\\') || parts.some(part => !part || part === '.' || part === '..')) return;
+  const full = join(realpathSync.native(root), ...parts);
+  return realpathSync.native(full).normalize('NFC') === full.normalize('NFC') ? full : undefined;
+}
+
+/** For files of one vault: size, times and file number. A changed text with the old time put back still has another `ctime`. */
 export function diskStamp(root: string) {
   return (path: string): string | undefined => {
     try {
-      const parts = path.split('/');
-      if (path.includes('\\') || parts.some(part => !part || part === '.' || part === '..')) return;
-      const full = join(realpathSync.native(root), ...parts);
-      if (realpathSync.native(full).normalize('NFC') !== full.normalize('NFC')) return;
+      const full = placeOf(root, path);
+      if (!full) return;
       const file = lstatSync(full, { bigint: true });
       return file.isFile() && file.nlink === 1n ? [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join() : undefined;
     } catch { return; }
+  };
+}
+
+/** So many names it looks at, and so many milliseconds it takes, because nothing else can run meanwhile. */
+const NAMES = 1000, TIME = 100;
+/** A note, also one that iCloud has only in the cloud. */
+const NOTE = /\.md(\.icloud)?$/i;
+
+/** Says whether a folder of one vault holds no note, however deep. Other files may be in it. A link below it is a no, because a note can be behind it, and so is more than it can look at. */
+export function diskEmpty(root: string) {
+  return (folder: string): boolean => {
+    try {
+      const until = performance.now() + TIME, full = placeOf(root, folder);
+      if (!full) return false;
+      const rest = [full];
+      for (let seen = 0; rest.length;) {
+        const at = rest.pop()!, dir = opendirSync(at);
+        try {
+          for (let one = dir.readSync(); one; one = dir.readSync()) {
+            if (++seen > NAMES || performance.now() > until || NOTE.test(one.name) || !(one.isFile() || one.isDirectory())) return false;
+            if (one.isDirectory()) rest.push(join(at, one.name));
+          }
+        } finally { dir.closeSync(); }
+      }
+      return performance.now() <= until;
+    } catch { return false; }
   };
 }

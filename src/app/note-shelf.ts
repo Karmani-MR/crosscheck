@@ -2,7 +2,7 @@ import path from 'node:path';
 import { FileSystemAdapter, TFile, TFolder, type Plugin } from 'obsidian';
 import { NotesConnector, type Rules } from '../context/connector';
 import { Finder, diskLook, diskReader, type Bounds } from '../context/index';
-import { diskStamp, withRaw } from '../context/raw';
+import { diskEmpty, diskStamp, withRaw } from '../context/raw';
 import { noteLists } from './note-lists';
 
 /** What he chose. The two lists of the finder are added here, so that nobody else has to keep them. */
@@ -24,6 +24,7 @@ export function openNotes(plugin: Plugin, choices: Choices, parseYaml: (text: st
     read: diskReader(root),
     gone: diskLook(root),
     stamp: diskStamp(root),
+    empty: diskEmpty(root),
     // Counted and never compared, so that a path that is back again is noticed too.
     version: () => version,
   });

@@ -28,14 +28,18 @@ export type Verdict =
   | { use: 'left-out'; why: 'personal'; details: Detail[]; print: string; text: string; hidden: number }
   | { use: 'no'; why: Refusal };
 
-/** Both answer at once, read nothing and change nothing that is allowed. */
+/** All answer at once, read no text and change nothing that is allowed. */
 export interface Policy {
   /**
    * Before a note is read: its path, the folders and the AI. A yes only allows reading on this computer. It is never permission to send a note, show it to an AI or store anything from it.
    * It asks no disk. If another program moved a note out of an excluded folder, it can say yes until Obsidian has noticed. So everything that goes out needs `watch` or `still` right before, and everything that is stored needs `stillForUser`. All three look at the disk.
    */
   mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal };
-  /** Before the name of a folder goes to an AI. Only a folder exactly as the vault lists it, and only if the finder has read a note in it that may be used. Until then, and whenever that cannot be told, the answer is no. */
+  /**
+   * Before the name of a folder goes to an AI. Only a folder exactly as the vault lists it, and only if the finder has read a note in it that may be used. Until then, and whenever that cannot be told, the answer is no.
+   * An empty folder may be named too: one without any note in it or below, neither in Obsidian's list nor on the disk. For that it looks at the disk, at up to 1,000 names, and above that the answer is no.
+   * A note that is excluded, opted out or cannot be read is a note, so its folder is not empty.
+   */
   mayName(folder: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal };
   /**
    * On the text that was just read. Asks `mayRead` too. For `watch` only the last answer about a note counts, whoever asked.
@@ -107,7 +111,7 @@ export interface Connector extends Policy {
    * For an agent run, called once before its first `mayRead`. What it returns is asked right before the text leaves, as `stillAllowed`:
    * with the notes `mayUse` and the folders `mayName` allowed, it says why they may not go, or undefined. It answers at once and reads no text. It asks the disk about each of these notes, and last whether the excluded folders are still there, so call it last, wait for nothing after it, and do not call it while he types.
    * Any choice that changed since `watch` stops it, also one that was taken back. With 'nothing' only that counts.
-   * For a folder, at least one note in it that lets its name out has to be on the disk as it was read.
+   * For a folder, at least one note in it that lets its name out has to be on the disk as it was read. An empty one is looked at again: it has to be a real folder behind no link, still without any note in it or below.
    * Every note has to be what the finder read last, with its keys. If the finder is behind, the run is refused until it has read the note again.
    * It counts as changed from Obsidian's event on, or if its file has another size, time or number, also if the text is the same. So have the finder read each note (`openForUser`) right before `mayUse`.
    * An open question about an exclusion is in a file on this computer before anything from a note can go out. It can be lost in a power cut or a crash of the whole system in the moment of writing,

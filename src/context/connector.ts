@@ -222,7 +222,14 @@ export class NotesConnector implements Connector {
     // A name goes out as it is, so one with a key in it does not go out at all.
     if (ODD.test(folder) || hideKeys(folder).keys) return 'unreadable';
     // A folder whose notes all opted out keeps its name to itself. So does one that was not read yet, or that the finder does not know with the choices of now.
-    return this.followed === this.used && this.finder.holds(folder, folders) ? undefined : 'unreadable';
+    return this.followed === this.used && (this.finder.holds(folder, folders) || this.empty(folder)) ? undefined : 'unreadable';
+  }
+
+  /** A new folder has no note that could let its name out or keep it. Any note in it or below, whatever it is, ends that. */
+  private empty(folder: string) {
+    for (const path of this.listed!.notes) if (path.startsWith(`${folder}/`)) return false;
+    // The disk is asked for the name too, because one that ignores capitals has it under every spelling. Last whether the exclusions are still there: an excluded folder can be this one by now.
+    return !this.shelf.gone([folder]).length && this.shelf.empty(folder) && this.finder.safe();
   }
 
   /** The finder's list can be behind the disk. So at least one note that lets the name of its folder out has to be there, as it was read. Its path being real makes the folder real too. */
@@ -458,7 +465,7 @@ export class NotesConnector implements Connector {
     if (closed === 'unreadable' && checked.length) return NOT_READ;
     if (this.age !== since || (closed && checked.length)) return 'What you allowed for notes changed, so nothing was sent.';
     for (const it of checked) {
-      if ('folder' in it) { if (this.folder(it.folder, folders) || !this.carried(it.folder, folders)) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, folders) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
+      if ('folder' in it) { if (this.folder(it.folder, folders) || (this.finder.holds(it.folder, folders) && !this.carried(it.folder, folders))) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, folders) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
     }
     // Last, because only this asks the disk, and nothing is waited for between it and the send.
     if (checked.length && (this.followed !== this.used || !this.finder.safe())) return this.checking() ? CHECKING : this.closed(who) === 'unreadable' ? NOT_READ : UNSURE;
