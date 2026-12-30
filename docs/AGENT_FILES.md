@@ -23,7 +23,7 @@ Before the pilot, verify the screen with an append, a new note and a replacement
 
 ## Response
 
-Use `CHANGE_SCHEMA` exported by `src/agent-files/index.ts`. Require one JSON object, no explanation or code fence around it. `reply` is plain text for the user and always there, `""` if there is nothing to say. Every operation has all six keys. Use JSON null for unused scalars and an empty list unless explicitly removing a property. The IDs below stand for the actual opaque IDs from the packet.
+Use `CHANGE_SCHEMA` exported by `src/agent-files/index.ts`. Require one JSON object, no explanation or code fence around it. `reply` is plain text for the user and always there. It names every part of the task that was not done, and why. `""` is accepted, and the run then says that the agent didn't say whether it finished everything. Every operation has all six keys. Use JSON null for unused scalars and an empty list unless explicitly removing a property. The IDs below stand for the actual opaque IDs from the packet.
 
 ```json
 {"reply":"Which day is the handoff?","operations":[

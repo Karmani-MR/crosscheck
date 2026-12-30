@@ -20,6 +20,8 @@ const EARLIER = { part: 4000, all: 24000 };
 const LATEST = 5;
 /** In every message of a run that changed nothing, and in no other. Runs of 0.3.0 have it too, so it tells them apart. */
 const UNCHANGED = 'No notes were changed';
+/** Nothing here compares the task with the changes, so without a reply only this is known. */
+const UNSAID = "The agent didn't say whether it finished everything.";
 const CLOSED = 'Crosscheck is closing.';
 const NO_ROOM = 'The history of changes on this computer has no room for this run, so it cannot start. Nothing was sent. Pick fewer notes, or make room in the history first.';
 const OFF = 'Turn agents on in the settings first.';
@@ -522,6 +524,7 @@ export class AgentRuns implements Agents {
       message: active ? '' : [
         run.message, receipt && (entries.length || !spoke) && summary(receipt, run.stage === 'stopped' && !run.message),
         (refused || (receipt && !entries.length && spoke)) && `${UNCHANGED}.`,
+        run.stage === 'answered' && run.agentId && !spoke && !refused && UNSAID,
         lost(run) ? 'The reply could not be read.' : run.replyLength && `The reply had ${run.replyLength.toLocaleString('en')} characters, so only its beginning was kept.`,
       ].filter(Boolean).join(' '),
       reply: active ? '' : run.reply ?? '', noteChanges, leftOut: keptOut(run),
@@ -614,7 +617,7 @@ function summary(receipt: Receipt, stopped: boolean) {
     say(count(e => e.state === 'conflict' || e.state === 'stopped'), '1 change was not finished. It says why below.', '# changes were not finished. Each says why below.'),
     say(count(e => e.state === 'interrupted' || e.steps.some(s => s.state === 'uncertain')), '1 change was cut off. Check its note.', '# changes were cut off. Check their notes.'),
   ].filter(Boolean);
-  return entries.length ? parts.join(' ') : 'The agent found nothing to change.';
+  return entries.length ? parts.join(' ') : 'The agent proposed no change.';
 }
 
 const UNREADABLE = 'The list of agents on this computer cannot be read, so agents stay off. Nothing in it was changed.';

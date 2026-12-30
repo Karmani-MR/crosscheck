@@ -33,7 +33,7 @@ test('What is on screen is what Codex gets, with its tools off, and nothing befo
 test('Changes are made without asking, shown whole, and undone one by one', async t => {
   const s = setup(t, both), { run: done, runId } = await s.go();
   assert.equal(done.state, 'done');
-  assert.equal(done.message, 'Changed 1 note. Created 1 note.');
+  assert.equal(done.message, "Changed 1 note. Created 1 note. The agent didn't say whether it finished everything.");
   assert.match(s.read(monday), /- Owner: Ana\./);
   assert.deepEqual(done.changes[0]!.steps.map(x => [x.path, x.before, x.after]), [[monday, text, s.read(monday)]]);
   assert.equal(done.changes[1]!.steps[0]!.before, null);
@@ -161,7 +161,7 @@ test('Closed after an undo and before its change was marked: the run says undone
   const run = s.last(s.reopen());
   assert.equal(run.changes[0]!.state, 'undone');
   assert.equal(run.changes[0]!.canUndo, false);
-  assert.equal(run.message, 'Created 1 note. 1 change was undone.');
+  assert.equal(run.message, "Created 1 note. 1 change was undone. The agent didn't say whether it finished everything.");
 });
 
 test('Closed in the middle of an undo, and the note edited since: undoing the run does not say that all is undone', async t => {

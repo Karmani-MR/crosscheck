@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { FileGate } from '../agent-files';
 
 const RULES = `Answer with one JSON object and nothing else: {"reply":"...","operations":[...]}.
-reply is for the user, in plain text and in the language of the task, with at most 4,000 characters: a short report, an answer or a question. Do not say that a change was made. The user sees what was really changed beside your reply. Use "" if there is nothing to say.
+reply is for the user, in plain text and in the language of the task, with at most 4,000 characters: a short report, an answer or a question. Do not say that a change was made. The user sees what was really changed beside your reply. Name every part of the task that you did not do or that is missing in operations, and why. If no part is missing, say so in one short sentence.
 operations are the changes you propose. Each one has all six keys: kind, file, folder, name, text, removeProperties. Use null for what an operation does not need, and [] for removeProperties unless you remove properties. At most 24 operations, and only one for each note. An empty list means that nothing needs to change.
 - append: file is the ID of a note, text is what to add at its end.
 - replace: file is the ID of a note, text is the whole new note. Keep every line you were not asked to change exactly as it is. Properties you leave out are kept. Name the ones to remove in removeProperties.

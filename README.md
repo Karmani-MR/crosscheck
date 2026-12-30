@@ -157,7 +157,7 @@ Earlier messages of the same agent go along too: the latest five that fit in 24,
 - A message you keep out stays out of every later task until you add it back.
 - Messages from 0.3.0 are never sent along, because they hold no list of the notes behind them.
 
-A reply is only text. It can be wrong, or say that something was changed when it was not. What was changed is listed beside it, from Crosscheck's own record.
+A reply is only text. It can be wrong, or say that something was changed when it was not. What was changed is listed beside it, from Crosscheck's own record. The agent is asked to name every part of the task it did not do, and why. Crosscheck does not check that. If there is no reply, the run says: "The agent didn't say whether it finished everything."
 
 Codex gets a fixed reply format with it, and adds its own instructions, your global `AGENTS.md`, if you have one, and [some details of its own](#what-is-sent-where). Its memory is always off for agents. Codex runs with the same settings as for a chat, so the same limits apply: see [What each tool can still reach](#what-each-tool-can-still-reach).
 

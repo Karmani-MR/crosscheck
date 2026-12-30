@@ -84,7 +84,28 @@ test('Characters nobody can see are taken out of a reply, and an empty one is no
   assert.equal(run.reply, 'One two\nthree é 👩‍🚀 \u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}');
   assert.deepEqual(hiddenCharacters(run.reply), []);
   const { run: empty } = await again(s, id, () => says(' \u2066 \n'));
-  assert.deepEqual([empty.reply, empty.message], ['', 'The agent found nothing to change.']);
+  assert.deepEqual([empty.reply, empty.message], ['', "The agent proposed no change. The agent didn't say whether it finished everything."]);
+});
+
+test('A part of the task the agent left out: its own words stand beside what was done, or the run says that it said nothing', async t => {
+  const task = 'Add Ana as the owner, make a note for June and delete the April note.', left = 'I did not propose to delete the April note, because it is only for reading.';
+  const two = (p: string) => [op('append', { file: ids(p).file, text: '- Owner: Ana.' }), op('create', { folder: ids(p).folder, name: 'June.md', text: '# June' })];
+  const s = setup(t, p => says(left, ...two(p))), id = s.on();
+  const plan = value(s.agents.prepare({ agent: id, task, notes: [monday, april] }));
+  assert.match(plan.text, /Name every part of the task that you did not do or that is missing in operations, and why\./);
+  value(s.agents.run(plan)); await s.begun(); s.release(); await s.over();
+  assert.deepEqual([s.last().state, s.last().message, s.last().reply], ['done', 'Changed 1 note. Created 1 note.', left]);
+  // The same answer without a word. Nothing guesses which part is missing.
+  const silent = setup(t, p => says('', ...two(p))), { run } = await silent.go();
+  const said = "Changed 1 note. Created 1 note. The agent didn't say whether it finished everything.";
+  assert.deepEqual([run.state, run.message, run.reply], ['done', said, '']);
+  silent.close();
+  const again = silent.reopen();
+  assert.equal(silent.last(again).message, said);
+  // A reply that was lost is something else.
+  s.close();
+  rmSync(join(repliesDir(s), readdirSync(repliesDir(s))[0]!));
+  assert.equal(s.last(s.reopen()).message, 'Changed 1 note. Created 1 note. The reply could not be read.');
 });
 
 test('A very long reply is cut, which is said, and its changes still count', async t => {
