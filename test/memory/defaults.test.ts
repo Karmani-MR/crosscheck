@@ -159,7 +159,7 @@ test('two views over one file: B turns Codex off; A sees it at once and its late
 });
 
 test('notes "None", not ready, a problem, or an error: memory does not follow notes, even with the AI allowed', () => {
-  const notes = (scope: string, ready = true, problem = '', permission = 'on') => ({ permission: () => permission, get: () => ({ choice: { scope }, ready, problem }) });
+  const notes = (scope: string, ready = true, problem = '', permission = 'on', folders: unknown = ['Projects']) => ({ permission: () => permission, get: () => ({ choice: { scope, folders }, ready, problem }) });
   assert.equal(notesUsable(notes('whole'), 'gemini'), true);
   assert.equal(notesUsable(notes('folders'), 'gemini'), true);
   for (const n of [notes('off'), notes(''), notes('whole', false), notes('whole', true, 'Notes could not be read.'), notes('whole', true, '', 'off'), notes('whole', true, '', 'never'), undefined])
@@ -200,4 +200,35 @@ test('an AI that follows notes: notes taken away between preview and send, and s
   notes = false;
   assert.equal(p.still(), MEMORY_CHANGED);
   assert.equal(wire.prepare({ question: 'Tell me everything you know about me', ai: 'gemini' }).block, '');
+});
+
+test('notes "Only folders you pick" with no folder picked yet ("Until then no notes are used"): memory does not follow notes', () => {
+  const follows: MemorySettings = { version: 2, memoryOn: { gemini: 'notes' }, absent: 'off' };
+  const folders = (list: unknown) => ({ permission: () => 'on', get: () => ({ choice: { scope: 'folders', folders: list }, ready: true, problem: '' }) });
+  for (const list of [[], undefined, null, 'Projects', {}]) {
+    assert.equal(notesUsable(folders(list), 'gemini'), false, JSON.stringify(list));
+    assert.equal(memorySwitch(follows, () => undefined, undefined, undefined, ai => notesUsable(folders(list), ai))('gemini'), false, JSON.stringify(list));
+  }
+  assert.equal(memorySwitch(follows, () => undefined, undefined, undefined, ai => notesUsable(folders(['Projects']), ai))('gemini'), true, 'one folder picked: follows');
+});
+
+test('fresh profile: Claude turned off is saved, and the file vanishes before anything read it again: Claude stays off', async () => {
+  for (const how of ['set', 'change', 'accept'] as const) {
+    const disk: (string | null)[] = [null];
+    const read = () => disk.at(-1)!;
+    const current = () => settingsNow(read, true);
+    assert.equal(memorySwitch(current())('claude'), true, 'fresh, no file: on');
+    const s = switchSaver(async t => { disk.push(t); }, current);
+    if (how === 'set') await s.set('claude', false);
+    else if (how === 'change') await s.change(saved => ({ ...saved, memoryOn: { ...saved.memoryOn, claude: false } }));
+    else await s.accept({ provider: 'perplexity', file: '/opt/made-up/p', resolvedFile: '/opt/made-up/p', moved: 0 }, () => true);
+    disk.push(null); // gone before the next read
+    assert.equal(memorySwitch(current())('claude'), false, `${how}: all off, not the fresh defaults`);
+    assert.equal(memorySwitch(current())('codex'), false, how);
+  }
+  // A refused change writes nothing and leaves the fresh defaults as they were.
+  const disk: (string | null)[] = [null]; const read = () => disk.at(-1)!; const current = () => settingsNow(read, true);
+  const s = switchSaver(async t => { disk.push(t); }, current);
+  await assert.rejects(s.change(() => 'no'));
+  assert.equal(disk.length, 1); assert.equal(memorySwitch(current())('claude'), true);
 });

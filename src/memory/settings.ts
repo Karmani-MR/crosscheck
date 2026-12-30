@@ -86,9 +86,12 @@ export function readSettings(text: string | null, fresh = true): MemorySettings 
 }
 /** Readers that have seen a settings file this session: after that, a missing file is not a fresh profile but all off. */
 const seenFile = new WeakSet<object>();
+/** While a saver reads before writing: the readers it used, so they count as having seen a file once it writes one. */
+let reading: Set<object> | undefined;
 /** The settings as they are on disk now. `readText` throws when it can't tell: broken, all off. Once it gave a file, a missing one reads as all off. */
 export function settingsNow(readText: () => string | null, fresh: boolean): MemorySettings {
   try {
+    reading?.add(readText);
     const text = readText();
     if (text !== null) seenFile.add(readText);
     return readSettings(text, fresh && !seenFile.has(readText));
@@ -96,13 +99,13 @@ export function settingsNow(readText: () => string | null, fresh: boolean): Memo
 }
 
 /** What memory asks of the notes: may this AI get notes now, and are any notes in use at all. Any doubt: no. */
-export interface NotesNow { permission(ai: AiId): string; get(): { choice: { scope: string }; ready: boolean; problem: string } }
-/** True only if this AI may get notes and some notes may be used now (not "None", loaded, no problem). Any error: false. */
+export interface NotesNow { permission(ai: AiId): string; get(): { choice: { scope: string; folders?: unknown }; ready: boolean; problem: string } }
+/** True only if this AI may get notes and some notes may be used now (not "None", not "Only folders you pick" with no folder picked, loaded, no problem). Any error: false. */
 export function notesUsable(notes: NotesNow | undefined, ai: AiId): boolean {
   try {
     if (!notes || notes.permission(ai) !== 'on') return false;
     const g = notes.get();
-    return g.ready === true && !g.problem && (g.choice?.scope === 'whole' || g.choice?.scope === 'folders');
+    return g.ready === true && !g.problem && (g.choice?.scope === 'whole' || (g.choice?.scope === 'folders' && Array.isArray(g.choice.folders) && g.choice.folders.length > 0));
   } catch { return false; }
 }
 
@@ -137,8 +140,13 @@ export function switchSaver(write: (text: string) => Promise<void>, start: Memor
     const run = queue.then(async () => {
       // Read as saved now. A text that can't be read: as last saved here.
       if (readAsync && now) try { now = readSettings(await readAsync(), false); } catch { /* as last saved here */ }
-      const next = edit(read());
+      const used = new Set<object>(); reading = used;
+      let saved: MemorySettings; try { saved = read(); } finally { reading = undefined; }
+      const next = edit(saved);
       if (typeof next === 'string') throw new Error(next);
+      // From the first save on, the file counts as seen: if it vanishes later, all off, never the fresh defaults again. Marked before the write,
+      // so a read while the write is on its way can't bring the defaults back either.
+      for (const r of used) seenFile.add(r);
       const clean = normalSettings(next); await write(JSON.stringify(clean)); if (now) now = clean;
     });
     queue = run.catch(() => {});
