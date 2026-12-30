@@ -3,6 +3,8 @@
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 const args = process.argv.slice(2), mode = process.env.FAKE_MODE ?? 'echo';
+// For any tool: keeps the very bytes of the question, and says nothing.
+if (mode === 'bytes' && args[1] !== 'status') { const all = []; for await (const chunk of process.stdin) all.push(chunk); writeFileSync(process.env.FAKE_PIDS, Buffer.concat(all)); process.exit(0); }
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 const answer = text => { emit({ type: 'item.completed', item: { type: 'agent_message', text } }); };
 const done = () => emit({ type: 'turn.completed', usage: {} });

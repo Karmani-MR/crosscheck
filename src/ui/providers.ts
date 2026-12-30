@@ -24,3 +24,14 @@ export function remedy(parent: HTMLElement, p: ProviderView, store: Store) {
   if (p.state === 'missing' && p.installUrl) actions.createEl('a', { text: `Get ${p.name}`, href: p.installUrl, attr: { target: '_blank', rel: 'noopener noreferrer' } });
   button(actions, { text: 'Check again', run: () => { void store.checkProvider(p.id); } });
 }
+
+/** A place for the tools that are not on this computer, closed unless there is nothing else. Its line names them. */
+export function tucked(parent: HTMLElement) {
+  const el = parent.createEl('details', { cls: 'crosscheck-absent' }), line = el.createEl('summary');
+  return { el, set(absent: ProviderView[], others: number) {
+    el.toggle(absent.length > 0);
+    const text = `Not found on this computer: ${absent.map(p => p.name).join(', ')}`;
+    if (!others && line.getText() !== text) el.open = true;
+    line.setText(text);
+  } };
+}

@@ -19,6 +19,10 @@ export interface Notes extends Pick<Connector, 'mayRead' | 'find' | 'open' | 'op
   subscribe(changed: () => void): () => void;
   /** Another one after each change of what may be used or who may get it, also one that was taken back. */
   version(): number;
+  /** Eligibility only. The caller separately verifies a fresh install or an
+   * explicit setup request. Unconfigured notes alone do not prove freshness. */
+  wholeVaultOffer?(): string | undefined;
+  enableWholeVault?(shown: string): Result<void>;
   choose(change: Partial<Choice>): Result<void>;
   startAgain(): Result<void>;
   retryLoad(): Result<void>;
@@ -39,6 +43,8 @@ export interface Notes extends Pick<Connector, 'mayRead' | 'find' | 'open' | 'op
   /** Why it is 'never', as a sentence. */
   never(ai: string, model?: string): string;
   allow(ai: string, on: boolean): Result<void>;
+  /** Bind a single confirmation to the recipient at warning open. */
+  reviewPerplexityNotes?(): (() => Result<void>) | undefined;
   mark(path: string, print: string): Result<void>;
   unmark(path: string): Result<void>;
   removed(chat: string): string[];

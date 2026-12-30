@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import promises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -46,6 +46,52 @@ test('Prompt text reaches the tool untouched and never appears as an argument', 
   assert.ok(!seen.args.join(' ').includes('rm -rf'));
   assert.equal(seen.args.at(-1), '-');
   assert.ok(!existsSync('/tmp/pwned'));
+});
+
+test('Tools without a format of their own get exactly the bytes of the question, and an empty folder', posixOnly, async () => {
+  const prompt = ' \n{"a":1}\r\n\ttabs, \u{1F30A} caf\u00e9 \u2028 \\ "quotes"\n\n';
+  for (const provider of [perplexity, codex, claude]) {
+    assert.deepEqual([provider.input, provider.files, provider.identityArgs], [undefined, undefined, undefined], provider.id);
+    const seen = path.join(box, `bytes-${provider.id}`);
+    await go('bytes', { provider, prompt }, { FAKE_PIDS: seen });
+    assert.ok(readFileSync(seen).equals(Buffer.from(prompt)), provider.id);
+  }
+});
+
+test('Perplexity with context goes only to the signed-in executable, whether selected or found on PATH', posixOnly, async () => {
+  const tool = path.resolve('test/fixtures/fake-tool.mjs');
+  const first = path.join(box, 'first'), second = path.join(box, 'second'), log = path.join(box, 'asked-path');
+  mkdirSync(first); mkdirSync(second);
+  const link = path.join(first, 'perplexity'), other = path.join(second, 'perplexity');
+  symlinkSync(tool, link);
+  symlinkSync(fake, other);
+  const host = (dir: string): Host => on('echo', { PATH: [dir, process.env.PATH].join(path.delimiter), FAKE_TOOL_LOG: log, FAKE_ASKED: log });
+  const expectedFile = realpathSync.native(tool);
+  const runBound = (more: Partial<RunInput>) => run({ provider: perplexity, prompt: 'example', timeoutSeconds: 10, host: host(first), expectedFile, ...more });
+  for (const file of ['', link]) {
+    const health = await check(perplexity, file, host(first));
+    assert.equal(health.state, 'signed-in');
+    assert.equal(health.resolvedFile, expectedFile);
+  }
+  const mismatch = await check(perplexity, '', host(second));
+  assert.ok(!('resolvedFile' in mismatch));
+  for (const change of [{ host: host(second) }, { file: other }, { expectedFile: '' }, { file: path.join(box, 'missing') }]) {
+    const outcome = await runBound(change);
+    assert.ok(outcome.status === 'failed' && outcome.notSent);
+    assert.doesNotMatch(outcome.message, /example|asked-path/);
+    assert.ok(!existsSync(log));
+  }
+  // Change the symlink after sign-in, in the last permission check.
+  const late = await runBound({ stillAllowed: () => {
+    const replacement = path.join(first, 'replacement');
+    symlinkSync(fake, replacement);
+    renameSync(replacement, link);
+    return undefined;
+  } });
+  assert.ok(late.status === 'failed' && late.notSent);
+  assert.ok(!existsSync(log));
+  assert.equal((await runBound({ file: tool })).status, 'answered');
+  assert.equal(JSON.parse(readFileSync(log, 'utf8')).prompt, 'example');
 });
 
 test('A model name cannot smuggle in another flag', posixOnly, async () => {
@@ -310,6 +356,8 @@ test('The process is on record before it can have read the question', posixOnly,
 
 test('Error text is stripped of keys, and working folders are removed', posixOnly, async () => {
   assert.equal(tidy('\u001b[31mBearer abcdef123 in /home/x/a sk-abcdefghijk', '/home/x'), 'Bearer [hidden] in ~/a [hidden]');
+  // Made up, in the shape of Google's keys and sign-in tokens.
+  assert.equal(tidy('key AIzaMadeUp_0123456789-abcdefghijklmnopqr and ya29.made-up_0123.abc, 400'), 'key [hidden] and [hidden], 400');
   for (const home of ['', '/']) assert.equal(tidy('/usr/bin/codex failed', home), '/usr/bin/codex failed');
   const own = mkdtempSync(path.join(box, 'tmp-')), before = process.env.TMPDIR;
   process.env.TMPDIR = own;

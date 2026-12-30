@@ -4,7 +4,7 @@ import { Gate, judge, opening, type Bounds } from './gate';
 import { LIMITS, asBlock, originOf, type Ask, type Finder, type Findings, type Found, type Shelf } from './index';
 import { hideKeys, warnings } from './private';
 import type { Paths, Raw } from './raw';
-import { isLockedOff, type AiInfo } from './locked';
+import { isContextLockedOff, setupModel, type AiInfo } from './locked';
 import { wholeLines } from './whole-lines';
 import { NO_LIST, NOT_SAVED, RESTART, WITH_NOTES, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from './sentences';
 
@@ -13,7 +13,7 @@ export interface Rules {
   /** Undefined until he has chosen. If he switched notes off: his exclusions, with `whole` false and no folders, so that the finder still notices what happens to them. Throws if it cannot be told what is excluded, and then nothing may be used. */
   bounds(): Bounds | undefined;
   /** Where the text of this AI goes, and whether it is a program he added. Undefined if there is no such AI, and then it gets nothing. */
-  about(ai: string): Pick<AiInfo, 'address' | 'program'> | undefined;
+  about(ai: string): (Pick<AiInfo, 'address' | 'program'> & { chatNotesConsent?: boolean; setupGrant?: boolean }) | undefined;
   /** Whether he allowed this AI to get notes. It cannot open one that is locked off. */
   allowed(ai: string): boolean;
   /** Notes he marked as always relevant, with the print of the text he saw. */
@@ -216,10 +216,11 @@ export class NotesConnector implements Connector {
   }
 
   /** Whatever he allowed. Asked again each time, because the address of an added AI can change. */
-  private locked({ ai, model }: Who) {
+  private locked({ ai, model, kind }: Who, eligibilityOnly = false) {
     let about: ReturnType<Rules['about']>;
     try { about = this.rules.about(ai); } catch { /* then nothing is known about it */ }
-    return !about || isLockedOff(ai, { ...about, model });
+    return !about || (about.setupGrant && !setupModel(model)) || isContextLockedOff(ai, { ...about, model }, 'chat-notes',
+      kind === 'chat' && (about.chatNotesConsent === true || (eligibilityOnly && about.chatNotesConsent === false)));
   }
 
   private listed?: { version: number; notes: Set<string>; folders: Set<string> };
@@ -420,7 +421,7 @@ export class NotesConnector implements Connector {
 
   private async packed(who: Who, kept: Kept[], room: number): Promise<Packed> {
     // Also for an AI without permission: it only learns that it got none, never that some were left out.
-    if (!kept.length) return { ok: true, lead: this.locked(who) ? WITHOUT_NOTES_LOCKED : WITHOUT_NOTES, block: '', notes: [], still: () => undefined };
+    if (!kept.length) return { ok: true, lead: this.locked(who, true) ? WITHOUT_NOTES_LOCKED : WITHOUT_NOTES, block: '', notes: [], still: () => undefined };
     const restart = (): Packed => ({ ok: false, changed: kept.map(({ path }) => ({ path, why: 'restart' })) });
     if (this.stale()) return restart();
     const changed: { path: string; why: Refusal | 'changed' }[] = [], notes: Pick<Found, 'name' | 'origin' | 'text' | 'shortened' | 'state'>[] = [];

@@ -9,6 +9,22 @@ export interface Placed { name: string; version: string; from: number; to: numbe
 interface Asked { model: string; notes?: Kept[]; edited?: boolean }
 interface Sent { context?: SentContext & { placed: Placed[] }; /** Right before the text leaves. Says why it may not, or nothing. It waits for nothing. */ still(): string }
 
+/** A Perplexity note grant is not a Send approval. Compare the entire visible
+ * packet to the one rebuilt inside the chat edit, not just a note substring.
+ * A stale note fence must not survive after the selection has been cleared. */
+export function checkPerplexityNotes(ask: { provider: string; packet: string; seen?: boolean; notes?: readonly Kept[]; memory?: string }, built: string, currentMemory = '') {
+  if (ask.provider !== 'perplexity') return '';
+  const fence = /<\/?notes-[a-f0-9]{16}(?:-\d+)?>/i;
+  const memory = /MEMORY-[0-9a-f]{16}/;
+  // Editing can remove both fences without removing the text between them.
+  if (!ask.notes?.length && !ask.memory && !currentMemory && !fence.test(ask.packet) && !fence.test(built)
+    && !memory.test(ask.packet) && !memory.test(built)) return '';
+  if (ask.seen !== true) return 'Review the full text before sending it to Perplexity.';
+  if (ask.packet !== built || (ask.memory ?? '') !== currentMemory || (ask.notes?.length && !fence.test(built)))
+    return 'Nothing was sent. Rebuild and review the text, or remove the notes and memories before editing it for Perplexity.';
+  return '';
+}
+
 /** `chat` is its file, because a new chat gets its name while the question is on its way. The notes for one question, checked again, and the check to repeat right before the text leaves. */
 export async function sentNotes(notes: Notes | undefined, ask: Asked, ai: string, chat: { readonly path: string }): Promise<Result<Sent>> {
   if (!notes) return { ok: true, value: { still: () => '' } };

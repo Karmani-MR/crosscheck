@@ -402,7 +402,13 @@ try {
 
   step('settings: a typed path is saved before the test question is asked');
   const settings = await o.openSettings(), codex = settings.locator('[data-provider="codex"]');
+  assert.equal(await codex.locator('input').isVisible(), false);
+  await codex.locator('summary').click();
   await codex.locator('input').fill('/opt/codex');
+  const previousTests = (await calls('testProvider')).length;
+  await codex.getByRole('button', { name: 'Test', exact: true }).click();
+  assert.equal(await codex.locator('.crosscheck-test pre').textContent(), 'Reply with the single word: ready');
+  assert.equal((await calls('testProvider')).length, previousTests);
   await codex.getByRole('button', { name: 'Send test question' }).click();
   await settings.locator('[data-provider="codex"][data-state="testing"]').waitFor();
   const order = await fake(f => f.calls.filter(c => c[1] === 'codex').map(c => c[0]));
@@ -432,6 +438,9 @@ try {
   let form = settings.locator('.crosscheck-own-form');
   const field = name => form.locator(`[data-own="${name}"]`);
   await form.getByRole('button', { name: 'Add an AI' }).click();
+  assert.equal(await form.locator('[data-own]').count(), 0);
+  await form.locator('select:not(.is-measuring)').selectOption({ label: 'Ollama' });
+  assert.equal(await field('url').isVisible(), false);
   assert.equal(await field('url').inputValue(), 'http://localhost:11434/v1');
   await form.locator('select:not(.is-measuring)').selectOption({ label: 'Another program' });
   await form.getByText('Never use a shell here').waitFor();
@@ -451,12 +460,15 @@ try {
   await fake(f => { f.refuse = ''; });
   await form.getByRole('button', { name: 'Save' }).click();
   const mine = again.locator('[data-provider="own-00000001"]');
-  await mine.getByText('/opt/mine --model {model} a b').waitFor();
+  assert.doesNotMatch(await mine.innerText(), /\/opt\/mine|--model/);
+  await mine.getByText('See the program and arguments').waitFor();
   await mine.getByText('Crosscheck cannot limit it.').waitFor();
   assert.deepEqual((await calls('saveOwn')).at(-1), ['saveOwn', { kind: 'program', name: 'Mine', file: '/opt/mine', args: ['--model', '{model}', 'a b'] }, '', 'own-00000001']);
   await mine.evaluate(el => el.scrollIntoView({ block: 'center' }));
   await o.shot(`ui-added-ai-${look}`, again);
   await mine.getByRole('button', { name: 'Edit' }).click();
+  assert.equal(await field('file').inputValue(), '/opt/mine');
+  assert.equal(await field('args').inputValue(), '--model\n{model}\na b');
   await field('name').fill('Renamed');
   await form.getByRole('button', { name: 'Save' }).click();
   await mine.getByText('Renamed (added)').waitFor();

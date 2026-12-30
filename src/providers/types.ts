@@ -33,6 +33,10 @@ export interface Provider extends Ai {
   macApp?: string;
   /** Found in what the real tool prints for `--version`, so another program is not taken for it. */
   identity: RegExp;
+  /** Asked for `identity` instead of `--version`, for a tool that prints only a number there. Must be free and must not start a sign-in. */
+  identityArgs?: string[];
+  /** Locate only on startup. Check explicitly before running status or model commands. */
+  manualCheck?: boolean;
   installUrl: string;
   /** Command the user runs in a terminal to sign in. Shown, never executed. */
   signInCommand: string;
@@ -45,6 +49,10 @@ export interface Provider extends Ai {
    * is deliberately not available here. Never read note content in this method.
    */
   args(options: RunOptions): string[];
+  /** Files the tool must find in the empty folder it starts in, by their path there. Never put question or note text in them. */
+  files?: Readonly<Record<string, string>>;
+  /** For a tool that takes the question in a format of its own. Without it the plain text is sent. */
+  input?(prompt: string, folder: string): Input;
   /**
    * The memory the tool keeps by itself, apart from the page. Off unless the user turns it on.
    * `off` and `on` say what each means. Without `on` it cannot be used, and `off` says why.
@@ -56,12 +64,30 @@ export interface Provider extends Ai {
   parser(): (line: string) => ProviderEvent[];
 }
 
+/** What goes to standard input, all of it by this one path. */
+export interface Input {
+  first: string;
+  /**
+   * For a tool that must be answered before it takes the question: what to write after this line of its output, if anything.
+   * It may throw, which ends the run. Without it, standard input is closed after `first`. With it, when the run ends.
+   */
+  next?(line: string): string | undefined;
+}
+
 /** `group` is a heading in the list. `called` is what a chat calls it, if its ID says little to a reader. */
 export interface Model { id: string; name: string; group?: string; called?: string }
 /** A menu label or its fallback ID can also end up in a saved chat. */
 export const MAX_MODEL_LENGTH = 256;
 /** It can become an argument, so it must never look like a flag. */
-export const isModelName = (name: string) => /^\w[\w./:@-]*$/.test(name);
+export const isModelName = (name: string) => /^\w[\w./:@-]*$/.test(name) && !looksLikeKey(name);
+
+/** A guard against obvious pastes, not a way to tell all keys from ordinary text. */
+export const KEY_SHAPE = /\b(?:sk|pplx|xai|gsk|gh[pousr]|github_pat|hf)[-_][\w-]{8,}|\bAIza[\w-]{12,}|\bya29\.[\w.-]+|\bEAA[\w-]{24,}/;
+export function looksLikeKey(value: string): boolean {
+  const key = (text: string) => KEY_SHAPE.test(text) || /\b(?:bearer\s+|(?:api[-_ ]?key|token|secret|password)(?:\s*[=:]\s*|\s+))\S{4,}/i.test(text);
+  if (key(value)) return true;
+  try { return value.includes('%') && key(decodeURIComponent(value)); } catch { return false; }
+}
 export type AuthState = 'signed-in' | 'signed-out' | 'unknown';
 /** `ended` is when the process is really gone, which can be a moment after it was stopped. */
 export interface ExecResult { code: number | null; stdout: string; stderr: string; ended?: Promise<void> }

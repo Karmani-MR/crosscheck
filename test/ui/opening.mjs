@@ -385,6 +385,7 @@ try {
   const adding = async s => {
     const form = s.locator('.crosscheck-own-form');
     await form.getByRole('button', { name: 'Add an AI' }).click();
+    await form.locator('select:not(.is-measuring)').selectOption({ label: 'Ollama' });
     await form.locator('[data-own="name"]').fill('Shop computer');
     const go = await hold('saveOwn');
     await form.getByRole('button', { name: 'Save' }).click();

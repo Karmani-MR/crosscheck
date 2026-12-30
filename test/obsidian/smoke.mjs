@@ -7,7 +7,18 @@ import { fakeCli, manifest, open, root, wait } from './harness.mjs';
 const alive = pid => { try { return !/\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
 const row = (s, id) => s.locator(`[data-provider="${id}"]`);
 const state = (s, id, value) => s.waitForSelector(`[data-provider="${id}"][data-state="${value}"]`, { timeout: 40000 });
-const useFake = async (s, id) => { await row(s, id).locator('input').fill(fakeCli); };
+const useFake = async (s, id) => {
+  const tool = row(s, id);
+  await tool.evaluate(el => { const folded = el.closest('.crosscheck-absent'); if (folded) folded.open = true; });
+  await tool.locator('summary').click();
+  await tool.locator('input').fill(fakeCli);
+};
+const testQuestion = async (s, id) => {
+  const tool = row(s, id);
+  await tool.getByRole('button', { name: 'Test', exact: true }).click();
+  assert.equal(await tool.locator('.crosscheck-test pre').textContent(), 'Reply with the single word: ready');
+  await tool.getByRole('button', { name: 'Send test question' }).click();
+};
 
 // 1. Real tools, exactly as found on this computer.
 let o = await open();
@@ -19,7 +30,7 @@ await o.shot('settings-dark', s);
 
 // 2. A stand-in tool answers through the real UI.
 await useFake(s, 'codex');
-await row(s, 'codex').getByRole('button', { name: 'Send test question' }).click();
+await testQuestion(s, 'codex');
 await state(s, 'codex', 'answered');
 await o.shot('settings-answered', s);
 assert.deepEqual(o.errors, []);
@@ -31,7 +42,7 @@ const pids = path.join(box, 'pids');
 o = await open({ env: { FAKE_MODE: 'stubborn', FAKE_PIDS: pids, TMPDIR: box }, dark: false });
 s = await o.openSettings();
 await useFake(s, 'codex');
-await row(s, 'codex').getByRole('button', { name: 'Send test question' }).click();
+await testQuestion(s, 'codex');
 for (let i = 0; i < 60 && !existsSync(pids); i++) await wait(100);
 await wait(1500);
 const running = readFileSync(pids, 'utf8').split(' ').map(Number);
@@ -58,7 +69,7 @@ assert.equal(answer.ok, false);
 assert.match(answer.message, /cannot write drafts/);
 assert.deepEqual(runs(), []);
 s = await o.openSettings();
-await row(s, mine).getByRole('button', { name: 'Send test question' }).click();
+await testQuestion(s, mine);
 const draft = () => path.join(box, runs()[0], 'answer');
 for (let i = 0; i < 100 && !(runs().length && existsSync(draft()) && readFileSync(draft(), 'utf8')); i++) await wait(100);
 assert.equal(readFileSync(draft(), 'utf8'), 'Half of an\n');

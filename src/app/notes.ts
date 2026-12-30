@@ -6,12 +6,14 @@ import { WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from '../context/sentences';
 import type { Kept, Refusal, Who } from '../context/contract';
 import { privateFolder } from './agent-log';
 import { fixedPaths } from './fixed-paths';
+import { DEFAULT_RECIPIENTS, defaultOffer, liveDefault } from './note-defaults';
 import { NoteRules, hasQuestions, recoveryMarker } from './note-rules';
 import type { Choices } from './note-shelf';
 import type { Notes, Question } from './notes-contract';
 import { FOR_NOW, NOT_STARTED, about, changedWords, neverWhy, pendingIdentity } from './notes-words';
 import { noteQuestions, notesFailed, refreshNotes, sharedNotes } from './shared-notes';
-import type { Result, Snapshot } from './store';
+import type { Result, Store } from './store';
+import { PerplexityRoute } from './notes-live';
 import { RESTART } from '../context/sentences';
 
 const attempt = <T>(run: () => T): Result<T> => { try { return { ok: true, value: run() }; } catch (error) { return { ok: false, message: (error as Error).message }; } };
@@ -22,23 +24,36 @@ type Shared = NonNullable<ReturnType<typeof sharedNotes>>;
 /** What the user allowed on this computer, and the way to the shared connector for the screen. */
 export class VaultNotes implements Notes {
   private rules: NoteRules;
+  private route: PerplexityRoute;
   /** Counts what is not kept in the rules and tells nobody when it changes, such as the template folder of another plugin. */
   private others = '';
   private count = 0;
   private listeners = new Set<() => void>();
 
-  constructor(private plugin: Plugin, private store: { get(): Snapshot; subscribe(changed: () => void): () => void }) {
+  constructor(private plugin: Plugin, private store: Pick<Store, 'get' | 'subscribe' | 'recipient'>) {
     const { adapter } = plugin.app.vault, base = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
     const problem = !base ? 'Notes can only be used from a vault on this computer.' : process.platform === 'win32' ? 'Notes cannot be used on Windows yet.' : '';
+    const revision = this.key('perplexity-chat-route-v1');
+    this.route = new PerplexityRoute(store, () => plugin.app.loadLocalStorage(revision), value => plugin.app.saveLocalStorage(revision, value));
     this.rules = new NoteRules({
+      checkingChat: () => this.route.checking(),
       folder: make => { if (problem) throw new Error(problem); return privateFolder(base, make); },
       existed: {
         get: () => !!plugin.app.loadLocalStorage(this.key(EXISTED)),
         set: on => plugin.app.saveLocalStorage(this.key(EXISTED), on),
       },
       questionsExist: () => hasQuestions(path.join(base, plugin.manifest.dir ?? `${plugin.app.vault.configDir}/plugins/${plugin.manifest.id}`)),
-      target: ai => { const view = this.view(ai); return view && (view.own ? JSON.stringify(view.own) : ai); },
+      target: ai => {
+        if (ai === 'perplexity') return this.route.target();
+        const view = this.view(ai);
+        return view && (view.own ? JSON.stringify(view.own) : ai);
+      },
+      chatConsent: {
+        read: () => plugin.app.loadLocalStorage(this.key('perplexity-chat-notes-v1')),
+        write: value => plugin.app.saveLocalStorage(this.key('perplexity-chat-notes-v1'), value),
+      },
       pendingIdentity: ai => pendingIdentity(this.store.get().providers, ai),
+      defaultRecipient: (ai, reviewing) => liveDefault(this.store, ai, reviewing),
       changed: () => refreshNotes(plugin.app),
       // If this cannot be told, the choices may be old ones.
       unsaved: recoveryMarker(() => plugin.app.loadLocalStorage(this.key(UNSAVED)), value => plugin.app.saveLocalStorage(this.key(UNSAVED), value)),
@@ -61,7 +76,12 @@ export class VaultNotes implements Notes {
       if (!scope && !excluded.length) return undefined;
       return { ...rest, excluded: [...new Set([...excluded, ...templateFolders(this.plugin.app)])], fixed: this.fixed() };
     },
-    about: ai => { const view = this.view(ai); return view && about(view); },
+    about: ai => {
+      const view = this.view(ai);
+      if (ai === 'perplexity' && view && !view.own) return { chatNotesConsent: this.rules.allowed(ai) };
+      if (view && this.rules.setupGrant(ai)) return { ...about(view), setupGrant: true };
+      return view && about(view);
+    },
     allowed: ai => this.rules.allowed(ai),
     always: () => this.rules.always(),
     // Asked with every question, also while notes are off, so it never fails. That the template folders cannot be told is a state like any other.
@@ -76,11 +96,19 @@ export class VaultNotes implements Notes {
   start() {
     const { plugin, rules } = this, { vault, workspace } = plugin.app;
     rules.load();
+    let checking = this.route.checking(), verified = this.route.observed();
     attempt(() => rules.reconcileProviders());
     plugin.register(rules.subscribe(() => this.emit()));
     // The store also speaks up for every step of a run, and each of ours starts a new search.
     let last = '';
     plugin.register(this.store.subscribe(() => {
+      const resolved = this.route.observed();
+      if ((checking && !this.route.checking()) || verified !== resolved) {
+        checking = false;
+        verified = resolved;
+        attempt(() => rules.reconcileProviders());
+        rules.touch();
+      }
       const { providers, settings: { folder, answers } } = this.store.get(), now = JSON.stringify([providers.map(({ id, name, own, model }) => [id, name, own, model]), folder, answers]);
       if (now !== last) { last = now; rules.checkPending(); this.emit(); }
     }));
@@ -93,7 +121,10 @@ export class VaultNotes implements Notes {
   }
   /** The address, the program or the model of an AI changed, or a folder of Crosscheck. Counted at once, so that a change that is taken back counts too. */
   touch() { this.rules.touch(); }
-  beforeProvider(ai: string, revoke: boolean) { return this.rules.beforeProvider(ai, revoke); }
+  beforeProvider(ai: string, revoke: boolean) {
+    if (ai === 'perplexity' && revoke && !this.route.invalidate()) return false;
+    return this.rules.beforeProvider(ai, revoke);
+  }
   version() { return this.choices.version(); }
 
   private emit() { for (const changed of [...this.listeners]) changed(); }
@@ -121,6 +152,22 @@ export class VaultNotes implements Notes {
   /** Fails if the finder cannot tell. */
   questions(): Question[] { return noteQuestions(this.plugin.app) ?? []; }
   subscribe(changed: () => void) { this.listeners.add(changed); return () => { this.listeners.delete(changed); }; }
+  wholeVaultOffer() {
+    try {
+      const { providers, ready } = this.store.get();
+      if (!ready || !this.shared || this.shared.needsRestart() || !this.rules.unconfigured() || this.questions().length) return;
+      if (!DEFAULT_RECIPIENTS.every(ai => liveDefault(this.store, ai, true))) return;
+      this.fixed();
+      templateFolders(this.plugin.app);
+      return defaultOffer(providers, this.version());
+    } catch { return; }
+  }
+  enableWholeVault(shown: string) {
+    return attempt(() => {
+      if (!shown || this.wholeVaultOffer() !== shown) throw new Error('Check your note settings again before allowing access.');
+      this.rules.enableWholeVault();
+    });
+  }
   choose(change: Parameters<Notes['choose']>[0]) { return attempt(() => this.rules.choose(change)); }
   startAgain() { return attempt(() => this.rules.startAgain()); }
   retryLoad() { return attempt(() => this.rules.retryLoad()); }
@@ -166,6 +213,14 @@ export class VaultNotes implements Notes {
 
   never(ai: string, model?: string) { const view = this.view(ai); return view ? neverWhy(view, view.model) || neverWhy(view, model) : ''; }
   permission(ai: string) { return this.never(ai) ? 'never' as const : this.rules.allowed(ai) ? 'on' as const : 'off' as const; }
+  reviewPerplexityNotes() {
+    const confirm = this.route.review();
+    if (!confirm) return;
+    return () => attempt(() => {
+      if (!confirm()) throw new Error('Perplexity settings changed or could not be verified. Review the warning again.');
+      this.rules.confirmPerplexityNotes();
+    });
+  }
   allow(ai: string, on: boolean): Result<void> { const message = on ? this.never(ai) : ''; return message ? { ok: false, message } : attempt(() => this.rules.allow(ai, on)); }
   mark(path: string, print: string) { return attempt(() => this.rules.mark(path, print)); }
   unmark(path: string) { return attempt(() => this.rules.unmark(path)); }

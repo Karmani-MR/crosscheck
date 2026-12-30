@@ -31,11 +31,15 @@ export interface SavedRun {
   took?: string[];
 }
 
-/** A private folder on this computer, outside the vault: it must not sync, and must outlive the plugin. Without `make`, an empty text if it is not there. */
-export function privateFolder(vault: string, make = true, env = process.env, home = homedir()): string {
+export function privatePath(vault: string, env = process.env, home = homedir()): string {
   const base = process.platform === 'darwin' ? path.join(home, 'Library/Application Support/Crosscheck')
     : path.join(env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(home, '.local/state'), 'crosscheck');
-  const folder = path.join(base, createHash('sha256').update(vault).digest('hex').slice(0, 16));
+  return path.join(base, createHash('sha256').update(vault).digest('hex').slice(0, 16));
+}
+
+/** A private folder on this computer, outside the vault: it must not sync, and must outlive the plugin. Without `make`, an empty text if it is not there. */
+export function privateFolder(vault: string, make = true, env = process.env, home = homedir()): string {
+  const folder = privatePath(vault, env, home);
   if (!make && !existsSync(folder)) return '';
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   return realpathSync.native(folder);

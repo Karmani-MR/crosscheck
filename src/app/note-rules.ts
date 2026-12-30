@@ -1,9 +1,11 @@
-import { existsSync, readdirSync, renameSync, readFileSync, lstatSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync, readFileSync, lstatSync, openSync, closeSync, fsyncSync, writeFileSync, linkSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { digest } from '../agent-files/guard';
 import { LIMITS } from '../context/index';
 import { entryOf } from '../context/named';
 import { saveFile } from './agent-log';
+import { DEFAULT_RECIPIENTS } from './note-defaults';
 
 /** What the user chose about his notes. */
 export interface Choice {
@@ -68,14 +70,24 @@ export function recoveryMarker(read: () => unknown, write: (value: string[] | nu
 export const hasQuestions = (folder: string) => readdirSync(folder).some(name => /^note-questions-.*\.json$/i.test(name));
 
 const KEPT = /^notes-damaged-.+\.json$/;
+const CHAT = 'perplexity';
+const SETUP_FAILED = 'Whole-vault setup was not applied. Restart Obsidian and check your note settings.';
+const setupPrint = (ai: string) => digest(JSON.stringify(['whole-vault-setup-v1', ai]));
+const NOT_GRANTED = 'Perplexity was not allowed. Check your notes settings and review the warning again.';
 
 export interface RulesHost {
   /** The private folder on this computer, outside the vault. Empty if it was never made. Throws if there cannot be one. */
   folder(make: boolean): string;
+  /** First launch check only. Preserve a saved binding, never authorize it. */
+  checkingChat?(): boolean;
   /** Where the text of an AI goes, or undefined if there is no such AI. */
   target(ai: string): string | undefined;
+  /** Local to this vault and device. A legacy provider switch has no matching confirmation. */
+  chatConsent?: { read(): unknown; write(value: string | null): void };
   /** Additional binding for recovery only. Undefined for a missing or locked switch. */
   pendingIdentity?(ai: string): string | undefined;
+  /** Only verified, unmodified built-ins can opt in through initial setup. */
+  defaultRecipient?(ai: string, reviewing: boolean): string | undefined;
   /** After every change of what is allowed, also one that takes something away and could not be saved. */
   changed(): void;
   /** Remembers, in another place than the file, that the last change is not in the file. Without it a restart would bring back what he took away. */
@@ -193,6 +205,8 @@ export class NoteRules {
   }
   private pin(choices: Saved, expected?: string[]) {
     for (const ai of Object.keys(choices.ais)) {
+      // A recovery button cannot substitute for a warning or initial setup.
+      if (ai === CHAT || choices.ais[ai] === setupPrint(ai)) continue;
       const pin = this.identity(ai);
       if (pin && !this.denied.has(ai) && this.matches(choices, ai) && (!expected || expected.includes(pin))) this.pins.set(ai, pin);
     }
@@ -255,7 +269,7 @@ export class NoteRules {
   reconcileProviders() {
     if (!this.saved || this.wanted) return;
     const ids = Object.keys(this.saved.ais);
-    if (ids.filter(ai => !this.allowed(ai)).length) this.save({ ais: { ...this.saved.ais } });
+    if (ids.filter(ai => !(ai === CHAT && this.host.checkingChat?.()) && !this.allowed(ai)).length) this.save({ ais: { ...this.saved.ais } });
   }
   checkPending(persist = true) {
     if (!this.wanted) return;
@@ -274,9 +288,13 @@ export class NoteRules {
     // access is already closed. Ordinary revocations need no finder to take effect.
     if (wanted || change.excluded !== undefined || widens(saved, change)) this.host.checkQuestions?.();
     if (wanted && !this.currentRecovery()) throw new Error(STALE);
+    if (!wanted && !this.currentDisk()) throw new Error(STALE);
     this.checkPending(false);
     if (granting) this.denied.delete(granting);
     const next = { ...wanted ?? saved, ...change }, counts = !!wanted || Object.keys(change).some(it => !UNCOUNTED.includes(it));
+    // A stale window can save an unrelated choice without ever asking allowed().
+    // Never copy its old grant back over a revocation in the other window.
+    if (granting !== CHAT && Object.hasOwn(next.ais, CHAT) && !this.host.checkingChat?.() && !this.matches(next, CHAT)) this.denied.add(CHAT);
     if (this.denied.size) next.ais = Object.fromEntries(Object.entries(next.ais).filter(([ai]) => !this.denied.has(ai)));
     if (wanted) {
       if (change.ais) this.pin(next);
@@ -288,9 +306,14 @@ export class NoteRules {
       if (!this.rememberPending(!!retry)) { this.touch(); throw new Error(UNSAVED); }
     }
     this.saved = narrower(saved, next);
+    const stale = new Error(STALE);
     try {
       this.host.existed?.set(true);
-      saveFile(file(this.host.folder(true)), next);
+      const folder = this.host.folder(true);
+      // Preparing the folder or recovery marker must not give a stale copy
+      // permission to overwrite another window's newer exclusions.
+      if (wanted ? !this.currentRecovery() : !this.currentDisk()) throw stale;
+      saveFile(file(folder), next);
       this.written = digest(JSON.stringify(next));
       // Preserve edits (including renamed paths) without authorizing the stale permissions.
       if (wanted && !retry) {
@@ -312,7 +335,9 @@ export class NoteRules {
       this.pins.clear();
       this.recoveryWarning = '';
       this.problem = '';
-    } catch {
+    } catch (error) {
+      // This is not a failed save to queue. Keep the other window's marker.
+      if (error === stale) throw stale;
       if (!wanted) {
         this.pin(saved);
         this.pin(next);
@@ -344,19 +369,84 @@ export class NoteRules {
     this.save(change.excluded?.length ? { ...change, cleared: undefined } : change);
   }
 
+  setupGrant(ai: string) { return this.saved?.ais[ai] === setupPrint(ai); }
+
+  /** Empty switches alone do not establish freshness: an explicit "off"
+   * also leaves no entry. Never offer to fill in an existing file. */
+  unconfigured() {
+    try {
+      if (!this.saved || this.written !== undefined || this.denied.size || this.saved.cleared || this.saved.scope
+        || !this.host.unsaved || !this.host.existed || !this.host.checkQuestions || !this.host.questionsExist
+        || this.host.existed.get() !== false || this.host.questionsExist() !== false || !this.currentDisk()) return false;
+      const folder = this.host.folder(false);
+      return !folder || !lastKept(folder);
+    } catch { return false; }
+  }
+
+  /** One publication, not a series of switch changes. A failed setup is never
+   * queued for Save again. The existed flag is deliberately conservative if
+   * publication fails: a restart then requires checking exclusions manually. */
+  enableWholeVault() {
+    try {
+      if (!this.unconfigured()) throw new Error();
+      this.host.checkQuestions!();
+      const folder = this.host.folder(true);
+      if (!folder || !this.unconfigured()) throw new Error();
+      const ais = Object.fromEntries(DEFAULT_RECIPIENTS.map(ai => {
+        if (this.host.target(ai) !== ai || !this.host.defaultRecipient?.(ai, true) || !this.identity(ai)) throw new Error();
+        return [ai, setupPrint(ai)];
+      }));
+      const next: Saved = { ...this.saved!, scope: 'whole', ais };
+      const text = JSON.stringify(next), print = digest(text);
+      this.host.existed!.set(true);
+      if (this.host.existed!.get() !== true || !this.currentDisk() || this.host.questionsExist!()) throw new Error();
+      publishFirst(file(folder), text);
+      this.written = print;
+      this.saved = next;
+    } catch { throw new Error(SETUP_FAILED); }
+    this.touch();
+  }
+
   /** Nothing is open until an AI is allowed. Fails if what is excluded cannot be told. */
   bounds() {
     if (!this.saved) throw new Error(this.problem || UNREADABLE);
+    if (!this.wanted && !this.currentDisk()) return { whole: false, folders: [], excluded: [...this.saved.excluded], chats: false };
     const { folders, excluded, chats, ais } = this.saved, scope = Object.keys(ais).some(ai => this.allowed(ai)) ? this.saved.scope : 'off';
     return structuredClone({ whole: scope === 'whole', folders: scope === 'folders' ? folders : [], excluded, chats });
   }
 
+  /** Check the actual file, not this window's copy. Either half of a revoke
+   * must suffice even if the other store silently ignored the change. */
+  currentDisk() {
+    if (this.problem || !this.saved || this.wanted) return false;
+    try {
+      const folder = this.host.folder(false), value = folder ? readChoices(folder) : undefined;
+      if ((value === undefined ? undefined : digest(JSON.stringify(value))) === this.written && !this.host.unsaved?.get()) return true;
+    } catch { /* An unreadable file or marker cannot authorize access. */ }
+    // Latch even if an old file is later put back. Permission checks never
+    // write or call listeners; invalidate outstanding previews synchronously.
+    this.problem = STALE;
+    this.count++;
+    return false;
+  }
+
   private matches(choices: Saved | undefined, ai: string) {
     const target = this.host.target(ai);
-    return target !== undefined && !!choices && Object.hasOwn(choices.ais, ai) && choices.ais[ai] === digest(target);
+    if (target === undefined || !choices || !Object.hasOwn(choices.ais, ai)) return false;
+    if (ai !== CHAT) {
+      if (choices.ais[ai] === digest(target)) return true;
+      return choices.ais[ai] === setupPrint(ai) && target === ai && !!this.host.defaultRecipient?.(ai, false) && this.currentDisk();
+    }
+    try {
+      const nonce = this.host.chatConsent?.read();
+      return typeof nonce === 'string' && !!this.identity(ai)
+        && choices.ais[ai] === digest(JSON.stringify(['chat-notes-v1', target, nonce]))
+        && this.currentDisk();
+    } catch { return false; }
   }
   allowed(ai: string) {
-    if (!this.saved || !Object.hasOwn(this.saved.ais, ai)) return false;
+    if (!this.saved || !Object.hasOwn(this.saved.ais, ai) || !this.currentDisk()) return false;
+    if (ai === CHAT && this.host.checkingChat?.()) return false;
     if (!this.matches(this.saved, ai) || (this.host.pendingIdentity && !this.identity(ai))) this.denied.add(ai);
     return !this.denied.has(ai);
   }
@@ -364,6 +454,13 @@ export class NoteRules {
   pendingChoice(ai: string) { if (this.pins.has(ai)) this.checkPending(false); return this.matches(this.wanted, ai); }
 
   allow(ai: string, on: boolean) {
+    if (this.saved && !this.wanted && !this.currentDisk()) throw new Error(STALE);
+    if (ai === CHAT) {
+      if (on) throw new Error(NOT_GRANTED);
+      this.denied.add(ai);
+      // Revocation in either store invalidates the pair, even if the other write fails.
+      try { this.host.chatConsent?.write(null); } catch { /* Still revoke in notes.json. */ }
+    }
     this.checkPending();
     const ais = { ...this.shown.ais }, target = this.host.target(ai);
     delete ais[ai];
@@ -373,6 +470,26 @@ export class NoteRules {
       ais[ai] = digest(target);
     }
     this.save({ ais }, undefined, on ? ai : undefined);
+  }
+
+  /** Only after explicit confirmation. A fresh random binding prevents a stale
+   * window or restored notes.json from reviving a previous permission. */
+  confirmPerplexityNotes() {
+    const { chatConsent } = this.host, target = this.host.target(CHAT);
+    if (!chatConsent || this.problem || !this.saved || this.wanted || target === undefined || !this.identity(CHAT)) throw new Error(NOT_GRANTED);
+    const nonce = randomUUID();
+    try {
+      if (!this.currentDisk()) throw new Error();
+      chatConsent.write(nonce);
+      if (chatConsent.read() !== nonce) throw new Error();
+    } catch { throw new Error(NOT_GRANTED); }
+    const print = digest(JSON.stringify(['chat-notes-v1', target, nonce]));
+    try { this.save({ ais: { ...this.saved.ais, [CHAT]: print } }, undefined, CHAT); }
+    catch (error) {
+      this.denied.add(CHAT);
+      try { if (chatConsent.read() === nonce) chatConsent.write(null); } catch { /* No matching grant. */ }
+      throw error;
+    }
   }
 
   always() { return structuredClone(this.shown.always); }
@@ -400,6 +517,18 @@ export class NoteRules {
 }
 
 const file = (folder: string) => path.join(folder, 'notes.json');
+/** A rename could overwrite another window's new file. Link a fully flushed
+ * private copy instead. Unsupported filesystems fail closed. Clean up only
+ * our own staging name, never an existing settings file. */
+function publishFirst(name: string, text: string) {
+  const stage = name + '.' + randomUUID();
+  const fd = openSync(stage, 'wx', 0o600);
+  try {
+    try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+    linkSync(stage, name);
+  }
+  finally { try { unlinkSync(stage); } catch { /* Does not undo publication. */ } }
+}
 function readChoices(folder: string): unknown {
   const name = file(folder);
   try { if (!lstatSync(name).isFile()) throw new Error(INACCESSIBLE); }

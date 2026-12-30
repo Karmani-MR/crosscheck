@@ -9,7 +9,7 @@ import type { Ask, Detail, Findings, Found } from './index';
  * Who asks, and the AI that would get the text. `folders` are an agent's own, and only ever narrow.
  * `model` is the one that would get it. An AI the user added gets nothing without it, because its model can be one of Perplexity's.
  */
-export interface Who { kind: 'chat' | 'agent' | 'call'; ai: string; model?: string; folders?: string[] }
+export interface Who { kind: 'chat' | 'agent' | 'call' | 'draft'; ai: string; model?: string; folders?: string[] }
 
 /** 'not-chosen': nothing chosen yet. 'confirm': an exclusion no longer names what it did. 'checking': the vault just changed, and he can try again in a moment; no error. 'ai': this AI may not get notes.
  * 'plugin-folder': Crosscheck cannot read its own folder in the vault, so it cannot tell which questions are open. He has none to answer then, and each new try looks again.

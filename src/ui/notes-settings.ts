@@ -1,9 +1,10 @@
-import { Setting, type App } from 'obsidian';
+import { Modal, Setting, type App } from 'obsidian';
 import { INACCESSIBLE, MISSING, sameForm, UNREADABLE, UNSAVED, UNSAVED_BEFORE } from '../app/note-rules';
 import type { Choice, Notes, Question as Asked } from '../app/notes-contract';
 import { CAN_MISS, noteName } from '../app/notes-words';
 import type { Result, Store } from '../app/store';
 import { Gate } from '../context/gate';
+import { PERPLEXITY_CAUTION } from '../context/locked';
 import { EXCLUDE_FOLDERS } from '../context/sentences';
 import { fill, list, named } from './dom';
 import { NoteModal, PathPicker } from './note-modals';
@@ -14,6 +15,32 @@ type Question = Asked & { unknown?: true };
 const FEW = 5;
 /** A question that has just changed is not answered by a press that was meant for the one before it. */
 const LOOK = 700;
+
+/** Opening this dialog changes nothing. Cancel gets focus, and neither a
+ * double-click nor a delayed callback on a closed dialog can authorize. */
+export class PerplexityNotesWarning extends Modal {
+  constructor(app: App, private approve: () => void) { super(app); }
+  onOpen() {
+    this.setTitle('Allow Perplexity to use selected notes in chat?');
+    const el = this.contentEl;
+    el.createEl('p', { text: PERPLEXITY_CAUTION });
+    el.createEl('p', { text: 'Turning this on sends nothing. You’ll review the exact text before sending.' });
+    const row = el.createDiv({ cls: 'modal-button-container' });
+    const cancel = row.createEl('button', { text: 'Cancel' });
+    const allow = row.createEl('button', { text: 'Allow selected notes' });
+    cancel.onclick = () => this.close();
+    allow.disabled = true;
+    el.win.setTimeout(() => { if (allow.isConnected) allow.disabled = false; }, LOOK);
+    allow.onclick = event => {
+      if (allow.disabled || !allow.isConnected || event.detail > 1) return;
+      allow.disabled = true;
+      this.close();
+      this.approve();
+    };
+    cancel.focus();
+  }
+  onClose() { this.contentEl.empty(); }
+}
 const OTHERS = "This service can pass your text on to other companies. Crosscheck can't see that.";
 const shown = (path: string) => path.replace(/\.md$/i, '');
 const quoted = (path: string) => `"${shown(path)}"`;
@@ -103,7 +130,7 @@ export class NotesSettings {
     const active = this.el.doc.activeElement, at = (active?.closest('[data-key]') as HTMLElement | null)?.dataset.key;
     let asked: Question[] = [], unknown = false;
     try { asked = notes.questions(); } catch { unknown = true; }
-    const ais = this.store.get().providers.map(({ id, name, own, model }) => ({ id, name, own: !!own, model, on: notes.permission(id) === 'on', never: notes.never(id, model) }));
+    const ais = this.store.get().providers.map(({ id, name, own, model, file }) => ({ id, name, own: !!own, model, file, on: notes.permission(id) === 'on', never: notes.never(id, model) }));
     if (this.leaving && !choice.excluded.includes(this.leaving) && !asked.some(it => it.entry === this.leaving)) this.leaving = '';
 
     if (problem !== UNREADABLE) this.clearing = false;
@@ -156,13 +183,34 @@ export class NotesSettings {
       this.scope(choice, some || !!problem);
       if (choice.scope === 'folders') this.folders(choice.folders);
     });
-    fill(parts.ais, [ais, pendingAis], () => {
+    fill(parts.ais, [ais, pendingAis, problem, ready, unknown], () => {
       const status = pendingAis ? 'No AI gets notes now. The switches show which AIs you will allow if Save again succeeds.' : 'Off until you turn it on.';
       new Setting(parts.ais).setName('Which AIs may get notes').setDesc(`${status} ${CAN_MISS}`).setHeading();
       for (const { id, name, own, model, on, never } of ais) {
         const checked = !never && (pendingAis ? pendingAis.includes(id) : on);
         const desc = never || [pendingAis && checked && 'Off now. Will be allowed after Save again.', own && OTHERS, own && !model && 'It gets notes only with a model you choose under the question.'].filter(Boolean).join(' ');
-        const setting = this.toggle(parts.ais, `ai:${id}`, name, desc, checked, to => { if (!to || this.noDraft()) this.say(notes.allow(id, to)); this.draw(); }, !!never);
+        const warn = id === 'perplexity' && !checked;
+        const blocked = !!never || (warn && (!notes.reviewPerplexityNotes || !!pendingAis || !!problem || !ready || unknown));
+        const setting = this.toggle(parts.ais, `ai:${id}`, name, desc, checked, to => {
+          if (to && !this.noDraft()) return;
+          if (to && id === 'perplexity') {
+            if (blocked || !warn) return;
+            const confirm = notes.reviewPerplexityNotes?.();
+            if (!confirm) {
+              this.say({ ok: false, message: 'Perplexity settings could not be verified. Check them and try again.' });
+              return;
+            }
+            new PerplexityNotesWarning(this.app, () => {
+              this.draw();
+              if (!this.open || !setting.settingEl.isConnected || !this.noDraft()) return;
+              this.say(confirm());
+              this.draw();
+            }).open();
+            return;
+          }
+          this.say(notes.allow(id, to));
+          this.draw();
+        }, blocked);
         setting.settingEl.dataset.permission = never ? 'never' : checked ? 'on' : 'off';
         setting.settingEl.dataset.activePermission = never ? 'never' : on ? 'on' : 'off';
       }

@@ -18,18 +18,19 @@ export const sharedFinder = (app: App) => sessions.get(app)?.opened?.finder;
 
 /**
  * Whether the name of this folder may go to the AI that drafts an agent. The agent being written has no folders yet, so this is
- * asked like a chat: only a folder with a note that AI may have. Asked as an agent without folders nothing passes, and asked with
+ * asked as a draft: only a folder with a note that AI may have, without any chat-only exception. Asked as an agent without folders nothing passes, and asked with
  * the folder itself, an empty one that nobody chose would pass. A no while there are no note settings.
  */
-export const mayNameForDraft = (app: App, folder: string, ai: string, model: string): boolean =>
-  sharedNotes(app)?.mayName(folder, { kind: 'chat', ai, ...(model && { model }) }).use === 'yes';
+export const mayNameForDraft = (app: App, folder: string, ai: string, model: string, purpose: 'draft'): boolean =>
+  purpose === 'draft' && sharedNotes(app)?.mayName(folder, { kind: purpose, ai, ...(model && { model }) }).use === 'yes';
 
 /**
  * The same names once more, by the disk: the connector's own last check, as for notes. `mayNameForDraft` answers from what was read
  * before, so a note that was just changed outside Obsidian can still count there. Make it when Ask is pressed, and ask it right before the send.
  */
-export function watchNamesForDraft(app: App, ai: string, model: string): (folders: readonly string[]) => boolean {
-  const notes = sharedNotes(app), still = notes?.watch({ kind: 'chat', ai, ...(model && { model }) });
+export function watchNamesForDraft(app: App, ai: string, model: string, purpose: 'draft'): (folders: readonly string[]) => boolean {
+  if (purpose !== 'draft') return () => false;
+  const notes = sharedNotes(app), still = notes?.watch({ kind: purpose, ai, ...(model && { model }) });
   return folders => {
     const [first, ...rest] = folders.map(folder => ({ folder }));
     if (!first) return true;
