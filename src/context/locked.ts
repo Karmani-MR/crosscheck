@@ -1,7 +1,7 @@
 /** What Crosscheck knows about an AI beyond its ID. `model` is the one that would get this text. */
 export interface AiInfo { address?: string; model?: string; program?: boolean }
 
-const PERPLEXITY = /perplexity|sonar|pplx/i;
+const PERPLEXITY = /perplexity|sonar|pplx|r1-1776/i;
 /** Names that leave it to somebody else which model gets the text, or that add a web search by another company. */
 const ANYONE = /^auto$|^openrouter\/|@preset\/|:online/i;
 
