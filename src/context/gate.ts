@@ -9,7 +9,7 @@ export interface Bounds {
   excluded: string[];
   /** More that is always excluded. Nobody checks whether it still exists, so nothing that comes from the settings belongs here. */
   fixed: string[];
-  /** Exclusions that match nothing or cannot be read, and that he has confirmed. Once one exists again, its confirmation has ended: the caller also takes it out of the saved list. */
+  /** Exclusions that match nothing, and that he has confirmed. One that cannot be read is never settled by this. Once one exists again, its confirmation has ended: the caller also takes it out of the saved list. */
   missing: string[];
   /** Whether other Crosscheck chats may be used. */
   chats: boolean;
@@ -21,12 +21,15 @@ const bare = (key: string) => key.split('/').map(part => part.replace(/[ .]+$/, 
 /** A backslash is a second way to write a folder, and a character that does not show makes one name look like another. An emoji keeps the ones it is made of. */
 export const oddPath = (path: string) => path.includes('\\') || invisible(path.replace(/\p{Zs}/gu, ' '));
 const HIDDEN_CHARS = new RegExp(`[${UNSEEN}]`, 'gu');
+/** Obsidian's own paths have no "./" in front. */
+const written = (raw: string) => raw.replace(/^\s*(?:\.[\\/]+\s*)+/, '');
 const within = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
 
 /** Decides by its path alone whether a note may be used. Nothing of a note is read before this. */
 export class Gate {
   private closed: string[] = [];
-  private bad: string[] = [];
+  /** Exclusions that cannot be read, such as "../x". They protect nothing as they are written, so he can only correct or remove them. */
+  readonly bad: string[] = [];
   private confirmed: Set<string>;
   private folded = new Map<string, string>();
   /** The vault's own list. A name in it may have a character that does not show, because he may have such a folder. */
@@ -39,7 +42,7 @@ export class Gate {
     for (const raw of [...bounds.excluded, ...bounds.fixed]) {
       if (!raw.trim()) continue; // An empty line in the settings names nothing.
       let key = '';
-      try { key = bare(protectedKey(raw)); } catch { /* It protects nothing as it is written, so it has to be confirmed. */ }
+      try { key = bare(protectedKey(written(raw))); } catch { /* It stays without a key, and nothing is known while it is there. */ }
       if (key) this.closed.push(key); else this.bad.push(raw);
     }
   }
@@ -47,13 +50,13 @@ export class Gate {
   get chosen() { return this.bounds.whole === true || this.bounds.folders.some(folder => !!folder.replace(/\//g, '')); }
   get chats() { return this.bounds.chats === true; }
 
-  /** Exclusions that name nothing in the vault any more. A renamed folder would lose its protection without a word. */
+  /** Exclusions that cannot be read, and those that name nothing in the vault any more. A renamed folder would lose its protection without a word. */
   unsure(there: Iterable<string>) {
     const exact = new Set(there);
     let loose: Set<string> | undefined;
     // Most are there just as they are written. Only for the others every name is compared loosely, and folded once.
-    const known = (raw: string) => exact.has(raw.split('/').map(part => part.trim()).filter(Boolean).join('/')) || (loose ??= new Set([...exact].map(path => this.fold(path)))).has(protectedKey(raw));
-    return [...this.bad.filter(raw => !this.confirmed.has(fold(raw))), ...this.bounds.excluded.filter(raw => {
+    const known = (raw: string) => exact.has(written(raw).split('/').map(part => part.trim()).filter(Boolean).join('/')) || (loose ??= new Set([...exact].map(path => this.fold(path)))).has(protectedKey(written(raw)));
+    return [...this.bad, ...this.bounds.excluded.filter(raw => {
       if (!raw.trim() || this.bad.includes(raw)) return false;
       // It exists again, so a later rename has to be confirmed anew.
       if (known(raw)) { this.confirmed.delete(fold(raw)); return false; }

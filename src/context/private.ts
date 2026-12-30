@@ -7,7 +7,7 @@ import { opening } from './gate';
  * without a limit where another part could match the same characters.
  *
  * Known to be missed: a name and a password without any label ("ada / otter77Q"), "Password hunter", "Password, hunter",
- * "Password? hunter", "[Password](hunter)", "The password is only hunter", two columns of backup codes, a second password
+ * "Password? hunter", "[Password](hunter)", "The password is only hunter", two columns of backup codes, a line end such as U+2028 inside a key, a second password
  * later in a sentence, wallet words and answers to security questions under other labels, letters of another alphabet that
  * look the same, and labels in languages that are not listed. `warnings` is the second net: whatever may hold a password
  * starts left out, so that he looks at the text first. It misses a name and a password without any label, "u: ada p: otter77Q"
@@ -98,8 +98,8 @@ function random(run: string) {
 }
 
 interface Plain { text: string; /** Where a character stands in the original. */ at(i: number): number }
-const SPACES = /[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, BLANK = /[\u115f\u1160\u2800\u3164\uffa0]/, GONE = new RegExp(`[${UNSEEN}]`, 'u'), MARK = /\p{M}/u;
-const ODD = new RegExp(`(?![\\t\\n\\r])[${UNSEEN}\\p{M}\\uff01-\\uff5e]`, 'u'), TWICE = new RegExp(`${BLANK.source}|\\p{M}`, 'u');
+const SPACES = /[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, BLANK = /[\u115f\u1160\u2800\u3164\uffa0\ue000-\uf8ff\ufffc]/, GONE = new RegExp(`[${UNSEEN}\ue000-\uf8ff\ufffc]`, 'u'), MARK = /\p{M}/u;
+const ODD = new RegExp(`(?![\\t\\n\\r])[${UNSEEN}\\ue000-\\uf8ff\\ufffc\\p{M}\\uff01-\\uff5e]`, 'u'), TWICE = new RegExp(`${BLANK.source}|\\p{M}`, 'u');
 
 /**
  * A key with something in it that does not show, or in full-width letters, is still a key. What looks blank may stand
@@ -223,12 +223,13 @@ function lines(text: string, add: Add) {
     if (columns.length ? tab ? line.includes('\t') : bars : bars || (line.length < 2000 && line.includes('\t'))) {
       const tabs: boolean = columns.length ? tab : !bars, cells = cellsOf(line, tabs);
       if (!columns.length) {
-        // A table of test results has a column "Pass" too.
-        columns = cells.flatMap(({ text: cell }, i) => cell.length < 60 && KEY_COLUMN.test(cell) && !(/^\s*pass\s*$/i.test(cell) && /\bfail/i.test(line)) ? [i] : []);
+        // A table of test results has a column "Pass" too. Looked up once, because a line can have very many cells.
+        const results = /\bfail/i.test(line);
+        columns = cells.flatMap(({ text: cell }, i) => cell.length < 60 && KEY_COLUMN.test(cell) && !(/^\s*pass\s*$/i.test(cell) && results) ? [i] : []);
         tab = tabs;
         if (columns.length || /^\s*(?:>\s?){0,9}\|/.test(line)) continue;
       } else {
-        for (const column of columns) { const cell = cells[column]; if (cell?.text.trim() && !/^[\s:-]+$/.test(cell.text)) add(start + cell.at + cell.text.length - cell.text.trimStart().length, cell.text.trim()); }
+        for (const column of columns) { const cell = cells[column]; if (!cell) break; if (cell.text.trim() && !/^[\s:-]+$/.test(cell.text)) add(start + cell.at + cell.text.length - cell.text.trimStart().length, cell.text.trim()); }
         continue;
       }
     } else columns = [];
@@ -310,7 +311,7 @@ const HEALTH = [
 // Whatever contains one of these is about passwords. The others count only where they stand as a label.
 const STRONG = `(?:${PASS}s?|(?<!\\p{L})(?:creds|credentials?|zugangsdaten|anmeldedaten|logindaten|geheimzahl(?:en)?|zugangscodes?|(?:door|gate|alarm|entry|unlock|security|verification|access|login|pin|t(?:ü|ue)r)[ _-]?codes?))`;
 const WEAK = '(?<!\\p{L})(?:log-?ins?|pins?|puk)', TELLS = `(?:${STRONG}|${WEAK})(?![\\p{L}])`, WITH = '(?:[ \\t](?:data|details|daten|info))?';
-const TELL = new RegExp(TELLS, 'giu'), IN_NAME = new RegExp(`${STRONG}(?![\\p{L}])|^(?:my |meine? )?(?:log-?ins?|pins?)${WITH}$`, 'iu');
+const TELL = new RegExp(TELLS, 'giu'), IN_NAME = new RegExp(`${STRONG}(?![\\p{L}])|^(?:my |meine? )?(?:log-?ins?|pins?)${WITH}$|(?<!\\p{L})log-?ins$`, 'iu');
 const OWN = '(?:(?:my|the|card|bank|sim|phone|door|meine?|die|der)[ \\t]){0,2}';
 const LABELS = [
   // A heading, and a short line of its own.
@@ -384,7 +385,9 @@ export function warnings(path: string, text: string): Warnings {
   const found = new Set<Detail>(), marked = new Map<number, number>(), name = path.split('/').at(-1)!.replace(/\.md$/i, '');
   for (const plain of plainly(`${name}\n${text}`)) for (const detail of details(plain.text)) found.add(detail);
   let place = path.replace(/\.md$/i, '').split('/').some(part => hideKeys(part).keys > 0 || part.includes(HIDDEN) || plainly(part).some(plain => named(plain.text)));
-  const mark = (at: number) => { const from = text.lastIndexOf('\n', at - 1) + 1, end = text.indexOf('\n', at), to = end < 0 ? text.length : end; if (at >= 0) marked.set(from, text[to - 1] === '\r' && to > from ? to - 1 : to); };
+  // A text with other line ends can be one long line here, so a line is looked up only once.
+  let last = -1, first = 0;
+  const mark = (at: number) => { if (at >= first && at <= last) return; const from = text.lastIndexOf('\n', at - 1) + 1, end = text.indexOf('\n', at), to = end < 0 ? text.length : end; first = from; last = to; if (at >= 0) marked.set(from, text[to - 1] === '\r' && to > from ? to - 1 : to); };
   let known = -1;
   for (const m of text.matchAll(SHOWS)) if (m.index > known) { mark(m.index); known = text.indexOf('\n', m.index); if (known < 0) break; }
   for (const plain of plainly(text)) {

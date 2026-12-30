@@ -34,7 +34,7 @@ const PLAIN = set('notes note meeting meetings talk talks letter letters plan pl
 const ME = set('me myself self ich'), ABOUT_HIM = new Set(OWN.slice(0, 6));
 
 /** What the name and the properties of a note say about whose it is. Its text says nothing here, because anyone can have written it. */
-export interface Card { names: string[]; kinds: string[]; name: string[]; /** It says that it is about him. */ mine: boolean; /** It names him, which says so only in a profile: a task can have `owner: me` too. */ hints: string[]; person: boolean; /** Who owns or wrote it. */ by: string[]; /** Saved from the web, where "About me" is about whoever wrote it. */ saved: boolean }
+export interface Card { names: string[]; kinds: string[]; name: string[]; /** It says that it is about him. */ mine: boolean; /** It names him, which says so only in a profile: a task can have `owner: me` too. */ hints: string[]; person: boolean; /** Who owns or wrote it, or whom it is from or for. */ by: string[]; /** Saved from the web, where "About me" is about whoever wrote it. */ saved: boolean }
 
 const value = (s: string) => s.trim().replace(/^["'](.*)["']$/, '$1').replace(/^\[\[([^\]|]*)(?:\|[^\]]*)?\]\]$/, '$1').trim();
 function properties(text: string) {
@@ -54,7 +54,7 @@ export function cardOf(path: string, text: string): Card {
   // A piece cut from a text keeps the whole text in memory, so what stays is copied.
   const copy = (list: string[]) => list.map(one => Buffer.from(one).toString());
   return {
-    names: copy([path.split('/').at(-1)!.replace(/\.md$/i, ''), ...of('title', 'alias', 'aliases')].filter(name => name.length < 200).slice(0, 20)), kinds: copy(kinds), name: copy(of('name', 'full name', 'person')), by: copy(of('owner', 'author', 'authors')), saved: fromWeb(text),
+    names: copy([path.split('/').at(-1)!.replace(/\.md$/i, ''), ...of('title', 'alias', 'aliases')].filter(name => name.length < 200).slice(0, 20)), kinds: copy(kinds), name: copy(of('name', 'full name', 'person')), by: copy([...of('owner', 'author', 'authors', 'candidate'), ...of('from', 'for').filter(who => /^[^\d]*\p{L}[^\d]*$/u.test(who))]), saved: fromWeb(text),
     mine: kinds.some(kind => ABOUT_HIM.has(kind)) || plain(of('about', 'self')).some(said => ME.has(said)) || plain(of('self')).includes('true'),
     hints: copy([...of('owner', 'person', 'name', 'full name'), ...kinds.filter(kind => ME.has(kind) || OWN.includes(kind))]),
     person: folders.some(folder => words(folder).some(word => OTHERS.has(word))) || kinds.some(kind => kind.split(' ').some(word => OTHERS.has(word))) || ['relationship', 'relation', 'how we met', 'met', 'contact'].some(key => all.has(key)),

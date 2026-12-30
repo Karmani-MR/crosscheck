@@ -30,7 +30,7 @@ test('nothing is read or found until he has chosen, and an empty choice is not e
     const shelf = shelfOf({ ...NOTES }), finder = new Finder(shelf);
     finder.use(bounds);
     await finder.ready();
-    assert.deepEqual(await finder.find(asking('rain policy')), { state: 'off', missing: [], building: false, broad: false, notes: [], refused: [] });
+    assert.deepEqual(await finder.find(asking('rain policy')), { state: 'off', missing: [], unreadable: [], building: false, broad: false, notes: [], refused: [] });
     assert.deepEqual([shelf.asked, shelf.linksOf], [[], []]);
   }
 });
@@ -265,7 +265,7 @@ test('7: a note that is left out cannot get into a block, and the error does not
   assert.ok(asBlock([added!]).includes('5550'));
 });
 
-test('6: an empty exclusion is ignored, and one that cannot be read can be confirmed', async () => {
+test('6: an empty exclusion is ignored, and one that cannot be read can only be corrected or removed', async () => {
   const files = { 'P/a.md': 'heron', 'Q/b.md': 'heron' };
   for (const list of ['excluded', 'fixed'] as const) {
     const { finder } = await finderOf(files, { [list]: ['', '  ', 'P'] });
@@ -274,11 +274,50 @@ test('6: an empty exclusion is ignored, and one that cannot be read can be confi
     finder.use(odd);
     await finder.ready();
     const stopped = await finder.find(asking('heron'));
-    assert.deepEqual([stopped.state, stopped.missing, stopped.notes], ['confirm', ['../x', '/'], []]);
-    finder.use({ ...odd, missing: ['../x', '/'] });
+    assert.deepEqual([stopped.state, stopped.missing, stopped.unreadable, stopped.notes], ['confirm', ['../x', '/'], ['../x', '/'], []]);
+    for (const one of ['../x', '/', '.', './', '..', 'P/../P', './../P']) {
+      finder.use({ ...odd, [list]: [one], missing: [one] });
+      await finder.ready();
+      const still = await finder.find(asking('heron'));
+      assert.deepEqual([still.state, still.unreadable, still.notes, await finder.open('P/a.md')], ['confirm', [one], [], undefined], one);
+    }
+    finder.use({ ...odd, [list]: ['P'] });
     await finder.ready();
     assert.deepEqual(await paths(finder, 'heron'), ['Q/b.md']);
   }
+});
+
+test('an exclusion written as "./X", "X/" or "/X" is read as X, also when it was confirmed before', async () => {
+  for (const one of ['./P', 'P/', '/P', '././P/', '.\\P', ' ./P']) for (const missing of [[], [one]]) {
+    const { shelf, finder } = await finderOf({ 'P/a.md': 'heron', 'Q/b.md': 'heron' }, { excluded: [one], missing });
+    assert.deepEqual([await paths(finder, 'heron'), await finder.open('P/a.md'), shelf.asked.includes('P/a.md')], [['Q/b.md'], undefined, false], one);
+  }
+  // One that names nothing can be confirmed, and the screen can tell it from one that cannot be read.
+  const { finder } = await finderOf({ 'Q/b.md': 'heron' }, { excluded: ['./Gone', '../x'] }), { missing, unreadable } = await finder.find(asking('heron'));
+  assert.deepEqual([missing, unreadable], [['../x', './Gone'], ['../x']]);
+  finder.use({ ...WHOLE, excluded: ['./Gone'], missing: ['./Gone'] });
+  await finder.ready();
+  assert.deepEqual(await paths(finder, 'heron'), ['Q/b.md']);
+});
+
+test('once the finder is closed during a search, it asks for no more links', async () => {
+  const { shelf, finder } = await finderOf({ 'Chat.md': '[[A]]', 'A.md': 'x [[B]]', 'B.md': 'x' }), read = shelf.read.bind(shelf), links = shelf.links.bind(shelf);
+  for (const at of ['Chat.md', 'A.md']) {
+    finder.use({ ...WHOLE, excluded: [] });
+    await finder.ready();
+    let closed = false, after = 0;
+    shelf.links = path => { if (closed) after++; return links(path); };
+    shelf.read = async (path, may) => { const text = await read(path, may); if (path === at) { finder.close(); closed = true; } return text; };
+    assert.equal((await finder.find(asking('xyzzy', { chat: 'Chat.md' }))).state, 'off');
+    assert.deepEqual([closed, after], [true, 0], at);
+    shelf.read = read; shelf.links = links;
+  }
+});
+
+test('a note of which only marks for missing parts would be left is not sent', async () => {
+  const long = (word: string) => `# ${word.repeat(40)}`, text = `${long('boat ')}\n#${long('sail ')}\n${'heron '.repeat(200)}`, { finder } = await finderOf({ 'A.md': text });
+  for (const room of [300, 320, 420, 700]) for (const { state, why, text: sent } of (await finder.find(asking('heron', { room }))).notes) assert.ok(state === 'left-out' ? why === 'no-room' : sent.includes('heron'), `${room} ${sent}`);
+  assert.deepEqual((await finder.find(asking('heron', { room: 300 }))).notes.map(n => [n.state, n.why]), [['left-out', 'no-room']]);
 });
 
 test('6: a renamed protected folder stops the finder, and a confirmation ends once the folder is back', async () => {

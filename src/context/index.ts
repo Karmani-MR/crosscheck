@@ -80,8 +80,10 @@ export interface Found {
 export interface Findings {
   /** Nothing chosen yet, or an exclusion that names nothing any more and has to be confirmed. */
   state: 'off' | 'confirm' | 'ready';
-  /** The exclusions to confirm. For the screen only, never for an AI. */
+  /** The exclusions to confirm or to correct. For the screen only, never for an AI. */
   missing: string[];
+  /** Those of `missing` that cannot be read. He can only correct or remove them: confirming them changes nothing. */
+  unreadable: string[];
   building: boolean;
   /** A question about himself, and no note about him is marked. The notes are then only a guess at which ones could be about him. */
   broad: boolean;
@@ -241,11 +243,11 @@ export class Finder {
 
   /** Fails if the vault's list cannot be read, because an empty list would look as if nothing fitted. */
   async find(ask: Ask): Promise<Findings> {
-    const none: Findings = { state: 'off', missing: [], building: false, broad: false, notes: [], refused: [] };
+    const none: Findings = { state: 'off', missing: [], unreadable: [], building: false, broad: false, notes: [], refused: [] };
     const gate = this.gate;
     if (!gate?.chosen) return none;
     const missing = this.check();
-    if (missing.length) return { ...none, state: 'confirm', missing };
+    if (missing.length) return { ...none, state: 'confirm', missing, unreadable: missing.filter(raw => gate.bad.includes(raw)) };
 
     this.start(); // After a failure something may still be waiting.
 
@@ -281,8 +283,10 @@ export class Finder {
       if (him) reason = him.reason;
       const print = digest(read.text), { personal, ...password } = reasons(path, read.text), known = saw === print;
       const full = notes.length >= LIMITS.notes || left < Math.min(LEAST, read.text.length);
-      const why = him?.why === 'other-person' ? him.why : from === 'always' && !known ? 'changed' as const : personal.length && !known ? 'personal' as const : him?.why ? him.why : full ? 'no-room' as const : undefined;
-      const chosen = chooseParts(read.text, Math.min(LIMITS.note, why ? LIMITS.note : left), weights);
+      let why = him?.why === 'other-person' ? him.why : from === 'always' && !known ? 'changed' as const : personal.length && !known ? 'personal' as const : him?.why ? him.why : full ? 'no-room' as const : undefined;
+      let chosen = chooseParts(read.text, Math.min(LIMITS.note, why ? LIMITS.note : left), weights);
+      // Nothing but marks for what is missing is no text.
+      if (!why && chosen.shortened && !chosen.parts.some(part => part.text.replaceAll('[…]', '').trim())) { why = 'no-room'; chosen = chooseParts(read.text, LIMITS.note, weights); }
       if (!why) left -= chosen.text.length;
       notes.push({ path, name: read.name, from, reason, state: why ? 'left-out' : 'included', ...(why && { why }), personal, ...password, ...chosen, size: chosen.text.length, whole: read.text.length, hidden: read.hidden, unseen: unseen(read.name + read.text), origin: originOf(read.text), print });
       return true;
@@ -315,7 +319,7 @@ export class Finder {
     // What may be used changed in the meantime, so nothing from before counts.
     if (run !== this.run) return this.find(ask);
     if (this.broken) throw new Error(NO_LIST);
-    return { state: 'ready', missing: [], building, broad: self && !marked && !ask.agent, notes, refused };
+    return { state: 'ready', missing: [], unreadable: [], building, broad: self && !marked && !ask.agent, notes, refused };
   }
 
   /** Notes that could be about him: first those that look like his, then those that may be about someone else, then what many notes link to. */

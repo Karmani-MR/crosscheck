@@ -4,7 +4,7 @@ import { Gate, judge, opening } from '../../src/context/gate';
 import { chooseParts } from '../../src/context/parts';
 import { hideKeys, personalDetails, unseen, warnings } from '../../src/context/private';
 import { LIFE } from './people';
-import { cases, keep, lost, MISSED, missed, UNNOTICED, unnoticed } from './key-forms';
+import { cases, keep, lost, MISSED, missed, more, moreMissed, moreUnnoticed, UNNOTICED, unnoticed } from './key-forms';
 import { WHOLE } from './rate';
 import { chance } from './vault';
 
@@ -73,6 +73,30 @@ test('a note written to slow the check down does not', () => {
     const time = performance.now() - start;
     assert.ok(time < 2500, `${JSON.stringify(part)} took ${time.toFixed(0)} ms`);
   }
+});
+
+test('a line of 1 MB with a label in every cell does not slow the check down', () => {
+  const size = 1_000_000, fill = (part: string, length = size) => part.repeat(Math.ceil(length / part.length));
+  const labels = ['pass', 'password', 'pin', 'key', 'token', 'secret', 'seed', 'login', 'wallet', 'code'];
+  const texts = [...['pass', 'password', 'key'].flatMap(label => ['|', '\t', ','].map(mark => `${mark}${label} `)), ...labels.map(label => `${label} \r`)].map(part => [part, fill(part)]);
+  // A very wide heading over very many short rows.
+  for (const row of ['\n|a', '\n||']) texts.push([`|pass ${row}`, fill('|pass ', size / 2) + fill(row, size / 2)]);
+  for (const [name, text] of texts) {
+    const start = performance.now();
+    warnings('Note.md', hideKeys(text!).text);
+    const time = performance.now() - start;
+    assert.ok(time < 6000, `${JSON.stringify(name)} took ${time.toFixed(0)} ms`);
+  }
+});
+
+test('an icon inside a label or a key does not save it', () => {
+  const token = make(`gh${'p_'}`, 30);
+  for (const odd of ['\ue000', '\uf8ff', '\ufffc']) for (const [text, secret] of [[`Pass${odd}word: hunter22`, 'hunter22'], [`Password:${odd}hunter22`, 'hunter22'], [`${token.slice(0, 12)}${odd}${token.slice(12)}`, token.slice(12)]]) assert.ok(!hideKeys(text!).text.includes(secret!), `${odd.charCodeAt(0).toString(16)} ${hideKeys(text!).text}`);
+});
+
+test('a folder or a note whose name ends in logins is about passwords', () => {
+  for (const path of ['Bank logins/Shop.md', 'Work/Shop logins.md', 'Logins/a.md']) assert.equal(warnings(path, 'Text.').passwordPlace, true, path);
+  for (const path of ['Login page design.md', 'Work/Blogins.md']) assert.equal(warnings(path, 'Text.').passwordPlace, undefined, path);
 });
 
 test('ordinary text is not taken for a key', () => {
@@ -212,6 +236,14 @@ test('a long note is cut to its fitting parts, with their headings, within the l
     assert.ok(cut.text.length <= limit && cut.parts.length > 0, `${cut.text.length} of ${limit}`);
     assert.ok(!/\p{Surrogate}/u.test(cut.text));
   }
+});
+
+test('known limit: what still gets through is on a list, and nothing is added to it', () => {
+  // A form that is hidden now has to stay hidden, and the counts may only go down.
+  assert.deepEqual([cases.length, MISSED.length, UNNOTICED.length, more.length], [149, 17, 3, 30]);
+  assert.deepEqual([missed().filter(([name]) => !MISSED.includes(name)), unnoticed().filter(([name]) => !UNNOTICED.includes(name))], [[], []]);
+  assert.deepEqual([moreMissed().filter(one => !more.slice(0, 10).includes(one)), moreUnnoticed().filter(one => !more.slice(0, 5).includes(one))], [[], []]);
+  assert.ok(missed().length <= 17 && unnoticed().length <= 3 && moreMissed().length <= 10 && moreUnnoticed().length <= 5);
 });
 
 test('every known way to write a key is hidden, apart from the written limits', () => {

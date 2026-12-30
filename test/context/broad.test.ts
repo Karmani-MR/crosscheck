@@ -86,16 +86,16 @@ test('a note about him that was saved from the web starts left out', async () =>
   const web = '---\nsource: https://example.org/anna\n---\nx', reason = 'saved from the web, so it may not be about you';
   for (const path of ['About me.md', 'My CV.md', 'Mira Sandoval.md', 'CV Mira Sandoval.md']) assert.deepEqual((await suggested({ [path]: web }, { me: ME })).list, [unsure(path, reason)], path);
   // Whatever else its source says, also the name of an AI.
-  for (const lines of ['author: Claude Dupont\nsource: https://example.org', 'source: https://example.org/claude-monet', 'source: https://chatgpt.com/share/1', 'url: www.example.org', 'via: example.org/anna', 'source:\n  - "https://example.org"'])
+  for (const lines of ['author: Claude Dupont\nsource: https://example.org', 'source: https://example.org/claude-monet', 'source: https://chatgpt.com/share/1', 'url: www.example.org', 'via: example.org/anna', 'source:\n  - "https://example.org"', 'site: https://example.org', 'website: example.org', 'clipped-from: https://example.org', 'source-url: https://example.org', 'source_url: https://example.org'])
     assert.deepEqual((await suggested({ 'About me.md': `---\n${lines}\n---\nx` })).list, [unsure('About me.md', reason)], lines);
-  for (const line of ['source: "[[Plan.md]]"', 'source: my diary', 'from: ada@example']) assert.deepEqual((await suggested({ 'About me.md': `---\n${line}\n---\nx` })).list, [included('About me.md')], line);
+  for (const line of ['source: "[[Plan.md]]"', 'source: my diary', 'from: 2026-03-01', 'for: 2027']) assert.deepEqual((await suggested({ 'About me.md': `---\n${line}\n---\nx` })).list, [included('About me.md')], line);
   assert.deepEqual((await suggested({ 'About me.md': 'My page is https://example.org' })).list, [included('About me.md')]);
   assert.deepEqual((await suggested({ 'People/About me.md': web })).list, [other('People/About me.md')]);
 });
 
 test('a note that looks like his, but that someone else owns or wrote, starts left out', async () => {
-  for (const who of ['owner: Anna Lee', 'author: Anna Lee', 'author: "[[Anna Lee]]"', 'authors: [Mira Sandoval, Anna Lee]', 'author:\n  - Anna Lee']) for (const path of ['My CV.md', 'Mira Sandoval.md']) assert.deepEqual((await suggested({ [path]: `---\n${who}\n---\nx` }, { me: ME })).list, [other(path)], who);
-  for (const who of ['owner: me', 'author: Mira Sandoval', 'author: "[[mira sandoval]]"', 'author:']) assert.deepEqual((await suggested({ 'My CV.md': `---\n${who}\n---\nx` }, { me: ME })).list, [included('My CV.md')], who);
+  for (const who of ['owner: Anna Lee', 'author: Anna Lee', 'author: "[[Anna Lee]]"', 'authors: [Mira Sandoval, Anna Lee]', 'author:\n  - Anna Lee', 'from: Anna Lee', 'for: "[[Anna Lee]]"', 'candidate: Anna Lee']) for (const path of ['My CV.md', 'Mira Sandoval.md']) assert.deepEqual((await suggested({ [path]: `---\n${who}\n---\nx` }, { me: ME })).list, [other(path)], who);
+  for (const who of ['owner: me', 'author: Mira Sandoval', 'author: "[[mira sandoval]]"', 'author:', 'from: me', 'candidate: Mira Sandoval']) assert.deepEqual((await suggested({ 'My CV.md': `---\n${who}\n---\nx` }, { me: ME })).list, [included('My CV.md')], who);
   // Nobody knows that this is him.
   assert.deepEqual((await suggested({ 'My CV.md': '---\nauthor: Mira Sandoval\n---\nx' })).list, [other('My CV.md')]);
   assert.deepEqual((await suggested({ 'Boiler.md': '---\nowner: Anna Lee\n---\nx' }, { me: ME })).list, []);

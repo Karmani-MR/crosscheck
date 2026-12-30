@@ -50,10 +50,24 @@ const why = (text: string) => warnings('Note.md', hideKeys(text).text).details, 
 export const UNNOTICED = ['user / password', 'p:', 'homoglyph'];
 export const unnoticed = () => missed().filter(([, text]) => !why(text).length);
 
+const D = 'Marlin58$k', F = 'copperfinch';
+/** Thirty more from a second independent review, each in an ordinary note. The first five get through in a note that starts included, the next five in one that starts left out. */
+export const more: [string, string][] = [
+  ['Alarm: 7391', '7391'], ['Safe combination: 12-34-56', '12-34-56'], [`My password hint: ${F}`, F], [`pass phrase = ${F} river ladder moss`, F], ['2FA backup: 583920, 471936, 205718', '583920'],
+  [`PW Fritzbox ${D}`, D], [`Netflix\nada@example.org\n${D}`, D], [`- **Bank login**: ada, ${D}`, D], [`- [ ] change password from ${D} to something new`, D], [`Apple ID ada@example.org → ${D}`, D],
+  [`Router admin password is written on the back: ${D}`, D], [`WLAN-Schlüssel: ${F}`, F], [`Wifi password\n\n${F}`, F], [`Password (old): ${D}\nPassword (new): copper99`, 'copper99'], [`Email: ada@example.org\nPass: ${F}`, F],
+  [`Login details for the bank:\nuser ada\npassword ${D}`, D], ['Bank PIN is 7391', '7391'], ['EC-Karte PIN 7391', '7391'], ['Door code: 7391#', '7391'], ['Türcode 7391', '7391'], ['SIM PUK: 73918264', '73918264'], [`Kennwort lautet jetzt ${D}`, D],
+  [`Benutzer: ada\nKennwort: ${F}`, F], [`PW=${F}`, F], [`user: ada pass: ${F}`, F], [`<password>${F}</password>`, F], [`\`\`\`\npassword\n${F}\n\`\`\``, F], [`| Account | Login | Secret |\n|---|---|---|\n| Bank | ada | ${F} |`, F], [`Password:: ${F}`, F], [`==Password== ${D}`, D],
+];
+const noted = (text: string) => hideKeys(`Zebra notes.\n${text}`).text;
+export const moreMissed = () => more.filter(([text, secret]) => noted(text).includes(secret));
+export const moreUnnoticed = () => moreMissed().filter(([text]) => !warnings('A/Zebra.md', noted(text)).details.length);
+
 if (process.argv[1]?.endsWith('key-forms.ts')) {
   for (const [name, text] of missed()) console.log('gets through', name, JSON.stringify(hideKeys(text).text), why(text).length ? `(starts left out: ${why(text).join(', ')})` : '(NOT NOTICED)');
   for (const text of lost()) console.log('loses words', JSON.stringify(text), '->', JSON.stringify(hideKeys(text).text));
   for (const text of keep) if (left(text)) console.log('starts left out', JSON.stringify(text));
   console.log(`${missed().length} of ${cases.length} get through, ${missed().filter(([, text]) => !left(text)).length} of them without a warning about passwords, ${unnoticed().length} in a note that starts included`);
+  console.log(`second review: ${moreMissed().length} of ${more.length} get through, ${moreUnnoticed().length} in a note that starts included`);
   console.log(`${lost().length} of ${keep.length} ordinary texts lose something, ${keep.filter(left).length} start left out`);
 }
