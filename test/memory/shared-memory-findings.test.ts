@@ -59,7 +59,7 @@ const baseCtx = (more: Record<string, unknown> = {}) => ({
   excluded: (p: string) => p.toLowerCase().startsWith('private/'),
   ownerNames: ['Marc'],
   standing: (p: string) => files.has(p) ? 'yes' : 'missing',
-  openForUser: (p: string) => files.has(p) ? { text: files.get(p)! } : undefined,
+  openForUser: (p: string) => files.has(p) ? { text: files.get(p)!, print: files.get(p)! } : undefined, stillForUser: (p: string, print: string) => files.get(p) === print ? undefined : 'Your vault changed.',
   ...more,
 });
 

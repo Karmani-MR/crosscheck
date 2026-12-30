@@ -26,7 +26,7 @@ let clock = Date.parse('2026-12-29T12:00:00Z');
 const now = () => new Date(clock += 60_000);
 const typed: Source = { kind: 'typed', path: '', origin: 'marc' };
 let cur = new Map<string, string>();
-const ctx = { excluded: () => false, ownerNames: OWNER, standing: (p: string) => cur.has(p) ? 'yes' : 'missing', openForUser: (p: string) => cur.has(p) ? { text: cur.get(p)! } : undefined };
+const ctx = { excluded: () => false, ownerNames: OWNER, standing: (p: string) => cur.has(p) ? 'yes' : 'missing', openForUser: (p: string) => cur.has(p) ? { text: cur.get(p)!, print: cur.get(p)! } : undefined, stillForUser: (p: string, print: string) => cur.get(p) === print ? undefined : 'Your vault changed.' };
 async function book(f = fakes(), vaultPath = '/vaults/test', chatFolder = 'Crosscheck') {
   return { f, b: await MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath, chatFolder, now }) };
 }
@@ -459,7 +459,7 @@ test('with the connector\'s standing(), memory reads no source note itself', asy
   const { b, f } = await book(); f.files.set('N.md', 'n');
   const m = await remember(b, 'From N.', { kind: 'note', path: 'N.md', origin: 'marc' });
   const reads: string[] = []; const read = f.vault.read; f.vault.read = async p => { reads.push(p); return read(p); };
-  assert.equal((await b.usable({ ...ctx, standing: () => 'yes', openForUser: () => ({ text: 'From N.' }) })).memories.length, 1);
+  assert.equal((await b.usable({ ...ctx, standing: () => 'yes', openForUser: () => ({ text: 'From N.', print: 'p' }), stillForUser: () => undefined })).memories.length, 1);
   assert.ok(!reads.includes('N.md'));
   assert.deepEqual((await b.usable({ ...ctx, standing: () => 'excluded' })).needsApproval.map(n => n.why), ['source-excluded']);
   assert.deepEqual((await b.usable({ ...ctx, standing: () => 'missing' })).needsApproval.map(n => n.why), ['paused']);
@@ -479,7 +479,7 @@ test('standing() reasons: only missing counts as deleted; yes still checks the n
   await remember(b, 'From N.', { kind: 'note', path: 'N.md', origin: 'marc' });
   for (const why of ['confirm', 'not-chosen', 'folder', 'unreadable', 'excluded'])
     assert.deepEqual((await b.usable({ ...ctx, standing: () => why })).needsApproval.map(n => n.why), ['source-excluded'], why);
-  assert.deepEqual((await b.usable({ ...ctx, standing: () => 'yes', openForUser: () => ({ text: '---\ncrosscheck-context: false\n---\nn' }) })).needsApproval.map(n => n.why), ['source-excluded']);
+  assert.deepEqual((await b.usable({ ...ctx, standing: () => 'yes', openForUser: () => ({ text: '---\ncrosscheck-context: false\n---\nn', print: 'p' }), stillForUser: () => undefined })).needsApproval.map(n => n.why), ['source-excluded']);
   assert.deepEqual((await b.usable({ ...ctx, standing: () => 'yes', openForUser: () => undefined })).needsApproval.map(n => n.why), ['source-excluded']);
 });
 

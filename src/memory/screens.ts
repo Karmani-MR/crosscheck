@@ -10,6 +10,7 @@ export const REFUSED: Record<string, string> = {
   'too-long': 'Keep a memory to one short fact, under 1,000 characters.',
   'excluded-source': "This note is left out of what Crosscheck may use, so it can't be a source.",
   'already-settled': 'This card was already saved or closed.',
+  'changed-while-saving': 'Your vault changed while this was being saved, so nothing was saved. Try again.',
   'memory-gone': 'The memory this corrects was forgotten, so there is nothing to correct.',
   'changed-since-shown': 'The note changed after you looked. Look again before approving.',
   missing: 'The note is missing.',

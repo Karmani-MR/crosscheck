@@ -10,7 +10,7 @@ function fakes() {
   return { files, vault, io };
 }
 let cur = new Map<string, string>();
-const ctx = { excluded: (p: string) => p.startsWith('Private/'), ownerNames: ['Sam'], standing: (p: string) => cur.has(p) ? 'yes' : 'missing', openForUser: (p: string) => cur.has(p) ? { text: cur.get(p)! } : undefined };
+const ctx = { excluded: (p: string) => p.startsWith('Private/'), ownerNames: ['Sam'], standing: (p: string) => cur.has(p) ? 'yes' : 'missing', openForUser: (p: string) => cur.has(p) ? { text: cur.get(p)!, print: cur.get(p)! } : undefined, stillForUser: (p: string, print: string) => cur.get(p) === print ? undefined : 'Your vault changed.' };
 const open = (f = fakes(), vaultPath = '/v') => MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath, chatFolder: 'Crosscheck' });
 
 test('write a memory: empty refused, then one press saves one, a second press does nothing', async () => {
@@ -195,9 +195,9 @@ test('Remember this cannot skip the check: opted-out notes and bare keys are ref
   const f = fakes(); const b = await open(f);
   f.files.set('Opt.md', '---\ncrosscheck-context: false\n---\nOwns a kayak.');
   assert.equal(typeof (await rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Opt.md' })), 'string');
-  const hidden = { ...ctx, openForUser: () => ({ text: 'Password: [hidden]' }) };
+  const hidden = { ...ctx, openForUser: () => ({ text: 'Password: [hidden]', print: 'p' }), stillForUser: () => undefined };
   assert.match(String(await rememberSelection(b, hidden, { selection: 'Blue-Horse-77', path: 'Keys.md' })), /key or password/);
-  const plainNote = { ...ctx, openForUser: () => ({ text: '- I like **rowing** a lot.' }) };
+  const plainNote = { ...ctx, openForUser: () => ({ text: '- I like **rowing** a lot.', print: 'p' }), stillForUser: () => undefined };
   assert.ok((await rememberSelection(b, plainNote, { selection: 'I like rowing a lot.', path: 'H.md', origin: 'marc' })) instanceof Card);
   assert.match(String(await rememberSelection(b, plainNote, { selection: 'Something else', path: 'H.md' })), /couldn't match/);
   assert.equal((await b.usable(ctx)).memories.length, 0);

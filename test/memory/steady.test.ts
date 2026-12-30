@@ -8,7 +8,7 @@ import { limit, steadyPrivate, steadyVault, TimedOut } from '../../src/memory/st
 const MS = 30;
 const never = <T>() => new Promise<T>(() => {});
 const typed: Source = { kind: 'typed', path: '', origin: 'marc' };
-const ctx = { excluded: () => false, ownerNames: ['Sam'], standing: () => 'yes', openForUser: () => undefined };
+const ctx = { excluded: () => false, ownerNames: ['Sam'], standing: () => 'yes', openForUser: () => undefined, stillForUser: () => undefined };
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 function fakes() {
