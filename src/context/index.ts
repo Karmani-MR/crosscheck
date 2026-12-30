@@ -82,7 +82,7 @@ export interface Findings {
   state: 'off' | 'confirm' | 'ready';
   /** The exclusions to confirm or to correct. For the screen only, never for an AI. */
   missing: string[];
-  /** Those of `missing` that cannot be read. He can only correct or remove them: confirming them changes nothing. */
+  /** Those of `missing` that protect nothing as they are written. He can only correct or remove them: confirming them changes nothing. */
   unreadable: string[];
   building: boolean;
   /** A question about himself, and no note about him is marked. The notes are then only a guess at which ones could be about him. */
@@ -247,7 +247,7 @@ export class Finder {
     const gate = this.gate;
     if (!gate?.chosen) return none;
     const missing = this.check();
-    if (missing.length) return { ...none, state: 'confirm', missing, unreadable: missing.filter(raw => gate.bad.includes(raw)) };
+    if (missing.length) return { ...none, state: 'confirm', missing, unreadable: missing.filter(raw => gate.unreadable.has(raw)) };
 
     this.start(); // After a failure something may still be waiting.
 
