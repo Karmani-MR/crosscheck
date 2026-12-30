@@ -1,5 +1,5 @@
 import type { Problem, SpeechEngine } from './engine';
-import { RATE, record, wav, type Recording } from './recorder';
+import { NotWanted, RATE, record, wav, type Recording } from './recorder';
 import { SoundFile, removeLeftovers } from './sound-file';
 import { Speaker } from './speaker';
 
@@ -64,9 +64,10 @@ export class Voice {
     const problem = await this.engine.check();
     if (attempt !== this.attempt) return;
     if (problem) { this.fail(problem); return; }
+    if (!speech.visible()) { this.cancel(); return; } // switched off or left while the engine was checked
     let recording: Recording;
-    try { recording = await record(() => { if (attempt === this.attempt) void this.finish(); }); }
-    catch (error) { if (attempt === this.attempt) this.fail({ message: refused(error) }); return; }
+    try { recording = await record(() => { if (attempt === this.attempt) void this.finish(); }, () => attempt === this.attempt && speech.visible()); }
+    catch (error) { if (attempt === this.attempt) { if (error instanceof NotWanted) this.cancel(); else this.fail({ message: refused(error) }); } return; }
     // The question about the microphone can stay open for long.
     if (attempt !== this.attempt || !speech.visible()) { recording.drop(); if (attempt === this.attempt) this.cancel(); return; }
     this.recording = recording;
