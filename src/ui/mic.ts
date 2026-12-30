@@ -1,4 +1,4 @@
-import { Component, setIcon } from 'obsidian';
+import { Component, Notice, setIcon } from 'obsidian';
 import type { Speech } from '../voice/voice';
 import { button, fill, tell } from './dom';
 import type { Host } from './host';
@@ -23,7 +23,13 @@ export class Mic extends Component {
   }
 
   onload() {
-    this.register(this.host.voice.subscribe(() => this.draw()));
+    // If this chat cannot draw while it records, Voice turns the microphone off; this says so another way.
+    this.register(this.host.voice.subscribe(() => {
+      try { this.draw(); } catch (error) {
+        if (this.mine && this.host.voice.step !== 'idle') new Notice('Crosscheck turned the microphone off because this chat could not show it. Nothing was written down.');
+        throw error;
+      }
+    }, this.speech.about));
     this.register(() => this.stopClock?.());
     this.draw();
   }

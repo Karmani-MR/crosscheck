@@ -117,3 +117,24 @@ test('A recording cancelled while "listening" is announced installs no timer, an
   assert.equal(w.voice.step, 'listening', 'B is not finished without Done'); assert.ok(!w.events.includes('transcribe'));
   assert.ok(!w.events.includes('B words')); w.voice.close();
 });
+
+for (const on of ['starting', 'listening'] as const) {
+  test(`Fail closed: if the recording chat's own screen fails on "${on}", the microphone is turned off and the chat is told`, async () => {
+    const w = world(); let told = 0;
+    const a = { about: { id: 'A' }, began() {}, words() {}, visible: () => true, unseen() { told++; } };
+    w.voice.subscribe(() => { if (w.voice.step === on) throw new Error('draw failed'); }, a.about);
+    const s = w.voice.start(a as any); await tick(); if (on === 'listening') w.allow(); await s; await tick();
+    assert.equal(w.voice.step, 'idle');
+    if (on === 'starting') assert.deepEqual(w.events, [], 'the microphone is never asked for'); else assert.ok(w.events.includes('mic off'), JSON.stringify(w.events));
+    assert.equal(told, 1); w.voice.close();
+  });
+}
+
+test('An unrelated subscriber failing leaves the recording alone', async () => {
+  const w = world();
+  const a = { about: { id: 'A' }, began() {}, words() {}, visible: () => true };
+  w.voice.subscribe(() => { throw new Error('other view'); }, { id: 'B' });
+  w.voice.subscribe(() => { throw new Error('no owner'); });
+  const s = w.voice.start(a as any); await tick(); w.allow(); await s; await tick();
+  assert.equal(w.voice.step, 'listening'); w.voice.cancel(); w.voice.close();
+});

@@ -17,6 +17,8 @@ export interface Speech {
   visible(): boolean;
   /** Can come after its tab was closed. */
   words(text: string): void;
+  /** Its own screen could not show the microphone, so the recording was cancelled. Shows a notice another way. */
+  unseen?(): void;
 }
 
 /** One microphone and one voice for all open chats. */
@@ -36,7 +38,7 @@ export class Voice {
   /** Every recording still on disk. After Cancel, one stays until yap has ended, and another can begin meanwhile. */
   private files = new Set<SoundFile>();
   private work?: AbortController;
-  private listeners = new Set<() => void>();
+  private listeners = new Map<() => void, object | undefined>();
   private timer = 0;
   /** Raised when what was going on no longer counts. */
   private attempt = 0;
@@ -44,8 +46,9 @@ export class Voice {
 
   constructor(private engine: SpeechEngine) { removeLeftovers(); }
 
-  subscribe(changed: () => void) {
-    this.listeners.add(changed);
+  /** `owner` is the `about` of the chat this listener draws. If it fails while that chat records, the recording is cancelled. */
+  subscribe(changed: () => void, owner?: object) {
+    this.listeners.set(changed, owner);
     return () => { this.listeners.delete(changed); };
   }
 
@@ -75,13 +78,14 @@ export class Voice {
     this.go('listening');
     // A listener may have ended this recording while it was announced: then no timer is installed.
     if (attempt !== this.attempt) return;
-    const timer = this.timer = window.setInterval(() => {
+    let timer = 0;
+    try { timer = this.timer = window.setInterval(() => {
       // A timer from an older recording never acts on a newer one.
       if (attempt !== this.attempt) { window.clearInterval(timer); return; }
       let shown: boolean;
       try { shown = speech.visible(); } catch { this.cancel(); return; } // a chat that cannot answer: the sound is dropped, not written down
       if (!shown || Date.now() - this.since > MOST_MS) void this.finish();
-    }, 200);
+    }, 200); } catch { this.cancel(); } // without its watch, the recording does not go on
   }
 
   /** Turns the microphone off and writes down what was said. */
@@ -135,7 +139,17 @@ export class Voice {
   private fail(problem: Problem) { this.problem = problem; this.go('idle'); }
   private go(step: Voice['step']) { this.step = step; this.again = false; this.since = Date.now(); this.tell(); }
   /** A listener that fails can never stop the microphone from being turned off. Its error is not logged, as it may hold private text. */
-  private tell() { for (const changed of [...this.listeners]) { try { changed(); } catch { console.error('Crosscheck: a voice listener failed.'); } } }
+  private tell() {
+    let unseen: Speech | undefined;
+    for (const [changed, owner] of [...this.listeners]) {
+      try { changed(); } catch {
+        console.error('Crosscheck: a voice listener failed.');
+        // Fail closed: if the chat that records cannot show it, the microphone is turned off. Others failing change nothing.
+        if (owner !== undefined && this.speech && owner === this.speech.about && this.step !== 'idle') unseen = this.speech;
+      }
+    }
+    if (unseen && this.speech === unseen) { this.cancel(); try { unseen.unseen?.(); } catch { /* nothing more can be shown */ } }
+  }
 }
 
 /** Asks the chat whether it still wants the recording. A chat that cannot answer does not. */
