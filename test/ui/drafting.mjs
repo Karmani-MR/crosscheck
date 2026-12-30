@@ -1680,6 +1680,9 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement.selectionStart), 11);
     assert.equal(await t(() => window.t.asked.length), 0);
     await at('[data-cc="mic"]').click();
+    // Stop, then close: a tab closed while it still listens throws the recording away.
+    await at('[data-cc="mic"]').click();
+    assert.equal(await t(() => window.t.voice.step), 'writing');
     await t(() => window.t.close(0));
     await t(() => window.t.voice.hear('and the dates'));
     await t(() => window.t.open());
@@ -1693,6 +1696,9 @@ try {
     await ask('Sort it', say());
     await has(/Filled in/);
     await at('[data-cc="mic"]').click();
+    // Stop, then close: a tab closed while it still listens throws the recording away.
+    await at('[data-cc="mic"]').click();
+    assert.equal(await t(() => window.t.voice.step), 'writing');
     await reopenAll(0);
     // The form was opened again, so the words are for that tab, and not for one opened after it.
     await t(() => { window.t.voice.hear('Include lunch'); window.t.models['own-00000004'] = 'auto'; window.t.tell(); window.t.open(); });
@@ -2035,7 +2041,8 @@ try {
       assert.equal(await on(), under, 'the next page is there, with this button under the pointer');
       assert.deepEqual(await calls(), [...was, ...saved], 'only the first press counted');
       if (!after) assert.equal(await at('[data-action="agent-tools"]').getAttribute('aria-expanded'), 'false');
-      // The next press works at once, with a key and with the mouse.
+      // The next press works at once, with a key and with the mouse. A newly drawn Undo of a run is held for a moment first, as everywhere on the agents page.
+      if (after) await rest();
       if (how === 3) { await page.locator(`[data-action="${under}"]:visible`).focus(); await page.keyboard.press('Enter'); } else await page.mouse.click(...middle);
       if (after) assert.deepEqual(await calls(), [...was, after]); else assert.equal(await at('[data-action="agent-tools"]').getAttribute('aria-expanded'), 'true');
     }

@@ -26,7 +26,7 @@ try {
     // Closed from inside the page, spread over the time an answer takes.
     await page.evaluate(([path, ms]) => {
       const { store } = window.app.plugins.plugins.crosscheck, ask = { path, provider: 'perplexity', model: '', question: 'Which kayak goes first?' };
-      void store.preview(ask).then(({ value }) => store.send({ ...ask, packet: value.text, seen: true })).then(sent => { window.sent = sent; });
+      const to = store.recipient(ask); void store.preview(ask).then(({ value }) => store.send({ ...ask, packet: value.text, seen: true }, to)).then(sent => { window.sent = sent; });
       window.setTimeout(() => window.app.setting.close(), ms);
     }, [at, Math.round(n / times * 2300)]);
     try {
