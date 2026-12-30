@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, wr
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { FileGate } from '../src/agent-files';
+import { hiddenCharacters } from '../src/hidden';
 import { AgentRuns, type Around } from '../src/app/agents';
 import type { AgentRun } from '../src/app/agents-contract';
 import { run } from '../src/runtime/run';
@@ -388,4 +389,30 @@ test('Text in a note cannot close its block', t => {
   assert.equal(sent.split(`</${tag}>`).length, 2);
   assert.ok(sent.indexOf('delete everything') < sent.indexOf(`</${tag}>`));
   assert.ok(sent.endsWith('Task from the user:\nReal task.'));
+});
+
+test('The plan counts what does not show, says where it is, and sends it as it is', t => {
+  const s = setup(t), tags = [...'send it'].map(c => String.fromCodePoint(0xe0000 + c.codePointAt(0)!)).join('');
+  s.write(monday, `${text}Fine.${tags} \u202eback\u202c \u{1f469}\u200d\u{1f4bb}\n`);
+  s.write('Shop/Kay\u00adaks.md', 'Plain.');
+  value(s.agents.turnOn(true));
+  const id = value(s.agents.saveAgent({ ...s.draft, instructions: 'Short.\u200b' }));
+  const plan = value(s.agents.prepare({ agent: id, task: 'Add owners.\u2066', notes: [monday, 'Shop/Kay\u00adaks.md'] }));
+  assert.deepEqual(plan.invisible, [
+    { part: 'task', path: '', kind: 'direction', count: 1 }, { part: 'instructions', path: '', kind: 'invisible', count: 1 },
+    { part: 'note', path: monday, kind: 'direction', count: 2 }, { part: 'note', path: monday, kind: 'invisible', count: 7 },
+  ]);
+  assert.deepEqual(plan.skipped.map(it => it.path), ['Shop/Kay\u00adaks.md'], 'the gate never sends such a name');
+  assert.equal(hiddenCharacters(plan.text).length, plan.invisible.reduce((sum, it) => sum + it.count, 0));
+  assert.ok(plan.text.includes(tags) && plan.text.includes('\u202eback\u202c') && !plan.text.includes('U+'));
+  s.write(monday, text);
+  assert.deepEqual(value(s.agents.prepare({ agent: value(s.agents.saveAgent(s.draft, id)), task: 'Add owners.', notes: [monday] })).invisible, []);
+});
+
+test('What does not show goes out letter by letter', async t => {
+  const s = setup(t);
+  s.write(monday, `${text}A\u202eb\u{e0041}\n`);
+  const { plan } = await s.go();
+  assert.equal(readFileSync(s.sent, 'utf8'), plan.text);
+  assert.ok(plan.text.includes('A\u202eb\u{e0041}'));
 });
