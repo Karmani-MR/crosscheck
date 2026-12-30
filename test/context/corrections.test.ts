@@ -195,7 +195,8 @@ class Vault {
     assert.deepEqual(found.notes.filter(note => this.owed.get(note.text)?.size).map(note => note.path), [], this.log.join('\n'));
     return found.state;
   }
-  end() { this.finder.close(); this.disk.end(); }
+  /** Also safe if the setup failed. */
+  end() { this.finder?.close(); this.disk.end(); }
 }
 
 type Step = (vault: Vault) => unknown;

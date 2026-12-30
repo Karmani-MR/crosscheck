@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Gate, opening } from '../../src/context/gate';
@@ -794,7 +794,8 @@ test('real folders change again and again, and nobody answers', async () => {
         const walked = vault.walk(), all = [...walked.keys()], named = all.filter(path => path === entry || inside(path, entry) || inside(entry, path)), what = next();
         if (what < 0.7) {
           const from = pick(next() < 0.6 && named.length ? named : all), to = `${place()}${from.endsWith('.md') ? '.md' : ''}`, goal = vault.listed(to);
-          if (goal === from || inside(goal, from) || all.some(path => path === goal || inside(path, goal)) || above(to).some(part => { const at = walked.get(vault.listed(part)); return at !== undefined && at !== part; })) continue;
+          // A disk that takes two spellings for one can already have it.
+          if (existsSync(join(vault.root, to)) || goal === from || inside(goal, from) || all.some(path => path === goal || inside(path, goal)) || above(to).some(part => { const at = walked.get(vault.listed(part)); return at !== undefined && at !== part; })) continue;
           log.push(`${from} > ${to}`);
           if (what < 0.35) {
             follow(); vault.rename(walked.get(from)!, to); vault.sync();
