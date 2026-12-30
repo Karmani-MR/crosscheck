@@ -8,6 +8,7 @@ import { AgentRuns } from '../src/app/agents';
 import type { AgentsView } from '../src/app/agents-contract';
 import type { Choices, openNotes } from '../src/app/note-shelf';
 import { mayNameForDraft, noteQuestions, notesFailed, refreshNotes, sharedNotes, startNotes } from '../src/app/shared-notes';
+import { reached, unconfirmed } from '../src/app/agent-draft';
 import { AgentDrafter } from '../src/app/agent-drafter';
 import { providers } from '../src/providers';
 import type { Result } from '../src/app/store';
@@ -322,6 +323,11 @@ test('A drafting AI gets the names the real connector lets it have, and no other
   assert.deepEqual(plan('claude').folders, [], 'an AI that may get no notes gets no name');
   await drafter.write(shown, new AbortController());
   assert.deepEqual(sent, [shown.text]);
+  // What an answer records, per AI. Claude got no name, so one that Codex then writes into the form is asked about.
+  const claude = new Set(reached(plan('claude').folders, [])), got = new Set(reached(shown.folders, []));
+  assert.deepEqual([...claude], []);
+  assert.deepEqual(unconfirmed(['PublicKayak'], claude), ['PublicKayak']);
+  assert.deepEqual(unconfirmed(['PublicKayak', 'PrivateKayak'], got), ['PrivateKayak']);
   // Excluded after the preview: the approved text does not go, and the next one is without the name.
   s.state.excluded = ['Private', 'PrivateKayak', 'PublicKayak'];
   s.state.version++;

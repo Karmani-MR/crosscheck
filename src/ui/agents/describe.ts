@@ -1,5 +1,5 @@
 import { Component, Notice } from 'obsidian';
-import { PARTS, namedFolders, namesIn, namesOf, namesSent, writtenNames, type Access, type DraftAnswer, type DraftPart, type DraftWords, type Exchange, type FolderIdea } from '../../app/agent-draft';
+import { PARTS, namedFolders, namesIn, namesOf, namesSent, reached, unconfirmed, writtenNames, type Access, type DraftAnswer, type DraftPart, type DraftWords, type Exchange, type FolderIdea } from '../../app/agent-draft';
 import { DRAFT_SECONDS, type DraftPlan } from '../../app/agent-drafter';
 import type { AgentDraft } from '../../app/agents-contract';
 import { button, fill, inFront, inUse, list, named, plural } from '../dom';
@@ -380,7 +380,7 @@ export class Describe extends Component {
   /** The same AI with another address or model is another one. */
   private receiver(plan: DraftPlan) { return JSON.stringify([plan.destination, plan.model]); }
   /** Names in the form that no answer from this AI has confirmed yet. */
-  private news(plan: DraftPlan) { const seen = this.seen.get(this.receiver(plan)); return this.foreign().filter(name => !seen?.has(name)); }
+  private news(plan: DraftPlan) { return unconfirmed(this.foreign(), this.seen.get(this.receiver(plan))); }
 
   /** Words of an AI that saw other names than this one did are in the form, or may be. */
   private mayMiss(plan: DraftPlan) {
@@ -551,7 +551,7 @@ export class Describe extends Component {
     const control = this.control = new AbortController(), entry = this.pending = this.entry(plan.name, to, text.value), { win } = this.el;
     this.open.push(entry);
     // Only what is in the text. A name that was left out must still be asked about before this AI gets it.
-    const names = [...namesOf(plan.folders ?? []), ...this.foreign()];
+    const names = reached(plan.folders, this.foreign());
     const row = entry.answer.createDiv({ cls: 'crosscheck-describe-run' });
     row.createSpan({ cls: 'crosscheck-ring', attr: { 'aria-hidden': 'true' } });
     row.createSpan({ text: `${plan.name} is writing. It has ${DRAFT_SECONDS / 60} minutes.` });
@@ -653,7 +653,8 @@ export class Describe extends Component {
       if (touched.includes(part)) { kept.push(part); continue; }
       entry.wrote[part] = { was: now[part], now: change[part] = reply[part] };
     }
-    this.blame(change, new Set([...this.seen.values()].flatMap(names => [...names])), [...Object.values(now), ...PARTS.map(p => entry.before[p]), entry.said]);
+    // Also every folder of this vault if names were in view: an AI can guess one that was left out of its text.
+    this.blame(change, new Set([...[...this.seen.values()].flatMap(names => [...names]), ...namesOf(entry.sawFolders ? this.desk.agents.folders() : [])]), [...Object.values(now), ...PARTS.map(p => entry.before[p]), entry.said]);
     // What it wrote itself is nothing new to it.
     this.seen.set(entry.to, new Set([...this.seen.get(entry.to) ?? [], ...PARTS.flatMap(p => namesIn(reply[p], this.notHis))]));
     // Both are about to go or move, which would leave the focus nowhere.

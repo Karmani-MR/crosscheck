@@ -218,3 +218,8 @@ export function namesSent(text: string, now: DraftWords, names: readonly string[
   }
   return found;
 }
+
+/** The names an answer shows to have reached that AI: those of the folders listed in the text, and those in the words sent with them. Never one that was left out. */
+export const reached = (listed: readonly string[] | undefined, written: readonly string[]) => [...namesOf([...listed ?? []]), ...written];
+/** Of the names an AI may have written, those this AI is not known to have got. They are asked about before they go to it. */
+export const unconfirmed = (written: readonly string[], seen: ReadonlySet<string> | undefined) => written.filter(name => !seen?.has(name));
