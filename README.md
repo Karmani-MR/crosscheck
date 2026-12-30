@@ -213,6 +213,8 @@ The text of a message in a chat contains:
 
 Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you have one. A goal started from a note or a task note holds a copy of its text, so that goes with every question in the chat. A turn that is damaged or not on this device is left out, and a chat that cannot be read is not sent. **Show the text** shows the text of the message before it goes. The tool may add its own instructions, and Codex also gets a fixed reply format, which holds field names and nothing from your notes.
 
+If the text that would be sent changed after you last saw it, pressing **Send** sends nothing and shows it to you again. Characters that do not show, or that turn text around, are counted in a line below **Send**, which says what kind they are and where. The first press then names them and shows the text, and the next one sends it. It asks again after each answer, and when you choose another AI, model or address. Ordinary emoji and scripts that need such characters, like Persian and Hindi, do not count. If you change an AI's settings in the moment after you press **Send**, nothing is sent and your question stays in the box.
+
 Codex also adds the path of the empty folder it runs in, your shell, the date, the time zone and its own IDs, both in chats and for agents. We saw this with Codex 0.170.0 on Linux and a stand-in model. No path of the vault was in it.
 
 If you edit a message before sending it, the chat says so. The next message in that chat is built from the whole chat again, so Crosscheck shows it to you before it can go out.
@@ -331,7 +333,7 @@ The plugin keeps the folder names, the last-used provider and whether answers ar
 - If the answers folder can't be written to when an answer arrives, that answer is lost. A notice says so.
 - An answer is cut at half a million characters and then counts as failed. What arrived up to there is kept. A question of more than 1 MB is refused before it is sent, so that every answer fits next to its question.
 - When a tool sends text and then fails without saying that it was done, the chat says there was no answer, and then shows the text it kept.
-- Invisible characters in a note you use as a goal are sent to the AI along with the rest, and nothing on screen shows them.
+- Characters that do not show are sent to the AI as they are, for example from a note you used as a goal. Crosscheck says that they are there while you write your question and when you press **Send**, but the chat's note does not mark them, and **Copy chat for any AI** gives no warning.
 - If a note's name has signs that could run code, such as `$`, `<` or `&`, a chat started from it gives the name without a link. If it is a task note, it also stays in the list after you start it.
 - Changes to chats are tested with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
 - Some formatters put a space into an ID, as in `^d 1`. Crosscheck names the line and the repair in the chat, and does not give the line a new ID.
