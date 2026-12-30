@@ -78,9 +78,6 @@ const EXTRAS = 'The address cannot hold a name, a password, or anything after ? 
 /** Services show their full address, so its end is taken off. */
 const folder = (url: URL) => url.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
 
-/** Perplexity's own address, or one of its models at another service. A server that hides both cannot be told apart. */
-export const atPerplexity = (url: string, model: string) => /(^|\.)perplexity\.(ai|com)\.?$/i.test(new URL(url).hostname) || /perplexity|pplx|sonar|r1-1776/i.test(model);
-
 export function ownAi(id: OwnAi['id'], setup: OwnSetup): OwnAi {
   const base = { id, setup, name: shownName(setup.name), runsIn: 'local', structure: 'prompt', adds: 'It may add instructions of its own.' } as const;
   if (setup.kind === 'online') return {

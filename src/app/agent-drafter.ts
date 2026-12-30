@@ -1,6 +1,6 @@
 import { modelProblem, type RunInput } from '../runtime/run';
 import type { Outcome } from '../providers/types';
-import { atPerplexity } from '../providers/own';
+import { isLockedOff } from '../context/locked';
 import { LONGEST_WISH, MOST_FOLDER_NAMES, draftSchema, draftText, readDraft, tooManyFolders, type DraftAnswer, type DraftWords, type Exchange } from './agent-draft';
 import type { AgentRuns } from './agents';
 import type { Result } from './store';
@@ -41,9 +41,15 @@ interface Around {
   closed(): boolean;
   runs: Pick<AgentRuns, 'holdForDraft'>;
 }
-/** `limits` of a built-in tool says what it can still do. An added server only gets text, and may see them unless it is Perplexity's. */
-const noFolders = ({ provider: p, model }: Ai) => p.kind === 'program' ? `Not available for ${p.name}, because Crosscheck cannot limit what this program does.`
-  : (p.kind === 'server' ? atPerplexity(p.url, model) : p.limits) ? `Not available for ${p.name}, because Crosscheck cannot turn off all of its tools.` : '';
+/** `limits` of a built-in tool says what it can still do. For an added AI, one rule decides, and the reason has to fit it. */
+function noFolders({ provider: p, model }: Ai) {
+  const no = (why: string) => `Not available for ${p.name}, because Crosscheck cannot ${why}.`;
+  if (p.kind !== 'program' && p.kind !== 'server') return p.limits ? no('turn off all of its tools') : '';
+  const info = p.kind === 'server' ? { address: p.url, model } : { program: true };
+  if (!isLockedOff(p.id, info)) return '';
+  if (info.program) return no('limit what this program does');
+  return no(isLockedOff('', info) ? 'turn off all of its tools' : 'tell which model gets it');
+}
 /** A program writes its answer to a file in the run's folder. See `Leftovers` for what a crash leaves. */
 const DISK = 'While it runs, its answer is in a private temporary folder. Crosscheck deletes the folder when the run ends. After a crash on macOS or Linux, it tries again the next time it starts in this vault.';
 const no = (message: string): { ok: false; message: string } => ({ ok: false, message });

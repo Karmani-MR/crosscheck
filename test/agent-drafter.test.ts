@@ -14,7 +14,7 @@ const test = (name: string, work: (t: TestContext) => unknown) => base(name, { t
 const online = (name: string, url: string) => ({ kind: 'online' as const, name, url, key: { env: 'KEY' } });
 const ADDED = [
   ownAi('own-00000001', { kind: 'program', name: 'My program', file: process.execPath, args: [] }), ownAi('own-00000002', { kind: 'server', name: 'My server', url: 'http://localhost:1234/v1' }),
-  ownAi('own-00000003', online('Search', 'https://API.Perplexity.ai')), ownAi('own-00000004', online('Router', 'https://openrouter.ai/api/v1')), ownAi('own-00000005', online('Else', 'https://notperplexity.ai/v1')),
+  ownAi('own-00000003', online('Search', 'https://API.Perplexity.ai')), ownAi('own-00000004', online('Router', 'https://openrouter.ai/api/v1')), ownAi('own-00000005', online('Else', 'https://api.pplx.ai/v1')),
 ];
 const NOW = { name: '', job: '', instructions: '' };
 const good = { name: 'Trip notes', job: 'Tidy trips.', instructions: '- Never change a price.', note: '' };
@@ -93,18 +93,20 @@ test('Perplexity, however it was set up, and added programs never get folder nam
   const tools = /because Crosscheck cannot turn off all of its tools\.$/;
   for (const [provider, model, why] of [
     ['perplexity', '', /Not available for Perplexity, because Crosscheck cannot turn off all of its tools\.$/], ['own-00000001', '', /Not available for My program \(added\), because Crosscheck cannot limit what this program does\.$/],
-    ['own-00000003', 'example', tools], ['own-00000004', 'perplexity/sonar-pro', tools], ['own-00000002', 'Sonar', tools],
+    ['own-00000003', 'example', tools], ['own-00000004', 'perplexity/sonar-pro', tools], ['own-00000002', 'Sonar', tools], ['own-00000004', 'r1-1776', tools], ['own-00000004', 'r1_1776', tools], ['own-00000004', 'r11776', tools], ['own-00000005', 'example', tools],
+    ...['openrouter/auto', 'openrouter/auto-code', '@preset/x', 'openai/gpt-4@preset/x', 'openai/gpt-5:online', 'auto', 'Auto', ''].map(model => ['own-00000004', model, /Not available for Router \(added\), because Crosscheck cannot tell which model gets it\.$/] as const),
   ] as const) {
     s.world.model = model;
     assert.match(s.drafter.noFolders(provider), why);
     for (const more of [{ folders: ['Bookings'] }, { folders: [] }, { last: { ...last, sawFolders: true } }]) refused(s.drafter.prepare({ ...ask, provider, ...more }), why);
+    if (provider === 'own-00000004' && (!model || model.startsWith('@'))) continue; // It cannot be asked at all.
     const plan = value(s.drafter.prepare({ ...ask, provider, last: { ...last, sawFolders: false } }));
     assert.match(plan.text, /Bookings may fit/, 'written without the list');
     assert.match(plan.text, /Look in Trips$/, 'his own words stay');
     assert.doesNotMatch(plan.text, /sawFolders/);
   }
-  s.world.model = 'example';
-  for (const provider of ['codex', 'claude', 'own-00000002', 'own-00000004', 'own-00000005']) {
+  s.world.model = 'openai/gpt-5';
+  for (const provider of ['codex', 'claude', 'own-00000002', 'own-00000004']) {
     assert.equal(s.drafter.noFolders(provider), '');
     assert.match(value(s.drafter.prepare({ ...ask, provider, folders: ['Bookings'] })).text, /"Bookings"/);
   }
