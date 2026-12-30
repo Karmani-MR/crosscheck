@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newHold, pressGate } from '../../src/ui/mic-guard';
+import { holdBegan, holdEnded, newHold, pressGate } from '../../src/ui/mic-guard';
 
 // The button showed Stop while recording, then a draw turned it into Talk at `talkAt`.
 function afterStop(_talkAt?: number) { const g = pressGate(); g.drawn('stop'); g.drawn('talk'); return g; }
@@ -183,4 +183,13 @@ test('B joins while listening, Stops in B, 500 ms writing, a click-only press 15
   t = 200; assert.equal(b.decide('stop', true, 1, 'pointer', 1), 'finish'); b.drawn('off'); a.drawn('off');
   t = 700; a.ended(); b.ended(); b.drawn('talk');
   t = 850; assert.equal(b.decide('talk', false, 0), 'ignore');
+});
+test('a recording that ends with no pane open keeps its real end time for a reopened pane', () => {
+  let t = 0; const hold = newHold();
+  const a = pressGate(300, () => t, hold); a.began();
+  t = 100; holdEnded(hold, t);
+  t = 500; const b = pressGate(300, () => t, hold);
+  assert.equal(b.decide('talk', false, 0), 'start');
+  const h2 = newHold(); holdBegan(h2); holdEnded(h2, 1000); holdEnded(h2, 1200);
+  assert.equal(h2.endedAt, 1000);
 });

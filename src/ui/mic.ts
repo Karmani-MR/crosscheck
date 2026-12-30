@@ -1,11 +1,33 @@
 import { Component, Notice, setIcon } from 'obsidian';
 import type { Speech } from '../voice/voice';
 import { button, fill, tell } from './dom';
-import { guard, newHold, pressGate, type ChatHold, type Input, type Look } from './mic-guard';
+import { guard, holdBegan, holdEnded, newHold, pressGate, type ChatHold, type Input, type Look } from './mic-guard';
 
 /** One hold per chat, shared by every pane that shows it, including panes opened later. */
 const holds = new WeakMap<object, ChatHold>();
 const holdOf = (about: object) => { let h = holds.get(about); if (!h) holds.set(about, h = newHold()); return h; };
+
+/**
+ * One tracker per Voice, not per pane, so a recording that ends after its last pane closed still stamps its real end.
+ * It draws nothing and lives as long as that Voice does.
+ */
+/** Every live Mic, per chat, so the chat counts as shown while any of its panes is. */
+const panes = new WeakMap<object, Set<Mic>>();
+const panesOf = (about: object) => { let set = panes.get(about); if (!set) panes.set(about, set = new Set()); return set; };
+
+const tracked = new WeakSet<object>();
+function track(voice: Host['voice']) {
+  if (tracked.has(voice)) return;
+  tracked.add(voice);
+  let current: object | undefined;
+  voice.subscribe(() => {
+    const now = voice.step !== 'idle' ? voice.speech?.about : undefined;
+    if (now === current) return;
+    if (current) holdEnded(holdOf(current), performance.timeOrigin + performance.now());
+    if (now) holdBegan(holdOf(now));
+    current = now;
+  });
+}
 import type { Host } from './host';
 
 const BARS = 5;
@@ -25,6 +47,7 @@ export class Mic extends Component {
     super();
     this.button = button(bar, { text: '', icon: 'mic', cls: 'crosscheck-mic', run: event => this.press(event) });
     this.button.dataset.cc = 'mic';
+    track(host.voice);
     this.gate = pressGate(undefined, undefined, holdOf(this.speech.about));
     // The look is taken when the press begins, per pointer and per key, so a redraw between down and up can never turn a Stop into a start.
     const look = (): Look => this.button.hasClass('is-listening') ? 'stop' : this.button.getAttr('aria-disabled') === 'true' ? 'off' : 'talk';
@@ -59,7 +82,17 @@ export class Mic extends Component {
   private gate!: ReturnType<typeof pressGate>;
   private lastKey?: number;
 
+  onunload() {
+    const set = panesOf(this.speech.about);
+    set.delete(this);
+    // Closing is not Done. When the last pane of a chat that is starting or listening closes, the recording is cancelled:
+    // the track stops, the sound is thrown away, and nothing is transcribed. Words already being written still arrive in the draft.
+    const { voice } = this.host;
+    if (set.size === 0 && voice.speech?.about === this.speech.about && (voice.step === 'starting' || voice.step === 'listening')) voice.cancel();
+  }
+
   onload() {
+    panesOf(this.speech.about).add(this);
     // If this chat cannot draw, Voice turns its recording off; the guard says so once, redraws once, then falls back to a plain state.
     const draw = guard({
       draw: () => this.draw(),
@@ -95,7 +128,9 @@ export class Mic extends Component {
         this.button.setAttr('aria-disabled', String(this.host.voice.step !== 'idle'));
       }
 
-  visible() { return this.line.isConnected && !!this.line.parentElement?.isShown(); }
+  /** This chat is shown while any of its panes is, so closing one of several panes doesn't end the recording. */
+  visible() { for (const mic of panesOf(this.speech.about)) if (mic.shown()) return true; return false; }
+  private shown() { return this.line.isConnected && !!this.line.parentElement?.isShown(); }
 
   /** From the press until the words are there. */
   get busy() { return this.mine && this.host.voice.step !== 'idle'; }

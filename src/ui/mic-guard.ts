@@ -58,6 +58,9 @@ export type Input = 'pointer' | 'key';
 /** One per chat, shared by all its panes: when its last recording attempt ended, and whether one is going on. */
 export interface ChatHold { endedAt: number; active: boolean }
 export const newHold = (): ChatHold => ({ endedAt: -Infinity, active: false });
+/** The chat's recording attempt began or ended. Safe to call more than once for the same change. */
+export function holdBegan(hold: ChatHold) { hold.active = true; }
+export function holdEnded(hold: ChatHold, now: number) { if (hold.active) { hold.active = false; hold.endedAt = now; } }
 
 export function pressGate(settle = 300, clock: () => number = () => performance.timeOrigin + performance.now(), hold: ChatHold = newHold()) {
   // Validity of a down is a draw epoch, not a time, so windows with different clocks can't disagree.
@@ -70,10 +73,11 @@ export function pressGate(settle = 300, clock: () => number = () => performance.
     /** The button's look after each draw. Turning into Talk starts a new epoch. */
     drawn(look: Look) { if (look === 'stop') showsTalk = false; else if (!showsTalk && !hold.active) end(); },
     /** A recording attempt began, whether or not the screen showed it. */
-    began() { hold.active = true; showsTalk = false; },
+    began() { holdBegan(hold); showsTalk = false; },
+    /** This pane saw the end; the chat's end time is stamped once by whoever sees it first, here or in the chat-wide tracker. */
     /** A recording attempt ended, by any means, even if Stop was never painted. Starts the hold once; idle repaints don't extend it. */
     /** Every pane sees the same end; only the first records its time, so the hold is never extended. */
-    ended() { if (hold.active) { hold.active = false; hold.endedAt = clock(); } end(); },
+    ended() { holdEnded(hold, clock()); end(); },
     down(input: Input, look: Look, id: number) { downs.set(name(input, id), { look, epoch }); },
     /** That gesture is over, with no click from it. */
     abandon(input: Input, id: number) { downs.delete(name(input, id)); },

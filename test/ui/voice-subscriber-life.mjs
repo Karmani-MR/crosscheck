@@ -98,9 +98,13 @@ try{
    const other='Crosscheck/Other.md';await rig.plug.fake.add(other,{title:'Other',goal:'',sample:false,decisions:[],questions:[],next:[],turns:[]});
    await rig.newPane('C',other);rig.fail=true;
  });
- await press('A');await busy();await p.evaluate(()=>rig.a.detach());await idle();
- const gone=await log('owner pane detached mid-recording');
- check(gone.subs===2&&gone.other===2&&gone.live===0,'owner leaked');
+ // Decided behaviour: closing one of several panes of the same chat keeps recording; the survivor has Stop and Cancel.
+ await press('A');await busy();await p.evaluate(()=>rig.a.detach());await wait(300);
+ const kept=await log('owner pane detached mid-recording, sibling still open');
+ check(kept.subs===2&&kept.other===2&&kept.live===1&&kept.step==='listening'&&kept.transcribed===0,'survivor must stay live until an explicit Stop or Cancel');
+ await cancel();await idle();
+ const gone=await log('survivor cancelled explicitly');
+ check(gone.live===0,'owner leaked');
  await wait(425);await p.evaluate(()=>rig.B.button.click());await wait(100);
  const survivor=await log('surviving pane after hold');check(survivor.live===1,'survivor stuck');
  await cancel();await p.evaluate(()=>rig.C.button.click());await wait(120);
