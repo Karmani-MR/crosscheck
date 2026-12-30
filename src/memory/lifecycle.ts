@@ -109,7 +109,7 @@ export class MemoryBook {
   private halted = new Set<string>();
   /** Memories whose source was just removed: paused the moment it's reported, until the pause is recorded. */
   private pausing = new Map<string, number>();
-  private stoppedNow(id: string) { return this.halted.has(id) || this.pausing.has(id); }
+  private stoppedNow(id: string) { return this.halted.has(id) || this.pausing.has(id) || this.records.isStopped(id); }
   forget(id: string, deleted: DeletedFiles) { this.halted.add(id); this.drafts.delete(id); return this.serial(() => this._forget(id, deleted)); }
   sourceRemoved(path: string) {
     const ids = path ? this.records.file.memories.filter(m => m.source.kind !== 'typed' && m.source.path === path).map(m => m.id) : [];
@@ -197,7 +197,7 @@ export class MemoryBook {
   private async _approve(draftId: string, ctx?: Context): Promise<Approved> {
     const d = this.drafts.get(draftId);
     if (!d) return { ok: false, why: 'already-settled' };
-    if (this.halted.has(d.id) || (d.replaces && this.halted.has(d.replaces))) { this.drafts.delete(draftId); return { ok: false, why: 'memory-gone' }; }
+    if (this.stoppedNow(d.id) || (d.replaces && this.stoppedNow(d.replaces))) { this.drafts.delete(draftId); return { ok: false, why: 'memory-gone' }; }
     if (this.records.broken) return { ok: false, why: 'records-unreadable' };
     if (ctx) this.checks(d, ctx);
     if (d.refused) return { ok: false, why: d.refused };
@@ -228,6 +228,8 @@ export class MemoryBook {
     const rec: MemoryRecord = old
       ? { ...old, path: this.currentPath(old), hash: this.records.hash(d.text), approved, confirmedIn: this.here }
       : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here, anchor: this.anchorOf(d, g.opened) };
+    // A source that is back ends 'kept without it', so a later deletion pauses it again.
+    if (old && !g.gone) delete rec.keptWithoutSource;
     // The last step before anything is stored: the source may still be used and is what Marc was shown. Nothing is awaited between it and the change.
     // A memory from a note or chat needs words to watch: a selection with no plain text is refused.
     if (!old && d.source.kind !== 'typed' && !rec.anchor) return back('empty-selection');
@@ -312,7 +314,7 @@ export class MemoryBook {
     // The source must still be usable now; only the watched words are let go.
     const g = await this.gate(m.source, ctx, { keptWithoutSource: m.keptWithoutSource, anchor: m.anchor, id: m.id, changedOk: true });
     if (!g.ok || !g.final()) return false;
-    const before = this.records.one(m.id); delete m.anchor; if (!g.gone) delete m.keptWithoutSource; await this.records.change(m.id, before, () => !this.stoppedNow(m.id)); return true;
+    const before = this.records.one(m.id); delete m.anchor; if (!g.gone) delete m.keptWithoutSource; return (await this.records.change(m.id, before, () => !this.stoppedNow(m.id))) === 'saved';
   }
   /** Whether a paused memory's source is back, for the row's wording. */
   private async _sourceIsBack(id: string, ctx: Pick<Context, 'standing'>) { const m = this.records.file.memories.find(r => r.id === id); return !!m && m.source.kind !== 'typed' && (await limit(Promise.resolve(ctx.standing(m.source.path)), this.fileMs, 'standing').catch(() => 'no')) === 'yes'; }
@@ -350,6 +352,7 @@ export class MemoryBook {
     if (!g.final()) return { ok: false, why: 'changed-while-saving' };
     const before = this.records.one(m.id);
     m.path = this.currentPath(m); m.hash = this.records.hash(card.text); m.approved = this.now().toISOString(); m.confirmedIn = this.here;
+    if (!g.gone) delete m.keptWithoutSource;
     if (repair) {
       try { await this.vault.write(m.path, renderNote(card.text, card.sourceLabel, m.approved, foreignProperties(note))); }
       catch (e) { this.records.restore(m.id, before); throw e instanceof Error && e.message === IN_FLIGHT ? e : new Error('write-failed'); }

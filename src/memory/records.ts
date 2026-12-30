@@ -15,6 +15,8 @@ export class Records {
    * Marc forgot this memory. It is dropped here at once; the id is also written to a small separate file, so it stays stopped
    * after a restart even if the records file can't be written right now. Throws if that write fails; the drop here stands either way.
    */
+  /** Forgotten here or in an earlier session. */
+  isStopped(id: string) { return this.stopped.has(id); }
   async stop(id: string) {
     this.file.memories = this.file.memories.filter(m => m.id !== id);
     this.stopped.add(id);
@@ -87,7 +89,8 @@ export class Records {
     catch (e) { this.restore(id, before); throw e; }
     // The check sees the record as it will be once committed; nothing is awaited while the mark is off.
     delete rec.pending; let ok: boolean; try { ok = still(); } catch { ok = false; } rec.pending = true;
-    if (!ok) { this.restore(id, before); const r = this.file.memories.find(m => m.id === id); if (r) delete r.pending; await this.save().catch(() => {}); return 'undone'; }
+    // Put back exactly as it was, an unconfirmed record staying unconfirmed.
+    if (!ok) { this.restore(id, before); await this.save().catch(() => {}); return 'undone'; }
     delete rec.pending;
     try { await this.save(); }
     catch { rec.pending = true; throw new Error('unconfirmed'); }
