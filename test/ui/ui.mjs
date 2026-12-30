@@ -291,6 +291,10 @@ try {
   await wait(500);
   await o.shot(`ui-challenged-narrow-${look}`);
 
+  step('the turns of a chat are as far apart as its own styles say, not those of the agents');
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.crosscheck-turns')].find(e => e.offsetParent).findAll('.crosscheck-turn').map(e => e.getBoundingClientRect())
+    .map((box, i, all) => i ? Math.round(box.top - all[i - 1].bottom) : 0)), [0, 22, 22, 22]);
+
   step('the button comes and goes without moving the words');
   const words = () => page.evaluate(() => { const frame = [...document.querySelectorAll('.crosscheck-frame')].find(e => e.offsetParent); return { top: Math.round(frame.querySelector('[data-turn="t1"]').getBoundingClientRect().top), away: frame.querySelector('.crosscheck-away').checkVisibility() }; });
   /** Scrolls until the button shows or hides, and says how far the words moved more than they were scrolled. */

@@ -632,7 +632,7 @@
 .crosscheck-earlier::before, .crosscheck-earlier::after { content: ''; flex: 1; height: 1px; background: var(--background-modifier-border); }
 .crosscheck-agent-thread :is(.crosscheck-turn, .crosscheck-rights, .crosscheck-next-task, .crosscheck-button) { scroll-margin-top: 58px; }
 .crosscheck-agent-thread.is-running :is(.crosscheck-turn, .crosscheck-rights, .crosscheck-next-task, .crosscheck-button) { scroll-margin-top: 110px; }
-.crosscheck-turn { display: flow-root; margin-top: 26px; }
+.crosscheck-agent-thread .crosscheck-turn { display: flow-root; margin-top: 26px; }
 .crosscheck-bubble { width: fit-content; max-width: 82%; margin: 0 0 14px auto; padding: 10px 14px; white-space: pre-wrap; background: var(--background-secondary); border-radius: var(--radius-xl); }
 .crosscheck-author { margin-bottom: 5px; }
 .crosscheck-agent-reply { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 10px; }
