@@ -8,7 +8,7 @@ import { limit, steadyPrivate, steadyVault, TimedOut } from '../../src/memory/st
 const MS = 30;
 const never = <T>() => new Promise<T>(() => {});
 const typed: Source = { kind: 'typed', path: '', origin: 'marc' };
-const ctx = { excluded: () => false, ownerNames: ['Sam'], standing: () => 'yes', openForUser: () => undefined, stillForUser: () => undefined };
+const ctx = { excluded: () => false, ownerNames: ['Sam'], standing: () => 'yes', openForUser: () => undefined, stillForUser: () => undefined, stillMissing: () => false };
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 function fakes() {
@@ -73,4 +73,21 @@ test('an older write that lands after a newer one is written over with the newes
   assert.equal(f.priv.get('r'), 'new');
   f.late.splice(0).forEach(go => go()); await wait(MS);
   assert.equal(f.priv.get('r'), 'new', 'the late old write does not stay on top');
+});
+
+test('an older write that lands while the newest is under way, or before the newest fails, ends with the newest on top', async () => {
+  for (const newest of ['lands', 'fails'] as const) {
+    const disk = new Map<string, string>(); let n = 0; const held: (() => void)[] = [];
+    const io: PrivateIO = { read: async k => disk.get(k) ?? null, write: (k, t) => {
+      n++;
+      if (n === 1) return new Promise<void>(ok => held.push(() => { disk.set(k, t); ok(); }));
+      if (n === 2) return new Promise<void>((ok, no) => { if (newest === 'lands') disk.set(k, t); held.shift()!(); if (newest === 'lands') ok(); else no(new Error('disk')); });
+      disk.set(k, t); return Promise.resolve();
+    } };
+    const w = steadyPrivate(io, MS);
+    await assert.rejects(w.write('r', 'old'));
+    await w.write('r', 'new').catch(() => {});
+    await wait(MS);
+    assert.equal(disk.get('r'), 'new', newest);
+  }
 });

@@ -10,6 +10,7 @@ export const REFUSED: Record<string, string> = {
   'too-long': 'Keep a memory to one short fact, under 1,000 characters.',
   'excluded-source': "This note is left out of what Crosscheck may use, so it can't be a source.",
   'already-settled': 'This card was already saved or closed.',
+  'source-gone': 'Its source note is gone. Keep it without the source first.',
   'changed-while-saving': 'Your vault changed while this was being saved, so nothing was saved. Try again.',
   'memory-gone': 'The memory this corrects was forgotten, so there is nothing to correct.',
   'changed-since-shown': 'The note changed after you looked. Look again before approving.',
@@ -93,7 +94,7 @@ export async function reapprovalList(book: MemoryBook, ctx: Context) {
     if (n.why === 'source-changed' && n.id) {
       const id = n.id; let done = false;
       rows.push({ path: n.path, text: null as string | null, source: '', warnings: [] as string[], why: REFUSED['source-changed']!, approve: null as null | (() => Promise<string>),
-        keep: async () => { if (done) return REFUSED['already-settled']!; done = true; try { return (await book.keepAfterSourceChanged(id)) ? '' : 'That memory is gone.'; } catch { done = false; return REFUSED['records-unreadable']!; } },
+        keep: async () => { if (done) return REFUSED['already-settled']!; done = true; try { return (await book.keepAfterSourceChanged(id, ctx)) ? '' : 'That memory is gone.'; } catch { done = false; return REFUSED['records-unreadable']!; } },
         forgetId: id as string | null });
       continue;
     }

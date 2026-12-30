@@ -26,7 +26,7 @@ let clock = Date.parse('2026-12-29T12:00:00Z');
 const now = () => new Date(clock += 60_000);
 const typed: Source = { kind: 'typed', path: '', origin: 'marc' };
 let cur = new Map<string, string>();
-const ctx = { excluded: () => false, ownerNames: OWNER, standing: (p: string) => cur.has(p) ? 'yes' : 'missing', openForUser: (p: string) => cur.has(p) ? { text: cur.get(p)!, print: cur.get(p)! } : undefined, stillForUser: (p: string, print: string) => cur.get(p) === print ? undefined : 'Your vault changed.' };
+const ctx = { excluded: () => false, ownerNames: OWNER, standing: (p: string) => cur.has(p) ? 'yes' : 'missing', openForUser: (p: string) => cur.has(p) ? { text: cur.get(p)!, print: cur.get(p)! } : undefined, stillForUser: (p: string, print: string) => cur.get(p) === print ? undefined : 'Your vault changed.', stillMissing: (p: string) => !cur.has(p) };
 async function book(f = fakes(), vaultPath = '/vaults/test', chatFolder = 'Crosscheck') {
   return { f, b: await MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath, chatFolder, now }) };
 }
@@ -263,7 +263,7 @@ test('a correction keeps a pause, checks excluded sources, and lists where old w
   const m = await remember(b, 'Owns a kayak.', src);
   cur.delete('Life/Gear.md'); await b.sourceRemoved('Life/Gear.md');
   const c = b.correct(m.id, 'Owns two kayaks.', ctx)!;
-  const r = await b.approve(c.id); assert.ok(r.ok);
+  const r = await b.approve(c.id, ctx); assert.ok(r.ok);
   assert.ok(r.remains.some(x => /Earlier answers/.test(x)));
   assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['paused']);
   assert.equal(b.correct(m.id, 'x', { ...ctx, excluded: p => p === 'Life/Gear.md' })!.refused, 'excluded-source');
@@ -488,7 +488,7 @@ test('keep uses the connector\'s standing() when given, without reading the sour
   const m = await remember(b, 'From N.', { kind: 'note', path: 'N.md', origin: 'marc' });
   const reads: string[] = []; const read = f.vault.read; f.vault.read = async p => { reads.push(p); return read(p); };
   assert.equal(await b.keepAfterSourceRemoved(m.id, { ...ctx, standing: () => 'folder' }), 'excluded');
-  assert.equal(await b.keepAfterSourceRemoved(m.id, { ...ctx, standing: () => 'missing' }), 'kept');
+  assert.equal(await b.keepAfterSourceRemoved(m.id, { ...ctx, standing: () => 'missing', stillMissing: () => true }), 'kept');
   assert.ok(!reads.includes('N.md'));
 });
 
@@ -500,7 +500,7 @@ test('editing the remembered words in the source pauses the memory; an edit else
   assert.equal((await b.usable(ctx)).memories.length, 1);
   f.files.set('M.md', 'Notes.\nActually Marc hates morning meetings.');
   assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['source-changed']);
-  await b.keepAfterSourceChanged(m.id); assert.equal((await b.usable(ctx)).memories.length, 1);
+  await b.keepAfterSourceChanged(m.id, ctx); assert.equal((await b.usable(ctx)).memories.length, 1);
 });
 test('approve rechecks the source through the connector: an opt-out added after the card opened refuses it', async () => {
   const { b, f } = await book(); f.files.set('O.md', 'Owns a kayak.');

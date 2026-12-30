@@ -10,7 +10,7 @@ function fakes() {
   return { files, vault, io };
 }
 let cur = new Map<string, string>();
-const ctx = { excluded: (p: string) => p.startsWith('Private/'), ownerNames: ['Sam'], standing: (p: string) => cur.has(p) ? 'yes' : 'missing', openForUser: (p: string) => cur.has(p) ? { text: cur.get(p)!, print: cur.get(p)! } : undefined, stillForUser: (p: string, print: string) => cur.get(p) === print ? undefined : 'Your vault changed.' };
+const ctx = { excluded: (p: string) => p.startsWith('Private/'), ownerNames: ['Sam'], standing: (p: string) => cur.has(p) ? 'yes' : 'missing', openForUser: (p: string) => cur.has(p) ? { text: cur.get(p)!, print: cur.get(p)! } : undefined, stillForUser: (p: string, print: string) => cur.get(p) === print ? undefined : 'Your vault changed.', stillMissing: (p: string) => !cur.has(p) };
 const open = (f = fakes(), vaultPath = '/v') => MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath, chatFolder: 'Crosscheck' });
 
 test('write a memory: empty refused, then one press saves one, a second press does nothing', async () => {

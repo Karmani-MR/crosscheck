@@ -37,6 +37,7 @@ const ctxOf = (it: ReturnType<typeof setup>, after?: () => void): Context => ({
   standing: p => it.notes.standing(p),
   openForUser: async p => { const o = await it.notes.openForUser(p); after?.(); return o; },
   stillForUser: (p, print) => it.notes.stillForUser(p, print),
+  stillMissing: p => it.notes.ensureQuestionsCurrent() && !it.notes.checking() && it.notes.standing(p) === 'missing',
 });
 const open = (m: ReturnType<typeof memIO>) => MemoryBook.open({ vault: m.vault, priv: m.io, vaultPath: '/vaults/test', chatFolder: 'Crosscheck' });
 

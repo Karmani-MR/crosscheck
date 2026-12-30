@@ -6,7 +6,7 @@ import { judge, opening } from '../context/gate';
 import { mayRemember, plain } from './context-adapter';
 /** The selected lines, as plain text, for keyed hashes that notice when the source's words change. */
 /** The selected words as plain text; only a keyed hash and their length are stored. */
-export const anchorText = (t: string) => plain(t.replace(/\r\n?|\n/g, ' ')).toLowerCase();
+export const anchorText = (t: string) => plain(t.replace(/\r\n?/g, '\n')).toLowerCase();
 import { foreignProperties, hasOptOut, isMemoryNote, noteBody, noteName, renderNote } from './note';
 import { Records, normalize, type PrivateIO } from './records';
 import { steadyPrivate, steadyVault } from './steady';
@@ -28,7 +28,11 @@ export interface Context { excluded: (path: string) => boolean; ownerNames: stri
   /** The connector's openForUser(path): the text as Marc may see it, or undefined. standing() doesn't read the note, so this catches crosscheck-context: false inside it. */
   openForUser: (path: string) => Promise<OpenedNote | undefined> | OpenedNote | undefined;
   /** The connector's stillForUser(path, print): the last step before anything from a note is stored. Answers at once; undefined means yes. Nothing is awaited after it. */
-  stillForUser: (path: string, print: string) => string | undefined }
+  stillForUser: (path: string, print: string) => string | undefined;
+  /** For a source that is gone: true only if it is still gone, no late question has arrived and the disk is not ahead inside an exclusion. Answers at once. See memoryContext(). */
+  stillMissing: (path: string) => boolean }
+/** What a source check found: a last step to call right before the change, with nothing awaited after it. */
+type Gate = { ok: false; why: string } | { ok: true; gone: boolean; opened?: OpenedNote; final: () => boolean };
 export interface OpenedNote { text: string; /** From openForUser, to hand to stillForUser. */ print?: string; passwordLines?: { from: number; to: number }[]; passwordPlace?: true; personal?: readonly string[] }
 /** One rule with vault context: a source whose properties opt out, or can't be read for certain, may not be used. */
 export const sourceOptedOut = (text: string, parseYaml?: (t: string) => unknown) => { const k = judge(opening(text), parseYaml); return k === 'excluded' || k === 'unreadable'; };
@@ -80,6 +84,48 @@ export class MemoryBook {
   }
   private get here() { return `${this.vaultPath}\n${this.folder}`; }
 
+  /**
+   * One check of a memory's source for every path that stores or gives out: approve, corrections, reapprove, both keeps, usable.
+   * Only through the connector. A gone source counts only if Marc kept the memory without it (or is about to).
+   */
+  private async gate(s: Source, ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser' | 'stillMissing'>, o: { keptWithoutSource?: boolean; anchor?: MemoryRecord['anchor'] } = {}): Promise<Gate> {
+    if (s.kind === 'typed') return { ok: true, gone: false, final: () => true };
+    const path = s.path;
+    if (ctx.excluded(path)) return { ok: false, why: 'excluded-source' };
+    const st = await ctx.standing(path);
+    if (st === 'missing') {
+      if (!o.keptWithoutSource) return { ok: false, why: 'source-missing' };
+      return { ok: true, gone: true, final: () => !ctx.excluded(path) && ctx.stillMissing(path) };
+    }
+    if (st !== 'yes') return { ok: false, why: 'excluded-source' };
+    const opened = await ctx.openForUser(path);
+    if (!opened || opened.print === undefined || sourceOptedOut(opened.text, ctx.parseYaml)) return { ok: false, why: 'excluded-source' };
+    // The connector's password warnings count every time, not only when the memory was made.
+    if (opened.passwordPlace || (opened.personal?.includes('possible password') && !opened.passwordLines?.length)) return { ok: false, why: 'secret' };
+    if (o.anchor) {
+      const where = this.anchorIn(opened, o.anchor);
+      if (where === 'password') return { ok: false, why: 'secret' };
+      if (where === 'gone') return { ok: false, why: 'source-changed' };
+    }
+    const print = opened.print;
+    return { ok: true, gone: false, opened, final: () => !ctx.excluded(path) && ctx.stillForUser(path, print) === undefined };
+  }
+  /** Whether the selected words are still in the source, outside every line the connector flags for passwords. */
+  private anchorIn(opened: OpenedNote, anchor: NonNullable<MemoryRecord['anchor']>): 'found' | 'password' | 'gone' {
+    const find = (text: string) => {
+      const src = anchorText(text), n = anchor.length;
+      for (let k = 0; k + n <= src.length; k++) if (this.records.hash(src.slice(k, k + n)) === anchor.hash) return true;
+      return false;
+    };
+    const lines = opened.passwordLines ?? [];
+    if (!lines.length) return find(opened.text) ? 'found' : 'gone';
+    // Blank the flagged lines, keeping line breaks, and look again.
+    let rest = opened.text;
+    for (const r of lines) rest = rest.slice(0, r.from) + rest.slice(r.from, r.to).replace(/[^\n]/g, ' ') + rest.slice(r.to);
+    if (find(rest)) return 'found';
+    return find(opened.text) ? 'password' : 'gone';
+  }
+
   private checks(d: Draft, ctx: Context) {
     const excluded = d.source.kind !== 'typed' && ctx.excluded(d.source.path);
     d.refused = excluded ? 'excluded-source' : refusal(d.text);
@@ -124,16 +170,17 @@ export class MemoryBook {
     // Settled before any wait, so two presses at once can't both write; put back if it doesn't go through.
     this.drafts.delete(draftId);
     const back = (why: string): Approved => { this.drafts.set(d.id, d); return { ok: false, why }; };
-    // A source note is checked again through the connector at the moment of approval.
-    let print: string | undefined;
-    if (d.source.kind !== 'typed' && !d.replaces) {
-      if (!ctx) return back('excluded-source');
-      const s = await ctx.standing(d.source.path);
-      if (s !== 'yes') return back('excluded-source');
-      const o = await ctx.openForUser(d.source.path);
-      const ok = mayRemember(o, o?.text ?? '', d.selection ?? d.text, ctx.parseYaml);
-      if (!ok.ok) return back(ok.why);
-      print = o!.print;
+    // The source is checked again through the connector at the moment of approval, for new memories and corrections alike.
+    // A correction is Marc's own wording, so a gone source doesn't stop it; the memory keeps its pause until he keeps or forgets it.
+    if (d.source.kind !== 'typed' && !ctx) return back('excluded-source');
+    let g: Gate = { ok: true, gone: false, final: () => true };
+    if (ctx) {
+      g = await this.gate(d.source, ctx, old ? { keptWithoutSource: true, anchor: old.paused ? undefined : old.anchor } : {});
+      if (!g.ok) return back(g.why);
+      if (!old && d.source.kind !== 'typed') {
+        const ok = mayRemember(g.opened, g.opened?.text ?? '', d.selection ?? d.text, ctx.parseYaml);
+        if (!ok.ok) return back(ok.why);
+      }
     }
     let keep: string[] = [];
     if (old) {
@@ -144,9 +191,9 @@ export class MemoryBook {
     const approved = this.now().toISOString();
     const rec: MemoryRecord = old
       ? { ...old, path: this.currentPath(old), hash: this.records.hash(d.text), approved, confirmedIn: this.here }
-      : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here, anchor: d.selection && anchorText(d.selection) ? { hash: this.records.hash(anchorText(d.selection)), length: anchorText(d.selection).length } : undefined };
+      : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here, anchor: this.anchorOf(d) };
     // The last step before anything is stored: the source may still be used and is what Marc was shown. Nothing is awaited between it and the change.
-    if (d.source.kind !== 'typed' && !d.replaces && (print === undefined || ctx!.stillForUser(d.source.path, print) !== undefined)) return back('changed-while-saving');
+    if (!g.final()) return back('changed-while-saving');
     const before = this.records.snapshot();
     this.records.file.memories = [...this.records.file.memories.filter(m => m.id !== rec.id), rec];
     try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved, keep)); }
@@ -155,6 +202,12 @@ export class MemoryBook {
     return { ok: true, memory: { id: rec.id, path: rec.path, text: normalize(d.text), record: rec }, remains: old ? WHAT_REMAINS : [] };
   }
 
+  /** A memory from a note or chat watches the words it came from: the selection, or else its own wording. */
+  private anchorOf(d: Draft) {
+    if (d.source.kind === 'typed') return undefined;
+    const a = anchorText(d.selection ?? d.text);
+    return a ? { hash: this.records.hash(a), length: a.length } : undefined;
+  }
   /** What the confirmation says before Forget. */
   forgetPreview(deleted: DeletedFiles) {
     const where = deleted === 'local' ? "your vault's .trash folder" : 'the system trash';
@@ -184,23 +237,26 @@ export class MemoryBook {
     return hit.map(m => m.id);
   }
   /** Marc's answer "keep it". A left-out source can't be kept; a source that's back just unpauses; a gone one is kept without it. */
-  async keepAfterSourceRemoved(id: string, ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser'>): Promise<'kept' | 'source-back' | 'excluded' | 'missing'> {
+  async keepAfterSourceRemoved(id: string, ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser' | 'stillMissing'>): Promise<'kept' | 'source-back' | 'excluded' | 'missing'> {
     const m = this.records.file.memories.find(r => r.id === id);
     if (!m || m.source.kind === 'typed') return 'missing';
-    if (ctx.excluded(m.source.path)) return 'excluded';
-    const s = await ctx.standing(m.source.path);
-    if (s !== 'yes' && s !== 'missing') return 'excluded';
-    const back = s === 'yes';
-    let print: string | undefined;
-    if (back) { const o = await ctx.openForUser(m.source.path); if (!o || o.print === undefined || sourceOptedOut(o.text, ctx.parseYaml)) return 'excluded'; print = o.print; }
-    // Right before the change, nothing awaited after: a source that's back must still be what was opened; a gone one must still be gone.
-    if (back ? ctx.stillForUser(m.source.path, print!) !== undefined : ctx.excluded(m.source.path) || ctx.standing(m.source.path) !== 'missing') return 'excluded';
+    // He is answering 'keep it without the source', so a gone source counts here. Its words must still be there if it is back.
+    const g = await this.gate(m.source, ctx, { keptWithoutSource: true, anchor: m.anchor });
+    // Right before the change, nothing awaited after: a source that's back must still be what was opened; a gone one must still be gone, with no late question.
+    if (!g.ok || !g.final()) return 'excluded';
+    const back = !g.gone;
     const before = this.records.snapshot();
     delete m.paused; if (!back) m.keptWithoutSource = true;
     await this.records.saveOrUndo(before); return back ? 'source-back' : 'kept';
   }
   /** Marc keeps a memory whose source words changed: it stops watching those words. */
-  async keepAfterSourceChanged(id: string) { const m = this.records.file.memories.find(r => r.id === id); if (!m) return false; const before = this.records.snapshot(); delete m.anchor; await this.records.saveOrUndo(before); return true; }
+  async keepAfterSourceChanged(id: string, ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser' | 'stillMissing'>) {
+    const m = this.records.file.memories.find(r => r.id === id); if (!m) return false;
+    // The source must still be usable now; only the watched words are let go.
+    const g = await this.gate(m.source, ctx, { keptWithoutSource: m.keptWithoutSource });
+    if (!g.ok || !g.final()) return false;
+    const before = this.records.snapshot(); delete m.anchor; await this.records.saveOrUndo(before); return true;
+  }
   /** Whether a paused memory's source is back, for the row's wording. */
   async sourceIsBack(id: string, ctx: Pick<Context, 'standing'>) { const m = this.records.file.memories.find(r => r.id === id); return !!m && m.source.kind !== 'typed' && (await ctx.standing(m.source.path)) === 'yes'; }
 
@@ -226,54 +282,43 @@ export class MemoryBook {
     if (normalize(card.text) !== normalize(shownText)) return { ok: false, why: 'changed-since-shown' };
     if (card.refused) return { ok: false, why: card.refused };
     const m = this.records.file.memories.find(r => r.id === id)!;
-    // Its source, unless typed or kept without it, is checked through the connector, and last of all with stillForUser.
-    let print: string | undefined;
-    const src = m.source.kind !== 'typed' && !m.keptWithoutSource ? m.source.path : undefined;
-    if (src !== undefined) {
-      if (ctx.excluded(src) || await ctx.standing(src) !== 'yes') return { ok: false, why: 'excluded-source' };
-      const o = await ctx.openForUser(src);
-      if (!o || o.print === undefined || sourceOptedOut(o.text, ctx.parseYaml)) return { ok: false, why: 'excluded-source' };
-      print = o.print;
-    }
-    if (src !== undefined && ctx.stillForUser(src, print!) !== undefined) return { ok: false, why: 'changed-while-saving' };
+    // Its source is checked through the connector, also when it was kept without it, and last of all with the gate's final step.
+    const g = await this.gate(m.source, ctx, { keptWithoutSource: m.keptWithoutSource, anchor: m.anchor });
+    if (!g.ok) return { ok: false, why: g.why === 'source-missing' ? 'source-gone' : g.why };
+    // Put back the memory properties if they were stripped, so the note isn't asked about again at once.
+    const note = await this.vault.read(this.currentPath(m));
+    if (note === null || normalize(noteBody(note)) !== normalize(card.text)) return { ok: false, why: 'changed-since-shown' };
+    const repair = !isMemoryNote(note) || !hasOptOut(note);
+    if (!g.final()) return { ok: false, why: 'changed-while-saving' };
     const before = this.records.snapshot();
     m.path = this.currentPath(m); m.hash = this.records.hash(card.text); m.approved = this.now().toISOString(); m.confirmedIn = this.here;
+    if (repair) {
+      try { await this.vault.write(m.path, renderNote(card.text, card.sourceLabel, m.approved, foreignProperties(note))); }
+      catch { this.records.file = JSON.parse(before); throw new Error('write-failed'); }
+    }
     await this.records.saveOrUndo(before); return { ok: true };
   }
 
   /** Memories that may be used now, and those that need Marc first. A note without a matching record is never used. */
-  async usable(ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser'>) {
+  async usable(ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser' | 'stillMissing'>) {
     const fileMoved = this.records.moved(this.vaultPath, this.folder);
     type Why = 'changed' | 'moved' | 'paused' | 'source-excluded' | 'source-changed' | 'missing' | 'no-record' | 'records-unreadable';
     const memories: Memory[] = [], needsApproval: { id: string | null; path: string; why: Why }[] = [];
     const known = new Set<string>(); let cleared = false;
-    const prints = new Map<string, string>();
+    const prints = new Map<string, string>(), finals = new Map<string, () => boolean>();
     for (const rec of this.records.file.memories) {
       known.add(this.currentPath(rec));
       if ((rec.confirmedIn ? rec.confirmedIn !== this.here : fileMoved) || !rec.path.startsWith(this.folder + '/')) { needsApproval.push({ id: rec.id, path: this.currentPath(rec), why: 'moved' }); continue; }
       if (rec.source.kind !== 'typed') {
-        // Checked every time: a left-out or opted-out source always pauses; a gone one pauses until Marc keeps it.
-        // Only through the connector: 'missing' is the only deleted state, every other reason pauses, and 'yes' still checks the note's own opt-out.
-        let src: string | null = '', out = ctx.excluded(rec.source.path);
-        if (!out) {
-          const s = await ctx.standing(rec.source.path);
-          out = s !== 'yes' && s !== 'missing'; if (s === 'missing') src = null;
-          if (s === 'yes') {
-            const o = await ctx.openForUser(rec.source.path); out = !o || o.print === undefined || sourceOptedOut(o.text, ctx.parseYaml);
-            if (o?.print !== undefined) prints.set(rec.id, o.print);
-            // The words it came from must still be in the source; an edit elsewhere changes nothing.
-            if (!out && o && rec.anchor) {
-              // Still there if any stretch of the source's plain text, of the same length, has the same keyed hash.
-              const src = anchorText(o.text), n = rec.anchor.length, want = rec.anchor.hash;
-              let found = false;
-              for (let k = 0; k + n <= src.length && !found; k++) found = this.records.hash(src.slice(k, k + n)) === want;
-              if (!found) { needsApproval.push({ id: rec.id, path: rec.path, why: 'source-changed' }); continue; }
-            }
-          }
+        // Checked every time through the connector: a left-out, opted-out or password source always pauses; a gone one pauses until Marc keeps it.
+        const g = await this.gate(rec.source, ctx, { keptWithoutSource: rec.keptWithoutSource && !rec.paused, anchor: rec.anchor });
+        if (!g.ok) {
+          const why: Why = g.why === 'source-changed' ? 'source-changed' : g.why === 'source-missing' ? 'paused' : 'source-excluded';
+          needsApproval.push({ id: rec.id, path: rec.path, why }); continue;
         }
-        if (out) { needsApproval.push({ id: rec.id, path: rec.path, why: 'source-excluded' }); continue; }
-        if (src === null && (rec.paused || !rec.keptWithoutSource)) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
-        if (src !== null && rec.paused) { delete rec.paused; cleared = true; }
+        finals.set(rec.id, g.final);
+        if (g.opened?.print !== undefined) prints.set(rec.id, g.opened.print);
+        if (!g.gone && rec.paused) { delete rec.paused; cleared = true; }
       }
       const note = await this.vault.read(rec.path);
       if (note === null) { needsApproval.push({ id: rec.id, path: rec.path, why: 'missing' }); continue; }
@@ -288,17 +333,22 @@ export class MemoryBook {
     if (cleared && !this.records.broken) await this.records.save();
     // Last, with nothing awaited after it: every source looked at again without reading it.
     const out = this.stillUsable(memories, ctx, prints);
+    for (const m of [...out.memories]) if (finals.has(m.id) && !finals.get(m.id)!()) { out.memories.splice(out.memories.indexOf(m), 1); out.paused.push({ id: m.id, path: m.path, why: 'source-excluded' }); }
     return { memories: out.memories, needsApproval: [...needsApproval, ...out.paused], prints };
   }
   /**
    * Answers at once and reads nothing: keeps only memories whose source may still be used and is what was opened,
    * or is still gone if kept without it. Whoever sends memories calls this right before sending, with nothing awaited after it.
    */
-  stillUsable(memories: Memory[], ctx: Pick<Context, 'excluded' | 'standing' | 'stillForUser'>, prints: ReadonlyMap<string, string>) {
+  stillUsable(memories: Memory[], ctx: Pick<Context, 'excluded' | 'stillForUser' | 'stillMissing'>, prints: ReadonlyMap<string, string>) {
     const kept: Memory[] = [], paused: { id: string; path: string; why: 'source-excluded' }[] = [];
     for (const m of memories) {
+      // Still a memory now: not forgotten, paused, re-worded or moved since usable(), and the records are readable.
+      const rec = this.records.file.memories.find(r => r.id === m.id);
+      const current = !this.records.broken && !!rec && !rec.paused && rec.hash === m.record.hash && rec.hash === this.records.hash(m.text)
+        && rec.confirmedIn === this.here && rec.path === m.path;
       const s = m.record.source, print = prints.get(m.id);
-      const ok = s.kind === 'typed' || (!ctx.excluded(s.path) && (print !== undefined ? ctx.stillForUser(s.path, print) === undefined : m.record.keptWithoutSource === true && ctx.standing(s.path) === 'missing'));
+      const ok = current && (s.kind === 'typed' || (!ctx.excluded(s.path) && (print !== undefined ? ctx.stillForUser(s.path, print) === undefined : rec!.keptWithoutSource === true && ctx.stillMissing(s.path))));
       if (ok) kept.push(m); else paused.push({ id: m.id, path: m.path, why: 'source-excluded' });
     }
     return { memories: kept, paused };

@@ -15,22 +15,38 @@ async function twice<T>(call: () => Promise<T>, ms: number, what: string): Promi
   catch (e) { if (!(e instanceof TimedOut)) throw e; return limit(call(), ms, what); }
 }
 
-/** Writes to one name, in order of asking. If an older write lands after a newer one, the newest text is written again. */
+/**
+ * Writes to one name, in order of asking. Whatever order they land in, the newest text ends on top:
+ * when an older write lands after the newest one has settled (landed or failed), the newest text is written again.
+ * Landing is the write's own answer, not the time limit, so a gap between the two can't hide it.
+ */
 class Writes {
-  private last = new Map<string, { gen: number; text: string; done: boolean }>();
+  private last = new Map<string, { gen: number; text: string; settled: boolean; olderLanded?: boolean }>();
   private gen = 0;
   constructor(private write: (name: string, text: string) => Promise<void>, private ms: number) {}
   run(name: string, text: string): Promise<void> {
-    const gen = ++this.gen; this.last.set(name, { gen, text, done: false });
+    const gen = ++this.gen; this.last.set(name, { gen, text, settled: false });
     const call = this.write(name, text);
-    call.then(() => this.landed(name, gen), () => this.landed(name, gen));
-    return limit(call, this.ms, `write ${name}`).then(() => { const l = this.last.get(name); if (l?.gen === gen) l.done = true; });
+    call.then(() => this.landed(name, gen), () => this.failed(name, gen));
+    return limit(call, this.ms, `write ${name}`);
+  }
+  private failed(name: string, gen: number) {
+    const l = this.last.get(name); if (l?.gen !== gen) return;
+    l.settled = true;
+    // The newest failed after an older one landed: the older text is on the disk, so try the newest once more.
+    if (l.olderLanded) { l.olderLanded = false; void this.run(name, l.text).catch(() => {}); }
   }
   private landed(name: string, gen: number) {
     const l = this.last.get(name);
-    if (!l || l.gen === gen) return;
-    // A newer write was asked for after this one; whatever order they landed in, write the newest again so it ends on top.
-    if (l.done) { l.done = false; void this.run(name, l.text).catch(() => {}); }
+    if (!l) return;
+    if (l.gen === gen) {
+      l.settled = true;
+      // An older write landed while this one was under way; which reached the disk last can't be told, so write the newest once more.
+      if (l.olderLanded) { l.olderLanded = false; void this.run(name, l.text).catch(() => {}); }
+      return;
+    }
+    // An older write landed after the newest was asked for. If the newest is still under way it lands later and stays on top; otherwise write it again.
+    if (gen < l.gen) { if (l.settled) void this.run(name, l.text).catch(() => {}); else l.olderLanded = true; }
   }
 }
 

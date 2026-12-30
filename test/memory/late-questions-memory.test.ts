@@ -68,6 +68,7 @@ const ctxOf = (it: Pair, after?: () => void): Context => ({
   excluded: () => false, ownerNames: ['Sam'], standing: p => it.notes.standing(p),
   openForUser: async p => { const o = await it.notes.openForUser(p); after?.(); return o; },
   stillForUser: (p, print) => it.notes.stillForUser(p, print),
+  stillMissing: p => it.notes.ensureQuestionsCurrent() && !it.notes.checking() && it.notes.standing(p) === 'missing',
 });
 const book = (m: ReturnType<typeof memIO>) => MemoryBook.open({ vault: m.vault, priv: m.io, vaultPath: '/vaults/test', chatFolder: 'Crosscheck' });
 const id = (c: unknown) => (c as { draft: { id: string } }).draft.id;

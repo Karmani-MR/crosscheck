@@ -59,7 +59,7 @@ const baseCtx = (more: Record<string, unknown> = {}) => ({
   excluded: (p: string) => p.toLowerCase().startsWith('private/'),
   ownerNames: ['Marc'],
   standing: (p: string) => files.has(p) ? 'yes' : 'missing',
-  openForUser: (p: string) => files.has(p) ? { text: files.get(p)!, print: files.get(p)! } : undefined, stillForUser: (p: string, print: string) => files.get(p) === print ? undefined : 'Your vault changed.',
+  openForUser: (p: string) => files.has(p) ? { text: files.get(p)!, print: files.get(p)! } : undefined, stillForUser: (p: string, print: string) => files.get(p) === print ? undefined : 'Your vault changed.', stillMissing: (p: string) => !files.has(p),
   ...more,
 });
 
@@ -68,7 +68,7 @@ test('[blocker, real app] usable() stops using a memory after its source note is
   const { vault, priv } = memIO();
   vault.files.set('Work/Plan.md', 'Marc prefers morning meetings.');
   const book = await MemoryBook.open({ vault, priv, vaultPath: '/v', chatFolder: 'Crosscheck' });
-  const d = book.draft('Marc prefers morning meetings.', { kind: 'note', path: 'Work/Plan.md', origin: 'marc' }, baseCtx(), 'Marc prefers morning meetings.');
+  const d = book.draft('Marc prefers morning meetings.', { kind: 'note', path: 'Work/Plan.md', origin: 'marc' }, baseCtx());
   const a = await book.approve(d.id, baseCtx());
   assert.equal(a.ok, true);
 
