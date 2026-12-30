@@ -1,7 +1,7 @@
 import { Component, Notice, setIcon } from 'obsidian';
 import type { Speech } from '../voice/voice';
 import { button, fill, tell } from './dom';
-import { guard, pressGate, type Look } from './mic-guard';
+import { guard, pressGate, type Input, type Look } from './mic-guard';
 import type { Host } from './host';
 
 const BARS = 5;
@@ -23,17 +23,31 @@ export class Mic extends Component {
     this.button.dataset.cc = 'mic';
     // The look is taken when the press begins, so a redraw between down and up can never turn a Stop into a start.
     const look = (): Look => this.button.hasClass('is-listening') ? 'stop' : 'talk';
-    this.button.addEventListener('pointerdown', () => this.gate.down(look()));
-    this.button.addEventListener('pointercancel', () => this.gate.abandon());
-    // A pointer let go anywhere ends its gesture. The click, if any, comes first in the same task, so the down state is gone right after it.
-    const win = this.button.win, up = () => { win.setTimeout(() => this.gate.abandon(), 0); };
-    win.addEventListener('pointerup', up, true);
-    this.register(() => win.removeEventListener('pointerup', up, true));
+    const now = () => this.button.win.performance.now();
+    // The release is watched on the window the button is in when the press begins, so a popout window works too.
+    this.button.addEventListener('pointerdown', event => {
+      this.gate.down('pointer', look(), event.pointerId);
+      const win = this.button.win, id = event.pointerId;
+      const done = (e: PointerEvent) => {
+        if (e.pointerId !== id) return;
+        if (e.type === 'pointerup' && this.button.contains(e.target as Node)) this.gate.released(id, now());
+        else this.gate.abandon('pointer', id);
+        win.removeEventListener('pointerup', done, true); win.removeEventListener('pointercancel', done, true);
+      };
+      win.addEventListener('pointerup', done, true); win.addEventListener('pointercancel', done, true);
+      this.register(() => { win.removeEventListener('pointerup', done, true); win.removeEventListener('pointercancel', done, true); });
+    });
+    this.button.addEventListener('keyup', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      // The click from this key comes in the same task; only this key's intent is dropped after it.
+      const key = event.key; this.button.win.setTimeout(() => this.gate.abandon('key', key === ' ' ? 1 : 2), 0);
+    });
+    this.button.addEventListener('blur', () => { this.gate.abandon('key', 1); this.gate.abandon('key', 2); });
     this.button.addEventListener('keydown', event => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       // A held key never presses again.
       if (event.repeat) { event.preventDefault(); return; }
-      this.gate.down(look());
+      this.gate.down('key', look(), event.key === ' ' ? 1 : 2);
     });
   }
 
@@ -74,11 +88,17 @@ export class Mic extends Component {
   /** Every tab that shows this chat can stop or cancel it. */
   private get mine() { return this.host.voice.speech?.about === this.speech.about; }
 
+  /** A click with a count came from a pointer; one with none from a key, if a key began a press. */
+  private by(event?: MouseEvent): Input | undefined {
+    if (!event) return undefined;
+    return event.detail > 0 ? 'pointer' : this.gate.has('key') ? 'key' : undefined;
+  }
+
   private press(event?: MouseEvent) {
     const { voice } = this.host;
     const listening = this.mine && voice.step === 'listening';
     const shown: Look = this.button.hasClass('is-listening') ? 'stop' : 'talk';
-    const action = this.gate.decide(this.line.win.performance.now(), shown, listening, event?.detail ?? 1);
+    const action = this.gate.decide(this.line.win.performance.now(), shown, listening, event?.detail ?? 1, this.by(event));
     // A press that began on Stop never starts a recording. The stale look stays until a redraw succeeds; the guard handles a failed one.
     if (action === 'finish') void voice.finish();
     else if (action === 'start') void voice.start(this.speech);

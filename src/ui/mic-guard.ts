@@ -44,25 +44,40 @@ export function guard(g: Guarded) {
 export type Look = 'stop' | 'talk';
 export type PressAction = 'finish' | 'start' | 'redraw' | 'ignore';
 
+/** Which input began a press. Each keeps its own intent, so one can never clear the other's. */
+export type Input = 'pointer' | 'key';
+
 /**
- * Decides a press. A Stop of this chat's live recording always goes through at once, whatever came before.
- * Starts are held back only when they are an accident: the second click of a double click, or a press that began on Stop.
- * A start within `gap` ms after a Stop press is held back too, unless the recording has ended since (Cancel, or the words came back).
+ * Decides a press. A Stop of this chat's live recording always goes through at once.
+ * When not listening, a press never starts if the current look, or any live intent, says Stop; it only redraws.
+ * Starts are also held back on a double click, or within `gap` ms after a Stop press until that recording has ended.
  */
-export function pressGate(gap = 300) {
-  let down: Look | undefined, stopped = -Infinity;
+export function pressGate(gap = 300, keep = 1000) {
+  type Intent = { look: Look; id: number; upAt?: number };
+  const intent: Record<Input, Intent | undefined> = { pointer: undefined, key: undefined };
+  let stopped = -Infinity;
+  const live = (input: Input, now: number) => {
+    const it = intent[input];
+    // A pointer intent lasts a short while after release, for a touch click that comes late.
+    if (it?.upAt !== undefined && now - it.upAt > keep) intent[input] = undefined;
+    return intent[input]?.look;
+  };
   return {
-    down(look: Look) { down = look; },
-    /** A pointer that was let go elsewhere or cancelled leaves nothing behind. */
-    abandon() { down = undefined; },
-    /** The recording ended, so the next deliberate start is not delayed. */
+    /** The press began. `id` is the pointer id, or the key. */
+    down(input: Input, look: Look, id = 0) { intent[input] = { look, id }; },
+    /** The matching pointer was let go on the button: a click may still follow. */
+    released(id: number, now: number) { const it = intent.pointer; if (it && it.id === id) it.upAt = now; },
+    /** Only the same gesture can drop its own intent. */
+    abandon(input: Input, id = 0) { if (intent[input]?.id === id) intent[input] = undefined; },
     ended() { stopped = -Infinity; },
-    decide(now: number, shown: Look, listening: boolean, clicks = 1): PressAction {
-      const look = down ?? shown;
-      down = undefined;
-      if (listening && (look === 'stop' || shown === 'stop')) { stopped = now; return 'finish'; }
-      // A stale Stop on either the down state or the current look never starts, even under a stale Talk down.
-      if (look === 'stop' || shown === 'stop') { stopped = now; return 'redraw'; }
+    has(input: Input) { return intent[input] !== undefined; },
+    /** `by` is the input that made this click; only its own intent is used up. Another input's press stays as it began. */
+    decide(now: number, shown: Look, listening: boolean, clicks = 1, by?: Input): PressAction {
+      const looks = [shown, live('pointer', now), live('key', now)];
+      if (by) intent[by] = undefined;
+      const stop = looks.includes('stop');
+      if (listening && stop) { stopped = now; return 'finish'; }
+      if (stop) { stopped = now; return 'redraw'; }
       if (listening) return 'redraw';
       if (clicks > 1 || now - stopped < gap) return 'ignore';
       return 'start';
