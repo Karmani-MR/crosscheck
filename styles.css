@@ -700,6 +700,7 @@
 .crosscheck-describe > .crosscheck-actions .crosscheck-mic { margin-inline-start: 0; }
 .crosscheck-describe > .crosscheck-text { margin-top: 4px; }
 .crosscheck-describe > .crosscheck-exact-text { padding: 8px 10px; overflow: auto; border: 1px solid var(--background-modifier-border); border-radius: var(--input-radius); background: var(--background-secondary); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.crosscheck-describe input[aria-disabled="true"] { opacity: 0.5; cursor: default; }
 .crosscheck-describe-examples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .crosscheck-describe-examples > .crosscheck-faint { flex: 1 0 100%; }
 .crosscheck-describe-sent { margin-top: 12px; }

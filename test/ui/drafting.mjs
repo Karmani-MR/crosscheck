@@ -290,6 +290,88 @@ try {
     assert.doesNotMatch(await t(() => window.t.asked[1].prompt), /Bookings|Trips|said just before/);
   });
 
+  for (const [id, name, why] of [
+    ['perplexity', 'Perplexity', /Not available for Perplexity, because Crosscheck cannot turn off all of its tools\./],
+    ['own-00000001', 'My program', /Not available for My program \(added\), because Crosscheck cannot limit what this program does\./],
+    ['own-00000003', 'An added Perplexity', /Not available for Search \(added\), because Crosscheck cannot turn off all of its tools\./],
+  ]) await check(`${name} never gets folder names, there and back`, async () => {
+    const box = field('folder-names');
+    await make();
+    await page.clock.pauseAt(Date.now() + 60_000);
+    await box.check();
+    await ask('Sort it', JSON.stringify({ ...JSON.parse(suggest(['Notes', 'read'])), note: 'Bookings may fit too.' }));
+    await has(/Bookings may fit too/);
+    await field('wish').fill('Look in the folder Trips too');
+    assert.equal(await at('.crosscheck-exact-text').count(), 0, 'closed');
+    await rest();
+    await field('draft-ai').selectOption(id);
+    await has(why);
+    assert.deepEqual([await box.isChecked(), await box.getAttribute('aria-disabled')], [false, 'true']);
+    const exact = await exactText();
+    assert.doesNotMatch(exact, /Bookings|Notes"|said just before/);
+    assert.match(exact, /Look in the folder Trips too$/, 'his own words stay');
+    await at('[data-action="ask-draft"]').click();
+    assert.equal(await t(() => window.t.asked.length), 1, 'not in the same moment');
+    // Neither the mouse nor the keyboard turns it on.
+    await box.click({ force: true });
+    await box.focus();
+    await page.keyboard.press('Space');
+    assert.deepEqual([await box.isChecked(), await focused()], [false, 'folder-names']);
+    assert.equal(await exactText(), exact);
+    await next(say({ name: 'Second' }));
+    await press('ask-draft');
+    await has(/Changed the name/);
+    assert.deepEqual(await t(() => [window.t.asked[1].provider, window.t.asked[1].prompt]), [id, exact]);
+    assert.deepEqual(await ideas(), [['Trips', 'You named it: read only', 'Add']]);
+    await field('draft-ai').selectOption('codex');
+    await field('wish').fill('Again');
+    assert.deepEqual([await box.isChecked(), await box.getAttribute('aria-disabled')], [false, 'false']);
+    await has(/It sees where each one is in this vault/);
+    assert.doesNotMatch(await exactText(), /"Bookings/);
+    await box.click();
+    assert.match(await exactText(), /"Bookings\/Archive"/);
+    await quiet();
+  });
+
+  await check('Another AI for chats takes the folder names out as well, and shows it before anything is sent', async () => {
+    await make();
+    await field('folder-names').check();
+    await field('wish').fill('Sort it');
+    await page.evaluate(() => { window.t.settings.provider = 'perplexity'; });
+    await press('ask-draft');
+    await has(/What is sent changed just now/);
+    assert.equal(await t(() => window.t.asked.length), 0);
+    assert.doesNotMatch(await exactText(), /Bookings/);
+    assert.equal(await field('folder-names').isChecked(), false);
+  });
+
+  await check('Only for an added program, the page says before the first request where its answer is', async () => {
+    await make();
+    await field('wish').fill(wish);
+    for (const id of ['codex', 'claude', 'perplexity', 'own-00000002', 'own-00000001']) {
+      await field('draft-ai').selectOption(id);
+      assert.equal(/While it runs, its answer is in a private temporary folder\. Crosscheck deletes the folder when the run ends\. After a crash on macOS or Linux, it tries again the next time it starts in this vault\./.test(await at('.crosscheck-describe-sent').innerText()), id === 'own-00000001', id);
+    }
+  });
+
+  await check('Words are kept when the request itself breaks, and when the tab closes on an answer that waits', async () => {
+    await make();
+    await t(() => { window.t.ai.broken = 'The disk is full.'; });
+    await ask('First');
+    await has(/The disk is full\. Nothing was filled in\./);
+    assert.equal(await field('wish').inputValue(), 'First');
+    await t(() => { window.t.ai.broken = ''; });
+    await press('ask-draft');
+    await field('job').fill('Mine');
+    await answer(say());
+    await has(/because the job changed since you asked/);
+    await field('wish').fill('Next');
+    await t(() => window.t.close(0));
+    await t(() => window.t.open());
+    await page.evaluate(() => window.t.views[1].go({ kind: 'new', id: '' }));
+    assert.equal(await field('wish').inputValue(), 'First\nNext');
+  });
+
   await check('Characters that do not show are named: in what is sent, and in the form', async () => {
     await make();
     await t(() => { window.t.state.folders = ['Trips', 'Notes\u034f']; });
@@ -819,6 +901,12 @@ try {
     await ask('Even shorter', 'nonsense');
     await has(/did not answer in the form/);
     await fits('6-broken');
+    await press('cancel');
+    await make();
+    await field('folder-names').check();
+    await field('wish').fill(wish);
+    await field('draft-ai').selectOption('own-00000001');
+    await fits('8-added-program');
     done++;
   }
   assert.deepEqual([failed, errors], [[], []]);

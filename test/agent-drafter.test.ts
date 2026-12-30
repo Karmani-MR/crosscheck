@@ -7,9 +7,15 @@ import base, { type TestContext } from 'node:test';
 import { AgentDrafter } from '../src/app/agent-drafter';
 import { AgentRuns } from '../src/app/agents';
 import { providers } from '../src/providers';
+import { ownAi } from '../src/providers/own';
 import { run, type RunInput } from '../src/runtime/run';
 
 const test = (name: string, work: (t: TestContext) => unknown) => base(name, { timeout: 60000 }, async t => { await work(t); });
+const online = (name: string, url: string) => ({ kind: 'online' as const, name, url, key: { env: 'KEY' } });
+const ADDED = [
+  ownAi('own-00000001', { kind: 'program', name: 'My program', file: process.execPath, args: [] }), ownAi('own-00000002', { kind: 'server', name: 'My server', url: 'http://localhost:1234/v1' }),
+  ownAi('own-00000003', online('Search', 'https://API.Perplexity.ai')), ownAi('own-00000004', online('Router', 'https://openrouter.ai/api/v1')), ownAi('own-00000005', online('Else', 'https://notperplexity.ai/v1')),
+];
 const NOW = { name: '', job: '', instructions: '' };
 const good = { name: 'Trip notes', job: 'Tidy trips.', instructions: '- Never change a price.', note: '' };
 const value = <T>(r: { ok: true; value: T } | { ok: false; message: string }): T => { assert.ok(r.ok, r.ok ? '' : r.message); return r.value; };
@@ -38,7 +44,7 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   const ask = (input: RunInput) => { inputs.push(input); return run({ ...input, graceMs: 200 }); };
   const agents = new AgentRuns({ folder: () => dir, gate: () => ({ history: () => [], historyProblems: [] }) as never, tool: () => '', ask, tree: () => ({ folders: [], notes: [] }), closed: () => world.closed });
   const drafter = new AgentDrafter({
-    ai: id => { const provider = providers.find(p => p.id === id); return provider && { provider, file: world.tool, model: world.model }; },
+    ai: id => { const provider = [...providers, ...ADDED].find(p => p.id === id); return provider && { provider, file: world.tool, model: world.model }; },
     ask, explain: o => o.message + (o.mayStillBeRunning ? ' It may still be working in the cloud.' : ''), closed: () => world.closed, runs: agents,
   });
   value(agents.turnOn(true));
@@ -80,6 +86,46 @@ test('Suggested folders count only if the names were sent, and a list that is to
   assert.deepEqual(value(await s.drafter.write(plan, new AbortController())).ideas, [{ path: 'Trips', access: 'read' }]);
   refused(await s.drafter.write(value(s.drafter.prepare(ask)), new AbortController()), /nothing was filled in/);
   refused(s.drafter.prepare({ ...ask, folders: Array.from({ length: 501 }, (_, i) => `f${i}`) }), /too many folders.*501/);
+});
+
+test('Perplexity, however it was set up, and added programs never get folder names, whoever asks', t => {
+  const s = setup(t), ask = { wish: 'Look in Trips', now: NOW }, last = { user: 'Sort it', note: 'Bookings may fit.' };
+  const tools = /because Crosscheck cannot turn off all of its tools\.$/;
+  for (const [provider, model, why] of [
+    ['perplexity', '', /Not available for Perplexity, because Crosscheck cannot turn off all of its tools\.$/], ['own-00000001', '', /Not available for My program \(added\), because Crosscheck cannot limit what this program does\.$/],
+    ['own-00000003', 'example', tools], ['own-00000004', 'perplexity/sonar-pro', tools], ['own-00000002', 'Sonar', tools],
+  ] as const) {
+    s.world.model = model;
+    assert.match(s.drafter.noFolders(provider), why);
+    for (const more of [{ folders: ['Bookings'] }, { folders: [] }, { last: { ...last, sawFolders: true } }]) refused(s.drafter.prepare({ ...ask, provider, ...more }), why);
+    const plan = value(s.drafter.prepare({ ...ask, provider, last: { ...last, sawFolders: false } }));
+    assert.match(plan.text, /Bookings may fit/, 'written without the list');
+    assert.match(plan.text, /Look in Trips$/, 'his own words stay');
+    assert.doesNotMatch(plan.text, /sawFolders/);
+  }
+  s.world.model = 'example';
+  for (const provider of ['codex', 'claude', 'own-00000002', 'own-00000004', 'own-00000005']) {
+    assert.equal(s.drafter.noFolders(provider), '');
+    assert.match(value(s.drafter.prepare({ ...ask, provider, folders: ['Bookings'] })).text, /"Bookings"/);
+  }
+  assert.equal(s.inputs.length, 0);
+});
+
+test('A plan made before the model became one of Perplexity is not sent', async t => {
+  const s = setup(t);
+  s.world.model = 'example';
+  const plan = value(s.drafter.prepare({ provider: 'own-00000004', wish: 'x', now: NOW, folders: ['Bookings'] }));
+  s.world.model = 'perplexity/sonar';
+  refused(await s.drafter.write(plan, new AbortController()), /changed in the settings/);
+  assert.equal(s.inputs.length, 0);
+});
+
+test('Only for an added program, the plan says that its answer is on the disk for a while', t => {
+  const s = setup(t);
+  assert.match(s.plan('own-00000001').disk, /private temporary folder.*deletes the folder when the run ends.*tries again the next time it starts in this vault/);
+  for (const { id } of providers) assert.equal(s.plan(id).disk, '');
+  s.world.model = 'example';
+  assert.equal(s.plan('own-00000002').disk, '');
 });
 
 test('An AI that was changed after the look is not asked', async t => {

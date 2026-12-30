@@ -84,6 +84,7 @@ export class Describe extends Component {
   private ai: HTMLSelectElement;
   private fix: HTMLElement;
   private names: HTMLInputElement;
+  private aboutNames: HTMLElement;
   private sent: HTMLElement;
   private showText: HTMLElement;
   private exact: HTMLElement;
@@ -151,18 +152,18 @@ export class Describe extends Component {
     // Off in every new tab. It is a choice about this one conversation, not a setting.
     this.names = tick.createEl('input', { type: 'checkbox', attr: { 'data-field': 'folder-names' } });
     this.names.addEventListener('change', () => { this.look(); this.wrong(''); this.draw(); });
+    // Like Ask, it only looks turned off, so that it keeps the focus and a screen reader can reach the reason.
+    this.names.addEventListener('click', event => { if (this.names.getAttribute('aria-disabled') === 'true') event.preventDefault(); });
     const about = tick.createDiv();
     about.createDiv({ text: 'Let the AI see folder names' });
-    about.createDiv({ cls: 'crosscheck-faint', text: 'It sees where each one is in this vault, such as Bookings/Archive, and can suggest some. You add each one yourself.' });
+    this.aboutNames = about.createDiv({ cls: 'crosscheck-faint' });
 
     this.sent = el.createDiv({ cls: 'crosscheck-describe-sent' });
     this.showText = button(el, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-draft-text', run: () => {
-      const open = this.showText.getAttribute('aria-expanded') !== 'true';
-      this.showText.setAttr('aria-expanded', String(open));
-      this.showText.lastElementChild!.setText(open ? 'Hide the exact text' : 'Show the exact text');
+      this.openText(this.showText.getAttribute('aria-expanded') !== 'true');
       this.draw();
     } });
-    this.showText.setAttr('aria-expanded', 'false');
+    this.openText(false);
     // Not a text field, which could not mark a character that does not show.
     this.exact = el.createDiv({ cls: 'crosscheck-exact-text', attr: { role: 'region', tabindex: '0' } });
     named(this.exact, 'The exact text');
@@ -240,14 +241,35 @@ export class Describe extends Component {
 
   private look() { this.folders = this.names.checked ? this.desk.agents.folders() : undefined; }
   /** A note written with the folder names in view may repeat some, so it stays here once he turns them off. */
-  private earlier(): Exchange | undefined { const { last } = this; return last && (!last.sawFolders || this.folders) ? { user: last.user, note: last.note } : undefined; }
+  private earlier() { const { last } = this; return last && (!last.sawFolders || this.folders) ? last : undefined; }
   private prepare() { return this.help.drafter.prepare({ provider: this.chosen()?.id ?? '', wish: this.text.value, now: this.words(), folders: this.folders, last: this.earlier() }); }
+
+  /** Some AIs may never see the folder names. Off then stays off, also when he goes back to one that may. */
+  private bar(chosen?: { id: string; name: string }) {
+    const why = this.help.drafter.noFolders(chosen?.id ?? '');
+    this.names.setAttr('aria-disabled', String(!!why));
+    this.aboutNames.setText(why || 'It sees where each one is in this vault, such as Bookings/Archive, and can suggest some. You add each one yourself.');
+    if (!why || !this.names.checked) return;
+    this.names.checked = false;
+    this.folders = undefined;
+    // What goes out is not what he saw, so it is opened before it can be sent.
+    this.openText(true);
+    this.hold(this.ask);
+    this.desk.say(`${chosen!.name} does not get the folder names. The exact text is open.`);
+  }
+
+  private openText(open: boolean) {
+    this.showText.setAttr('aria-expanded', String(open));
+    this.showText.lastElementChild!.setText(open ? 'Hide the exact text' : 'Show the exact text');
+  }
 
   /** Runs at every key, so the text on screen is always the one that would go out. */
   private draw() {
-    const { providers } = this.help.store.get(), chosen = this.chosen(), { text, folders } = this, last = this.earlier();
-    // Messages without an answer come back to the box if the tab closes.
-    this.wish.text = [...this.unanswered.map(e => e.said), this.pending?.said, text.value].filter(Boolean).join('\n');
+    const { providers } = this.help.store.get(), chosen = this.chosen();
+    this.bar(chosen);
+    const { text, folders } = this, last = this.earlier();
+    // Messages without an answer in the form come back to the box if the tab closes.
+    this.wish.text = [...this.unanswered.map(e => e.said), this.held?.said, this.pending?.said, text.value].filter(Boolean).join('\n');
     const words = this.words(), filled = PARTS.some(p => words[p].trim()), blank = !text.value.trim();
     this.asked.setText(filled ? 'What should change?' : 'What should this agent do?');
     text.placeholder = filled ? 'Make it shorter. It should also check the dates.' : 'Say it in your own words: what it should do with your notes, how the result should look, and what it must leave alone.';
@@ -271,6 +293,7 @@ export class Describe extends Component {
       this.sent.createDiv({ cls: 'crosscheck-faint', text: `Not sent: ${list(['your notes', ...folders ? [] : ['the list of your folders'], 'older messages', 'other agents'])}.` });
       if (hidden.length) this.sent.createDiv({ text: `The text has ${plural(hidden.length, 'character')} that ${hidden.length === 1 ? 'does' : 'do'} not show: ${codes(hidden)}. The exact text marks ${hidden.length === 1 ? 'it' : 'them'}.` });
       this.sent.createDiv({ cls: 'crosscheck-faint', text: `${plan.adds} ${plan.where}.${plan.limits && ` ${plan.limits}`}${plan.model && ` Model: ${plan.model}.`}`.trim() });
+      if (plan.disk) this.sent.createDiv({ cls: 'crosscheck-faint', text: plan.disk });
     });
     this.showText.toggle(!!plan);
     const open = !!plan && this.showText.getAttribute('aria-expanded') === 'true';
@@ -324,7 +347,7 @@ export class Describe extends Component {
     this.keepBox(() => text.focus());
     this.desk.say(`${plan.name} is writing a draft.`);
 
-    const done = await this.help.drafter.write(plan, control);
+    const done = await this.help.drafter.write(plan, control).catch((error: unknown) => ({ ok: false as const, message: `${error instanceof Error ? error.message : String(error)} Nothing was filled in.` }));
     win.clearInterval(clock);
     this.control = this.pending = undefined;
     if (this.closed) return;

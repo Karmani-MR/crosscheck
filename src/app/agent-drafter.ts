@@ -1,18 +1,21 @@
 import { modelProblem, type RunInput } from '../runtime/run';
 import type { Outcome } from '../providers/types';
+import { atPerplexity } from '../providers/own';
 import { LONGEST_WISH, MOST_FOLDER_NAMES, draftSchema, draftText, readDraft, tooManyFolders, type DraftAnswer, type DraftWords, type Exchange } from './agent-draft';
 import type { AgentRuns } from './agents';
 import type { Result } from './store';
 
 /** Lets an AI write the words of an agent. It only gives them back: it cannot save, change, turn on or run one. */
 export interface Drafter {
+  /** Why this AI may not see folder names, in a sentence to show. Empty if it may. */
+  noFolders(provider: string): string;
   /** Free, and touches no disk: builds exactly what `write` would send. */
   prepare(ask: DraftAsk): Result<DraftPlan>;
   /** Only for the very plan that was on screen. Aborting `control` stops it. */
   write(plan: DraftPlan, control: AbortController): Promise<Result<DraftAnswer>>;
 }
-/** `folders` only if the user lets the AI see their names. Without it, an answer that names folders is refused. */
-export interface DraftAsk { provider: string; wish: string; now: DraftWords; folders?: readonly string[]; last?: Exchange }
+/** `folders` only if the user lets the AI see their names. Without it, an answer that names folders is refused. `sawFolders`: the note was written with those names in view. */
+export interface DraftAsk { provider: string; wish: string; now: DraftWords; folders?: readonly string[]; last?: Exchange & { sawFolders?: boolean } }
 export interface DraftPlan {
   /** The complete text that is sent. */
   readonly text: string;
@@ -21,6 +24,8 @@ export interface DraftPlan {
   readonly where: string;
   readonly adds: string;
   readonly limits: string;
+  /** What is on this computer's disk while it runs. Empty for most. */
+  readonly disk: string;
   /** Empty: the AI's own default. */
   readonly model: string;
 }
@@ -36,6 +41,11 @@ interface Around {
   closed(): boolean;
   runs: Pick<AgentRuns, 'holdForDraft'>;
 }
+/** `limits` of a built-in tool says what it can still do. An added server only gets text, and may see them unless it is Perplexity's. */
+const noFolders = ({ provider: p, model }: Ai) => p.kind === 'program' ? `Not available for ${p.name}, because Crosscheck cannot limit what this program does.`
+  : (p.kind === 'server' ? atPerplexity(p.url, model) : p.limits) ? `Not available for ${p.name}, because Crosscheck cannot turn off all of its tools.` : '';
+/** A program writes its answer to a file in the run's folder. See `Leftovers` for what a crash leaves. */
+const DISK = 'While it runs, its answer is in a private temporary folder. Crosscheck deletes the folder when the run ends. After a crash on macOS or Linux, it tries again the next time it starts in this vault.';
 const no = (message: string): { ok: false; message: string } => ({ ok: false, message });
 
 export class AgentDrafter implements Drafter {
@@ -43,15 +53,20 @@ export class AgentDrafter implements Drafter {
   private plans = new WeakMap<DraftPlan, { id: string; ai: string; folders: boolean }>();
   constructor(private around: Around) {}
 
+  noFolders(id: string) { const ai = this.around.ai(id); return ai ? noFolders(ai) : ''; }
+
   prepare({ provider: id, wish, now, folders, last }: DraftAsk): Result<DraftPlan> {
     const ai = this.around.ai(id);
     if (!ai) return no('Choose an AI first.');
+    // The page has turned them off by now. Here it holds for any caller.
+    const barred = (folders || last?.sawFolders) && noFolders(ai);
+    if (barred) return no(`Folder names were not sent. ${barred}`);
     if (!wish.trim()) return no('Say first what you want.');
     if (wish.trim().length > LONGEST_WISH) return no(`That is too long. It can have ${LONGEST_WISH.toLocaleString('en')} characters.`);
     if (folders && tooManyFolders(folders)) return no(`This vault has too many folders to send all their names: ${folders.length.toLocaleString('en')}. At most ${MOST_FOLDER_NAMES.count} names and ${MOST_FOLDER_NAMES.characters.toLocaleString('en')} characters can go. Turn off "Let the AI see folder names", and choose the folders yourself.`);
     const { provider } = ai, model = provider.model === 'none' ? '' : ai.model, problem = modelProblem(provider, model);
     if (problem) return no(problem);
-    const { name, where, adds, limits } = provider, plan: DraftPlan = { text: draftText(wish, now, folders, last), name, where, adds, limits, model };
+    const { name, where, adds, limits } = provider, plan: DraftPlan = { text: draftText(wish, now, folders, last), name, where, adds, limits, disk: provider.kind === 'program' ? DISK : '', model };
     this.plans.set(plan, { id, ai: JSON.stringify(ai), folders: !!folders });
     return { ok: true, value: plan };
   }

@@ -4,6 +4,8 @@ import { AgentDrafter } from '../../../src/app/agent-drafter';
 import type { AgentDraft, Agents, AgentsView, AgentView } from '../../../src/app/agents-contract';
 import { codex } from '../../../src/providers/codex';
 import { claude } from '../../../src/providers/claude';
+import { ownAi } from '../../../src/providers/own';
+import { perplexity } from '../../../src/providers/perplexity';
 import { Describe, type DraftForm } from '../../../src/ui/agents/describe';
 import { CrosscheckAgentsView } from '../../../src/ui/agents/view';
 
@@ -35,16 +37,21 @@ const agents = {
 } as unknown as Agents & { holdForDraft: (c: AbortController) => ReturnType<AgentDrafter['prepare']> };
 
 const settings = { provider: 'codex' };
-const providers = [codex, claude].map(p => ({ ...p, state: 'signed-in', message: '', signInCommand: 'sign in', modelUse: p.model, model: '', file: '' }));
+const all = [
+  codex, claude, perplexity, ownAi('own-00000001', { kind: 'program', name: 'My program', file: '/opt/example/ask', args: [] }), ownAi('own-00000002', { kind: 'server', name: 'My server', url: 'http://localhost:1234/v1' }),
+  ownAi('own-00000003', { kind: 'online', name: 'Search', url: 'https://api.perplexity.ai', key: { env: 'KEY' } }),
+];
+const providers = all.map(p => ({ ...p, state: 'signed-in', message: '', signInCommand: 'sign in', modelUse: p.model, model: '', file: '' }));
 const store = { get: () => ({ providers, settings }), subscribe, checkProvider: async () => {}, models: async () => [] };
 
 /** What the stand-in was asked, and how it answers: at once, or when the test calls `answer`. */
 const asked: { provider: string; prompt: string; memory?: boolean; signal?: AbortSignal }[] = [];
-const ai = { next: undefined as string | undefined, cloud: false, answer: (_: string) => {} };
+const ai = { next: undefined as string | undefined, cloud: false, broken: '', answer: (_: string) => {} };
 const drafter = new AgentDrafter({
-  ai: id => { const provider = [codex, claude].find(p => p.id === id); return provider && { provider, model: '' }; },
-  ask: input => new Promise(resolve => {
+  ai: id => { const provider = all.find(p => p.id === id); return provider && { provider, model: provider.model === 'needed' ? 'example' : '' }; },
+  ask: input => new Promise((resolve, reject) => {
     asked.push({ provider: input.provider.id, prompt: input.prompt, memory: input.memory });
+    if (ai.broken) reject(new Error(ai.broken));
     const answer = (text: string) => resolve({ status: 'answered', text } as never);
     ai.answer = answer;
     input.signal?.addEventListener('abort', () => resolve({ status: 'stopped', message: 'You stopped it.', partial: '', mayStillBeRunning: ai.cloud }));

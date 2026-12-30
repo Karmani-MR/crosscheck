@@ -43,7 +43,7 @@ Added AIs are kept in Obsidian's local storage under `crosscheck-own-ais`, and c
 
 ## One draft of an agent
 
-`agent-draft.ts` holds the text, the reply format and the check of the answer, without Obsidian. `agent-drafter.ts` runs it like a chat's question, with the tools and memory off. A draft and a run of an agent never overlap: `Agents.holdForDraft` sees to that. `src/ui/agents/describe.ts` is the conversation. It knows the form only through `DraftForm`, and `fill` there is its one way in. The form draws itself again around the conversation, which stays in the page, so the cursor in it is not lost. Suggested folders are a type of their own, `FolderIdea`, because every folder in an `AgentDraft` becomes a right when it is saved.
+`agent-draft.ts` holds the text, the reply format and the check of the answer, without Obsidian. `agent-drafter.ts` runs it like a chat's question, with the same limits on tools and with memory off. It also decides which AI may see folder names. A draft and a run of an agent never overlap: `Agents.holdForDraft` sees to that. `src/ui/agents/describe.ts` is the conversation. It knows the form only through `DraftForm`, and `fill` there is its one way in. The form draws itself again around the conversation, which stays in the page, so the cursor in it is not lost. Suggested folders are a type of their own, `FolderIdea`, because every folder in an `AgentDraft` becomes a right when it is saved.
 
 ## Run states
 
