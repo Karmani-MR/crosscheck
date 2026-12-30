@@ -22,6 +22,8 @@ export interface Rules {
   version?(): number;
 }
 
+/** Control characters, backslashes, and empty, `.` or `..` parts. */
+const ODD = /[\\\p{Cc}]|(^|\/)\.{0,2}(\/|$)/u;
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
 
 /** The only way for a chat, an agent or a call to get text of notes for an AI. A thin layer around the finder, which alone reads. */
@@ -119,9 +121,10 @@ export class NotesConnector implements Connector {
 
   private path(path: string, folders?: string[]): Refusal | undefined {
     const gate = this.gate!;
-    if (!this.known(path)) return 'unreadable';
     if (gate.excluded(path)) return 'excluded';
-    if (!/\.md$/i.test(path)) return 'unreadable';
+    // Never the path of a note, so it is not one that is gone either.
+    if (!/\.md$/i.test(path) || ODD.test(path)) return 'unreadable';
+    if (!this.known(path)) return 'missing';
     return gate.allows(path, folders) ? undefined : 'folder';
   }
 
@@ -205,7 +208,11 @@ export class NotesConnector implements Connector {
       if (may.use === 'no') { changed.push({ path, why: may.why }); continue; }
       this.refresh();
       const note = await this.finder.open(path, only(who));
-      if (!note) { changed.push({ path, why: 'unreadable' }); continue; }
+      if (!note) {
+        const now = this.mayRead(path, who);
+        changed.push({ path, why: now.use === 'no' ? now.why : 'unreadable' });
+        continue;
+      }
       size += text.length;
       // Only what the list for this AI showed, or the whole text he opened for it, so that no other piece can go out under its name.
       const at = key(who.ai, path, print, text), right = note.print === print && (text === note.text || wholeLines(note.text, text)) && this.shown.has(at) && this.shown.get(at) === this.shelf.raw(path)

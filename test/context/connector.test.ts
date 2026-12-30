@@ -228,7 +228,7 @@ test('a changed or deleted note stops the text, and nothing of it goes out', asy
   assert.deepEqual(why(packed), [{ path, why: 'changed' }]);
   assert.ok(!JSON.stringify(packed).includes(LATER));
   delete it.shelf.files[path];
-  assert.deepEqual(why(await it.notes.pack(CODEX, list)), [{ path, why: 'unreadable' }]);
+  assert.deepEqual(why(await it.notes.pack(CODEX, list)), [{ path, why: 'missing' }]);
 });
 
 test('other chats switched off while the notes are read stop the text', async () => {
@@ -412,7 +412,7 @@ test('standing answers without reading, and without an AI', () => {
 test('only a path exactly as the vault lists it can be used', async () => {
   const it = setup(), odd = ['Private /Diary.md', 'Private./Diary.md', 'PRIVATE/Diary.md', 'Private\\Diary.md', 'Shop\\..\\Private\\Diary.md', 'Shop/../Private/Diary.md', 'Private\u200b/Diary.md', './Private/Diary.md', 'Shop/a\0b.md', 'shop/Rain policy.md', 'Shop//Rain policy.md'];
   for (const path of odd) {
-    assert.deepEqual(it.notes.mayRead(path, CODEX), { use: 'no', why: 'unreadable' }, path);
+    assert.equal(it.notes.mayRead(path, CODEX).use, 'no', path);
     assert.equal(it.notes.mayUse(path, 'x', CODEX).use, 'no', path);
     assert.notEqual(it.notes.standing(path), 'yes', path);
     assert.equal(await it.notes.open(CODEX, path), undefined, path);
@@ -487,4 +487,36 @@ test('a note opened for one AI counts for another only when its list shows it', 
   const found = await find(it, claude, undefined, { added: [{ path, print: note.print }] });
   assert.equal(found.notes.find(it => it.path === path)?.state, 'included');
   assert.ok((await it.notes.pack(claude, kept(found.notes))).ok);
+});
+
+test('a note that is gone is missing, and every place gives the same reason in the same order', async () => {
+  const it = setup(), gone = 'Shop/Rain policy.md', list = kept((await find(it)).notes);
+  delete it.shelf.files[gone];
+  const same = async (path: string, why: string) => {
+    assert.equal(it.notes.standing(path), why, path);
+    assert.deepEqual(it.notes.mayRead(path, CODEX), { use: 'no', why }, path);
+    const packed = await it.notes.pack(CODEX, [{ path, print: 'x', text: 'x' }]);
+    assert.deepEqual(packed, { ok: false, changed: [{ path, why }] }, path);
+  };
+  await same(gone, 'missing');
+  await same('Shop/Never there.md', 'missing');
+  await same('Private/Gone.md', 'excluded');
+  for (const path of ['Shop/a\0b.md', 'Shop\\Rain policy.md', 'Shop/Picture.png']) await same(path, 'unreadable');
+  // The gate counts these as excluded, whatever they lead to.
+  for (const path of ['Shop//Wind policy.md', 'Shop/./Wind policy.md', 'Shop/../Shop/Wind policy.md']) await same(path, 'excluded');
+  assert.deepEqual((await it.notes.pack(CODEX, list) as { changed: unknown[] }).changed, [{ path: gone, why: 'missing' }]);
+  // Gone comes before outside the chosen folders.
+  it.now.bounds = bounds({ whole: false, folders: ['Kitchen'] });
+  await same(gone, 'missing');
+  await same('Shop/Wind policy.md', 'folder');
+  it.now.bounds = bounds({ excluded: ['Private', 'Renamed'] });
+  await same(gone, 'confirm');
+  it.now.bounds = undefined;
+  await same(gone, 'not-chosen');
+});
+
+test('a note deleted while it is read is missing', async () => {
+  const it = setup(), path = 'Shop/Rain policy.md', list = kept((await find(it)).notes), read = it.shelf.read;
+  it.shelf.read = async (at, may) => { if (at === path) { delete it.shelf.files[path]; throw new Error('gone'); } return read.call(it.shelf, at, may); };
+  assert.deepEqual(why(await it.notes.pack(CODEX, list)), [{ path, why: 'missing' }]);
 });

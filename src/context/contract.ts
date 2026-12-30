@@ -12,7 +12,7 @@ import type { Ask, Detail, Findings } from './index';
 export interface Who { kind: 'chat' | 'agent' | 'call'; ai: string; model?: string; folders?: string[] }
 
 /** 'not-chosen': nothing chosen yet. 'confirm': an exclusion names nothing any more. 'ai': this AI may not get notes. */
-export type Refusal = 'not-chosen' | 'confirm' | 'ai' | 'folder' | 'excluded' | 'unreadable';
+export type Refusal = 'not-chosen' | 'confirm' | 'ai' | 'folder' | 'excluded' | 'missing' | 'unreadable';
 
 /**
  * `print` is the fingerprint of the text with its keys hidden. It stays the same if only the policy or a hidden key changes,
