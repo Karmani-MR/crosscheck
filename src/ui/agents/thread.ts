@@ -84,7 +84,8 @@ export class ThreadPane extends Pane {
     const blocked = view.runs.some(live);
     this.rows.set(shown.map(run => ({ run, blocked })));
     this.task?.draw(view);
-    if (anchor?.isConnected && top !== undefined && this.el.isShown()) {
+    // Stop and Undo run stay connected when hidden. Their zero position is not a scroll target.
+    if (anchor?.getClientRects().length && top !== undefined && this.el.isShown()) {
       const scroll = this.el.closest<HTMLElement>('.crosscheck-desk')!;
       scroll.scrollTop += anchor.getBoundingClientRect().top - top;
     }

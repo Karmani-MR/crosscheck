@@ -62,7 +62,7 @@ export class RunTurn extends Row<Turn> {
     const undoable = run.changes.some(c => c.canUndo);
     this.undo.toggle(undoable);
     lock(this.undo, blocked);
-    this.notice.toggle(blocked && (!!waiting.length || undoable));
+    this.notice.toggle(blocked && (run.changes.some(c => c.state === 'held') || undoable));
     const failed = run.state !== 'done' && run.state !== 'needs-you';
     const message = run.message || 'No record of changes.';
     this.result.setText(failed ? RUN_STATES[run.state] + ' · ' + message : message);
