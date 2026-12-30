@@ -415,8 +415,22 @@ try {
   assert.ok(links[2].includes('(https://evil.example/a)'), links[2]);
   assert.equal(links[3], '12https://bank.example(https://evil.example/)orhttps://bank.example/pay');
   assert.deepEqual(await o.page.locator('.crosscheck-reply li > .crosscheck-marker:visible').allInnerTexts(), ['1.', '3.'], 'the list does not show the numbers as they were written');
-  await ask('Any other place?', { answer: { reply: 'Two more.', proposals: sources('https://google.com\\@evil.example', 'https://example.com/plans') } });
+  // The answer above goes along with the next question, so its hidden characters are named before anything is sent.
+  script({ reply: 'Two more.', proposals: sources('https://google.com\\@evil.example', 'https://example.com/plans') });
+  const soFar = runs().length;
+  await cc('question').fill('Any other place?');
+  await cc('send').click();
+  await see('[data-cc="notice"]');
+  // Long enough for a run to start, and longer than the moment in which a second press is ignored.
+  await wait(1500);
+  assert.equal(await cc('notice').innerText(), 'The text holds 3 characters that change the reading direction in an answer from Codex. Check it, then send.');
+  assert.equal(runs().length, soFar, 'text with hidden characters was sent at the first press');
+  const inFull = await cc('packet').inputValue();
+  assert.equal(inFull.split('\u202e').length - 1, 3, 'the text on screen lacks the characters it warns about');
+  await cc('send').click();
   await turn('t2', 'answered');
+  assert.equal(runs().length, soFar + 1, 'the second press did not send exactly once');
+  assert.equal(runs().at(-1).prompt, inFull, 'what was sent is not what was shown');
   assert.deepEqual((await onScreen('.crosscheck-source')).map(text => text.replace(/^.*?notchecked:/, '')), [
     'https://google.com@evil.example/a', 'b\u0430nk.example/(https://xn--bnk-6cd.example/)', 'google.com\\@evil.example(https://google.com/@evil.example)', 'example.com/plans']);
   assert.deepEqual(await o.page.locator('.crosscheck-source a:visible').evaluateAll(all => all.map(a => a.href)), ['https://xn--bnk-6cd.example/', 'https://google.com/@evil.example', 'https://example.com/plans']);
