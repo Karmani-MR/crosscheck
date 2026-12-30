@@ -136,6 +136,25 @@ test('Stop also ends the sign-in check and the wait for the login shell', posixO
   assert.equal(await Promise.race([looking.then(r => r.status), wait(2000)]), 'stopped');
 });
 
+test('What may no longer be sent once the sign-in was checked never reaches the tool', posixOnly, async () => {
+  const pids = path.join(box, 'sign-in-2'), asked = path.join(box, 'asked');
+  let why: string | undefined, calls = 0;
+  const running = go('slow-sign-in', { stillAllowed: () => { calls++; return why; } }, { FAKE_PIDS: pids, FAKE_ASKED: asked, FAKE_SIGN_IN_MS: '1500' });
+  for (let i = 0; i < 100 && !written(pids); i++) await wait(50);
+  assert.equal(calls, 0, 'not asked too early');
+  why = 'Codex may not get notes any more.';
+  assert.deepEqual(await running, { status: 'failed', message: why, notSent: true, partial: '', mayStillBeRunning: false });
+  assert.equal(calls, 1);
+  assert.ok(!existsSync(asked), 'the tool was never asked');
+
+  const broken = await go('echo', { stillAllowed: () => { throw new Error('secret text'); } }, { FAKE_ASKED: asked }) as { notSent?: true; message: string };
+  assert.ok(broken.notSent, 'if it cannot be told, nothing is sent');
+  assert.ok(!broken.message.includes('secret text'));
+  assert.ok(!existsSync(asked));
+  assert.equal((await go('echo', { stillAllowed: () => undefined }, { FAKE_ASKED: asked })).status, 'answered');
+  assert.ok(existsSync(asked));
+});
+
 test('Missing, wrong and signed-out tools are told apart', posixOnly, async () => {
   const absent = { ...codex, binaries: ['no-such-tool-here'] };
   assert.equal((await check(absent, '', on('echo'))).state, 'missing');

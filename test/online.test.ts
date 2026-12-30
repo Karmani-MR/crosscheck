@@ -19,7 +19,7 @@ const box = mkdtempSync(path.join(tmpdir(), 'online-test-'));
 const vault: Vault = { get: name => name === 'mine' ? KEY : null };
 const online = (url: string, key: KeyPlace = { secret: 'mine' }) => ownAi('own-00000001', { kind: 'online', name: 'Far', url, key });
 const ask = (provider: RunInput['provider'], more: Partial<RunInput> = {}) => run({ provider, prompt: 'hello', model: 'm', timeoutSeconds: 20, vault, ...more }) as Promise<Kept>;
-type Kept = { status: string; message: string; partial: string; text: string };
+type Kept = { status: string; message: string; partial: string; text: string; notSent?: true };
 const real = https.request;
 let tls: { cert: Buffer; key: Buffer } | undefined;
 
@@ -121,6 +121,18 @@ test('The key goes only to the address in the settings, only when asked, and nev
     assert.equal(stopped.status, 'stopped');
     assert.match(stopped.message, /may still finish and charge/);
   } finally { https.request = real; await it.close(); await other.close(); }
+});
+
+test('What is taken away while the key is read is not sent, and the key stays here too', async t => {
+  if (!tls) { t.skip('needs openssl'); return; }
+  const it = await fakeServer({ host: '127.0.0.1', tls }), ai = online(it.url.replace('127.0.0.1', 'localhost'));
+  trust();
+  let why: string | undefined;
+  try {
+    const outcome = await ask(ai, { stillAllowed: () => why, vault: { get: () => { why = 'It was taken away.'; return KEY; } } });
+    assert.deepEqual([outcome.status, outcome.notSent, outcome.message], ['failed', true, 'It was taken away.']);
+    assert.deepEqual([it.seen, it.keys], [[], []]);
+  } finally { await it.close(); https.request = real; }
 });
 
 test('Without a key that is kept safely, nothing is sent', async () => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -24,7 +24,7 @@ const host: Host = { env: { PATH: process.env.PATH }, home: box, shellPath: asyn
 const program = (...args: string[]) => ownAi('own-00000001', { kind: 'program', name: 'Mine', file, args });
 const server = (url: string) => ownAi('own-00000002', { kind: 'server', name: 'Local', url });
 const ask = (provider: RunInput['provider'], more: Partial<RunInput> = {}) => run({ provider, prompt: 'hello', timeoutSeconds: 20, graceMs: 150, host, ...more });
-type Kept = { status: string; message: string; partial: string; text: string };
+type Kept = { status: string; message: string; partial: string; text: string; notSent?: true };
 
 test('A server can only be on this computer, however its address is written', () => {
   for (const [typed, kept] of [
@@ -123,6 +123,22 @@ test('A server gets one message with the text, and nothing else about the user',
     assert.match((await ask(ai) as Kept).message, /Choose a model/);
     assert.equal(it.asked.length, 1);
   } finally { await it.close(); }
+});
+
+test('What may no longer be sent reaches neither an added program nor an added server', async () => {
+  const stillAllowed = () => 'It was taken away.', it = await fakeServer();
+  try {
+    const outcome = await ask(server(it.url), { model: 'm', stillAllowed }) as Kept;
+    assert.deepEqual([outcome.status, outcome.notSent, outcome.message], ['failed', true, 'It was taken away.']);
+    assert.equal(it.asked.length, 0);
+    assert.equal((await ask(server(it.url), { model: 'm', stillAllowed: () => undefined })).status, 'answered');
+  } finally { await it.close(); }
+  if (process.platform === 'win32') return;
+  const log = path.join(box, 'program-log'), env = { ...host.env, FAKE_TOOL_LOG: log };
+  assert.equal((await ask(program('ask'), { stillAllowed, host: { ...host, env } }) as Kept).notSent, true);
+  assert.ok(!existsSync(log));
+  assert.equal((await ask(program('ask'), { stillAllowed: () => undefined, host: { ...host, env } })).status, 'answered');
+  assert.ok(existsSync(log), 'the log would have shown it');
 });
 
 test('Only a whole answer from a server counts', async () => {

@@ -549,7 +549,7 @@ export class LiveStore implements Store {
       this.savePrefs(provider, { answeredAt: now });
       this.show(provider, 'answered', `Last answered ${minute(new Date(now))}.`);
     } else if (outcome.status === 'missing' || outcome.status === 'signed-out') this.show(provider, outcome.status, outcome.message);
-    else if (outcome.status !== 'stopped') this.show(provider, 'failed', explain(outcome));
+    else if (outcome.status !== 'stopped' && !outcome.notSent) this.show(provider, 'failed', explain(outcome));
     else void this.look(provider);
   }
 
