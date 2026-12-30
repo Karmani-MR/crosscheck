@@ -90,3 +90,16 @@ test('A subscriber that throws on "writing" cannot stop finish() from turning th
   await w.voice.finish().catch(() => {}); await tick();
   assert.ok(w.events.includes('mic off'), JSON.stringify(w.events)); w.voice.close();
 });
+
+test('An engine check that fails leaves voice idle with a problem, not stuck starting, and never asks for the mic', async () => {
+  const w = world(); (w.voice as any).engine.check = () => Promise.reject(new Error('engine gone'));
+  await w.voice.start({ about: {}, began() {}, words() {}, visible: () => true } as any);
+  assert.equal(w.voice.step, 'idle'); assert.ok(w.voice.problem); assert.deepEqual(w.events, []);
+});
+
+test('A failing listener is reported without its error text', async () => {
+  const w = world(); const logged: unknown[][] = []; const orig = console.error; console.error = (...a: unknown[]) => { logged.push(a); };
+  try { w.voice.subscribe(() => { throw new Error('secret note text'); }); w.voice.cancel(); }
+  finally { console.error = orig; }
+  assert.ok(logged.length >= 1); assert.ok(!JSON.stringify(logged.map(a => a.map(String))).includes('secret'));
+});

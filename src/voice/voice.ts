@@ -61,7 +61,8 @@ export class Voice {
     this.speech = speech;
     try { speech.began(); } catch { /* a chat that fails here still gets a usable microphone state */ }
     this.go('starting');
-    const problem = await this.engine.check();
+    let problem: Problem | undefined;
+    try { problem = await this.engine.check(); } catch { problem = { message: 'The speech engine could not be checked. Try again.' }; }
     if (attempt !== this.attempt) return;
     if (problem) { this.fail(problem); return; }
     if (!stillWanted(speech)) { this.cancel(); return; } // switched off or left while the engine was checked
@@ -129,8 +130,8 @@ export class Voice {
 
   private fail(problem: Problem) { this.problem = problem; this.go('idle'); }
   private go(step: Voice['step']) { this.step = step; this.again = false; this.since = Date.now(); this.tell(); }
-  /** A listener that fails can never stop the microphone from being turned off. */
-  private tell() { for (const changed of [...this.listeners]) { try { changed(); } catch (error) { console.error('Crosscheck voice listener failed', error); } } }
+  /** A listener that fails can never stop the microphone from being turned off. Its error is not logged, as it may hold private text. */
+  private tell() { for (const changed of [...this.listeners]) { try { changed(); } catch { console.error('Crosscheck: a voice listener failed.'); } } }
 }
 
 /** Asks the chat whether it still wants the recording. A chat that cannot answer does not. */
