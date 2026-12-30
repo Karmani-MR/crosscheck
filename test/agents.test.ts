@@ -1,6 +1,7 @@
 // One agent run from the text to the notes, with the real gate, the real process code and a stand-in for Codex.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { hiddenCharacters } from '../src/hidden';
 import { monday, op, reply, test, text } from './agent-files/fixture';
@@ -155,6 +156,26 @@ test('A run cannot start writing notes if saving the changing stage fails', asyn
   assert.equal(apply.mock.callCount(), 0);
   assert.equal(s.read(monday), text);
   assert.equal(s.exists('Shop/Handoff.md'), false);
+});
+
+test('An answer that may be incomplete changes no note and leaves nothing to approve', async t => {
+  const readSync = fs.readSync;
+  t.after(() => { fs.readSync = readSync; syncBuiltinESMExports(); });
+  for (const how of ['no closing event', 'unreadable'] as const) {
+    const s = setup(t, both);
+    if (how === 'no closing event') writeFileSync(s.tool, readFileSync(s.tool, 'utf8').replace("console.log(JSON.stringify({ type: 'turn.completed' }));", 'process.exit(0);'));
+    const id = s.on();
+    value(s.agents.run(value(s.agents.prepare({ agent: id, task: 'x', notes: [monday] }))));
+    await s.begun();
+    if (how === 'unreadable') { fs.readSync = () => { throw new Error('EIO'); }; syncBuiltinESMExports(); }
+    // Its own look at the question must still work.
+    writeFileSync(join(s.dir, 'answer'), both(readFileSync(s.sent, 'utf8'))); writeFileSync(join(s.dir, 'go'), '');
+    await s.over();
+    fs.readSync = readSync; syncBuiltinESMExports();
+    const run = s.last();
+    assert.deepEqual([run.state, run.changes.length, s.read(monday)], ['failed', 0, text], how);
+    assert.match(run.message, how === 'unreadable' ? /may be incomplete\. No notes were changed/ : /before finishing its answer.*No notes were changed/);
+  }
 });
 
 test('Closed between two notes: the next start shows what was written, and it can be undone', async t => {

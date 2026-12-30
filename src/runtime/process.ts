@@ -16,14 +16,17 @@ export function whileOpen(stop: () => void): () => void {
   return () => { others.delete(stop); };
 }
 
-/** Every process starts here: fixed file and argument list, never a shell string. `out` is an open file that takes its output. */
-export function start(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, out?: number): ChildProcess {
+/** Every process starts here: fixed file and argument list, never a shell string. `files` are two open ones: what it reads, and what takes its output. */
+export function start(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, files?: [number, number]): ChildProcess {
   if (closing) throw new Error('Crosscheck is closing.');
   // On macOS and Linux each run leads its own process group, so stopping it reaches its helpers too.
-  const child = spawn(file, args, { cwd, env, shell: false, detached: posix, windowsHide: true, stdio: ['pipe', out ?? 'pipe', 'pipe'] });
+  const child = spawn(file, args, { cwd, env, shell: false, detached: posix, windowsHide: true, stdio: [...files ?? ['pipe', 'pipe'] as const, 'pipe'] });
   if (child.pid) {
     running.add(child);
-    child.on('exit', () => running.delete(child));
+    const over = () => { running.delete(child); clearInterval(look); };
+    // Obsidian can drop the news that it ended (electron/electron#52964). Its number may belong to another program later, and must not be stopped then.
+    const look = setInterval(() => { if (isGone(child.pid!)) over(); }, 1000);
+    child.on('exit', over);
   }
   return child;
 }
@@ -49,6 +52,11 @@ export function refusal(stillAllowed?: () => string | undefined): string | undef
   try { return stillAllowed?.(); } catch { return 'Crosscheck could not check whether this may still be sent, so nothing was sent.'; }
 }
 
+/** Whether no program has this number any more. */
+export function isGone(pid: number): boolean {
+  try { process.kill(pid, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+}
+
 /** What `work` gives, or undefined as soon as the user stops it. */
 export function unlessStopped<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
   if (!signal) return work;
@@ -66,17 +74,17 @@ export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: 
     const out = { stdout: '', stderr: '' };
     try { child = start(file, args, env, cwd); }
     catch (error) { resolve({ code: null, stdout: '', stderr: String(error) }); return; }
-    let done = false, exited = false;
+    let done = false;
     const ended = new Promise<void>(end => { child.on('exit', () => end()); child.on('error', () => end()); });
-    // Once it has exited, its number may belong to another program.
-    const kill = () => { if (!exited) signalTree(child.pid, 'SIGKILL'); };
+    const kill = () => { signalTree(child.pid, 'SIGKILL'); };
     const stopped = () => finish(null);
     const finish = (code: number | null) => {
       if (done) return;
       done = true;
       signal?.removeEventListener('abort', stopped);
       clearTimeout(timer);
-      kill();
+      // Once it has exited, its number may belong to another program.
+      if (running.has(child)) kill();
       resolve({ code, ...out, ended });
     };
     const timer = setTimeout(() => { out.stderr += '\nTimed out.'; finish(null); }, ms);
@@ -91,6 +99,6 @@ export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: 
     signal?.addEventListener('abort', stopped);
     if (signal?.aborted) stopped();
     // A background helper can hold the pipes open after the command itself is done.
-    child.on('exit', code => { kill(); exited = true; setTimeout(() => finish(code), 300); });
+    child.on('exit', code => { kill(); setTimeout(() => finish(code), 300); });
   });
 }

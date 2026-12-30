@@ -11,7 +11,7 @@ if (mode === 'slow-sign-in' && args[1] === 'status') { writeFileSync(process.env
 if (args[0] === '--version') { console.log('codex-cli 0.0.0 stand-in'); process.exit(0); }
 if (args[0] === 'login' || args[1] === 'status') { console.log(mode === 'signed-out' ? 'Not logged in' : 'Logged in'); process.exit(mode === 'signed-out' ? 1 : 0); }
 let prompt = '';
-if (mode !== 'no-read') for await (const chunk of process.stdin) prompt += chunk;
+if (mode !== 'no-read') for await (const chunk of process.stdin.setEncoding('utf8')) prompt += chunk;
 if (process.env.FAKE_ASKED) writeFileSync(process.env.FAKE_ASKED, prompt);
 emit({ type: 'thread.started', thread_id: 'fake-1' });
 if (mode === 'echo') { answer(JSON.stringify({ prompt, args })); done(); }
@@ -40,6 +40,23 @@ if (mode === 'blocks') {
   process.stdout.write(Array.from({ length: 12000 }, (_, i) => JSON.stringify(block(i)) + '\n').join(''));
   emit(block(11999)); done();
 }
+// One Perplexity answer in many blocks, or one block that is sent again as it grows.
+if (mode === 'pieces' || mode === 'grows') {
+  const words = Array.from({ length: 40 }, (_, i) => `Kayak ${i}.`);
+  for (let i = 0; i < 40; i++) {
+    emit({ type: 'item.updated', item: { id: mode === 'pieces' ? `b${i}` : 'b', kind: 'answer_markdown', markdown: mode === 'pieces' ? words[i] : words.slice(0, i + 1).join(' ') } });
+    await new Promise(r => setTimeout(r, 15));
+  }
+  done();
+}
+if (mode === 'one line') { answer(Array.from({ length: 40000 }, (_, i) => `kayak${i}`).join(' ')); done(); }
+if (mode === 'much') { process.stdout.write('{"type":"x"}\n'.repeat(2 << 20)); answer('Yes'); done(); }
+if (mode === 'pause') {
+  // Stops for longer than the time between two looks, in the middle of a character.
+  const bytes = Buffer.from(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Boat 🌊 ready' } }) + '\n'), cut = bytes.indexOf(0xf0) + 2;
+  process.stdout.write(bytes.subarray(0, cut)); await new Promise(r => setTimeout(r, 400)); process.stdout.write(bytes.subarray(cut)); done();
+}
+if (mode === 'half') { answer('so far'); process.stdout.write('{"type":"item.comp'); writeFileSync(process.env.FAKE_PIDS, String(process.pid)); forever(); }
 if (mode === 'afterthought') { emit({ type: 'result', subtype: 'success', is_error: false, result: 'The answer' }); emit({ type: 'assistant', message: { content: [{ type: 'text', text: 'Something else' }] } }); }
 if (mode === 'stubborn') {
   for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => {});
