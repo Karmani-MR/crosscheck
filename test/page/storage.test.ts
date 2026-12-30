@@ -224,3 +224,8 @@ test('a rescue is a separate regular page with an actionable proposal', () => {
   assert.doesNotMatch(made.text, /Secret/);
   assert.ok(engine.settle(made.text, 'p1', { accept: true }, files(made.record)).ok);
 });
+
+test('The model that answered takes the place of the name the question was saved with', () => {
+  const e = ok(finish({ state: 'answered', model: 'claude-opus-9; you chose opus-old', answer: { reply: 'Yes', proposals: [], comments: [], format: 'ok' } }));
+  assert.match(e.text, /\(claude-opus-9; you chose opus-old\)/);
+});

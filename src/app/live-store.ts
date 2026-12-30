@@ -7,7 +7,7 @@ import type { ItemId, Page, ProposalId, RunMark, TurnId } from '../page/model';
 import { partText } from '../page/reply';
 import { providers } from '../providers';
 import { checkSetup, ownAi, readOwn, type AnyAi, type OwnAi, type OwnSetup } from '../providers/own';
-import { MAX_MODEL_LENGTH, type Model, type Outcome } from '../providers/types';
+import { answeredBy, MAX_MODEL_LENGTH, type Model, type Outcome } from '../providers/types';
 import { Leftovers } from '../runtime/leftovers';
 import { NO_STORE, type Vault } from '../runtime/key';
 import { findProgram, forgetShell } from '../runtime/locate';
@@ -441,7 +441,7 @@ export class LiveStore implements Store {
     const put = (text: string, records: Records) => {
       const parsed = engine.parse(text, records);
       if (!holds(text, active)) return { ok: false as const, why: 'Its question is no longer waiting there.' };
-      return engine.finish(text, live.turn, turn, result(provider, outcome, parsed.ok ? parsed.page : EMPTY), mark, records, active.waiting);
+      return engine.finish(text, live.turn, turn, result(provider, outcome, parsed.ok ? parsed.page : EMPTY, ask.model), mark, records, active.waiting);
     };
     const saved = await this.edit(path, put);
     if (saved.ok) this.ended.set(active.waiting, { file: active.file, put });
@@ -461,7 +461,7 @@ export class LiveStore implements Store {
 
   /** The page is gone or cannot be written. What arrived is kept in a new page of its own, with the question. */
   private async rescue({ file: page, page: asked }: Active, why: string, turn: NewTurn, provider: AnyAi, outcome: Outcome) {
-    const kept = result(provider, outcome, asked);
+    const kept = result(provider, outcome, asked, turn.model);
     const doubt = outcome.status !== 'answered' && outcome.mayStillBeRunning;
     if (kept.state !== 'answered' && !kept.partial && !doubt) return;
     if (kept.state === 'answered') kept.answer = apart(kept.answer, asked);
@@ -1042,10 +1042,10 @@ function explain(outcome: Exclude<Outcome, { status: 'answered' }>) {
     : outcome.message;
 }
 
-function result(provider: AnyAi, outcome: Outcome, page: Page): TurnResult {
+function result(provider: AnyAi, outcome: Outcome, page: Page, sent = ''): TurnResult {
   if (outcome.status === 'answered') {
     const answer = engine.readReply(outcome.text, page);
-    if (answer.reply.trim() || answer.proposals.length || answer.comments.length) return { state: 'answered', answer: outcome.doubt ? { ...answer, comments: [...answer.comments, outcome.doubt] } : answer };
+    if (answer.reply.trim() || answer.proposals.length || answer.comments.length) return { state: 'answered', ...outcome.model && { model: answeredBy(sent, outcome.model) }, answer: outcome.doubt ? { ...answer, comments: [...answer.comments, outcome.doubt] } : answer };
     return { state: 'failed', message: `${provider.name} finished without an answer.`, partial: '' };
   }
   // "You stopped it" is only said when it is known to have stopped.

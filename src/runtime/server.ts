@@ -124,12 +124,12 @@ export async function askServer(server: Server, prompt: string, model: string, s
   }
   if (reply.status >= 300 && reply.status < 400) return fail('failed', `${server.name} pointed to another address. Crosscheck does not follow it.`);
   if (reply.status !== 200) return fail('failed', `${server.name} refused the question (error ${reply.status}). ${tidy(complaint(reply.body))}`.trim());
-  const { text, problem } = readAnswer(reply.body);
+  const { text, model: used, problem } = readAnswer(reply.body);
   const kept = text.slice(0, MAX_ANSWER);
   if (problem) return fail('failed', `${server.name}: ${problem}`, kept);
   if (!text.trim()) return fail('failed', `${server.name} finished without an answer.`);
   if (kept !== text) return fail('failed', `${server.name} sent more output than can be handled.`, kept);
-  return { status: 'answered', text, ...(reply.unsure && { doubt: 'This answer may be missing text, because an Obsidian window closed while it arrived. Ask again if something is missing.' }) };
+  return { status: 'answered', text, ...used && { model: used }, ...(reply.unsure && { doubt: 'This answer may be missing text, because an Obsidian window closed while it arrived. Ask again if something is missing.' }) };
 }
 
 function complaint(body: string): string {

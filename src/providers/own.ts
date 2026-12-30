@@ -1,4 +1,4 @@
-import { isModelName, type Ai } from './types';
+import { isModelName, reportedModel, type Ai } from './types';
 import { providers } from './index';
 
 /** What the user typed. It stays in this computer's local storage: in a synced or shared vault it could make Crosscheck run a program. */
@@ -118,16 +118,16 @@ export const fillModel = (args: string[], model: string) => args.map(arg => arg.
 export const plain = (text: string) => text
   .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\r\n/g, '\n');
 
-export interface Answer { text: string; /** Why this is not a whole answer. */ problem?: string }
+export interface Answer { text: string; /** The model the server says it used. */ model?: string; /** Why this is not a whole answer. */ problem?: string }
 /** What an OpenAI-style server replied. An answer is whole only when the server says that it stopped by itself. */
 export function readAnswer(body: string): Answer {
-  let choice: any;
-  try { choice = JSON.parse(body)?.choices?.[0]; } catch { /* said below */ }
+  let choice: any, model: string | undefined;
+  try { const reply = JSON.parse(body); choice = reply?.choices?.[0]; model = reportedModel(reply?.model); } catch { /* said below */ }
   const text = typeof choice?.message?.content === 'string' ? choice.message.content : '';
   if (!choice) return { text, problem: 'It did not reply in the OpenAI chat format.' };
   if (choice.finish_reason === 'length') return { text, problem: 'The answer was cut off at the length limit set for this model.' };
   if (choice.finish_reason !== 'stop') return { text, problem: 'It did not say that its answer is complete.' };
-  return { text };
+  return { text, ...model && { model } };
 }
 
 /** Names that could not be used later are left out. */

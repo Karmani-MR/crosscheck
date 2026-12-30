@@ -74,7 +74,7 @@ export function unlessStopped<T>(work: Promise<T>, signal?: AbortSignal): Promis
 }
 
 /** For short status commands. Always resolves, and never outlives its time limit or a stop. */
-export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, ms: number, signal?: AbortSignal): Promise<ExecResult> {
+export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, ms: number, signal?: AbortSignal, input?: string): Promise<ExecResult> {
   return new Promise(resolve => {
     let child: ChildProcess;
     const out = { stdout: '', stderr: '' };
@@ -98,7 +98,7 @@ export function exec(file: string, args: string[], env: NodeJS.ProcessEnv, cwd: 
       child[name]!.on('data', (chunk: string) => { if (out[name].length < 4 * 1024 * 1024) out[name] += chunk; });
     }
     child.stdin!.on('error', () => {});
-    child.stdin!.end();
+    child.stdin!.end(input);
     child.on('error', error => { out.stderr += error.message; finish(null); });
     child.on('close', finish);
     signal?.addEventListener('abort', stopped);

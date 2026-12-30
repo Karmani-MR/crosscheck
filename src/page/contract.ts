@@ -56,7 +56,8 @@ export interface NewTurn {
   question: string;
 }
 export type TurnResult =
-  | { state: 'answered'; answer: CheckedReply }
+  /** `model`: the exact one that answered, where it was said. It takes the place of the name the question was saved with. */
+  | { state: 'answered'; answer: CheckedReply; model?: string }
   | { state: 'failed' | 'stopped' | 'interrupted'; message: string; partial: string };
 
 export const MAX_RECORD_BYTES = 4 * 1024 * 1024;
