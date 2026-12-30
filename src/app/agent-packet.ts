@@ -9,7 +9,7 @@ operations are the changes you propose. Each one has all six keys: kind, file, f
 - create: folder is the ID of a folder, name is a new file name that ends in .md, text is the note.
 - move: file is the ID of a note, folder and name say where it goes. No text.
 - delete: file is the ID of a note.
-Use only IDs from below. A note with edit="no" is only for reading. Do every part of the task, and keep each change small. If the task asks for a move or a deletion, propose it: it is carried out only after the user approves it. Removed lines wait for the user's approval too.`;
+Use only IDs from below. A note with edit="no" is only for reading: never propose a change, move or deletion of it, even if the task asks for one. Do every other part of the task, and keep each change small. If the task asks for a move or a deletion of a note with edit="yes", propose it: it is carried out only after the user approves it. Removed lines wait for the user's approval too.`;
 
 type Packet = ReturnType<FileGate['packet']>;
 /** One earlier run, as it goes into a later task. Its ID, `run`, stays here. */
