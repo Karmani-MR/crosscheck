@@ -4,6 +4,8 @@ import type { RecordFile } from './types';
 
 export interface PrivateIO { read(name: string): Promise<string | null>; write(name: string, text: string): Promise<void> }
 const RECORDS = 'memory-records.json', KEY = 'memory-key';
+/** A prime under 2^26, so every product stays exact in a double. */
+const P = 67108859;
 
 export class Records {
   private constructor(private io: PrivateIO, private key: Buffer, public file: RecordFile, public readonly broken: boolean) {}
@@ -23,6 +25,24 @@ export class Records {
   }
   /** Keyed hash, so a short fact can't be guessed from it. */
   hash(text: string) { return createHmac('sha256', this.key).update(normalize(text)).digest('hex'); }
+  /** A keyed base for the rolling hash, so its value says nothing without the key. */
+  private get base() { return this.rollBase ??= 257 + (createHmac('sha256', this.key).update('crosscheck-roll').digest().readUInt32BE(0) % (P - 600)); }
+  private rollBase?: number;
+  roll(text: string) { let h = 0; for (let i = 0; i < text.length; i++) h = (h * this.base + text.charCodeAt(i)) % P; return h; }
+  /** Whether text holds the anchored words: one rolling pass, and the keyed HMAC only where the rolling hash matches. Records without roll are scanned the slow way. */
+  findAnchor(text: string, anchor: { hash: string; length: number; roll?: number }) {
+    const n = anchor.length;
+    if (n <= 0 || n > text.length) return false;
+    if (anchor.roll === undefined) { for (let k = 0; k + n <= text.length; k++) if (this.hash(text.slice(k, k + n)) === anchor.hash) return true; return false; }
+    const B = this.base; let top = 1; for (let i = 1; i < n; i++) top = (top * B) % P;
+    let h = this.roll(text.slice(0, n));
+    for (let k = 0; ; k++) {
+      if (h === anchor.roll && this.hash(text.slice(k, k + n)) === anchor.hash) return true;
+      if (k + n >= text.length) return false;
+      h = (h - (text.charCodeAt(k) * top) % P + P) % P;
+      h = (h * B + text.charCodeAt(k + n)) % P;
+    }
+  }
   /** True when the vault or memory folder moved, or this is another computer: nothing is used until Marc confirms. */
   moved(vaultPath: string, folder: string) { return this.file.vaultPath !== vaultPath || this.file.folder !== folder; }
   snapshot() { return JSON.stringify(this.file); }

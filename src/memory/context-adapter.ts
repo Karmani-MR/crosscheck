@@ -73,18 +73,19 @@ export const MEMORY_LEAD_MUST_SAY = ['The Memory block holds facts the user appr
 
 /**
  * The memory Context built from the notes connector, so every hook gives memory the same checks.
- * stillMissing: the source is still gone, no late question arrived by sync, and the disk is not ahead inside an exclusion.
+ * stillMissing: the source is still gone, no late question arrived by sync, and the finder's own disk check says safe; any error is a no.
  */
 export function memoryContext(notes: {
   standing(path: string): string; openForUser(path: string): Promise<OpenedNoteLike | undefined>;
-  stillForUser(path: string, print: string): string | undefined; ensureQuestionsCurrent(): boolean; checking(): boolean;
-}, more: { excluded: (path: string) => boolean; ownerNames: string[]; parseYaml?: (text: string) => unknown }) {
+  stillForUser(path: string, print: string): string | undefined; ensureQuestionsCurrent(): boolean;
+}, finder: { safe(): boolean }, more: { excluded: (path: string) => boolean; ownerNames: string[]; parseYaml?: (text: string) => unknown }) {
   return {
     ...more,
     standing: (p: string) => notes.standing(p),
     openForUser: (p: string) => notes.openForUser(p),
     stillForUser: (p: string, print: string) => notes.stillForUser(p, print),
-    stillMissing: (p: string) => notes.ensureQuestionsCurrent() && !notes.checking() && notes.standing(p) === 'missing',
+    // Fails closed: the disk check itself (finder.safe), not checking(), which turns a disk error into 'not checking'. Any error counts as not missing.
+    stillMissing: (p: string) => { try { return notes.ensureQuestionsCurrent() && finder.safe() === true && notes.standing(p) === 'missing'; } catch { return false; } },
   };
 }
 type OpenedNoteLike = Opened & { print: string };

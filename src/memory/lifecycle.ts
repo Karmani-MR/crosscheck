@@ -110,20 +110,26 @@ export class MemoryBook {
     const print = opened.print;
     return { ok: true, gone: false, opened, final: () => !ctx.excluded(path) && ctx.stillForUser(path, print) === undefined };
   }
-  /** Whether the selected words are still in the source, outside every line the connector flags for passwords. */
+  /**
+   * Whether the selected words are still in the source. Same rule as Remember this: if they appear on any line the connector flags for passwords, the memory pauses.
+   * A keyed rolling hash finds the few places worth the keyed HMAC, so a long note costs one pass, not one HMAC per character.
+   */
   private anchorIn(opened: OpenedNote, anchor: NonNullable<MemoryRecord['anchor']>): 'found' | 'password' | 'gone' {
-    const find = (text: string) => {
-      const src = anchorText(text), n = anchor.length;
-      for (let k = 0; k + n <= src.length; k++) if (this.records.hash(src.slice(k, k + n)) === anchor.hash) return true;
-      return false;
-    };
+    const find = (text: string) => this.records.findAnchor(anchorText(text), anchor);
     const lines = opened.passwordLines ?? [];
-    if (!lines.length) return find(opened.text) ? 'found' : 'gone';
-    // Blank the flagged lines, keeping line breaks, and look again.
-    let rest = opened.text;
-    for (const r of lines) rest = rest.slice(0, r.from) + rest.slice(r.from, r.to).replace(/[^\n]/g, ' ') + rest.slice(r.to);
-    if (find(rest)) return 'found';
-    return find(opened.text) ? 'password' : 'gone';
+    if (lines.length) {
+      // Only the flagged lines, everything else blanked: the watched words on any of them is a password hit.
+      let only = '', at = 0;
+      for (const r of [...lines].sort((a, b) => a.from - b.from)) { only += opened.text.slice(at, r.from).replace(/[^\n]/g, ' ') + opened.text.slice(Math.max(at, r.from), r.to); at = Math.max(at, r.to); }
+      if (find(only)) return 'password';
+      // Partly on a flagged line: found in the note, but not once the flagged lines are cut out.
+      let rest = opened.text;
+      for (const r of lines) rest = rest.slice(0, r.from) + rest.slice(r.from, r.to).replace(/[^\n]/g, '\u0000') + rest.slice(r.to);
+      const whole = find(opened.text);
+      if (whole && !rest.split('\u0000').some(part => find(part))) return 'password';
+      return whole ? 'found' : 'gone';
+    }
+    return find(opened.text) ? 'found' : 'gone';
   }
 
   private checks(d: Draft, ctx: Context) {
@@ -206,7 +212,7 @@ export class MemoryBook {
   private anchorOf(d: Draft) {
     if (d.source.kind === 'typed') return undefined;
     const a = anchorText(d.selection ?? d.text);
-    return a ? { hash: this.records.hash(a), length: a.length } : undefined;
+    return a ? { hash: this.records.hash(a), length: a.length, roll: this.records.roll(a) } : undefined;
   }
   /** What the confirmation says before Forget. */
   forgetPreview(deleted: DeletedFiles) {
@@ -346,7 +352,7 @@ export class MemoryBook {
       // Still a memory now: not forgotten, paused, re-worded or moved since usable(), and the records are readable.
       const rec = this.records.file.memories.find(r => r.id === m.id);
       const current = !this.records.broken && !!rec && !rec.paused && rec.hash === m.record.hash && rec.hash === this.records.hash(m.text)
-        && rec.confirmedIn === this.here && rec.path === m.path;
+        && (rec.confirmedIn ? rec.confirmedIn === this.here : !this.records.moved(this.vaultPath, this.folder)) && rec.path === m.path;
       const s = m.record.source, print = prints.get(m.id);
       const ok = current && (s.kind === 'typed' || (!ctx.excluded(s.path) && (print !== undefined ? ctx.stillForUser(s.path, print) === undefined : rec!.keptWithoutSource === true && ctx.stillMissing(s.path))));
       if (ok) kept.push(m); else paused.push({ id: m.id, path: m.path, why: 'source-excluded' });

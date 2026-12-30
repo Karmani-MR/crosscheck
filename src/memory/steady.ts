@@ -23,18 +23,27 @@ async function twice<T>(call: () => Promise<T>, ms: number, what: string): Promi
 class Writes {
   private last = new Map<string, { gen: number; text: string; settled: boolean; olderLanded?: boolean }>();
   private gen = 0;
+  /** The newest text written again after a late older write; the caller that caused it waits for it. */
+  private again = new Map<string, Promise<void>>();
   constructor(private write: (name: string, text: string) => Promise<void>, private ms: number) {}
   run(name: string, text: string): Promise<void> {
     const gen = ++this.gen; this.last.set(name, { gen, text, settled: false });
     const call = this.write(name, text);
     call.then(() => this.landed(name, gen), () => this.failed(name, gen));
-    return limit(call, this.ms, `write ${name}`);
+    // Settles only once a write of the newest text that this one caused has settled too, within the same time limit.
+    const self: Promise<void> = limit(call.then(() => { const a = this.again.get(name); return a === self ? undefined : a; }), this.ms, `write ${name}`);
+    return self;
   }
   private failed(name: string, gen: number) {
     const l = this.last.get(name); if (l?.gen !== gen) return;
     l.settled = true;
     // The newest failed after an older one landed: the older text is on the disk, so try the newest once more.
-    if (l.olderLanded) { l.olderLanded = false; void this.run(name, l.text).catch(() => {}); }
+    if (l.olderLanded) { l.olderLanded = false; this.rewrite(name, l.text); }
+  }
+  private rewrite(name: string, text: string) {
+    const p = this.run(name, text);
+    this.again.set(name, p);
+    p.then(() => { if (this.again.get(name) === p) this.again.delete(name); }, () => { if (this.again.get(name) === p) this.again.delete(name); });
   }
   private landed(name: string, gen: number) {
     const l = this.last.get(name);
@@ -42,11 +51,11 @@ class Writes {
     if (l.gen === gen) {
       l.settled = true;
       // An older write landed while this one was under way; which reached the disk last can't be told, so write the newest once more.
-      if (l.olderLanded) { l.olderLanded = false; void this.run(name, l.text).catch(() => {}); }
+      if (l.olderLanded) { l.olderLanded = false; this.rewrite(name, l.text); }
       return;
     }
     // An older write landed after the newest was asked for. If the newest is still under way it lands later and stays on top; otherwise write it again.
-    if (gen < l.gen) { if (l.settled) void this.run(name, l.text).catch(() => {}); else l.olderLanded = true; }
+    if (gen < l.gen) { if (l.settled) this.rewrite(name, l.text); else l.olderLanded = true; }
   }
 }
 

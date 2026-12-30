@@ -87,7 +87,8 @@ test('an older write that lands while the newest is under way, or before the new
     const w = steadyPrivate(io, MS);
     await assert.rejects(w.write('r', 'old'));
     await w.write('r', 'new').catch(() => {});
-    await wait(MS);
+    // When the newest write is told it landed, the newest text is already on top: no waiting (the build lead reviewer's R2).
+    if (newest === 'fails') await wait(MS);
     assert.equal(disk.get('r'), 'new', newest);
   }
 });
