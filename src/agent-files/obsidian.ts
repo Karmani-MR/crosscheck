@@ -65,6 +65,14 @@ export function obsidianFiles(app: App, history: string, localPilot: boolean, pr
         });
         return open;
       },
+      drafts(path) {
+        verify(path);
+        const { TextFileView } = require('obsidian') as typeof import('obsidian'), texts: string[] = [], active = workspace.activeEditor;
+        // A card being edited in a canvas has no tab of its own.
+        if (active?.file?.path === path && active.editor) texts.push(active.editor.getValue());
+        workspace.iterateAllLeaves(({ view }) => { if (view instanceof TextFileView && view.file?.path === path) texts.push(view.getViewData()); });
+        return texts;
+      },
       async process(path, compare) {
         const target = file(path);
         await vault.process(target, data => {

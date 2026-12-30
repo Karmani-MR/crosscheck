@@ -5,6 +5,7 @@ import { countHidden, hiddenCharacters } from '../hidden';
 import { codex } from '../providers/codex';
 import { isModelName, type Outcome } from '../providers/types';
 import type { RunInput } from '../runtime/run';
+import { fingerprint, Freshness, type Seen } from './agent-fresh';
 import { AgentLog, readFile, saveFile, type SavedRun } from './agent-log';
 import { agentText, mayChange, type Earlier } from './agent-packet';
 import type { AgentChange, AgentDraft, AgentRun, Agents, AgentsView, EarlierMessage, HiddenIn, Plan } from './agents-contract';
@@ -40,7 +41,11 @@ export interface Around {
 
 /** `revision` is new after every change but turning it on or off. `tool` is the path set for Codex when it was saved. */
 interface Agent { id: string; revision: string; name: string; job: string; instructions: string; model: string; enabled: boolean; tool: string; grants: Grant[] }
-interface Job { agent: Agent; task: string; text: string; preview: Preview; earlier: string[] }
+interface Job { agent: Agent; task: string; text: string; preview: Preview; earlier: string[]; addBack: AddBack }
+/** Runs that are out of date and that the user added back, each as it was on screen. */
+type AddBack = { run: string; changed: string }[];
+/** One look at the disk, so nothing is read twice for one text. */
+interface Look { folders: Map<string, string>; note(path: string): Seen; fresh: Freshness }
 interface Active { run: SavedRun; job: Job; control: AbortController; activity: string; written: string[] }
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
@@ -192,7 +197,7 @@ export class AgentRuns implements Agents {
 
   // Running
 
-  prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[] }): Result<Plan> {
+  prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[]; addBack?: AddBack }): Result<Plan> {
     const agent = this.agent(ask.agent), task = ask.task.trim(), { gate } = this;
     if (!this.on || !gate) return no(OFF);
     if (!agent) return no('Choose an agent first.');
@@ -204,9 +209,9 @@ export class AgentRuns implements Agents {
       const preview = gate.preview(agent.grants, ask.notes);
       if (ask.notes.length && !preview.files.length) return no(`None of the chosen notes can be used. ${preview.skipped?.[0]?.message ?? ''}`.trim());
       if (!gate.hasRoom(preview)) return no(NO_ROOM);
-      const ids = [...new Set(ask.earlier)], earlier = this.earlier(agent, ids);
+      const ids = [...new Set(ask.earlier)], addBack = (ask.addBack ?? []).map(({ run, changed }) => ({ run, changed })), look = this.look(agent), earlier = this.earlier(agent, ids, addBack, look);
       if (!earlier) return no('Choose only earlier messages of this agent.');
-      const text = agentText(agent, task, gate.packet(preview, this.control(agent)), earlier);
+      const { text, at } = agentText(agent, task, gate.packet(preview, this.control(agent)), earlier);
       const place = (part: HiddenIn['part'], path = '') => ({ part, path }), nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
       const plan: Plan = {
         invisible: countHidden([
@@ -215,9 +220,10 @@ export class AgentRuns implements Agents {
           ...earlier.texts.map(e => [place('earlier', e.run), e.body] as const).reverse(),
         ]),
         text, files: preview.files.map(({ path, edit }) => ({ path, edit })), folders: preview.folders.map(f => f.path), skipped: preview.skipped ?? [],
-        noChanges: mayChange(preview) ? '' : 'It may change nothing.', earlier: earlier.messages,
+        noChanges: mayChange(preview) ? '' : 'It may change nothing.', 
+        earlier: earlier.messages.map(m => ({ ...m, at: at.get(m.run) ?? null })), omitted: this.omitted(agent, ids, look),
       };
-      this.plans.set(plan, { agent, task, text, preview, earlier: ids });
+      this.plans.set(plan, { agent, task, text, preview, earlier: ids, addBack });
       return ok(plan);
     } catch (error) { return no(why(error)); }
   }
@@ -231,19 +237,17 @@ export class AgentRuns implements Agents {
     if (!job) return no('This text was already used. Look at the new one first.');
     this.plans.delete(plan);
     const { agent } = job, control = new AbortController();
-    if (!this.allowed(agent)) return no('The agent was changed. Look at the text again.');
-    let from: Origin, notes: Origin;
+    let from: Origin, notes: Origin, took: string[];
     try {
-      // The notes are read once more, and what goes out must still be what was on screen. The folder rule for earlier messages is checked again too.
-      const earlier = this.earlier(agent, job.earlier);
-      if (!earlier || agentText(agent, job.task, gate.packet(job.preview, this.control(agent)), earlier) !== job.text) {
-        return no(`A note ${job.earlier.length ? 'or an earlier message ' : ''}was changed. Look at the text again.`);
-      }
+      const earlier = this.recheck(job, gate);
+      if (typeof earlier === 'string') return no(`${earlier} Look at the text again.`);
+      took = earlier.texts.map(e => e.run);
       if (!gate.hasRoom(job.preview)) return no(NO_ROOM);
       from = this.origin(job.preview, earlier.from);
       notes = distinct([...earlier.behind, ...job.preview.files.map(({ path }) => ({ path, identity: gate.identify(agent.grants, path) }))]);
     } catch (error) { return no(`${why(error)} Look at the text again.`); }
-    const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '', from, notes };
+    const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '', from, notes,
+      sent: job.preview.files.map(({ path, text }) => ({ path, print: fingerprint(text) })), took };
     try { log.ready(); log.save([...this.runs, run]); }
     catch (error) { return no(`The run could not be recorded, so it was not started. ${why(error)}`); }
     this.runs = [...this.runs, run];
@@ -254,6 +258,17 @@ export class AgentRuns implements Agents {
     return ok(run.id);
   }
 
+  /** Whether everything is still as it was on screen: the agent, its rights, the notes, and the notes behind each earlier message. If not, a sentence that says so. It can also throw one. */
+  private recheck(job: Job, gate: FileGate) {
+    const { agent, preview } = job;
+    if (!this.allowed(agent)) return 'The agent was changed or turned off.';
+    // Also the folders that no chosen note is in.
+    gate.preview(agent.grants, [], []);
+    const earlier = this.earlier(agent, job.earlier, job.addBack);
+    return earlier && agentText(agent, job.task, gate.packet(preview, this.control(agent)), earlier).text === job.text ? earlier
+      : `A note ${job.earlier.length ? 'or an earlier message ' : ''}was changed.`;
+  }
+
   stop(id: string) {
     if (this.active?.run.id !== id) return;
     this.active.control.abort();
@@ -261,12 +276,18 @@ export class AgentRuns implements Agents {
   }
 
   private async work(active: Active, gate: FileGate) {
-    const { run, job: { agent, text, preview }, control } = active;
+    const { run, job, control } = active, { agent, text, preview } = job;
     // Codex can name what it is doing thousands of times a second.
     let due: ReturnType<typeof setTimeout> | undefined;
     const outcome = await this.around.ask({
       provider: codex, prompt: text, schema: CHANGE_SCHEMA, model: agent.model || undefined, memory: false, file: agent.tool || undefined,
       timeoutSeconds: RUN_SECONDS, signal: control.signal,
+      // The sign-in check before the start can take seconds.
+      stillAllowed: () => {
+        let problem: ReturnType<AgentRuns['recheck']>;
+        try { problem = this.recheck(job, gate); } catch (error) { problem = why(error); }
+        return typeof problem === 'string' ? `${problem} That was right before Codex started, so nothing was sent.` : undefined;
+      },
       onEvent: event => {
         if (event.type !== 'activity') return;
         active.activity = event.label;
@@ -329,51 +350,82 @@ export class AgentRuns implements Agents {
   // Earlier messages
 
   /** What earlier runs add to a text, from how things are right now. Nothing if one of them is not a run of this agent. */
-  private earlier(agent: Agent, ids: string[]): Earlier & { messages: EarlierMessage[]; from: Origin; behind: Origin } | undefined {
+  private earlier(agent: Agent, ids: string[], addBack: AddBack, look = this.look(agent)): Earlier & { messages: Omit<EarlierMessage, 'at'>[]; from: Origin; behind: Origin } | undefined {
     const runs = this.runs.filter(r => r.agentId === agent.id && ids.includes(r.id)).sort((a, b) => b.started - a.started);
     if (runs.length !== ids.length) return undefined;
-    const texts: Earlier['texts'] = [], messages: EarlierMessage[] = [], from: Origin = [], behind: Origin = [], known = new Map<string, string>();
+    const texts: Earlier['texts'] = [], messages: Omit<EarlierMessage, 'at'>[] = [], from: Origin = [], behind: Origin = [];
     let room = EARLIER.all, full = false;
     for (const run of runs) {
-      const words = run.task.replace(/\s+/g, ' '), item = { run: run.id, startedAt: run.started, task: words.length > 80 ? `${cut(words, 79)}…` : words };
-      const leave = (message: string) => { messages.push({ ...item, included: false, reply: false, notes: [], size: 0, message }); };
-      const problem = this.mayNotGo(agent, run, known);
-      if (problem) { leave(`Left out: ${problem}`); continue; }
-      const { body, notes, cuts } = this.retell(run);
+      const { problem, changed } = this.outcome(agent, run, look);
+      // Only as the user saw it when he added it back. After one more change it is out again.
+      if (problem && !(changed && addBack.some(a => a.run === run.id && a.changed === changed))) { messages.push(leftOut(run, problem, changed)); continue; }
+      const { body, reply, notes, cuts } = this.retell(run);
       // No older one jumps the queue, so what the agent gets has no hidden gap.
-      if (full ||= body.length > room) { leave(`Left out: earlier messages can have ${EARLIER.all.toLocaleString('en')} characters together. Leave out a newer one to make room.`); continue; }
+      if (full ||= body.length > room) { messages.push(leftOut(run, `earlier messages can have ${EARLIER.all.toLocaleString('en')} characters together. Leave out a newer one to make room.`)); continue; }
       room -= body.length;
       from.push(...run.from!);
       behind.push(...run.notes!);
-      texts.unshift({ run: run.id, date: minute(run.started), body });
-      messages.push({ ...item, included: true, reply: !!run.reply, notes, size: body.length, message: cuts.join(' ') });
+      texts.unshift({ run: run.id, date: minute(run.started), body, reply });
+      messages.push({ ...named(run), included: true, reply: !!run.reply, notes, size: body.length, changed, message: [problem && `You added it back. ${problem}`, ...cuts].filter(Boolean).join(' ') });
     }
     return { texts, left: messages.filter(m => !m.included).length, messages, from, behind };
   }
 
-  /** Why a run may not go into a new task of its agent now. Empty if it may: then every folder and note behind it is known, still the same, and open to this agent. */
-  private mayNotGo(agent: Agent, run: SavedRun, known: Map<string, string>): string {
+  /** The recent ones that stay out by themselves. The user has to learn of them without looking for them. */
+  private omitted(agent: Agent, asked: string[], look: Look): EarlierMessage[] {
+    const omitted: EarlierMessage[] = [];
+    let good = 0;
+    for (const run of this.runs.filter(r => r.agentId === agent.id && r !== this.active?.run && !keptOut(r)).sort((a, b) => b.started - a.started)) {
+      const { problem, changed } = this.outcome(agent, run, look);
+      if (!problem) good++;
+      else if (!asked.includes(run.id)) omitted.push({ ...leftOut(run, problem, changed), at: null });
+      if (good === LATEST || omitted.length === LATEST) break;
+    }
+    return omitted;
+  }
+
+  private look(agent: Agent): Look {
+    const notes = new Map<string, Seen>(), note = (path: string) => {
+      let seen = notes.get(path);
+      if (!seen) {
+        try { seen = this.gate!.fingerprint(agent.grants, path); } catch { seen = { identity: '', print: '' }; }
+        notes.set(path, seen);
+      }
+      return seen;
+    };
+    const runs = this.runs.filter(r => r.agentId === agent.id && r !== this.active?.run);
+    return { folders: new Map(), note, fresh: new Freshness(runs, this.receipts, note, run => changed(run, this.receipts.get(run.id)) === 'unknown') };
+  }
+
+  /** `problem` is empty if a run may go along. With `changed`, all that is wrong is that it is out of date, and the user can add it back. */
+  private outcome(agent: Agent, run: SavedRun, look: Look): { problem: string; changed: string } {
+    const problem = this.mayNotGo(agent, run, look), stale = problem ? undefined : look.fresh.of(run);
+    return stale ? { problem: `${stale.what} This ${run.reply ? 'reply' : 'message'} can quote ${stale.quotes}.`, changed: stale.state } : { problem, changed: '' };
+  }
+
+  /** Why a run may not go into a new task of its agent now, whatever the user says. Empty if it may: then every folder and note behind it is known, still the same, and open to this agent. */
+  private mayNotGo(agent: Agent, run: SavedRun, look: Look): string {
     if (this.active?.run === run) return 'this run is still working.';
     if (keptOut(run)) return 'you keep this message out.';
     if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
-    const closed = run.from.find(folder => !this.reads(agent, folder, known));
+    const closed = run.from.find(folder => !this.reads(agent, folder, look.folders));
     if (closed) return `the agent may no longer read ${closed.path}.`;
-    const now = (path: string) => {
-      const key = `note:${path}`;
-      if (!known.has(key)) try { known.set(key, this.gate!.identify(agent.grants, path)); } catch { known.set(key, ''); }
-      return known.get(key);
-    };
-    const gone = run.notes.find(note => now(note.path) !== note.identity);
-    return !gone ? '' : now(gone.path) ? `${gone.path} is not the same file as then.` : `${gone.path} was moved or deleted, or the agent can no longer read it.`;
+    const gone = run.notes.find(note => look.note(note.path).identity !== note.identity);
+    if (!gone) return '';
+    const trashed = this.runs.some(r => this.receipts.get(r.id)?.entries.some(e => e.kind === 'delete' && e.steps.some(s =>
+      s.state === 'done' && `${s.grant.path}/${s.name}` === gone.path && s.before?.stamp.startsWith(`${gone.identity}:`))));
+    return `${gone.path} ${look.note(gone.path).identity ? 'is not the same file as then.' : trashed ? 'was moved to the trash.' : 'was moved or deleted, or the agent can no longer read it.'}${run.reply ? ' Its reply can quote words from it.' : ''}`;
   }
 
   latest(id: string) {
-    const agent = this.agent(id), known = new Map<string, string>(), ids: string[] = [];
+    const agent = this.agent(id), ids: string[] = [];
     if (!this.on || !agent) return ids;
+    const look = this.look(agent);
     for (const run of this.runs.filter(r => r.agentId === id).sort((a, b) => b.started - a.started)) {
-      if (ids.length < LATEST && !this.mayNotGo(agent, run, known)) ids.push(run.id);
+      if (ids.length === LATEST) break;
+      if (!this.outcome(agent, run, look).problem) ids.push(run.id);
     }
-    return this.earlier(agent, ids)!.messages.filter(m => m.included).map(m => m.run);
+    return this.earlier(agent, ids, [], look)!.messages.filter(m => m.included).map(m => m.run);
   }
 
   keepOut(id: string, out: boolean): Result {
@@ -411,8 +463,9 @@ export class AgentRuns implements Agents {
     });
     const changes = lines.length ? `Changes, from the record:\n${lines.join('\n')}` : noteChanges === 'none' ? 'No notes were changed.' : 'There is no record of its changes.';
     if (lost(run)) cuts.push('The reply could not be read, so it is not included.');
-    const body = [`How it ended: ${ENDED[state]}`, changes, part('Task', run.task), run.reply ? part('Reply', run.reply, run.replyLength) : lost(run) ? 'The reply could not be read.' : 'There was no reply.'].join('\n\n');
-    return { body, notes: [...notes], cuts };
+    const task = part('Task', run.task), reply = run.reply ? part('Reply', run.reply, run.replyLength) : lost(run) ? 'The reply could not be read.' : 'There was no reply.';
+    const body = [`How it ended: ${ENDED[state]}`, changes, task, reply].join('\n\n');
+    return { body, reply: run.reply ? body.length - reply.length + 'Reply:\n'.length : body.length, notes: [...notes], cuts };
   }
 
   /** The folders a new run draws on: those of its notes and for new ones, and all that its earlier messages drew on. */
@@ -528,7 +581,7 @@ export class AgentRuns implements Agents {
         run.stage === 'answered' && run.from && run.agentId && !spoke && !refused && UNSAID,
         lost(run) ? 'The reply could not be read.' : run.replyLength && `The reply had ${run.replyLength.toLocaleString('en')} characters, so only its beginning was kept.`,
       ].filter(Boolean).join(' '),
-      reply: active ? '' : run.reply ?? '', noteChanges, leftOut: keptOut(run),
+      reply: active ? '' : run.reply ?? '', noteChanges, leftOut: keptOut(run), took: [...run.took ?? []],
       activity: active?.activity ?? '', stopping: active?.control.signal.aborted ?? false, written: [...active?.written ?? []],
       version: receipt ? versionOf(receipt) : '', changes: entries.map(changeOf), noApproval: this.noApproval(run),
     };
@@ -601,6 +654,12 @@ export function cut(text: string, length: number) {
   for (let torn; (torn = hiddenCharacters(kept).find(it => !known.has(it.index)));) kept = text.slice(0, torn.index);
   return kept;
 }
+/** A run by its time and the first words of its task. */
+function named(run: SavedRun) {
+  const words = run.task.replace(/\s+/g, ' ');
+  return { run: run.id, startedAt: run.started, task: words.length > 80 ? `${cut(words, 79)}…` : words };
+}
+const leftOut = (run: SavedRun, problem: string, changed = '') => ({ ...named(run), included: false, reply: false, notes: [], size: 0, message: `Left out: ${problem}`, changed });
 const minute = (time: number) => new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');
 
 function changeOf(entry: Entry): AgentChange {

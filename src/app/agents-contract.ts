@@ -24,14 +24,18 @@ export interface Agents {
   /**
    * Free: reads the chosen notes and builds exactly what `run` would send. Nothing runs. `earlier` are IDs of runs of this agent to send along.
    * Each goes only if every folder and note behind it is still there and open to this agent.
-   * Without it nothing earlier is sent, so begin with `latest`. With no notes and no folder for new ones it can still answer, but change nothing.
+   * One whose notes say something else now, or that took such a one along, stays out unless `addBack` has it too, with the `changed` it had on screen. That counts for this one text only.
+   * Without `earlier` nothing earlier is sent, so begin with `latest`. With no notes and no folder for new ones it can still answer, but change nothing.
    */
-  prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[] }): Result<Plan>;
+  prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[]; addBack?: { run: string; changed: string }[] }): Result<Plan>;
   /** The runs to send along unless the user says otherwise, newest first: the last five of this agent that may go and fit. Ask again for each new task. */
   latest(agent: string): string[];
   /** Keeps one run out of every later task, or takes it back. Nothing else about it changes. To send none with one task only, call `prepare` without `earlier`. */
   keepOut(run: string, out: boolean): Result;
-  /** Only for the very plan that was on screen, and once. Refused if a note, an earlier message in it, the agent or Codex's path has changed since. One run at a time. */
+  /**
+   * Only for the very plan that was on screen, and once. Refused if a note, one behind an earlier message in it, the agent or Codex's path has changed since. One run at a time.
+   * All of that is checked once more right before Codex starts. If something changed by then, nothing is sent and the run ends as 'failed', which `message` explains.
+   */
   run(plan: Plan): Result<string>;
   stop(run: string): void;
 
@@ -92,6 +96,11 @@ export interface Plan {
   readonly noChanges: string;
   /** Each run that was asked for in `earlier`, newest first. Show them all before Run. If any has a `reply`, say there that earlier replies can quote notes that are not chosen this time. */
   readonly earlier: readonly EarlierMessage[];
+  /**
+   * Recent messages that stay out by themselves and were not asked for in `earlier`, newest first, at most five. Show each with its `message`, also when `earlier` is empty.
+   * Not here: ones the user keeps out, and ones that only do not fit.
+   */
+  readonly omitted: readonly EarlierMessage[];
 }
 
 /** One earlier run as it is in `Plan.text`: its task, its reply, and what was changed, without the text of any note. */
@@ -108,8 +117,15 @@ export interface EarlierMessage {
   readonly notes: readonly string[];
   /** Characters it takes up. 0 when it is not in the text. */
   readonly size: number;
-  /** Why it is not included, or what was cut, as finished sentences. Empty when it is there whole. */
+  /** Why it is not included, that it is out of date, or what was cut, as finished sentences. Empty when it is there whole and up to date. */
   readonly message: string;
+  /**
+   * Not empty when it is out of date, so its reply can quote words the user removed. Never show it. It stands for exactly this state of the notes: another change gives another one, and it is out again.
+   * With `included: false` the user can add it back: pass this in `addBack`. With `included: true` he did. When something else keeps it out it is empty.
+   */
+  readonly changed: string;
+  /** Where it is in `Plan.text`, for `slice`: from its first character, from the first one of what the agent said, and past its last one. Without a reply the last two are the same. Null when it is not in the text. */
+  readonly at: { readonly start: number; readonly reply: number; readonly end: number } | null;
 }
 
 /** `path` is the note or the folder, whose name counts too, for 'earlier' the ID of the run, as in `Plan.earlier`, and empty for the other parts. 'role' is the agent's name and job. */
@@ -137,6 +153,8 @@ export interface AgentRun {
   readonly noteChanges: 'none' | 'some' | 'unknown';
   /** The user keeps it out of later tasks, until `keepOut(id, false)`. `prepare` leaves it out even when asked for it. */
   readonly leftOut: boolean;
+  /** IDs of the earlier runs whose messages were sent along with its task, so its reply can quote them. Only these, not the ones behind them. Empty also in runs from before this was recorded. */
+  readonly took: readonly string[];
   /** What Codex last reported, if anything. */
   activity: string;
   /** Stop was pressed and a write already begun may still be finishing. The run is over when `state` is no longer 'working' or 'changing'. */

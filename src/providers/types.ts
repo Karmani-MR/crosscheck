@@ -94,6 +94,8 @@ export type Outcome =
   | {
       status: 'missing' | 'signed-out' | 'needs-you' | 'failed' | 'timed-out' | 'stopped';
       message: string;
+      /** What may be sent changed before the start, so none of the text has left. Says nothing about the tool. */
+      notSent?: true;
       /** Text received before it ended. Never present it as a finished answer. */
       partial: string;
       session?: Session;

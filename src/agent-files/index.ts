@@ -134,6 +134,15 @@ export class FileGate {
     return fileOf(this.look(grant, name).stamp);
   }
 
+  /** Like `identify`, with the SHA-256 of what the note says now. Text in an open editor that is not in the file yet counts as what it says. */
+  fingerprint(grants: readonly Grant[], path: string): { identity: string; print: string } {
+    const { grant, name } = this.place(grants, path), image = this.look(grant, name);
+    // Editors have their own line ends.
+    const plain = (text: string) => text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n');
+    const draft = this.host.drafts?.(path).find(text => plain(text) !== plain(image.text));
+    return { identity: fileOf(image.stamp), print: draft === undefined ? image.hash : digest(draft) };
+  }
+
   /** Only this projection, not the preview or local receipt, belongs in the model request. */
   packet(preview: Preview, control: Control) {
     const snapshot = this.previews.get(preview);

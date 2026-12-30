@@ -43,6 +43,12 @@ export function signalTree(pid: number | undefined, signal: NodeJS.Signals) {
   } catch { /* already gone */ }
 }
 
+/** Why the text may not leave, or undefined. If that cannot be told, it may not. */
+export function refusal(stillAllowed?: () => string | undefined): string | undefined {
+  // The error's own text can hold a part of a note.
+  try { return stillAllowed?.(); } catch { return 'Crosscheck could not check whether this may still be sent, so nothing was sent.'; }
+}
+
 /** What `work` gives, or undefined as soon as the user stops it. */
 export function unlessStopped<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
   if (!signal) return work;

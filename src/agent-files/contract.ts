@@ -55,6 +55,8 @@ export interface Host {
   resolvesNote(name: string, source: string): boolean;
   parseYaml(text: string): unknown;
   busy(path: string): boolean;
+  /** What each open editor holds for this note. It can be ahead of the file by a few seconds. */
+  drafts?(path: string): string[];
   process(path: string, compare: (before: string) => string): Promise<void>;
   trash(path: string, verify: () => void): Promise<void>;
 }
