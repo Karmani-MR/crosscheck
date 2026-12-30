@@ -108,6 +108,8 @@ export class Describe extends Component {
   private problem = '';
   /** Why no AI is chosen, or empty. */
   private missing = '';
+  /** The ID of the AI named on Ask, or empty. Undefined before it was drawn. */
+  private onAsk?: string;
   private control?: AbortController;
   private closed = false;
   private pending?: Entry;
@@ -172,7 +174,7 @@ export class Describe extends Component {
     const who = el.createEl('label', { cls: 'crosscheck-field crosscheck-describe-ai' });
     who.createSpan({ text: 'AI that writes the draft' });
     this.ai = who.createEl('select', { cls: 'dropdown', attr: { 'data-field': 'draft-ai' } });
-    this.ai.addEventListener('change', () => { wish.provider = this.ai.value; this.wrong(''); this.draw(); });
+    this.ai.addEventListener('change', () => { wish.provider = this.onAsk = this.ai.value; this.wrong(''); this.draw(); });
     this.others = el.createDiv({ cls: 'crosscheck-faint', attr: { 'data-others': '' } });
     this.fix = el.createDiv();
     const tick = el.createEl('label', { cls: 'crosscheck-tick' });
@@ -222,8 +224,8 @@ export class Describe extends Component {
     this.closed = true;
     this.control?.abort();
     const over = this.form.over();
-    // Reopened, the words go to the same AI, whatever is used in chats by then.
-    if (this.wish.text) this.wish.provider ||= this.asking;
+    // Reopened, the draft stays with the same AI, whatever is used in chats by then.
+    this.wish.provider ||= this.asking;
     const words = this.words();
     this.wish.names = { notHis: this.notHis, seen: this.seen, form: JSON.stringify(words) };
     if (!over && (this.wish.text || this.wish.provider || this.seen.size || PARTS.some(p => words[p].trim()))) this.waiting.push(this.wish);
@@ -262,7 +264,7 @@ export class Describe extends Component {
   private said(words: string) {
     const add = (text: string) => [text.trimEnd(), words].filter(Boolean).join(' '), { text } = this, was = text.value;
     if (this.closed) {
-      const left = this.waiting.pop() ?? { text: '', provider: this.wish.provider || this.asking };
+      const left = this.waiting.pop() ?? { text: '', provider: this.wish.provider || this.asking, asked: this.wish.asked };
       this.waiting.push({ ...left, text: add(left.text) });
       new Notice('What you said is kept, and will be there when you open this agent form again.');
       return;
@@ -299,9 +301,11 @@ export class Describe extends Component {
   /** Why no AI is chosen. The line under the list says why some cannot be. */
   private whyNone() {
     if (!this.offered().length) return 'None of your AIs can write drafts. You can still fill in the form yourself and save it.';
-    const { providers, settings } = this.help.store.get(), wanted = this.wanted(), locked = providers.find(p => p.id === wanted), here = this.wish.provider || this.asking;
-    if (!locked) return `The AI ${here ? 'of this conversation' : 'you use in chats'} is no longer set up. Choose another one.`;
-    return `${here ? `This conversation was with ${locked.name}, but it` : settings.provider ? `You use ${locked.name} in chats, but it` : locked.name} cannot write drafts. Choose another AI for this. Your words stay here.`;
+    const { providers, settings } = this.help.store.get(), wanted = this.wanted(), locked = providers.find(p => p.id === wanted);
+    const his = this.wish.provider || this.asking, asked = !!his && his === this.wish.asked;
+    if (!locked) return `The AI ${asked ? 'of this conversation' : his ? 'you chose here' : settings.provider ? 'you use in chats' : 'chosen here'} is no longer set up. Choose another one.`;
+    const { name } = locked;
+    return `${asked ? `This conversation was with ${name}, but it` : his ? `You chose ${name}, but it` : settings.provider ? `You use ${name} in chats, but it` : name} cannot write drafts. Choose another AI for this. Your words stay here.`;
   }
 
   /** Of these folder names, the ones in the words are not the user's own, unless he wrote them in `his`. */
@@ -339,6 +343,10 @@ export class Describe extends Component {
     // The button below moves.
     if (missing !== this.missing) { this.hold(this.ask); if (missing) this.desk.say(missing); }
     this.missing = missing;
+    // Not his own choice in the list, so a press may still be meant for the one before.
+    const id = chosen?.id ?? '';
+    if (this.onAsk !== undefined && this.onAsk !== id) this.hold(this.ask);
+    this.onAsk = id;
     const { text, folders } = this, last = this.earlier();
     // Messages without an answer in the form come back to the box if the tab closes.
     this.wish.text = [...this.open.map(e => e.said), text.value].filter(Boolean).join('\n');
@@ -433,7 +441,7 @@ export class Describe extends Component {
       this.say(this.held, 'This answer was not used.');
       this.held = undefined;
     }
-    this.asking = chosen!.id;
+    this.asking = this.wish.asked = chosen!.id;
     const control = this.control = new AbortController(), entry = this.pending = this.entry(plan.name, to, text.value), { win } = this.el;
     this.open.push(entry);
     this.seen.set(to, new Set([...this.seen.get(to) ?? [], ...namesOf(this.folders ?? []), ...this.foreign()]));

@@ -414,6 +414,83 @@ try {
     assert.equal(await field('draft-ai').inputValue(), '');
   });
 
+  await check('The AI chosen here before any chat is gone: the page does not say that he uses it in chats', async () => {
+    await page.evaluate(() => { window.t.settings.provider = ''; });
+    await make();
+    assert.equal(await field('draft-ai').inputValue(), 'codex');
+    await t(() => { window.t.providers.splice(0, 1); window.t.tell(); });
+    await has(/The AI chosen here is no longer set up\. Choose another one\./);
+    assert.equal(await field('draft-ai').inputValue(), '');
+  });
+
+  await check('An AI he only picked is not one the conversation was with', async () => {
+    await make();
+    await field('draft-ai').selectOption('own-00000004');
+    await page.evaluate(() => { window.t.models['own-00000004'] = 'auto'; window.t.tell(); });
+    await has(/You chose Router \(added\), but it cannot write drafts\. Choose another AI/);
+    await field('wish').fill('Sort it');
+    await reopenAll(0);
+    await has(/You chose Router \(added\), but it cannot write drafts\. Choose another AI/);
+    await t(() => { window.t.providers.splice(window.t.providers.findIndex(p => p.id === 'own-00000004'), 1); window.t.tell(); });
+    await has(/The AI you chose here is no longer set up\. Choose another one\./);
+    assert.deepEqual(await askedOf(), []);
+  });
+
+  await check('With an empty box too, the draft of a closed tab stays with the AI that was asked, or with none', async () => {
+    await chats('own-00000004');
+    await make();
+    await ask('Sort it', say());
+    await has(/Filled in/);
+    assert.equal(await field('wish').inputValue(), '');
+    await chats('claude');
+    await reopenAll(0);
+    assert.deepEqual([await field('draft-ai').inputValue(), await field('name').inputValue()], ['own-00000004', 'Trip notes']);
+    await page.evaluate(() => { window.t.models['own-00000004'] = 'auto'; });
+    await reopenAll(1);
+    await has(/This conversation was with Router \(added\), but it cannot write drafts\. Choose another AI/);
+    assert.equal(await field('draft-ai').inputValue(), '');
+    await field('wish').fill('Shorter');
+    await blocked();
+    await t(() => { window.t.providers.splice(window.t.providers.findIndex(p => p.id === 'own-00000004'), 1); });
+    await field('wish').fill('');
+    await reopenAll(2);
+    await has(/The AI of this conversation is no longer set up\. Choose another one\./);
+    assert.equal(await field('draft-ai').inputValue(), '');
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+  });
+
+  for (const [what, before, change, to] of [
+    ['the AI of the chats changes', () => {}, () => { window.t.settings.provider = 'claude'; }, 'claude'],
+    ['the check at the start ends', () => { window.t.settings.provider = ''; for (const p of window.t.providers) p.state = 'checking'; }, () => { for (const p of window.t.providers) p.state = p.id === 'claude' ? 'signed-in' : 'signed-out'; }, 'claude'],
+  ]) await check(`A press meant for one AI does not go to another: ${what} just before it`, async () => {
+    await page.evaluate(before);
+    await make();
+    await field('wish').fill('Sort it');
+    await has(/Ask Codex for a draft/);
+    await rest();
+    await page.evaluate(change);
+    // Both at once, so nothing can come between them.
+    await page.evaluate(() => { window.t.tell(); document.querySelector('[data-action="ask-draft"]').click(); });
+    await has(/Ask Claude for a draft/);
+    assert.deepEqual(await askedOf(), []);
+    assert.equal(await field('wish').inputValue(), 'Sort it');
+    await next(say());
+    await press('ask-draft');
+    await has(/Filled in/);
+    assert.deepEqual(await askedOf(), [to]);
+  });
+
+  await check('His own choice in the list does not make him wait', async () => {
+    await make();
+    await field('wish').fill('Sort it');
+    await rest();
+    await next(say());
+    await field('draft-ai').selectOption('claude');
+    await page.evaluate(() => document.querySelector('[data-action="ask-draft"]').click());
+    await has(/Filled in/);
+    assert.deepEqual(await askedOf(), ['claude']);
+  });
+
   await check('A draft from a closed tab whose AI may not write drafts any more goes to nobody until he chooses', async () => {
     await make();
     await field('draft-ai').selectOption('own-00000004');
@@ -512,6 +589,24 @@ try {
     await ask('Shorter', say());
     await has(/Changed the/);
     assert.deepEqual(await askedOf(), ['codex', 'claude']);
+  });
+
+  await check('A folder name he typed and one an AI wrote, in the same field: only the second one is asked about', async () => {
+    await withList();
+    await field('folder-names').uncheck();
+    await field('draft-ai').selectOption('claude');
+    await field('wish').fill('Shorter');
+    await openForm();
+    await instructions().fill('- Read Trips.\n- Read Bookings/Archive first.');
+    await press('ask-draft');
+    await has(/Claude has not seen: Bookings\/Archive\. They are marked/);
+    assert.deepEqual(await at('.crosscheck-exact-text mark').allTextContents(), ['Bookings/Archive']);
+    assert.deepEqual(await askedOf(), ['codex']);
+    await next(say());
+    await press('ask-draft');
+    await has(/Changed the/);
+    assert.deepEqual(await askedOf(), ['codex', 'claude']);
+    assert.match(await t(() => window.t.asked[1].prompt), /Read Trips\./);
   });
 
   await check('Words from anywhere else count as those of an AI', async () => {

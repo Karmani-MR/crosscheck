@@ -9,8 +9,8 @@ export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run'; id: str
 
 /** Typed but not used yet. Kept when the tab closes, until Obsidian does. */
 export interface AgentDrafts { tasks: Map<string, { task: string; notes: string[] }[]>; forms: Map<string, FormDraft[]>; wishes: Map<string, Wish[]> }
-/** What the user was about to tell an AI about an agent, and which AI he picked for it. */
-export interface Wish { text: string; provider: string; names?: NamesKept }
+/** What the user was about to tell an AI about an agent, and which AI he picked for it. `asked` is the last one that was really asked. */
+export interface Wish { text: string; provider: string; asked?: string; names?: NamesKept }
 /** Which folder names in the form are not the user's own, and who has seen which. `form` is the words they belong to. */
 export interface NamesKept { notHis: Set<string>; seen: Map<string, Set<string>>; form: string }
 export interface FormDraft { version: number; fields: AgentDraft }
