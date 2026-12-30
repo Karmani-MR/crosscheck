@@ -13,13 +13,20 @@ export interface Recording {
   drop(): void;
 }
 
-/** Turns the microphone on. The sound stays in memory. `ended` is called if the microphone goes away or the recording ends by itself. */
-export async function record(ended: () => void): Promise<Recording> {
+/** Thrown when the recording was no longer wanted by the time the microphone was allowed. Nothing was recorded. */
+export class NotWanted extends Error {}
+
+/** Turns the microphone on. The sound stays in memory. `ended` is called if the microphone goes away or the recording ends by itself. `wanted` is asked as soon as permission returns, before any recorder starts. */
+export async function record(ended: () => void, wanted: () => boolean = () => true): Promise<Recording> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   // The microphone is on from here. Whatever goes wrong next, it is turned off at once, without waiting for anything.
   let context: AudioContext | undefined;
   const off = () => { stream.getTracks().forEach(track => track.stop()); void context?.close(); context = undefined; };
-  try { return listen(stream, context = new AudioContext(), off, ended); } catch (error) { off(); throw error; }
+  try {
+    // Switched off, ended or another chat while the permission question was open: no recorder ever starts.
+    if (!wanted()) throw new NotWanted();
+    return listen(stream, context = new AudioContext(), off, ended);
+  } catch (error) { off(); throw error; }
 }
 
 function listen(stream: MediaStream, context: AudioContext, off: () => void, ended: () => void): Recording {

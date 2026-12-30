@@ -2,6 +2,8 @@
 export class Speaker {
   /** What is being read. */
   now?: unknown;
+  /** Who asked for the reading, set before the voices load, so that others can see it is taken. */
+  asked?: unknown;
   private turn = 0;
   private look = 0;
   constructor(private changed: () => void) {}
@@ -9,14 +11,16 @@ export class Speaker {
   /** `about` says what the text is, and `visible` whether its Stop button can still be seen. False if there is no voice. */
   async read(about: unknown, lines: string[], visible: () => boolean): Promise<boolean> {
     this.stop();
+    this.asked = about;
     const turn = this.turn, voices = await localVoices();
-    if (turn !== this.turn || !visible()) return true;
-    if (!voices.length) return false;
+    if (turn !== this.turn) return true;
+    if (!visible()) { this.asked = undefined; return true; }
+    if (!voices.length) { this.asked = undefined; return false; }
     const language = navigator.language.split('-')[0]!;
     const voice = voices.find(v => v.default) ?? voices.find(v => v.lang.startsWith(language)) ?? voices[0]!;
     const all = lines.map(line => Object.assign(new SpeechSynthesisUtterance(line), { voice, lang: voice.lang }));
     const last = all.at(-1);
-    if (!last) return true;
+    if (!last) { this.asked = undefined; return true; }
     const done = () => { if (turn === this.turn) this.stop(); };
     last.addEventListener('end', done);
     for (const part of all) part.addEventListener('error', done);
@@ -29,6 +33,7 @@ export class Speaker {
 
   stop() {
     this.turn++;
+    this.asked = undefined;
     window.clearInterval(this.look);
     if (this.now === undefined) return;
     this.now = undefined;
