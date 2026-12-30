@@ -29,7 +29,7 @@ function computer(folder = fs.mkdtempSync(path.join(tmpdir(), 'note-lists-'))) {
     saveLocalStorage: (key: string, value: unknown) => { it.write(key, value); },
     names: () => fs.readdirSync(folder).sort(),
     /** The file of this computer. */
-    file: () => path.join(folder, `note-questions-${it.loadLocalStorage('crosscheck-this-computer') as string}.json`),
+    file: () => path.join(folder, `note-questions-${(it.loadLocalStorage('crosscheck-this-computer') as { id?: string } | null)?.id}.json`),
     lists: () => { const { open, missing } = whole(it.file()); return { open, missing }; },
   };
   return it;
@@ -56,7 +56,7 @@ async function closed(it: ReturnType<typeof start>, asks: string[], what?: strin
 const answer = (it: ReturnType<typeof start>, entry = 'Private') => it.notes.confirm(entry, it.finder.doubts().find(one => one.entry === entry)!.print);
 
 /** Lets one call of Node fail. */
-function failing(name: 'openSync' | 'closeSync' | 'writeFileSync' | 'fsyncSync' | 'renameSync' | 'readFileSync' | 'readdirSync' | 'rmSync', how: (real: (...args: never[]) => unknown) => (...args: never[]) => unknown) {
+function failing(name: 'openSync' | 'closeSync' | 'writeFileSync' | 'fsyncSync' | 'renameSync' | 'readFileSync' | 'readdirSync' | 'rmSync' | 'statSync', how: (real: (...args: never[]) => unknown) => (...args: never[]) => unknown) {
   const all = fs as unknown as Record<string, (...args: never[]) => unknown>, real = all[name]!;
   all[name] = how(real);
   syncBuiltinESMExports();
@@ -672,6 +672,53 @@ test('a storage that keeps the ID again: the questions of both files count, once
     assert.deepEqual(app.lists().open, all);
     lists.save(NONE);
     assert.deepEqual([noteLists(app, app.folder).read(excluded), app.names().length], [NONE, 2]);
+  }
+});
+
+test('a copied ID belongs to the old folder: all questions once, no marks or writes to that file', () => {
+  const key = 'crosscheck-this-computer', excluded = ['Private', 'Letters'];
+  for (const how of ['copy', 'new inode', 'legacy', 'no digest', 'wrong digest', 'unavailable']) {
+    const first = computer(), original = noteLists(first, first.folder);
+    original.save({ open: ['Old'], missing: ['Private'] });
+    const record = first.loadLocalStorage(key) as { id: string; digest: string };
+    assert.match(record.digest, /^[0-9a-f]{32}$/);
+    assert.equal(first.kept.size, 1);
+    assert.equal([...first.kept.values()].join().includes(first.folder), false);
+    const app = how === 'copy' ? computer() : first;
+    if (how === 'copy') {
+      app.kept.set(key, first.kept.get(key)!);
+      fs.copyFileSync(first.file(), app.file());
+    }
+    const old = app.file(), bytes = fs.readFileSync(old);
+    if (how === 'new inode') {
+      const other = path.join(computer().folder, 'original');
+      fs.renameSync(app.folder, other);
+      fs.mkdirSync(app.folder);
+      fs.copyFileSync(path.join(other, path.basename(old)), old);
+    }
+    if (how === 'legacy') app.write(key, record.id);
+    if (how === 'no digest') app.write(key, { id: record.id });
+    if (how === 'wrong digest') app.write(key, { ...record, digest: 'wrong' });
+    const undo = how === 'unavailable' ? failing('statSync', refuse) : () => {};
+    let lists;
+    try { lists = noteLists(app, app.folder); } finally { undo(); }
+    assert.deepEqual(lists.read(excluded), { open: [...excluded, 'Old'], missing: [] }, how);
+    assert.notEqual(app.file(), old, how);
+    assert.deepEqual(whole(app.file()).asked, [], how);
+    lists.save(NONE);
+    if (how === 'unavailable') {
+      // The first healthy start still cannot trust the ID made without a digest.
+      const recovered = noteLists(app, app.folder);
+      assert.deepEqual(recovered.read(excluded).open, [...excluded, 'Old']);
+      assert.deepEqual(whole(app.file()).asked, []);
+      recovered.save(NONE);
+    }
+    const current = app.file();
+    for (let i = 0; i < 3; i++) {
+      assert.deepEqual(noteLists(app, app.folder).read(excluded), NONE, how);
+      assert.equal(app.file(), current);
+      assert.deepEqual(fs.readFileSync(old), bytes);
+    }
   }
 });
 

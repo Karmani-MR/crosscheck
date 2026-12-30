@@ -92,24 +92,41 @@ function setAside(file: string, readable: boolean): string | undefined {
  * An ID for a computer whose Obsidian storage keeps none. It is the same at every start, so that there is one file and an answer in it counts.
  * The number of the folder is in it, so that two computers with the same name and the same synced vault at the same place still have one each.
  */
-function spareID(folder: string) {
-  try { return digest(hostname(), realpathSync.native(folder), String(statSync(folder, { bigint: true }).ino)).replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-'); } catch { return ''; }
+function identity(folder: string) {
+  try {
+    const real = realpathSync.native(folder), ino = statSync(real, { bigint: true }).ino;
+    if (ino) return {
+      digest: digest(real, String(ino)),
+      spare: digest(hostname(), real, String(ino)).replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-'),
+    };
+  } catch { /* No previous ID can be trusted. */ }
+  return { digest: '', spare: '' };
+}
+
+function stored(storage: Storage) {
+  try {
+    const raw: unknown = storage.loadLocalStorage(KEY);
+    const value = typeof raw === 'string' ? { id: raw } : raw as { id?: unknown; digest?: unknown } | null;
+    if (typeof value?.id === 'string' && NAME.test(nameOf(value.id))) return { id: value.id, digest: value.digest };
+  } catch { /* It keeps none. */ }
+  return;
 }
 
 /**
  * The questions about exclusions that are open, and the exclusions he confirmed as missing. Only entries of the exclusion list, never a note's text.
  * They stand in a small file in the plugin's folder. Each computer has its own, because a synced vault must not let one answer for another. At each start it reads those of the others too
  * and asks each of their questions once: an open one always, an answered one for each exclusion of the list here that has to do with it. What he answered or confirmed there does not count here.
- * Which file is this computer's stands in Obsidian's local storage, and that can be lost: after a crash in the first seconds, or in another copy of the vault. If it keeps no ID at all, the file has the one of `spareID`.
+ * Obsidian's local storage holds the ID and a digest of this plugin folder in one record. A copied or older ID without a matching digest belongs to another computer.
+ * If storage keeps no ID at all, the file has the spare ID from the computer's name and folder.
  * So whatever is not certain can only make him answer again. An ID without its file says that there were lists once, so he is asked about every exclusion, and so he is about a file that cannot be read.
  * Only without an ID and without any file it is the first day: he is asked about each exclusion that names nothing, but a folder that was renamed and
  * replaced by another of the same name is not noticed then.
  */
 export function noteLists(storage: Storage, folder: string) {
-  const stored = (): string => { try { const id = storage.loadLocalStorage(KEY) as unknown; return typeof id === 'string' && NAME.test(nameOf(id)) ? id : ''; } catch { return ''; } };
   /** `aside`: the files that this computer renamed since Obsidian started. */
-  const spare = spareID(folder), aside = new Set<string>(), fileOf = (id: string) => path.join(folder, nameOf(id));
-  let id = stored(), unlisted = false, unread = false, begun = false;
+  const here = identity(folder), previous = stored(storage), aside = new Set<string>(), fileOf = (id: string) => path.join(folder, nameOf(id));
+  const rotate = !!previous && (!here.digest || previous.digest !== here.digest);
+  let id = rotate ? '' : previous?.id ?? '', unlisted = false, unread = false, begun = false;
   /** `now` is what the file holds. `wanted` could not be written yet. */
   let now: Lists | undefined, wanted: Lists | undefined;
   let preserve = false;
@@ -119,12 +136,12 @@ export function noteLists(storage: Storage, folder: string) {
   const load = (excluded: string[]) => {
     let files: string[];
     try { files = readdirSync(folder).filter(name => ANY.test(name)); unread = false; } catch { unlisted = unread = true; throw new Error('The questions about exclusions could not be read.'); }
-    if (!id && files.includes(nameOf(spare))) id = spare;
+    if (!id && !rotate && here.spare && files.includes(nameOf(here.spare))) id = here.spare;
     const own = wanted ?? now ?? (files.includes(nameOf(id)) ? readLists(fileOf(id)) : undefined), all = own ? structuredClone(own) : none(), open = new Set(all.open);
     // Its own marks can come back in a renamed file, or in a copy that a sync program made.
     const known = new Set([...all.asked.values(), ...[...all.seen.values()].flat()]), seen = new Map<string, string[]>();
     // Lists that were there once, and nobody knows what was in them. After a look that failed he is asked about everything too.
-    if (unlisted || (!own && id)) for (const entry of excluded) open.add(entry);
+    if (unlisted || (!own && (id || rotate))) for (const entry of excluded) open.add(entry);
     if (!own && id) {
       preserve = files.includes(nameOf(id));
       const forms = new Set<string>();
@@ -170,7 +187,7 @@ export function noteLists(storage: Storage, folder: string) {
     }
     // A file that cannot be read may still have what another one lacks.
     if (!whole) for (const [name, marks] of all.seen) seen.set(name, [...new Set([...marks, ...seen.get(name) ?? []])]);
-    const more = open.size !== all.open.length || all.open.some(entry => !open.has(entry)) || (!own && !!id);
+    const more = open.size !== all.open.length || all.open.some(entry => !open.has(entry)) || (!own && (!!id || rotate));
     now = { ...all, open: [...open], seen };
     // In one write, so that nothing counts as seen before its question is saved.
     if (more) wanted = now;
@@ -180,8 +197,9 @@ export function noteLists(storage: Storage, folder: string) {
   const write = (next: Lists, installed: () => void) => {
     if (!id) {
       const made = randomUUID();
-      try { storage.saveLocalStorage(KEY, made); } catch { /* It keeps none. */ }
-      id = stored() === made ? made : spare;
+      try { storage.saveLocalStorage(KEY, { id: made, digest: here.digest }); } catch { /* It keeps none. */ }
+      const back = stored(storage);
+      id = back?.id === made && back.digest === here.digest ? made : here.spare === previous?.id ? '' : here.spare;
       if (!id) throw new Error(NOT_SAVED);
     }
     if (preserve) {

@@ -70,7 +70,7 @@ const waits = (process.env.WAITS ?? '0,1000,5000,10000').split(',').map(Number);
 const secret = (vault, file) => { mkdirSync(path.dirname(path.join(vault, file)), { recursive: true }); writeFileSync(path.join(vault, file), 'kayak tour thunderstorm MARKER-PRIVATE'); };
 const opened = (o, file) => o.page.evaluate(async ([id, file]) => !!await window.app.plugins.plugins[id].notes.openForUser(file), [manifest.id, file]);
 const files = (vault, config = '.obsidian') => readdirSync(path.join(vault, config, 'plugins', manifest.id)).filter(name => name.startsWith('note-questions-'));
-const id = o => o.page.evaluate(() => window.app.loadLocalStorage('crosscheck-this-computer'));
+const id = o => o.page.evaluate(() => window.app.loadLocalStorage('crosscheck-this-computer')?.id);
 const press = o => o.page.evaluate(id => { const it = window.app.plugins.plugins[id]; return it.notes.confirm('Private', it.finder.doubts()[0].print); }, manifest.id);
 for (const ms of waits) {
   const vault = fresh();
