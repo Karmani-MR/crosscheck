@@ -2,6 +2,7 @@ import type { MemoryHook } from '../memory/wire';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { CHANGE_SCHEMA, parseReply, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl, type Review } from '../agent-files';
+import { covers, folderOf, joinPath, TOP } from '../agent-files/guard';
 import { notSent, safePath, vaultProblem } from '../agent-files/permission';
 import { expectedFor } from '../agent-files/send-check';
 import { countHidden, hiddenCharacters } from '../hidden';
@@ -12,6 +13,7 @@ import { fingerprint, Freshness, type Seen } from './agent-fresh';
 import { AgentLog, readFile, saveFile, type SavedRun } from './agent-log';
 import { agentText, mayChange, type Earlier } from './agent-packet';
 import type { AgentChange, AgentDraft, AgentRun, Agents, AgentsView, EarlierMessage, HiddenIn, Plan } from './agents-contract';
+import { folderLabel } from './agents-contract';
 import { noteProblem, notShared, shared, type NoteBehind, type NoteNow } from './earlier-notes';
 import { firstRefusal, type LastCheck } from './last-check';
 import type { Result } from './store';
@@ -165,7 +167,10 @@ export class AgentRuns implements Agents {
 
   notes(id: string) {
     const agent = this.agent(id);
-    return !agent ? [] : this.around.tree().notes.filter(path => agent.grants.some(g => path.startsWith(`${g.path}/`))).sort();
+    if (!agent) return [];
+    const notes = this.around.tree().notes;
+    if (!agent.grants.some(g => g.scope === 'vault')) return notes.filter(path => agent.grants.some(g => path.startsWith(`${g.path}/`))).sort();
+    return this.gate?.listable(agent.grants, notes, agent.model).sort() ?? [];
   }
 
   saveAgent(draft: AgentDraft, id?: string): Result<string> {
@@ -183,6 +188,8 @@ export class AgentRuns implements Agents {
     if (this.agents.some(a => a.id !== id && a.name.toLowerCase() === name.toLowerCase())) return no('Another agent has this name.');
     if (!draft.folders.length) return no('Choose at least one folder.');
     if (draft.folders.length > 32) return no('Choose at most 32 folders.');
+    // The whole vault needs both its field and its path. One without the other is a mistake, never a wider right.
+    if (draft.folders.some(f => f.whole !== undefined && f.whole !== true || (f.whole === true) !== (f.path === TOP))) return no('Check the folders of this agent.');
     let grants: Grant[];
     // Bound again only because the user pressed Save. A folder that was replaced is never taken over silently.
     try { grants = draft.folders.map(f => gate.bind(f.path, f.edit, f.create)); gate.preview(grants, [], []); }
@@ -242,7 +249,7 @@ export class AgentRuns implements Agents {
           ...earlier.texts.map(e => [place('earlier', e.run), e.body] as const).reverse(),
         ]),
         text, files: preview.files.map(({ path, edit, reason }) => ({ path: safePath(path), edit, ...(reason && { reason }) })),
-        folders: preview.folders.map(f => safePath(f.path)), skipped: (preview.skipped ?? []).map(s => ({ ...s, path: safePath(s.path) })),
+        folders: preview.folders.map(f => folderLabel(safePath(f.path))), skipped: (preview.skipped ?? []).map(s => ({ ...s, path: safePath(s.path) })),
         noChanges: mayChange(preview) ? '' : 'It may change nothing.',
         memories: mem.block ? mem.block.split('\n').slice(1, -1) : [],
         earlier: earlier.messages.map(m => ({ ...m, at: at.get(m.run) ?? null })), omitted: this.omitted(agent, ids, look),
@@ -504,7 +511,7 @@ export class AgentRuns implements Agents {
     const seen = new Set(ids), paths = new Set<string>();
     for (const id of seen) {
       for (const prior of this.runs.find(run => run.id === id)?.took ?? []) seen.add(prior);
-      for (const entry of this.receipts.get(id)?.entries ?? []) for (const { grant, name } of entry.steps) paths.add(grant.path + '/' + name);
+      for (const entry of this.receipts.get(id)?.entries ?? []) for (const { grant, name } of entry.steps) paths.add(joinPath(grant.path, name));
     }
     return paths;
   }
@@ -515,7 +522,7 @@ export class AgentRuns implements Agents {
     if (keptOut(run)) return 'you keep this message out.';
     if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
     const closed = run.from.find(folder => !this.reads(agent, folder, look.folders));
-    if (closed) return `the agent may no longer read ${safePath(closed.path)}.`;
+    if (closed) return `the agent may no longer read ${folderLabel(safePath(closed.path))}.`;
     const refusal = (why: string) => { if (vaultProblem(why)) look.blocked = why; return why; };
     const current = (path: string) => {
       const now = look.note(path);
@@ -548,7 +555,7 @@ export class AgentRuns implements Agents {
   /** Whether a run put this very file into the trash: the named one, or any. */
   private trashed({ path, identity }: NoteBehind, by?: string) {
     return this.runs.some(r => (!by || r.id === by) && this.receipts.get(r.id)?.entries.some(e => e.kind === 'delete' && e.steps.some(s =>
-      s.state === 'done' && `${s.grant.path}/${s.name}` === path && s.before?.stamp.startsWith(`${identity}:`))));
+      s.state === 'done' && joinPath(s.grant.path, s.name) === path && s.before?.stamp.startsWith(`${identity}:`))));
   }
 
   latest(id: string) {
@@ -604,14 +611,14 @@ export class AgentRuns implements Agents {
 
   /** The folders a new run draws on: those of its notes and for new ones, and all that its earlier messages drew on. */
   private origin({ files, folders }: Preview, earlier: Origin): Origin {
-    const own = [...new Set([...files.map(f => f.path.slice(0, f.path.lastIndexOf('/'))), ...folders.map(f => f.path)])].map(path => this.gate!.bind(path));
+    const own = [...new Set([...files.map(f => folderOf(f.path)), ...folders.map(f => f.path)])].map(path => this.gate!.bind(path));
     return distinct([...earlier, ...own.map(({ path, identity }) => ({ path, identity }))]);
   }
 
   /** Whether the agent may read this very folder now: allowed, still there, and not another one of that name. */
   private reads(agent: Agent, { path, identity }: Origin[number], known: Map<string, string>) {
     if (!known.has(path)) try { known.set(path, this.gate!.bind(path).identity); } catch { known.set(path, ''); }
-    return known.get(path) === identity && agent.grants.some(g => `${path}/`.startsWith(`${g.path}/`) && `${identity}/`.startsWith(`${g.identity}/`));
+    return known.get(path) === identity && agent.grants.some(g => covers(g, path) && `${identity}/`.startsWith(`${g.identity}/`));
   }
 
   // After a run
@@ -691,7 +698,7 @@ export class AgentRuns implements Agents {
       historyProblems: [...new Set([...gate?.historyProblems ?? [], gate?.propertyProblem ?? '', this.logProblem])].filter(Boolean),
       adds: codex.adds, where: codex.where, seconds: RUN_SECONDS,
       agents: this.agents.map(({ id, name, job, instructions, model, enabled, grants, ...agent }) => ({
-        id, version: this.saves.get(id) ?? 0, name, job, instructions, model, enabled, folders: grants.map(({ path, edit, create }) => ({ path, edit, create })),
+        id, version: this.saves.get(id) ?? 0, name, job, instructions, model, enabled, folders: grants.map(({ path, edit, create, scope }) => ({ path, edit, create, ...(scope && { whole: true as const }) })),
         problem: this.cannot({ id, name, job, instructions, model, enabled, grants, ...agent }),
       })),
       runs: this.on ? [...this.runs, ...lost].map(run => this.show(run)).sort((a, b) => b.startedAt - a.startedAt) : [],
@@ -802,7 +809,7 @@ const changedSince = ({ earlier }: Job) => `${earlier.length ? 'A note, its perm
 const minute = (time: number) => new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');
 
 function changeOf(entry: Entry): AgentChange {
-  const done = entry.steps.filter(s => s.state === 'done'), pathOf = (s: Entry['steps'][number]) => `${s.grant.path}/${s.name}`;
+  const done = entry.steps.filter(s => s.state === 'done'), pathOf = (s: Entry['steps'][number]) => joinPath(s.grant.path, s.name);
   const canUndo = done.length > 0 && !entry.steps.some(s => s.state === 'uncertain');
   return {
     kind: entry.kind, state: stateOf(entry), reasons: [...entry.reasons], message: entry.message ?? '',
@@ -839,5 +846,6 @@ function isAgent(value: unknown): value is Agent {
   const a = value as Agent, text = (...all: unknown[]) => all.every(s => typeof s === 'string');
   return !!a && typeof a === 'object' && text(a.id, a.revision, a.name, a.job, a.instructions, a.model, a.tool) && !!a.id && !!a.revision && typeof a.enabled === 'boolean'
     && (!a.model || isModelName(a.model)) && Array.isArray(a.grants) && a.grants.length > 0
-    && a.grants.every(g => !!g && text(g.path, g.identity) && typeof g.edit === 'boolean' && typeof g.create === 'boolean');
+    && a.grants.every(g => !!g && text(g.path, g.identity) && typeof g.edit === 'boolean' && typeof g.create === 'boolean'
+      && (g.scope === undefined ? g.path !== TOP : g.scope === 'vault' && g.path === TOP));
 }

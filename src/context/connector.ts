@@ -243,6 +243,8 @@ export class NotesConnector implements Connector {
 
   /** The gate answers for a note right in the folder, so that a folder and what is in it can never differ. */
   private folder(folder: string, who?: Who): Refusal | undefined {
+    // The top of the vault, which has no name that could go anywhere. Only for an agent that has the whole vault.
+    if (folder === '.' && who?.kind === 'agent' && who.whole === true) return undefined;
     const folders = who && only(who), inside = `${folder}/Note.md`;
     if (this.gate!.excluded(inside)) return 'excluded';
     if (!this.known(folder, 'folders')) return ODD.test(folder) ? 'unreadable' : 'missing';
@@ -250,7 +252,7 @@ export class NotesConnector implements Connector {
     // A name goes out as it is, so one with a key in it does not go out at all.
     if (ODD.test(folder) || hideKeys(folder).keys) return 'unreadable';
     // A folder whose notes all opted out keeps its name to itself. So does one that was not read yet, or that the finder does not know with the choices of now.
-    const chosen = who?.kind === 'agent' && folders?.includes(folder);
+    const chosen = who?.kind === 'agent' && who.folders?.includes(folder);
     return this.followed === this.used && (this.finder.holds(folder, folders) || (chosen && this.empty(folder))) ? undefined : 'unreadable';
   }
 
@@ -339,7 +341,9 @@ export class NotesConnector implements Connector {
       if (!this.sure) return none('confirm');
     }
     const { age } = this, room = ask.room === undefined || Number.isFinite(ask.room) ? ask.room : 0;
-    const folders = only(who), found = await this.finder.find({ ...ask, ...(room === undefined ? {} : { room }), ...(folders ? { agent: { folders } } : {}) });
+    // A search never takes the whole vault for an agent: it gets no more than the folders it names.
+    const folders = only(who), named = who.kind === 'agent' ? who.folders ?? [] : who.folders;
+    const found = await this.finder.find({ ...ask, ...(room === undefined ? {} : { room }), ...(named ? { agent: { folders: named } } : {}) });
     // It can be taken away while the notes are read.
     const after = this.closed(who);
     // The finder has already tried for a while.
@@ -515,8 +519,8 @@ export class NotesConnector implements Connector {
 /** Whether it could be tied. */
 type Tie = (seen: Map<string, string>, as: string, path: string) => boolean;
 
-/** An agent that brings no folders gets nothing, instead of everything. */
-const only = ({ kind, folders }: Who) => kind === 'agent' ? folders ?? [] : folders;
+/** An agent that brings no folders gets nothing, instead of everything. One with the whole vault is narrowed by nothing but his note settings. */
+const only = ({ kind, folders, whole }: Who) => kind === 'agent' ? whole === true ? undefined : folders ?? [] : folders;
 
 /** The same AI with another model is another reader. */
 const of = ({ kind, ai, model }: Who) => [kind, ai, model ?? ''];

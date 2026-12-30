@@ -1,5 +1,6 @@
 import { setIcon } from 'obsidian';
 import type { AgentRun, AgentView, AgentsView, EarlierMessage, Plan } from '../../app/agents-contract';
+import { WHOLE_VAULT } from '../../app/agents-contract';
 import { notesReading } from '../../app/shared-notes';
 import type { Review } from '../../agent-files';
 import { safePath } from '../../agent-files/permission';
@@ -164,7 +165,7 @@ export class TaskPane extends Pane {
     named(toggle, 'Agent settings and folder access');
     toggle.setAttr('aria-expanded', 'false');
     tools.hide();
-    for (const f of agent.folders) tools.createDiv({ cls: 'crosscheck-faint', text: f.path + ': ' + (f.create ? 'read, edit and make new notes' : f.edit ? 'read and edit' : 'read only') });
+    for (const f of agent.folders) tools.createDiv({ cls: 'crosscheck-faint', text: (f.whole ? WHOLE_VAULT : f.path) + ': ' + (f.create ? 'read, edit and make new notes' : f.edit ? 'read and edit' : 'read only') });
     const actions = tools.createDiv({ cls: 'crosscheck-actions' });
     button(actions, { text: 'Change', action: 'edit', run: () => desk.go({ kind: 'edit', id }) });
     button(actions, { text: 'Duplicate', action: 'copy', run: () => desk.go({ kind: 'copy', id }) });

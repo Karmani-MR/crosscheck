@@ -463,7 +463,7 @@ try {
       await page.mouse.up();
       await page.mouse.up({ button: other });
       assert.deepEqual(await askedOf(), []);
-      assert.match(await spoken(), /This press sent nothing\. Press Ask again\./);
+      assert.match(await spoken(), /This press sent nothing\. Press the button again\./);
       await press('ask-draft');
       assert.deepEqual(await askedOf(), ['own-00000004']);
     });
@@ -509,7 +509,7 @@ try {
     await button.dispatchEvent('pointerup', { pointerId: 3, button: 0 });
     await pointerClick(button, 3);
     assert.deepEqual(await askedOf(), []);
-    assert.equal(await spoken(), 'This press sent nothing. Press Ask again.');
+    assert.equal(await spoken(), 'This press sent nothing. Press the button again.');
     await rest();
     await pointerClick(button, 3);
     assert.deepEqual(await askedOf(), ['own-00000004']);
@@ -803,12 +803,12 @@ try {
     await page.evaluate(before);
     await make();
     await field('wish').fill('Sort it');
-    await has(/Ask Codex for a draft/);
+    await has(/Create with Codex/);
     await rest();
     await page.evaluate(change);
     // Both at once, so nothing can come between them.
     await page.evaluate(() => { window.t.tell(); document.querySelector('[data-action="ask-draft"]').click(); });
-    await has(/Ask Claude for a draft/);
+    await has(/Create with Claude/);
     assert.deepEqual(await askedOf(), []);
     assert.equal(await field('wish').inputValue(), 'Sort it');
     await next(say());
@@ -1185,8 +1185,8 @@ try {
     else if (how === 'held pointer') await button.evaluate(el => el.dispatchEvent(new PointerEvent('click', { pointerId: 2, bubbles: true, detail: 1 })));
     else await click();
     assert.deepEqual(await askedOf(), []);
-    assert.equal(await spoken(), 'This press sent nothing. Press Ask again.');
-    assert.match(await text(), /This press sent nothing\. Press Ask again\./);
+    assert.equal(await spoken(), 'This press sent nothing. Press the button again.');
+    assert.match(await text(), /This press sent nothing\. Press the button again\./);
     if (how === 'without pointer') await shot('draft-retry-ask');
     if (!how.startsWith('held')) {
       await page.clock.runFor(690);
@@ -1203,7 +1203,7 @@ try {
     await page.clock.pauseAt(Date.now() + 60_000);
     await t(() => { window.t.models['own-00000004'] = 'kayak-green'; window.t.tell(); });
     await clickAsk();
-    await has(/Press Ask again/);
+    await has(/Press the button again/);
     await page.evaluate(how => {
       const t = window.t;
       if (how === 'locked') t.models['own-00000004'] = 'auto';
@@ -1237,9 +1237,9 @@ try {
     await page.clock.runFor(300);
     await clickAsk();
     assert.deepEqual(await askedOf(), ['own-00000004']);
-    assert.equal(await spoken(), 'This press sent nothing. Press Ask again.');
+    assert.equal(await spoken(), 'This press sent nothing. Press the button again.');
     assert.match(await text(), earlier);
-    assert.match(await text(), /This press sent nothing\. Press Ask again\./);
+    assert.match(await text(), /This press sent nothing\. Press the button again\./);
     assert.doesNotMatch(await text(), /Nothing was sent/);
     if (why === 'stopped') assert.match(await text(), /Your words may already have gone to Router/);
     if (why === 'returned plain text' || why === 'had a gap') assert.match(await text(), /Your words went to Router/);
@@ -1251,7 +1251,7 @@ try {
     if (why === 'stopped') await shot('draft-stopped-retry');
     await t(() => { window.t.models['own-00000004'] = 'auto'; window.t.tell(); });
     assert.match(await text(), earlier);
-    assert.doesNotMatch(await text(), /Press Ask again/);
+    assert.doesNotMatch(await text(), /Press the button again/);
   });
 
   await check('Ask feedback: no retry for a message of only spaces', async () => {
@@ -1259,10 +1259,10 @@ try {
     await page.clock.pauseAt(Date.now() + 60_000);
     await t(() => { window.t.models['own-00000004'] = 'kayak-green'; window.t.tell(); });
     await clickAsk();
-    await has(/Press Ask again/);
+    await has(/Press the button again/);
     await field('wish').fill('   ');
     await clickAsk();
-    assert.doesNotMatch(await text(), /Press Ask again/);
+    assert.doesNotMatch(await text(), /Press the button again/);
     assert.deepEqual(await askedOf(), []);
   });
 
@@ -1738,7 +1738,7 @@ try {
     const chats = id => page.evaluate(id => { window.t.settings.provider = id; window.t.tell(); }, id);
     await make();
     await chats('claude');
-    await has(/Ask Claude for a draft/);
+    await has(/Create with Claude/);
     await chats('codex');
     await ask(wish, say());
     await has(/Filled in/);

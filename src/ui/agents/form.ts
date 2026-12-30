@@ -1,5 +1,5 @@
 import { FuzzySuggestModal, type App, type FuzzyMatch } from 'obsidian';
-import type { AgentDraft, AgentView } from '../../app/agents-contract';
+import { WHOLE_VAULT, type AgentDraft, type AgentView } from '../../app/agents-contract';
 import type { ModelChoice } from '../../app/store';
 import { button, named } from '../dom';
 import { modelOptions, OTHER, showModel, typedModel } from '../model-menu';
@@ -15,7 +15,7 @@ function accessChanges(saved: AgentDraft, draft: AgentDraft) {
   const before = access(saved), after = access(draft), changes: string[] = [];
   for (const path of new Set([...before.keys(), ...after.keys()])) {
     const from = before.get(path) ?? 'no access', to = after.get(path) ?? 'no access';
-    if (from !== to) changes.push(`${path}: from ${from} to ${to}.`);
+    if (from !== to) changes.push(`${path === '.' ? WHOLE_VAULT : path}: from ${from} to ${to}.`);
   }
   return changes;
 }
@@ -32,6 +32,11 @@ export class AgentForm extends Pane {
   private finished = false;
   private name!: HTMLInputElement;
   private folders!: HTMLElement;
+  private whole!: HTMLInputElement;
+  private wholeNote!: HTMLElement;
+  private some!: HTMLDetailsElement;
+  /** The folders he had listed before he chose the whole vault, in case he takes that back. */
+  private listed: AgentDraft['folders'] = [];
   private error!: HTMLElement;
   private summary!: HTMLElement;
   private talk?: Describe;
@@ -74,7 +79,7 @@ export class AgentForm extends Pane {
 
   /** Puts in what the conversation wrote, or one folder the user pressed there. */
   private fill(change: Parameters<DraftForm['fill']>[0]) {
-    const more = () => this.el.find('.crosscheck-agent-form details'), open = more().hasAttribute('open') || change.instructions !== undefined;
+    const more = () => this.el.find('.crosscheck-agent-form details[data-more]'), open = more().hasAttribute('open') || change.instructions !== undefined;
     this.draft = structuredClone({ ...this.draft, ...change });
     this.render();
     more().toggleAttribute('open', open);
@@ -104,10 +109,21 @@ export class AgentForm extends Pane {
     this.text(form, 'Job', 'Keep the plans up to date', 'job');
     form.createEl('h2', { cls: 'crosscheck-section', text: 'Folders' });
     form.createDiv({ cls: 'crosscheck-faint', text: 'It can use only these folders and what is inside them. For each task you still choose the notes it gets.' });
+    const all = form.createEl('label', { cls: 'crosscheck-tick' });
+    this.whole = all.createEl('input', { type: 'checkbox', attr: { 'data-field': 'whole-vault' } });
+    const said = all.createDiv();
+    said.createDiv({ text: WHOLE_VAULT });
+    said.createDiv({ cls: 'crosscheck-faint', text: 'Everything Crosscheck may use in this vault, also top-level notes and folders you add later. Your note settings and excluded, protected and hidden folders still apply.' });
+    this.whole.addEventListener('change', () => this.chooseWhole(this.whole.checked));
     this.folders = form.createDiv({ cls: 'crosscheck-folders' });
+    this.wholeNote = form.createDiv({ cls: 'crosscheck-faint', attr: { 'data-whole-note': '' }, text: 'It may add to notes without asking first, and you can undo that. Moves, deletions and removed lines wait for you. New notes go to the top of the vault or beside a note you choose.' });
+    const only = disclosure(form, 'Only some folders');
+    this.some = only.details as HTMLDetailsElement;
+    this.some.toggleAttribute('open', draft.folders.some(f => !f.whole));
+    button(only.details, { text: 'Add a folder', icon: 'folder-plus', cls: 'crosscheck-quiet crosscheck-add', action: 'add-folder', run: () => this.addFolder() });
     this.drawFolders();
-    button(form, { text: 'Add a folder', icon: 'folder-plus', cls: 'crosscheck-quiet crosscheck-add', action: 'add-folder', run: () => this.addFolder() });
     const { details, summary } = disclosure(form, 'More');
+    details.setAttribute('data-more', '');
     this.summary = summary.createSpan({ cls: 'crosscheck-faint' });
     const more = details.createDiv();
     const what = this.field(more, 'Instructions').createEl('textarea', { attr: { rows: '3', placeholder: 'How it should work, for every task. Keep lines short. Never change a date.' } });
@@ -204,20 +220,38 @@ export class AgentForm extends Pane {
     }).open();
   }
 
+  /** The whole vault starts as read only. What else it may do, he chooses. */
+  private chooseWhole(on: boolean) {
+    if (on) {
+      this.listed = this.draft.folders.filter(f => !f.whole);
+      this.draft.folders = [{ path: '.', edit: false, create: false, whole: true }];
+    } else {
+      this.draft.folders = [...this.listed, ...this.draft.folders.filter(f => !f.whole && !this.listed.some(old => old.path === f.path))];
+    }
+    this.some.toggleAttribute('open', !on);
+    this.drawFolders();
+  }
+
   private drawFolders() {
     const { folders } = this.draft;
     this.folders.empty();
     this.error?.hide();
     this.talk?.changed();
+    const whole = folders.find(f => f.whole);
+    this.whole.checked = !!whole;
+    this.wholeNote.toggle(!!whole?.edit);
     for (const folder of folders) {
       const row = this.folders.createDiv({ cls: 'crosscheck-folder', attr: { 'data-folder': folder.path } });
       icon(row, 'folder');
-      row.createSpan({ cls: 'crosscheck-path', text: folder.path });
+      const shown = folder.whole ? WHOLE_VAULT : folder.path;
+      row.createSpan({ cls: 'crosscheck-path', text: shown });
       const select = row.createEl('select', { cls: 'dropdown' });
       for (const [value, text] of ACCESS) select.createEl('option', { value, text: value === 'create' ? 'Edit and add notes' : text });
       select.value = folder.create ? 'create' : folder.edit ? 'edit' : 'read';
-      select.addEventListener('change', () => { folder.create = select.value === 'create'; folder.edit = select.value !== 'read'; this.error.hide(); });
-      named(select, `What it may do in ${folder.path}`);
+      select.addEventListener('change', () => { folder.create = select.value === 'create'; folder.edit = select.value !== 'read'; if (folder.whole) this.wholeNote.toggle(folder.edit); this.error.hide(); });
+      named(select, `What it may do in ${shown}`);
+      // The tick above takes the whole vault away.
+      if (folder.whole) continue;
       button(row, { text: '', icon: 'x', cls: 'crosscheck-quiet', label: `Remove ${folder.path}`, run: () => {
         folders.remove(folder);
         this.drawFolders();

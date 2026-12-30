@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Receipt } from '../agent-files';
+import { joinPath } from '../agent-files/guard';
 import { safePath } from '../agent-files/permission';
 import type { SavedRun } from './agent-log';
 
@@ -55,7 +56,7 @@ export class Freshness {
 
   /** What a run really wrote, and what was not undone. */
   private steps(id: string) {
-    return (this.receipts.get(id)?.entries ?? []).flatMap(e => e.steps).filter(s => s.state === 'done').map(s => ({ ...s, path: `${s.grant.path}/${s.name}` }));
+    return (this.receipts.get(id)?.entries ?? []).flatMap(e => e.steps).filter(s => s.state === 'done').map(s => ({ ...s, path: joinPath(s.grant.path, s.name) }));
   }
 
   /** Whether writes of this agent alone lead from one text to the other. Only those of `run` itself and after it began count: an older one says nothing about who changed the note since. */

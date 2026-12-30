@@ -4,7 +4,7 @@ import type { Review } from './contract';
 import { expectedFor, lastLook } from './send-check';
 import { checkRead, checkUse, disconnected, folderProblem, leftOut, notSent, RefusedNote, safePath, unchanged, vaultProblem, type Access as NoteAccess, type AgentPolicy, type Usable } from './permission';
 import { parseChanges, type Control, type Entry, type Host, type Operation, type Preview, type Receipt, type RecoveryControl, type Step } from './contract';
-import { Guard, check, digest, fileOf, fold, MAX_TOTAL, noteName, visibleFold, type Grant, type Image } from './guard';
+import { Guard, check, digest, fileOf, fold, MAX_TOTAL, noteName, visibleFold, type Grant, type Image, folderOf, joinPath, TOP } from './guard';
 import { Journal } from './journal';
 import { canRemember, note, prepare, values } from './prose';
 
@@ -22,7 +22,7 @@ interface Snapshot {
   folders: Map<string, Grant>;
   digest: string;
 }
-const pathOf = (s: Pick<Step, 'grant' | 'name'>) => s.grant.path + '/' + s.name;
+const pathOf = (s: Pick<Step, 'grant' | 'name'>) => joinPath(s.grant.path, s.name);
 // Editors have their own line ends.
 const plain = (text: string) => text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n');
 type SnapshotText = Omit<Image, 'mode'>;
@@ -94,11 +94,14 @@ export class FileGate {
   }
 
   access(grants: readonly Grant[], model?: string): NoteAccess {
-    return { policy: this.resolvePolicy(), who: { kind: 'agent', ai: 'codex', ...(model && { model }), folders: grants.map(g => g.path) } };
+    // The whole vault is said with its own field, never with a path: the connector then narrows nothing beyond his note settings.
+    const whole = grants.some(g => g.scope === 'vault');
+    return { policy: this.resolvePolicy(), who: { kind: 'agent', ai: 'codex', ...(model && { model }), ...(whole && { whole: true as const }),
+      folders: grants.filter(g => !g.scope).map(g => g.path) } };
   }
 
-  preview(grants: readonly Grant[], paths: string[], destinations = grants.filter(g => g.create).map(g => g.path), added: readonly Review[] = [], model?: string): Preview {
-    check(grants.length <= 32 && paths.length <= 32 && destinations.length <= 32, 'Select fewer files or folders.');
+  preview(grants: readonly Grant[], paths: string[], destinations?: string[], added: readonly Review[] = [], model?: string): Preview {
+    check(grants.length <= 32 && paths.length <= 32 && (destinations?.length ?? 0) <= 32, 'Select fewer files or folders.');
     check(new Set(grants.map(g => fold(g.path))).size === grants.length, 'Choose each folder once.');
     for (const g of grants) this.guard.verify(g);
     const result: Preview = { files: [], folders: [] };
@@ -143,7 +146,13 @@ export class FileGate {
       files.set(id, { grant, name, image, verdict, edit });
       result.files.push({ id, path, text: verdict.text, edit, hidden: verdict.hidden, added: verdict.use === 'left-out', reason });
     }
-    for (const path of new Set(destinations)) {
+    // With the whole vault, new notes can go to the top or beside a chosen note. No other folder is named.
+    const wanted = new Set(destinations ?? [...grants.filter(g => g.create).map(g => g.path),
+      ...grants.some(g => g.scope && g.create) ? [...files.values()].map(f => f.grant.path) : []]);
+    // A chosen folder inside the whole vault can allow less than the vault does.
+    if (!destinations) for (const path of wanted) if (!this.guard.within(grants, path).create) wanted.delete(path);
+    check(wanted.size <= 32, 'Select fewer files or folders.');
+    for (const path of wanted) {
       const grant = this.guard.within(grants, path);
       check(grant.create && grant.edit, 'Creation is not allowed here.');
       const message = folderProblem(access, path);
@@ -202,7 +211,7 @@ export class FileGate {
     let verified = 0;
     return {
       add: (grant: Grant, name: string, image: Image, print?: string, added = false, current = false, drafts?: string[]) => {
-        const path = grant.path + '/' + name;
+        const path = joinPath(grant.path, name);
         files.push({ grant, name, image, current, drafts: JSON.stringify(drafts) });
         if (print !== undefined) checked.push({ path, print, ...(added && { added: true as const }) });
       },
@@ -227,7 +236,7 @@ export class FileGate {
           if (!items) return failed;
           for (const grant of folders) this.guard.verify(grant);
           for (const { grant, name, image, drafts, current } of files) {
-            const path = grant.path + '/' + name;
+            const path = joinPath(grant.path, name);
             if ((current ? this.host.busy(path) : JSON.stringify(this.host.drafts?.(path)) !== drafts) ||
               !same(image, this.guard.read(grant, name))) return failed;
           }
@@ -253,8 +262,8 @@ export class FileGate {
 
   private place(grants: readonly Grant[], path: string) {
     const slash = path.lastIndexOf('/');
-    check(slash > 0, 'Choose a note in a granted folder.');
-    return { grant: this.guard.within(grants, path.slice(0, slash)), name: path.slice(slash + 1) };
+    check(slash > 0 || (slash < 0 && grants.some(g => g.scope === 'vault')), 'Choose a note in a granted folder.');
+    return { grant: this.guard.within(grants, folderOf(path)), name: path.slice(slash + 1) };
   }
 
   private look(grant: Grant, name: string): Image {
@@ -286,9 +295,21 @@ export class FileGate {
     try {
       const { policy, who } = this.access(grants, model), read = policy.mayRead(path, who);
       if (read.use === 'no' && read.why !== 'missing') return false;
-      if (policy.mayName(path.slice(0, path.lastIndexOf('/')), who).use !== 'yes') return false;
+      if (policy.mayName(folderOf(path), who).use !== 'yes') return false;
       return !gone || read.use === 'no' && this.absent(grants, path);
     } catch { return false; }
+  }
+
+  /** For the list on screen of a whole-vault agent: a note that is kept out does not show its name. Reads no note. */
+  listable(grants: readonly Grant[], paths: readonly string[], model?: string) {
+    return paths.filter(path => {
+      try {
+        const { grant, name } = this.place(grants, path);
+        noteName(name);
+        this.guard.verify(grant);
+        return this.guard.exists(grant, name) && !this.refusal(grants, path, model);
+      } catch { return false; }
+    });
   }
 
   /** Why the connector keeps this path from the agent now, or an empty text. Reads nothing. */
@@ -339,7 +360,7 @@ export class FileGate {
     const snapshot = this.snapshot(preview);
     const files = [...snapshot.files].map(([id, { grant, name, image, verdict, edit }]) => {
       check(permitted(control), stopped);
-      const path = grant.path + '/' + name;
+      const path = joinPath(grant.path, name);
       checkRead(snapshot.access, path);
       check(!this.host.busy(path), conflict);
       const actual = this.guard.read(grant, name);
@@ -353,7 +374,10 @@ export class FileGate {
       const problem = folderProblem(snapshot.access, grant.path);
       check(!problem, problem);
       watched?.folder(grant);
-      return { id, name: safePath(grant.path.split('/').at(-1)!), create: true };
+      // Folders found by way of the whole vault can share a last name. Then the whole path tells them apart.
+      const last = (path: string) => path.split('/').at(-1)!;
+      const twice = [...snapshot.folders.values()].filter(g => last(g.path) === last(grant.path)).length > 1;
+      return { id, name: grant.path === TOP ? 'The top of the vault' : safePath(twice ? grant.path : last(grant.path)), create: true };
     });
     check(permitted(control), stopped);
     return { files, folders };
@@ -404,7 +428,7 @@ export class FileGate {
         const name = op.name!;
         try { noteName(name); }
         catch (error) { return refuse(name, error); }
-        const path = grant.path + '/' + name;
+        const path = joinPath(grant.path, name);
         const previous = [...snapshot.files.values()].find(f => pathOf(f) === path);
         // A note with a hidden key is only for reading in a folder that is not.
         if (previous && !previous.edit) return refuse(safePath(name), new Error('The destination is read-only.'));
@@ -420,7 +444,7 @@ export class FileGate {
             if (error instanceof Error && 'code' in error) throw error;
             return refuse(name, error);
           }
-          const key = grant.path + '/' + visibleFold(name);
+          const key = joinPath(grant.path, visibleFold(name));
           check(!proposed.has(key), 'Two operations use the same note or an ambiguous spelling.');
           proposed.add(key);
         }
