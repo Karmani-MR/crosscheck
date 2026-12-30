@@ -2,6 +2,8 @@
 import { Modal, Notice, type App } from 'obsidian';
 import { button } from '../dom';
 import { ConfirmModal } from '../modals';
+import { shownPlain } from '../../memory/checks';
+import { SHOWN_STYLE } from './forget';
 import { STORAGE_NOTICE, forgetQuestion, reapprovalList, type Card } from '../../memory/screens';
 import type { Context, DeletedFiles, MemoryBook } from '../../memory/lifecycle';
 
@@ -65,7 +67,8 @@ export class ReapproveModal extends Modal {
       const used = c.createEl('ul', { attr: { 'data-cc': 'memories-in-use' } });
       for (const m of active) {
         const li = used.createEl('li');
-        li.createDiv({ text: m.text });
+        li.createDiv({ text: shownPlain(m.text), attr: { style: SHOWN_STYLE, dir: 'auto' } });
+        li.createDiv({ cls: 'crosscheck-faint', text: shownPlain((m as { path?: string }).path ?? ''), attr: { style: SHOWN_STYLE, dir: 'ltr' } });
         li.createDiv({ cls: 'crosscheck-source', text: `Source: ${m.record.source.kind === 'typed' ? 'typed by you' : m.record.source.kind === 'chat' ? 'a chat' : 'a note'}` });
         button(li, { text: 'Forget', run: () => void openForget(this.app, li, this.book, m.id, m.text, this.deleted, () => { li.remove(); this.done?.(); }) });
       }
@@ -75,7 +78,8 @@ export class ReapproveModal extends Modal {
     const list = c.createEl('ul', { attr: { 'data-cc': 'memories-waiting' } });
     for (const row of rows) {
       const li = list.createEl('li');
-      li.createDiv({ text: row.text ?? row.path });
+      li.createDiv({ text: shownPlain(row.text ?? row.path), attr: { style: SHOWN_STYLE, dir: 'auto' } });
+      if (row.text !== null) li.createDiv({ cls: 'crosscheck-faint', text: shownPlain(row.path), attr: { style: SHOWN_STYLE, dir: 'ltr' } });
       if (row.source) li.createDiv({ cls: 'crosscheck-source', text: `Source: ${row.source}` });
       for (const w of row.warnings) li.createDiv({ cls: 'crosscheck-faint', text: w });
       const status = li.createDiv({ cls: 'crosscheck-faint', text: String(row.why ?? '') });

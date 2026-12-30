@@ -84,7 +84,7 @@ export class ConfirmModal extends FormModal {
   onOpen() {
     const { title, text, items = [], more, action } = this.question;
     this.setTitle(title);
-    if (text) this.contentEl.createEl('p', { text, attr: { style: 'white-space: pre-wrap; max-height: 40vh; overflow-y: auto' } });
+    if (text) this.contentEl.createEl('p', { text, attr: { style: 'white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; max-height: 40vh; overflow-y: auto', dir: 'auto' } });
     if (items.length) { const list = this.contentEl.createEl('ul'); for (const item of items) list.createEl('li', { text: item }); }
     if (more) this.contentEl.createEl('p', { text: more });
     this.finish(action);

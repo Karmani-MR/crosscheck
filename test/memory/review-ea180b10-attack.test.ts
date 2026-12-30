@@ -370,8 +370,9 @@ test('a re-approval that does not save does not make its words count for a later
 test('a replacement at the new place and the approved copy at the old: Marc is told both', async () => {
   const { forgetQuestion } = await import('../../src/memory/screens');
   const { book, id } = await movedBook(true);
+  // Changed by the one-file rule (Privacy review of 9c7c1e15): Forget tries only the file its question named; the other is reported, not read for trashing.
   const said = await forgetQuestion(book, id, 'x', 'local', undefined, (await book.forgetState(id))!).run();
-  assert.ok(/moved its approved note to the trash/.test(said) && /left where it is/.test(said), said);
+  assert.ok(/not touched/.test(said), said);
 });
 
 test('a file that cannot be read is not "missing": the question does not promise that nothing moves, and nothing does', async () => {
@@ -419,4 +420,40 @@ test('memories that share a long start or differ only on a later line: the list 
   }
   const src = readFileSync('src/ui/memory/forget.ts', 'utf8');
   assert.ok(!/slice\(0, 80\)/.test(src) && /m\.file/.test(src) && /this\.m\.text, this\.deleted/.test(src), 'the picker shows the whole wording and the file');
+});
+
+// Privacy review of 9c7c1e15: one confirmation touches only the one file it named, with its words, also on retries.
+for (const how of ['named file is there', 'named file vanished before the press', 'named file changed before the press', 'first try fails, retry'] as const) test(`two identical copies after a folder move (${how}): only the named file can move, the other copy is never touched`, async () => {
+  const { forgetQuestion } = await import('../../src/memory/screens');
+  const { book, files, trashed, old, now, id } = await movedBook(false);
+  files.set(now, files.get(old)!);
+  const f = (await book.forgetState(id))!;
+  assert.equal(f.state, 'approved'); const named = f.file!, other = named === now ? old : now;
+  const q = forgetQuestion(book, id, f.words, 'local', undefined, f);
+  assert.ok(q.text.includes(named) && !q.text.includes(other));
+  const vault = (book as unknown as { vault: VaultIO }).vault, trash = vault.trash;
+  if (how === 'named file vanished before the press') files.delete(named);
+  if (how === 'named file changed before the press') files.set(named, UNRELATED);
+  if (how === 'first try fails, retry') { let n = 0; vault.trash = async (p, w, m) => { if (n++ === 0) throw new Error('busy'); return trash(p, w, m); }; }
+  const said = await q.run(); await new Promise(r => setTimeout(r, 30));
+  assert.ok(trashed.every(p => p === named), JSON.stringify(trashed));
+  assert.ok(files.has(other), 'the other copy stays');
+  assert.ok(said.includes(other) && /not touched/.test(said), said);
+});
+
+// Build lead's reviewer, same round: the whole dialog surface shows plain text, every line, the file, and direction can't be turned.
+test('Forget screens: hidden and direction characters are taken out, lines kept, and the file shown; the filter finds a file name', async () => {
+  const { forgetQuestion } = await import('../../src/memory/screens');
+  const { shownPlain } = await import('../../src/memory/checks');
+  assert.equal(shownPlain('a\u202eb\u200bc\nsecond'), 'abc\nsecond');
+  const { book, files, path, id } = await setup();
+  files.set(path, '# Tea \u202egnp.\u2066x\nline two');
+  const f = (await book.forgetState(id))!;
+  assert.ok(!/[\u202a-\u202e\u2066-\u2069\u200b]/.test(f.words + f.name));
+  const q = forgetQuestion(book, id, 'a\u202eb', 'local', undefined, f);
+  assert.ok(!/[\u202a-\u202e\u2066-\u2069]/.test(q.text));
+  const cards = readFileSync('src/ui/memory/cards.ts', 'utf8'), picker = readFileSync('src/ui/memory/forget.ts', 'utf8');
+  assert.ok(/shownPlain\(row\.path\)/.test(cards) && /\.path \?\? ''\)/.test(cards), 'review rows show the file');
+  assert.ok(/overflow-wrap: anywhere; unicode-bidi: isolate/.test(picker), 'pre-wrap, long words broken, direction isolated');
+  assert.ok(/m\.file \?\? ''\)\.toLowerCase\(\)\.includes\(s\)/.test(picker), 'the filter matches the file path');
 });

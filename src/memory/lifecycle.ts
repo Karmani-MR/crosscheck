@@ -1,6 +1,6 @@
 // Writing, approving, correcting and forgetting memories. Only Marc's press saves anything; one press, one memory.
 import { randomBytes } from 'node:crypto';
-import { refusal, mentionsOtherPeople, type Refusal } from './checks';
+import { refusal, mentionsOtherPeople, shownPlain, type Refusal } from './checks';
 import { MEMORY_SUBFOLDER, memoryFolder } from './paths';
 import { judge, opening } from '../context/gate';
 import { hasPasswordFlag, mayRemember, plain } from './context-adapter';
@@ -144,11 +144,11 @@ export class MemoryBook {
       if (unreadable) { if (state === 'missing') { state = 'changed'; name = p.slice(p.lastIndexOf('/') + 1); file = p; } continue; }
       if (note === null) continue;
       const here = p.slice(p.lastIndexOf('/') + 1);
-      if (mine(note)) return { state: 'approved', hash: this.records.hash(noteBody(note)), name: here, words: noteBody(note), file: p };
-      if (state === 'missing') { state = 'changed'; name = here; file = p; words = noteBody(note).split('\n')[0]!.slice(0, 80); }
+      if (mine(note)) return { state: 'approved', hash: this.records.hash(noteBody(note)), name: shownPlain(here), words: shownPlain(noteBody(note)), file: p };
+      if (state === 'missing') { state = 'changed'; name = here; file = p; words = noteBody(note); }
     }
     if (state === 'missing') { const at = this.currentPath(rec); name = at.slice(at.lastIndexOf('/') + 1); file = at; }
-    return { state, name, words, file };
+    return { state, name: shownPlain(name), words: shownPlain(words), file };
   }
   async forgetList(): Promise<{ id: string; text: string; state: 'approved' | 'changed' | 'missing'; file?: string }[]> {
     const out: { id: string; text: string; state: 'approved' | 'changed' | 'missing'; file?: string }[] = [];
@@ -323,7 +323,10 @@ export class MemoryBook {
     if (this.records.broken) throw new Error('records-unreadable');
     const preview = this.forgetPreview(deleted);
     // Stopping comes first and never waits on a file: from here on it is not used. Saving that, and trashing the note, follow.
-    const paths = this.forgetPaths(rec);
+    // One confirmation, one file: when the question named a file, only that file is tried, now and on any retry. Other copies stay; he is told.
+    const all = this.forgetPaths(rec);
+    const paths = shown?.state === 'approved' && shown.file ? [shown.file] : all;
+    const others = shown?.file ? all.filter(p => p !== shown.file) : [];
     for (const [k, d] of this.drafts) if (d.replaces === id) this.drafts.delete(k);
     const key = sourceKey(rec.source);
     if (key) this.records.file.forgotten.push({ sourceHash: this.records.hash(key), forgotten: this.now().toISOString() });
@@ -354,7 +357,9 @@ export class MemoryBook {
     }
     // Only if nothing at all could be written might it come back after a restart; Marc is told.
     const unsaved = !stopSaved && !recSaved && !moved;
-    const out = { ...preview, trashFailed, unsaved, leftInPlace, moved };
+        const otherCopies: string[] = [];
+    for (const p of others) { try { if (await this.vault.read(p) !== null) otherCopies.push(p); } catch { otherCopies.push(p); } }
+    const out = { ...preview, trashFailed, unsaved, leftInPlace, moved, otherCopies };
     return moved || trashFailed || leftInPlace ? out : { ...out, notFound: true, remains: WHAT_REMAINS };
   }
 

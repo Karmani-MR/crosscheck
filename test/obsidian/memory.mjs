@@ -375,6 +375,45 @@ await check('Forget picker: same short first line, different second line: both r
   } finally { await unwatchTrash(); for (let i = 0; i < 3; i++) await page.keyboard.press('Escape'); }
 });
 
+// Last, because it moves the chat folder and reloads the plugin. Privacy review of 9c7c1e15: two identical copies, one confirmation, one file.
+await check('two identical copies after a chat-folder move: the picker and the review list each move only the one file they name', async () => {
+  const facts = ['Sam likes made-up genmaicha.', 'Sam likes made-up matcha.'];
+  for (const f of facts) await writeMemory(f);
+  await until('notes written', () => facts.every(f => !!findNote(f)));
+  const olds = facts.map(f => path.relative(vault, findNote(f)).split(path.sep).join('/'));
+  const fresh = olds.map(p => p.replace(/^[^/]+\//, 'Fresh/'));
+  for (let i = 0; i < 2; i++) { mkdirSync(path.dirname(path.join(vault, fresh[i])), { recursive: true }); writeFileSync(path.join(vault, fresh[i]), readFileSync(path.join(vault, olds[i]), 'utf8')); }
+  await page.evaluate(async id => { await window.app.plugins.plugins[id].store.setSettings({ folder: 'Fresh' }); await window.app.plugins.disablePlugin(id); await window.app.plugins.enablePlugin(id); }, manifest.id);
+  await wait(3000);
+  await watchTrash();
+  try {
+    for (const [i, way] of [[0, 'picker'], [1, 'review list']]) {
+      await page.evaluate(() => { window.__trashed = []; });
+      if (way === 'picker') {
+        await command('memory-forget');
+        await page.locator('.prompt-input').fill('genmaicha');
+        await page.locator('.suggestion-item', { hasText: 'genmaicha' }).first().click();
+      } else {
+        await command('memory-review');
+        // In use or waiting (after the move it may wait for approval): the row of this memory, whichever list it is in.
+        const row = page.locator('.modal li', { hasText: 'Sam likes made-up matcha.' }).first();
+        await row.waitFor();
+        await row.locator('button', { hasText: 'Forget' }).click();
+      }
+      const confirm = page.locator('.modal', { hasText: 'Forget this memory?' }).last();
+      await confirm.waitFor();
+      const said = await confirm.innerText();
+      const named = [fresh[i], olds[i]].filter(p => said.includes(p));
+      assert.equal(named.length, 1, `exactly one file named: ${said}`);
+      await confirm.locator('button', { hasText: 'Forget' }).last().click();
+      await wait(1500);
+      const paths = await page.evaluate(() => window.__trashed);
+      assert.ok(paths.length >= 1 && paths.every(p => p === named[0]), `${way}: ${JSON.stringify(paths)} vs ${named[0]}`);
+      for (let k = 0; k < 3; k++) await page.keyboard.press('Escape');
+    }
+  } finally { await unwatchTrash(); }
+});
+
 assert.deepEqual(o.errors, [], 'no errors in the window');
 await o.close?.();
 rmSync(box, { recursive: true, force: true });

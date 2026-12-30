@@ -63,3 +63,6 @@ export function refusal(raw: string): Refusal | null {
   if (text.length > MAX_MEMORY) return 'too-long';
   return null;
 }
+
+/** For Marc's own screens: every line kept, hidden and direction-changing characters taken out, so nothing can look reversed or hide words. */
+export const shownPlain = (text: string) => text.replace(/\r\n?/g, '\n').split('\n').map(flatten).join('\n');
