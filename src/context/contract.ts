@@ -50,7 +50,7 @@ export type Packed =
   | { ok: false; changed: { path: string; why: Refusal | 'changed' }[] };
 
 export interface Connector extends Policy {
-  /** The list for the screen. Reads nothing if this AI may not get notes. */
+  /** The list for the screen. Reads nothing if this AI may not get notes. Fails with NO_LIST if the vault's list cannot be read, and everything else then says 'unreadable'. */
   find(who: Who, ask: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }>;
   /** The whole text as the user may see it, before he adds or marks it. */
   open(who: Who, path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } & Pick<Found, 'passwordLines' | 'passwordPlace'> | undefined>;

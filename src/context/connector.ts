@@ -6,7 +6,7 @@ import { hideKeys, warnings } from './private';
 import type { Paths, Raw } from './raw';
 import { isLockedOff, type AiInfo } from './locked';
 import { wholeLines } from './whole-lines';
-import { WITH_NOTES, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from './sentences';
+import { NO_LIST, WITH_NOTES, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from './sentences';
 
 /** What the user allowed on this computer. Asked again each time, so that a permission that is taken away counts at once. */
 export interface Rules {
@@ -99,10 +99,19 @@ export class NotesConnector implements Connector {
     const may = !who || this.may(who);
     if (!this.sure) return 'confirm';
     if (!this.gate?.chosen) return 'not-chosen';
-    if (this.missing().length) return 'confirm';
+    try {
+      if (this.missing().length) return 'confirm';
+      this.known('');
+    } catch {
+      // Without the vault's own list nothing can be told about any path. It is asked for again next time.
+      this.unlist();
+      return 'unreadable';
+    }
     if (!may) return 'ai';
     return;
   }
+
+  private unlist() { this.listed = this.gone = undefined; }
 
   private gone?: { gate: Gate; version: number; missing: string[] };
   /** Goes through every path, so it is only done again when one has changed. */
@@ -176,20 +185,28 @@ export class NotesConnector implements Connector {
   }
 
   async find(asked: Who, ask: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }> {
-    const who = structuredClone(asked);
+    // Any error of the vault could name a note, so none is passed on.
+    try { return await this.search(structuredClone(asked), ask); } catch { this.unlist(); throw new Error(NO_LIST); }
+  }
+
+  private async search(who: Who, { me, ...rest }: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }> {
+    // His name is for his own list only, and never for an agent.
+    const ask = who.kind === 'chat' && me ? { ...rest, me } : rest;
     const none = (refusal: Refusal): Findings & { refusal: Refusal } => ({
       state: refusal === 'not-chosen' ? 'off' : refusal === 'confirm' ? 'confirm' : 'ready', refusal,
       missing: refusal === 'confirm' && this.sure ? this.missing() : [],
       building: false, broad: false, notes: [], refused: [],
     });
     const before = this.closed(who);
+    if (before === 'unreadable') throw new Error(NO_LIST);
     if (before) return none(before);
     this.refresh();
     const { age } = this, room = ask.room === undefined || Number.isFinite(ask.room) ? ask.room : 0;
     const folders = only(who), found = await this.finder.find({ ...ask, ...(room === undefined ? {} : { room }), ...(folders ? { agent: { folders } } : {}) });
     // It can be taken away while the notes are read.
     const after = this.closed(who);
-    if (!after && this.age !== age) return this.find(who, ask);
+    if (!after && this.age !== age) return this.search(who, ask);
+    if (after === 'unreadable') throw new Error(NO_LIST);
     if (after) return none(after);
     const notes = found.notes.filter(note => !this.path(note.path, folders));
     for (const note of notes) {
@@ -202,7 +219,8 @@ export class NotesConnector implements Connector {
     const marked = this.marked();
     for (const note of notes) if (note.state === 'included' && note.personal.length && !this.seen(note, marked)) Object.assign(note, { state: 'left-out', why: 'personal' });
     const last = this.closed(who);
-    if (last || this.age !== age) return last ? none(last) : this.find(who, ask);
+    if (last === 'unreadable') throw new Error(NO_LIST);
+    if (last || this.age !== age) return last ? none(last) : this.search(who, ask);
     for (const { path, print, text, state } of notes) if (state === 'included') this.shown.set(key(who.kind, who.ai, path, print, text), this.shelf.raw(path));
     return { ...found, notes };
   }
@@ -301,6 +319,7 @@ export class NotesConnector implements Connector {
   /** The last question before a text leaves. It names no note, because what it says is kept with the run. */
   private stands<T extends Checked>(who: Who, checked: T[], since: number, same: (note: Exclude<T, { folder: string }>) => boolean): string | undefined {
     const closed = this.closed(who);
+    if (closed === 'unreadable' && checked.length) return 'The list of notes could not be read, so nothing was sent.';
     if (this.age !== since || (closed && checked.length)) return 'What you allowed for notes changed, so nothing was sent.';
     for (const it of checked) {
       if ('folder' in it) { if (this.folder(it.folder, only(who))) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, only(who)) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';

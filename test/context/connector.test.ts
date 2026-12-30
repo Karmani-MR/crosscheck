@@ -6,7 +6,7 @@ import type { Kept, Who } from '../../src/context/contract';
 import type { Bounds } from '../../src/context/gate';
 import { Finder, LIMITS, type Found } from '../../src/context/index';
 import { isLockedOff } from '../../src/context/locked';
-import { MEMORIES_ONLY, NOTES_ONLY, WITH_BOTH, WITH_NOTES, WITHOUT_BOTH, WITHOUT_BOTH_LOCKED, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from '../../src/context/sentences';
+import { MEMORIES_ONLY, NO_LIST, NOTES_ONLY, WITH_BOTH, WITH_NOTES, WITHOUT_BOTH, WITHOUT_BOTH_LOCKED, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from '../../src/context/sentences';
 import { wholeLines } from '../../src/context/whole-lines';
 import { chooseParts } from '../../src/context/parts';
 import { withRaw } from '../../src/context/raw';
@@ -36,8 +36,8 @@ function setup(more: { bounds?: Bounds | undefined; ais?: string[]; always?: { p
   const shelf = shelfOf(more.files ?? files());
   const now = { bounds: 'bounds' in more ? more.bounds : bounds(), ais: new Set(more.ais ?? ['codex']), always: more.always ?? [], broken: false, version: 0 };
   const rules: Rules = { bounds: () => { if (now.broken) throw new Error('unknown'); return now.bounds; }, about: more.about ?? (() => ({})), allowed: ai => now.ais.has(ai), always: () => now.always, version: () => now.version };
-  // Not the shelf itself, whose `read` some tests replace later.
-  const below = withRaw({ ...shelf, read: (path, may) => shelf.read(path, may), version: counting(shelf) }), finder = new Finder(below, { pause: async () => {} });
+  // Not the shelf itself, whose functions some tests replace later.
+  const below = withRaw({ ...shelf, notes: () => shelf.notes(), folders: () => shelf.folders(), read: (path, may) => shelf.read(path, may), version: counting(shelf) }), finder = new Finder(below, { pause: async () => {} });
   return { shelf, now, finder, notes: new NotesConnector(finder, below, rules) };
 }
 const asking = (question: string, more = {}) => ({ question, always: [], last: [], added: [], removed: [], written: {}, ...more });
@@ -841,4 +841,93 @@ test('every shortened note of the finder is whole lines with their marks', () =>
     assert.ok(wholeLines(text, out.text), `${n}: ${JSON.stringify(text)} / ${JSON.stringify(out.text)}`);
   }
   assert.ok(cut > 50, String(cut));
+});
+
+test('if the list of the vault cannot be read, nobody gets a note and it never looks as if none fitted', async () => {
+  const it = setup(), agent: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] };
+  const list = kept((await find(it)).notes), path = 'Shop/Rain policy.md', text = files()[path];
+  assert.ok(list.length);
+  const packed = await it.notes.pack(CODEX, list), verdict = it.notes.mayUse(path, text, agent), check = it.notes.watch(agent);
+  assert.ok(packed.ok && verdict.use === 'yes');
+  const { notes, folders } = it.shelf, fail = () => { throw new Error(`no such file: Private/${EXCLUDED}.md`); };
+  for (const broken of ['notes', 'folders'] as const) {
+    it.shelf[broken] = fail;
+    it.shelf.files[`Shop/New ${broken}.md`] = 'New.';
+    for (const who of [CODEX, agent]) {
+      assert.deepEqual(it.notes.mayRead(path, who), { use: 'no', why: 'unreadable' });
+      assert.deepEqual(it.notes.mayUse(path, text, who), { use: 'no', why: 'unreadable' });
+      assert.deepEqual(it.notes.mayName('Shop', who), { use: 'no', why: 'unreadable' });
+      assert.equal(await it.notes.open(who, path), undefined);
+      await assert.rejects(it.notes.find(who, asking('What happens to a kayak tour in a thunderstorm?')), { message: NO_LIST });
+    }
+    assert.equal(it.notes.standing(path), 'unreadable');
+    assert.equal(await it.notes.openForUser(path), undefined);
+    assert.deepEqual(why(await it.notes.pack(CODEX, list)).map(note => note.why), list.map(() => 'unreadable'));
+    for (const said of [packed.still(), check([{ path, print: verdict.print }]), check([{ folder: 'Shop' }])]) assert.equal(said, 'The list of notes could not be read, so nothing was sent.');
+    // Without notes the question can still go.
+    assert.ok((await it.notes.pack(CODEX, [])).ok);
+    Object.assign(it.shelf, { notes, folders });
+    assert.equal(it.notes.standing(path), 'yes', 'it is asked again once it works');
+    assert.ok(kept((await find(it)).notes).length);
+  }
+});
+
+test('a list that fails while the notes are searched stops the search too', async () => {
+  const it = setup(), { notes, read } = it.shelf;
+  await find(it);
+  it.shelf.read = async (path, may) => { it.shelf.files['Shop/New.md'] = 'New.'; it.shelf.notes = () => { throw new Error(EXCLUDED); }; return read(path, may); };
+  await assert.rejects(it.notes.find(CODEX, asking('What happens to a kayak tour in a thunderstorm?')), { message: NO_LIST });
+  Object.assign(it.shelf, { notes, read });
+  assert.ok(kept((await find(it)).notes).length);
+});
+
+test('a guess about whose note it is stays left out until he adds it, for this AI and in this list', async () => {
+  const guesses = { 'About me.md': 'I repair boats.', 'CV Ada Heron.md': 'Buys a boat every year.', 'Profile.md': 'Likes herons.' };
+  const it = setup({ bounds: bounds({ excluded: [] }), files: { ...OTHERS, ...guesses } }), ask = 'Tell me everything you know about me';
+  const found = await find(it, CODEX, ask), left = found.notes.filter(note => note.state === 'left-out');
+  assert.deepEqual([...new Set(left.map(note => note.why))].sort(), ['other-person', 'unsure']);
+  assert.deepEqual(kept(found.notes).map(note => note.path), ['About me.md']);
+  for (const { path, print, text } of left) {
+    assert.deepEqual(why(await it.notes.pack(CODEX, [{ path, print, text }])), [{ path, why: 'changed' }]);
+    const seen = (await it.notes.open(CODEX, path))!, after = await find(it, CODEX, ask, { added: [{ path, print: seen.print }] });
+    const row = after.notes.find(note => note.path === path)!;
+    assert.deepEqual([row.state, row.from], ['included', 'added']);
+    assert.ok((await it.notes.pack(CODEX, [{ path, print: row.print, text: row.text }])).ok);
+  }
+});
+
+test('mayUse, the list and an opened note agree on every new sign of a password', async () => {
+  const lines = ['Password heronlake', '[Password](heronlake)', 'login ada pass heronlake', 'The password for the shop is only heronlake', '# Wallet', 'Recovery words', 'Mnemonic: river', 'Security question: first pet? Answer: heronlake',
+    'Wallet: river otter heron maple stone cloud amber field north plain light grass'];
+  const signs = { ...Object.fromEntries(lines.map((line, i) => [`Shop/Sign ${i}.md`, `One.\n${line}\nTwo.`])), 'Seed words.md': 'Plain.', 'Security questions/a.md': 'Plain.' };
+  const it = setup({ bounds: bounds({ excluded: [] }), files: { ...OTHERS, ...signs } });
+  for (const [path, text] of Object.entries(signs)) {
+    const verdict = it.notes.mayUse(path, text, CODEX), seen = (await it.notes.openForUser(path))!, added = await find(it, CODEX, 'Kayak?', { added: [{ path, print: 'unseen' }] });
+    assert.ok(verdict.use === 'left-out' && verdict.details.includes('possible password'), path);
+    assert.deepEqual([seen.print, seen.personal], [verdict.print, verdict.details], path);
+    const row = added.notes.find(note => note.path === path)!;
+    assert.deepEqual([row.state, row.why, row.personal, row.passwordLines, row.passwordPlace], ['left-out', 'personal', verdict.details, seen.passwordLines, seen.passwordPlace], path);
+  }
+});
+
+test('his name serves only his own list: no agent passes it on, and it is in no text, error or answer', async () => {
+  const NAME = 'Quillon Marker', ask = asking('Tell me everything you know about me', { me: [NAME] });
+  const it = setup({ bounds: bounds({ excluded: [] }), files: { ...OTHERS, 'About me.md': 'I repair boats.', 'Letter.md': 'Hello.' } }), passed: unknown[] = [], said: string[] = [];
+  const { find: search } = it.finder, { log, warn, error } = console;
+  it.finder.find = function (given) { passed.push(given.me); return search.call(this, given); };
+  Object.assign(console, { log: (...all: unknown[]) => said.push(String(all)), warn: (...all: unknown[]) => said.push(String(all)), error: (...all: unknown[]) => said.push(String(all)) });
+  try {
+    await it.notes.find(CODEX, ask);
+    await it.finder.ready();
+    const found = await it.notes.find(CODEX, ask), packed = await it.notes.pack(CODEX, kept(found.notes));
+    assert.deepEqual(passed, [[NAME], [NAME]]);
+    for (const kind of ['agent', 'call'] as const) await it.notes.find({ kind, ai: 'codex', folders: ['Kitchen'] }, ask);
+    assert.deepEqual(passed.slice(2), [undefined, undefined]);
+    it.shelf.notes = () => { throw new Error(NAME); };
+    const failed = await it.notes.find(CODEX, ask).catch((e: Error) => `${e.message} ${e.stack} ${String(e.cause)}`);
+    assert.ok(packed.ok && packed.block);
+    // What the finder keeps, too: its index and what it knows of each note.
+    const held = JSON.stringify([it.finder, it.notes], (_, value: unknown) => value instanceof Map ? [...value] : value instanceof Set ? [...value] : value);
+    for (const text of [JSON.stringify(found), JSON.stringify(packed), String(failed), held, ...said]) assert.ok(!text.includes('Quillon'));
+  } finally { Object.assign(console, { log, warn, error }); }
 });
