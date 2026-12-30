@@ -239,7 +239,14 @@ export class NotesSettings {
     });
     this.field.addEventListener('input', () => { draft.exclude = this.field.value; this.fieldError.setText(''); this.typed(); });
     this.field.addEventListener('focus', () => this.cancelBlur());
-    this.field.addEventListener('keydown', event => { if (event.key !== 'Enter' || event.isComposing) return; event.preventDefault(); this.add(); });
+    this.field.addEventListener('keydown', event => {
+      // Obsidian can focus this setting's row before Escape reaches the input.
+      // Cancel the resulting blur, without taking Escape away from Obsidian.
+      if (event.key === 'Escape') { this.cancelBlur(); return; }
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      this.add();
+    });
     this.field.addEventListener('blur', event => {
       // Another window has the focus now: he is still in the field.
       if (this.field.doc.activeElement === this.field) return;
