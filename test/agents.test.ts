@@ -2,66 +2,10 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { TestContext } from 'node:test';
-import { FileGate } from '../src/agent-files';
 import { hiddenCharacters } from '../src/hidden';
-import { AgentRuns, type Around } from '../src/app/agents';
-import type { AgentRun } from '../src/app/agents-contract';
-import { run } from '../src/runtime/run';
-import { fixture, monday, op, reply, test, text } from './agent-files/fixture';
-
-const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
-const value = <T>(result: { ok: true; value: T } | { ok: false; message: string }): T => { assert.ok(result.ok, result.ok ? '' : result.message); return result.value; };
-const refused = (result: { ok: boolean; message?: string }, message: RegExp) => { assert.equal(result.ok, false); assert.match(result.message!, message); };
-
-/** `answer` gets the text Codex was sent. It can wait for `release`. */
-function setup(t: TestContext, answer: (prompt: string) => string = () => reply()) {
-  const f = fixture(t), tool = join(f.dir, 'codex'), sent = join(f.dir, 'sent');
-  let closed = false, toolPath = tool, asked = 0;
-  const answerFile = join(f.dir, 'answer'), goFile = join(f.dir, 'go');
-  writeFileSync(tool, `#!${process.execPath}
-const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
-if (process.argv[2] === 'login') { console.log('Logged in'); process.exit(0); }
-let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
-  writeFileSync(${JSON.stringify(sent)}, text); appendFileSync(${JSON.stringify(sent)} + '-args', JSON.stringify(process.argv.slice(2)) + '\\n');
-  const go = setInterval(() => { if (!existsSync(${JSON.stringify(goFile)})) return; clearInterval(go);
-    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: readFileSync(${JSON.stringify(answerFile)}, 'utf8') } }));
-    console.log(JSON.stringify({ type: 'turn.completed' })); }, 10); });`);
-  chmodSync(tool, 0o755);
-  const around: Around = {
-    folder: () => f.dir, gate: history => new FileGate({ ...f.options, history: `${history}-agents` }),
-    tool: () => toolPath, closed: () => closed,
-    ask: input => { asked++; return run({ ...input, graceMs: 200 }); },
-    tree: () => ({ folders: ['Shop', 'Archive', 'Other', 'Shop/Answers'], notes: [monday, 'Shop/April/Plan.md', 'Archive/April.md', 'Other/Other.md'] }),
-  };
-  const agents = new AgentRuns(around);
-  agents.start();
-  const draft = { name: 'Editor', job: 'Turn notes into briefs', instructions: 'Keep it short.', model: '', enabled: true,
-    folders: [{ path: 'Shop', edit: true, create: true }, { path: 'Archive', edit: false, create: false }] };
-  const release = () => { writeFileSync(answerFile, answer(readFileSync(sent, 'utf8'))); writeFileSync(goFile, ''); };
-  const until = async (test: () => boolean, what = 'the run to get there') => { for (let i = 0; i < 1000 && !test(); i++) await wait(10); assert.ok(test(), `Waited in vain for ${what}`); };
-  const begun = () => until(() => existsSync(`${sent}-args`), 'Codex to be asked');
-  const last = (from = agents): AgentRun => from.get().runs[0]!;
-  const over = (from = agents) => until(() => !['working', 'changing'].includes(last(from).state), 'the run to end');
-  const on = () => { value(agents.turnOn(true)); return value(agents.saveAgent(draft)); };
-  /** From nothing to an ended run. */
-  const go = async (notes = [monday], task = 'Add owners.') => {
-    const id = on(), plan = value(agents.prepare({ agent: id, task, notes }));
-    const runId = value(agents.run(plan));
-    await begun(); release(); await over();
-    return { id, plan, runId, run: last() };
-  };
-  return { ...f, agents, around, draft, tool, sent, release, begun, over, last, on, go, until,
-    close: () => { closed = true; }, reopen: () => { closed = false; const next = new AgentRuns(around); next.start(); return next; },
-    setTool: (path: string) => { toolPath = path; }, asked: () => asked, file: join(f.dir, 'agents.json'), local: () => JSON.parse(readFileSync(join(f.dir, 'agents.json'), 'utf8')) };
-}
-const ids = (prompt: string) => ({
-  file: / id="([^"]+)" name="Monday\.md"/.exec(prompt)?.[1] ?? null, folder: /^- (\S+): Shop$/m.exec(prompt)?.[1] ?? null,
-});
-const both = (prompt: string) => {
-  const { file, folder } = ids(prompt);
-  return reply(op('append', { file, text: '- Owner: Ana.' }), op('create', { folder, name: 'Handoff.md', text: '# Handoff\nCall Ana.' }));
-};
+import { monday, op, reply, test, text } from './agent-files/fixture';
+import { both, ids, refused, setup, value, wait } from './agents-setup';
+import { FileGate } from '../src/agent-files';
 
 test('Off until it is turned on, and nothing is kept outside the vault before that', t => {
   const s = setup(t);
@@ -90,7 +34,7 @@ test('What is on screen is what Codex gets, with its tools off, and nothing befo
 test('Changes are made without asking, shown whole, and undone one by one', async t => {
   const s = setup(t, both), { run: done, runId } = await s.go();
   assert.equal(done.state, 'done');
-  assert.equal(done.message, 'Changed 1 note. Created 1 note.');
+  assert.equal(done.message, "Changed 1 note. Created 1 note. The agent didn't say whether it finished everything.");
   assert.match(s.read(monday), /- Owner: Ana\./);
   assert.deepEqual(done.changes[0]!.steps.map(x => [x.path, x.before, x.after]), [[monday, text, s.read(monday)]]);
   assert.equal(done.changes[1]!.steps[0]!.before, null);
@@ -236,7 +180,7 @@ test('Closed after an undo and before its change was marked: the run says undone
   const run = s.last(s.reopen());
   assert.equal(run.changes[0]!.state, 'undone');
   assert.equal(run.changes[0]!.canUndo, false);
-  assert.equal(run.message, 'Created 1 note. 1 change was undone.');
+  assert.equal(run.message, "Created 1 note. 1 change was undone. The agent didn't say whether it finished everything.");
 });
 
 test('Closed in the middle of an undo, and the note edited since: undoing the run does not say that all is undone', async t => {

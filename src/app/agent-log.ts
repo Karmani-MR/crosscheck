@@ -9,6 +9,21 @@ export interface SavedRun {
   /** Written before each stage begins, so a run that was cut off can be told from one that ended. */
   stage: 'working' | 'changing' | 'answered' | 'stopped' | 'failed' | 'interrupted';
   message: string;
+  /** What the agent said, without characters nobody can see. Like `from`, not in runs of 0.3.0 and before, which keep both as they are. */
+  reply?: string;
+  /** Set once the reply is in a file of its own: its SHA-256. With no `reply` beside it, that file is gone or was changed. */
+  replyHash?: string;
+  /** How long the reply was, if it was cut. */
+  replyLength?: number;
+  /** The user keeps this run out of later tasks. Not checked on loading: anything here but `false` keeps it out. */
+  leftOut?: unknown;
+  /** Every folder that what was sent came from, also through earlier messages. A later task gets this run only if the agent may still read them all. */
+  from?: { path: string; identity: string }[];
+  /**
+   * Every note whose text was sent, also the ones behind earlier messages, so a list is passed on and never gets shorter. For checks only, never sent.
+   * A later version can add to a note, for example how many keys were hidden in it. Such values are kept and passed on as they are.
+   */
+  notes?: { path: string; identity: string }[];
 }
 
 /** A private folder on this computer, outside the vault: it must not sync, and must outlive the plugin. Without `make`, an empty text if it is not there. */
@@ -22,22 +37,63 @@ export function privateFolder(vault: string, make = true, env = process.env, hom
 }
 
 const text = (value: unknown) => typeof value === 'string';
+const optional = (value: unknown, test: (value: unknown) => boolean) => value === undefined || test(value);
 const STAGES = ['working', 'changing', 'answered', 'stopped', 'failed', 'interrupted'];
 
-/** Every run ever started here, in one small file. Unlike the note texts it is not signed: it only labels receipts and never allows anything. */
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+
+/**
+ * Every run ever started here, in one file, and each reply in one of its own: the first is written whole several times in each run.
+ * Unlike the note texts neither is signed. They label receipts and say what was said, and never allow a change.
+ */
 export class AgentLog {
   private file: string;
-  constructor(folder: string) { this.file = path.join(folder, 'runs.json'); }
+  private replies: string;
+  constructor(folder: string) { this.file = path.join(folder, 'runs.json'); this.replies = path.join(folder, 'replies'); }
+
+  /** Never the ID itself: the list can be changed by hand, and must not lead to a file elsewhere. */
+  private replyFile(id: string) { return path.join(this.replies, `${digest(id).slice(0, 32)}.json`); }
+
+  /** Throws if replies would be read or written somewhere else, through a link. */
+  ready() {
+    try { if (lstatSync(this.replies).isDirectory() && realpathSync.native(this.replies) === this.replies) return; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; }
+    throw new Error('The place for replies on this computer is not a folder of its own, for example because it is a link. Nothing was read or written there.');
+  }
 
   load(): SavedRun[] {
     const runs = readFile(this.file, UNREADABLE, []);
     if (!Array.isArray(runs) || !runs.every(r => r && [r.id, r.agentId, r.revision, r.agent, r.task, r.model, r.message].every(text)
-      && typeof r.started === 'number' && STAGES.includes(r.stage))) throw new Error(UNREADABLE);
+      && typeof r.started === 'number' && STAGES.includes(r.stage) && optional(r.reply, text) && optional(r.replyHash, text) && optional(r.replyLength, n => typeof n === 'number')
+      && [r.from, r.notes].every(list => optional(list, l => Array.isArray(l) && l.every(it => it && [it.path, it.identity].every(text)))))) throw new Error(UNREADABLE);
+    for (const run of runs as SavedRun[]) {
+      if (run.replyHash === undefined) continue;
+      delete run.reply;
+      // One lost reply is no reason to keep agents off. The run says so.
+      try {
+        this.ready();
+        const reply = readFile(this.replyFile(run.id), UNREADABLE, null);
+        if (typeof reply === 'string' && digest(reply) === run.replyHash) run.reply = reply;
+      } catch { /* Shown without it. */ }
+    }
     return runs as SavedRun[];
   }
 
   /** Throws when it cannot be written: a run that leaves no trace must not start. */
-  save(runs: SavedRun[]) { saveFile(this.file, runs); }
+  save(runs: SavedRun[]) {
+    // First the new replies, so the list never names one that is not there.
+    const fresh = new Map(runs.filter(r => r.reply && !r.replyHash).map(r => [r, digest(r.reply!)]));
+    // Before anything that could write or clean up there.
+    if (fresh.size) { this.ready(); mkdirSync(this.replies, { recursive: true, mode: 0o700 }); }
+    try {
+      for (const run of fresh.keys()) saveFile(this.replyFile(run.id), run.reply);
+      saveFile(this.file, runs.map(r => r.reply ? { ...r, reply: undefined, replyHash: r.replyHash ?? fresh.get(r) } : r));
+    } catch (error) {
+      for (const run of fresh.keys()) try { rmSync(this.replyFile(run.id), { force: true }); } catch { /* The first problem is the one to report. */ }
+      throw error;
+    }
+    for (const [run, hash] of fresh) run.replyHash = hash;
+  }
 }
 
 /** `none` when there is no such file. */

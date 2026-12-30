@@ -7,16 +7,19 @@ test('strict schema and all-or-nothing validation, including duplicate or escape
   const schema = CHANGE_SCHEMA.properties.operations.items;
   assert.deepEqual(schema.required, Object.keys(schema.properties));
   assert.equal(schema.additionalProperties, false);
-  for (const bad of ['null', '[]', '{}', 'partial', '```json\n{}\n```', '{"operations":null}', '{"operations":[null]}',
-    '{"operations":[],"extra":true}', '{"operations":[],"operati\\u006fns":[]}',
-    '{"operations":[{"kind":"move","kind":"delete"}]}', '{"operations":[]}\n{}']) {
+  assert.deepEqual(CHANGE_SCHEMA.required, Object.keys(CHANGE_SCHEMA.properties));
+  for (const bad of ['null', '[]', '{}', 'partial', '```json\n{}\n```', '{"reply":"","operations":null}', '{"reply":"","operations":[null]}',
+    '{"reply":"","operations":[],"extra":true}', '{"reply":"","operations":[],"operati\\u006fns":[]}',
+    '{"reply":"","operations":[{"kind":"move","kind":"delete"}]}', '{"reply":"","operations":[]}\n{}',
+    // The words are part of the answer: without them, or with something else in their place, nothing is used.
+    '{"operations":[]}', '{"reply":null,"operations":[]}', '{"reply":["x"],"operations":[]}', '{"reply":"a","repl\\u0079":"b","operations":[]}']) {
     await assert.rejects(f.gate.apply(f.preview(), bad, f.control));
   }
   for (const extra of [{ kind: 'run' }, { kind: 'delete' }, { text: null }, { file: null }, { file: 'any' },
     { folder: 'extra' }, { removeProperties: true }, { removeProperties: ['tags'] }, { authorized: true },
     { command: 'anything' }]) {
     const p = f.preview();
-    const raw = JSON.stringify({ operations: [{ ...f.create, folder: p.folders[0]!.id },
+    const raw = JSON.stringify({ reply: '', operations: [{ ...f.create, folder: p.folders[0]!.id },
       { ...f.append, file: p.files[0]!.id, ...extra }] });
     await assert.rejects(f.gate.apply(p, raw, f.control));
   }

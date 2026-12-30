@@ -21,9 +21,17 @@ export interface Agents {
   /** Its runs stay in the history. */
   removeAgent(id: string): Result;
 
-  /** Free: reads the chosen notes and builds exactly what `run` would send. Nothing runs. */
-  prepare(ask: { agent: string; task: string; notes: string[] }): Result<Plan>;
-  /** Only for the very plan that was on screen, and once. Refused if a note, the agent or Codex's path has changed since. One run at a time. */
+  /**
+   * Free: reads the chosen notes and builds exactly what `run` would send. Nothing runs. `earlier` are IDs of runs of this agent to send along.
+   * Each goes only if every folder and note behind it is still there and open to this agent.
+   * Without it nothing earlier is sent, so begin with `latest`. With no notes and no folder for new ones it can still answer, but change nothing.
+   */
+  prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[] }): Result<Plan>;
+  /** The runs to send along unless the user says otherwise, newest first: the last five of this agent that may go and fit. Ask again for each new task. */
+  latest(agent: string): string[];
+  /** Keeps one run out of every later task, or takes it back. Nothing else about it changes. To send none with one task only, call `prepare` without `earlier`. */
+  keepOut(run: string, out: boolean): Result;
+  /** Only for the very plan that was on screen, and once. Refused if a note, an earlier message in it, the agent or Codex's path has changed since. One run at a time. */
   run(plan: Plan): Result<string>;
   stop(run: string): void;
 
@@ -80,10 +88,32 @@ export interface Plan {
   readonly skipped: readonly { path: string; message: string }[];
   /** Characters in `text` that do not show or that turn it around. They are sent as they are. Show this before Run. */
   readonly invisible: readonly HiddenIn[];
+  /** 'It may change nothing.' when that is so, otherwise empty. The gate then refuses any change. */
+  readonly noChanges: string;
+  /** Each run that was asked for in `earlier`, newest first. Show them all before Run. If any has a `reply`, say there that earlier replies can quote notes that are not chosen this time. */
+  readonly earlier: readonly EarlierMessage[];
 }
 
-/** `path` is the note or the folder, whose name counts too, and empty for the other parts. 'role' is the agent's name and job. */
-export interface HiddenIn { part: 'task' | 'instructions' | 'role' | 'folder' | 'note'; path: string; kind: HiddenKind; count: number }
+/** One earlier run as it is in `Plan.text`: its task, its reply, and what was changed, without the text of any note. */
+export interface EarlierMessage {
+  readonly run: string;
+  readonly startedAt: number;
+  /** The first words of its task, in one line. */
+  readonly task: string;
+  /** False when it is not in the text. `message` says why. */
+  readonly included: boolean;
+  /** Its reply is in the text. */
+  readonly reply: boolean;
+  /** Names of the notes in its list of changes, without folders, as they are in the text. A reply can name others. */
+  readonly notes: readonly string[];
+  /** Characters it takes up. 0 when it is not in the text. */
+  readonly size: number;
+  /** Why it is not included, or what was cut, as finished sentences. Empty when it is there whole. */
+  readonly message: string;
+}
+
+/** `path` is the note or the folder, whose name counts too, for 'earlier' the ID of the run, as in `Plan.earlier`, and empty for the other parts. 'role' is the agent's name and job. */
+export interface HiddenIn { part: 'task' | 'instructions' | 'role' | 'folder' | 'note' | 'earlier'; path: string; kind: HiddenKind; count: number }
 
 export interface AgentRun {
   id: string;
@@ -101,6 +131,12 @@ export interface AgentRun {
   state: 'working' | 'changing' | 'done' | 'needs-you' | 'stopped' | 'failed' | 'interrupted';
   /** Finished sentences, ready to show. */
   message: string;
+  /** What the agent said. Empty while it works, when it said nothing, in runs from before replies, and when it could not be read, which `message` then says. It can be wrong or claim what never happened, so show it as plain text with `message` and `changes` beside it. */
+  readonly reply: string;
+  /** Whether this run ever changed a note, from Crosscheck's own record. 'some' also when all was undone since. 'unknown' while it changes notes, and when the record is missing or unclear. */
+  readonly noteChanges: 'none' | 'some' | 'unknown';
+  /** The user keeps it out of later tasks, until `keepOut(id, false)`. `prepare` leaves it out even when asked for it. */
+  readonly leftOut: boolean;
   /** What Codex last reported, if anything. */
   activity: string;
   /** Stop was pressed and a write already begun may still be finishing. The run is over when `state` is no longer 'working' or 'changing'. */

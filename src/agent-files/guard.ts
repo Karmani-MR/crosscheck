@@ -38,6 +38,9 @@ function stamp(s: BigIntStats) {
   return [physical(s), s.mtimeNs, s.ctimeNs, s.size].join(':');
 }
 
+/** The part of a stamp that stays when the file is written to. A copy or a file saved in its place has another. */
+export const fileOf = (stamp: string) => stamp.split(':').slice(0, 3).join(':');
+
 function component(name: string) {
   check(typeof name === 'string' && name.length > 0 && Buffer.byteLength(name) <= 200 &&
     /^[\p{L}\p{N}\p{Sc}\p{Extended_Pictographic}()_¿¡-][\p{L}\p{M}\p{N}\p{Sc}\p{Extended_Pictographic} &!,()'’+%_.=;@–—“”，。、¿¡-]*$/u.test(name) && !/[ .]$/.test(name) &&
