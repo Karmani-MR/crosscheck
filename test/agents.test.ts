@@ -191,7 +191,7 @@ test('Closed while Codex works: marked as cut off at the next start, and never r
   assert.equal(s.read(monday), text);
   const again = s.reopen();
   assert.equal(s.last(again).state, 'interrupted');
-  assert.equal(s.last(again).message, 'This run ended before its answer was saved here, for example because Obsidian closed. Your task may or may not have been sent. Nothing was sent again. This run changed no notes.');
+  assert.equal(s.last(again).message, 'This run ended before its answer was saved here, for example because Obsidian closed. Your task may or may not have been sent. Nothing was sent again. No notes were changed.');
   assert.equal(s.asked(), 1);
 });
 
