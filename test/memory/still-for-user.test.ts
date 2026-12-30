@@ -14,11 +14,12 @@ import { rememberSelection } from '../../src/memory/screens';
 const CODEX: Who = { kind: 'chat', ai: 'codex' };
 const FACT = 'every kayak tour is cancelled with a full refund';
 const counting = (shelf: { files: Record<string, string> }) => { let last = '', n = 0; return () => { const now = Object.keys(shelf.files).join('\n'); if (now !== last) { last = now; n++; } return n; }; };
+const hooks: { mid?: () => void } = {};
 function setup() {
   const shelf = shelfOf({ 'Shop/Rain.md': `# Rain\n\nIn a thunderstorm ${FACT}.`, 'Private/Diary.md': '# Diary\n\nmade-up' });
   const b: Bounds = { whole: true, folders: [], excluded: ['Private'], fixed: [], missing: [], chats: false };
   const rules: Rules = { bounds: () => b, about: () => ({}), allowed: ai => ai === 'codex', always: () => [], version: () => 0 };
-  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], notes: () => shelf.notes(), folders: () => shelf.folders(), read: (p, may) => shelf.read(p, may), version: counting(shelf) });
+  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], notes: () => shelf.notes(), folders: () => shelf.folders(), read: async (p, may) => { const r = await shelf.read(p, may); const h = hooks.mid; if (h && p === 'Shop/Rain.md') { hooks.mid = undefined; h(); } return r; }, version: counting(shelf) });
   const finder = new Finder(below, { pause: async () => {} });
   const notes = new NotesConnector(finder, below, rules);
   // Another program moves the note into the excluded folder; Obsidian hasn't told the finder yet.
@@ -66,4 +67,24 @@ test('a memory whose source moves away just before sending is not given out', as
   assert.deepEqual(u.needsApproval.map(n => n.why), ['source-excluded']);
   // And the sender's own last step catches it too.
   assert.equal(b.stillUsable((await b.usable(ctxOf(it))).memories, ctxOf(it), new Map()).memories.length, 0);
+});
+
+test('a note that changes while it is read: neither version is stored, and words only in the new one are refused', async () => {
+  const it = setup(); await it.finder.ready();
+  const m = memIO(), b = await open(m);
+  const card = await rememberSelection(b, ctxOf(it), { selection: FACT, path: 'Shop/Rain.md', origin: 'marc' });
+  const NEW = 'SECRET-NEW-VERSION-NEVER-SEEN';
+  // During approve's reading the note gets a new version that Marc never saw.
+  hooks.mid = () => { (it.shelf.files as Record<string, string>)['Shop/Rain.md'] = `# Rain\n\nIn a thunderstorm ${FACT}. ${NEW}`; };
+  const r = await b.approve((card as unknown as { draft: { id: string } }).draft.id, ctxOf(it));
+  assert.equal(hooks.mid, undefined, 'the change happened during the read');
+  assert.equal(r.ok, false, 'stored from a note that changed while it was read');
+  assert.equal(b.records.file.memories.length, 0);
+  assert.equal([...m.files.values(), ...m.priv.values()].some(v => v.includes(NEW)), false);
+  // Remember this on words that only the unseen new version has.
+  (it.shelf.files as Record<string, string>)['Shop/Rain.md'] = `# Rain\n\nIn a thunderstorm ${FACT}.`;
+  hooks.mid = () => { (it.shelf.files as Record<string, string>)['Shop/Rain.md'] = `# Rain\n\n${NEW}`; };
+  assert.equal(typeof await rememberSelection(b, ctxOf(it), { selection: NEW, path: 'Shop/Rain.md', origin: 'marc' }), 'string', 'a card for words he never saw');
+  assert.equal(hooks.mid, undefined, 'the second change happened during the read');
+  assert.equal([...m.files.values(), ...m.priv.values()].some(v => v.includes(NEW)), false);
 });
