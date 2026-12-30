@@ -39,3 +39,26 @@ export function guard(g: Guarded) {
   };
   return run;
 }
+
+/** What the button looked like when the press began. */
+export type Look = 'stop' | 'talk';
+export type PressAction = 'finish' | 'start' | 'redraw' | 'ignore';
+
+/**
+ * Decides a press by what the pointer or key went down on, never by what the button shows when it is let go.
+ * A press that began on Stop can only stop. Any second press within `gap` ms of the last one does nothing, across state changes.
+ */
+export function pressGate(gap = 300) {
+  let down: Look | undefined, last = -Infinity;
+  return {
+    down(look: Look) { down = look; },
+    decide(now: number, shown: Look, listening: boolean): PressAction {
+      const look = down ?? shown;
+      down = undefined;
+      if (now - last < gap) return 'ignore';
+      last = now;
+      if (look === 'stop') return listening ? 'finish' : 'redraw';
+      return listening ? 'redraw' : 'start';
+    },
+  };
+}

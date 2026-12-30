@@ -1,7 +1,7 @@
 import { Component, Notice, setIcon } from 'obsidian';
 import type { Speech } from '../voice/voice';
 import { button, fill, tell } from './dom';
-import { guard } from './mic-guard';
+import { guard, pressGate, type Look } from './mic-guard';
 import type { Host } from './host';
 
 const BARS = 5;
@@ -21,7 +21,13 @@ export class Mic extends Component {
     super();
     this.button = button(bar, { text: '', icon: 'mic', cls: 'crosscheck-mic', run: () => this.press() });
     this.button.dataset.cc = 'mic';
+    // The look is taken when the press begins, so a redraw between down and up can never turn a Stop into a start.
+    const look = (): Look => this.button.hasClass('is-listening') ? 'stop' : 'talk';
+    this.button.addEventListener('pointerdown', () => this.gate.down(look()));
+    this.button.addEventListener('keydown', event => { if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) this.gate.down(look()); });
   }
+
+  private gate = pressGate();
 
   onload() {
     // If this chat cannot draw, Voice turns its recording off; the guard says so once, redraws once, then falls back to a plain state.
@@ -29,7 +35,16 @@ export class Mic extends Component {
       draw: () => this.draw(),
       recording: () => this.mine && this.host.voice.step !== 'idle',
       notice: text => { new Notice(text); },
-      fallback: () => {
+      fallback: () => this.reset(),
+      later: (run, ms) => { const id = this.line.win.setTimeout(run, ms); this.register(() => this.line.win.clearTimeout(id)); },
+    });
+    this.register(this.host.voice.subscribe(draw, this.speech.about));
+    this.register(() => this.stopClock?.());
+    this.draw();
+  }
+
+  /** Icon, class, tooltip and accessible state are reset together, so the button never looks like Stop while voice is idle. */
+  private reset() {
         // Icon, class, tooltip and accessible state are reset together, so the button never looks like Stop while voice is idle.
         this.stopClock?.();
         this.line.hide();
@@ -38,13 +53,7 @@ export class Mic extends Component {
         catch { this.button.setText('Talk'); }
         this.button.setAttr('aria-label', 'Talk');
         this.button.setAttr('aria-disabled', String(this.host.voice.step !== 'idle'));
-      },
-      later: (run, ms) => { const id = this.line.win.setTimeout(run, ms); this.register(() => this.line.win.clearTimeout(id)); },
-    });
-    this.register(this.host.voice.subscribe(draw, this.speech.about));
-    this.register(() => this.stopClock?.());
-    this.draw();
-  }
+      }
 
   visible() { return this.line.isConnected && !!this.line.parentElement?.isShown(); }
 
@@ -56,9 +65,13 @@ export class Mic extends Component {
 
   private press() {
     const { voice } = this.host;
-    // A press on a button that still looks like Stop, while nothing of this chat is listening, never starts a recording.
-    if (this.button.hasClass('is-listening') && !(this.mine && voice.step === 'listening')) { this.button.removeClass('is-listening'); try { this.draw(); } catch { /* the guard shows it */ } return; }
-    if (this.mine && voice.step === 'listening') void voice.finish(); else void voice.start(this.speech);
+    const listening = this.mine && voice.step === 'listening';
+    const shown: Look = this.button.hasClass('is-listening') ? 'stop' : 'talk';
+    const action = this.gate.decide(this.line.win.performance.now(), shown, listening);
+    // A press that began on Stop never starts a recording. The stale look stays until a redraw succeeds; the guard handles a failed one.
+    if (action === 'finish') void voice.finish();
+    else if (action === 'start') void voice.start(this.speech);
+    else if (action === 'redraw') { try { this.draw(); } catch { this.reset(); } }
   }
 
   private draw() {
