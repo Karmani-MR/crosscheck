@@ -104,8 +104,9 @@ async function clicks(lines) {
 async function links(lines) {
   return page.evaluate(async lines => {
     const { vault, workspace } = window.app, pause = ms => new Promise(r => setTimeout(r, ms));
-    // The last line shows that the whole note was read.
-    const all = [...lines.map((line, i) => `Case${i} ${line}`), 'End skype:end'], text = all.join('\n\n') + '\n';
+    // The last line shows that the whole note was read. Up to 1.12.7 the editor takes everything after a lone backtick for code,
+    // also in later paragraphs. An empty code block ends that, so no line changes how the next ones are read.
+    const all = [...lines.map((line, i) => `Case${i} ${line}`), 'End skype:end'], between = ['', '```', '```', '', ''].join('\n'), text = all.join('\n' + between) + '\n';
     const file = vault.getFileByPath('Links.md') ?? await vault.create('Links.md', '');
     await vault.modify(file, text);
     const leaf = workspace.getLeaf(false);
@@ -117,8 +118,8 @@ async function links(lines) {
     editor.setCursor(editor.lineCount() - 1, 0);
     const at = i => {
       const targets = [];
-      for (let ch = 0; ch <= editor.getLine(i * 2).length; ch++) {
-        const token = editor.getClickableTokenAt({ line: i * 2, ch });
+      for (let ch = 0; ch <= editor.getLine(i * 5).length; ch++) {
+        const token = editor.getClickableTokenAt({ line: i * 5, ch });
         if (token?.type === 'external-link') targets.push(token.text);
       }
       return targets;
@@ -177,8 +178,8 @@ function judge(where, shown, before, action, text, targets) {
 try {
   console.log(`Obsidian ${o.version}, seed ${SEED}, ${bodies.length} lines and ${properties.length} properties`);
   // Controls: the two ways of looking must both see what is known to be a link.
-  const control = await links(['https://control.example/x', 'www.control.example', 'no link here']);
-  assert.deepEqual(control.found.map(t => [...new Set(t)].length > 0), [true, true, false]);
+  const control = await links(['https://control.example/x', 'www.control.example', 'no link here', 'a lone ` backtick', 'www.after.example']);
+  assert.deepEqual(control.found.map(t => [...new Set(t)].length > 0), [true, true, false, false, true]);
   assert.ok((await propertyLinks('https://control.example/x')).length);
   const base = '# Note\n\nText\n';
   for (let from = 0; from < bodies.length; from += 12) {
