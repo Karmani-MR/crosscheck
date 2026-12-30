@@ -30,6 +30,13 @@ export function taskTitle(title: HTMLElement, task: string) {
 export const runDetails = (run: AgentRun, outcome: string) =>
   [markedText(run.agent), when(run.startedAt, true), markedText(outcome)].join(' · ');
 
+/** One set of status marks, for the counts at the top, the section headings and the agent rows. */
+export type Badge = 'needs' | 'working' | 'done' | 'failed' | 'idle';
+export function badge(el: HTMLElement, state: Badge) {
+  el.addClass('crosscheck-badge');
+  el.dataset.state = state;
+}
+
 export function icon(parent: HTMLElement, name: string) {
   const el = parent.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } });
   setIcon(el, name);
@@ -44,10 +51,11 @@ export function disclosure(parent: HTMLElement, text: string) {
   return { details, summary };
 }
 
-export function section(parent: HTMLElement, text: string) {
+export function section(parent: HTMLElement, text: string, state?: Badge) {
   const el = parent.createEl('section', { cls: 'crosscheck-section' });
   const heading = el.createEl('h2', { text });
   const count = heading.createSpan({ cls: 'crosscheck-count' });
+  if (state) badge(count, state);
   const body = el.createDiv();
   return { el, body, show(n: number, settled = 0) {
     el.toggle(n + settled > 0);

@@ -91,10 +91,10 @@ try {
   await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
   await action('stop').waitFor({timeout: 6000});
   assert.equal(await action('undo-run').isDisabled(), true);
-  assert.match(await action('prepare').innerText(), /Working/);
+  assert.match(await desk.locator('.crosscheck-person:visible').filter({ hasText: 'Trip planner' }).innerText(), /Working/);
   const headings = await desk.locator('.crosscheck-desk-list .crosscheck-section > h2:visible')
     .evaluateAll(els => els.map(el => el.firstChild.textContent));
-  assert.deepEqual(headings.slice(0, 4), ['Running now', 'Needs you', 'Your agents', 'Finished']);
+  assert.deepEqual(headings.slice(0, 4), ['Needs you', 'Running now', 'Your agents', 'Finished']);
   await wait(1150);
   await shots('agents');
   // A second agent starts beside the first. Each has its own live row, Stop and status.
@@ -105,6 +105,9 @@ try {
   assert.match(await person('Editor').innerText(), /Working/);
   assert.match(await person('Booking assistant').innerText(), /Finished/);
   assert.equal(await person('Booking assistant').locator('[data-action="stop-agent"]:visible').count(), 0);
+  assert.deepEqual(await desk.locator('.crosscheck-tally .crosscheck-badge').allTextContents(), ['1 needs you', '2 running', '4 finished']);
+  assert.match(await desk.locator('.crosscheck-pending .crosscheck-preview:visible').first().innerText(), /season|Removes|Adds/);
+  assert.match(await desk.locator('.crosscheck-past .crosscheck-files:visible').first().innerText(), /Files changed: /);
   await shots('two-at-work');
   await person('Booking assistant').locator('[data-action="compose"]').click();
   assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'task');
@@ -133,7 +136,7 @@ try {
   }, manifest.id);
   assert.match(await desk.innerText(), /A history entry could not be read/);
   const counts = () => desk.locator('.crosscheck-section:visible .crosscheck-count').allTextContents();
-  assert.deepEqual(await counts(), ['', '20', '3', '180']);
+  assert.deepEqual(await counts(), ['20', '', '3', '180']);
   assert.equal(await desk.locator('.crosscheck-pending:visible').count(), 4);
   assert.equal(await desk.locator('.crosscheck-past:visible').count(), 2);
   await press('more-waiting');

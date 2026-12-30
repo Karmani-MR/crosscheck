@@ -130,7 +130,7 @@ try {
     assert.ok(gap >= 0, (await row.innerText()) + ': gap ' + gap);
     assert.equal(await row.locator('strong').evaluate(el => getComputedStyle(el).webkitLineClamp), '2');
   }
-  assert.equal(await finished.locator('..').locator('[data-action="undo-run"]').innerText(), 'Undo after the current run');
+  assert.equal(await finished.locator('..').locator('[data-action="undo-run"]').innerText(), 'Undo when no agent works');
   await shots('running-title', current);
   await shots('finished-title', finished.locator('..'));
   await current.locator('[data-action="stop"]').click();

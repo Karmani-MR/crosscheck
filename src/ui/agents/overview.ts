@@ -1,7 +1,8 @@
-import type { AgentRun, AgentsView, AgentView } from '../../app/agents-contract';
+import type { AgentChange, AgentRun, AgentsView, AgentView } from '../../app/agents-contract';
+import { markedText } from '../../hidden';
 import { Row, Rows, button, fill, named } from '../dom';
 import { Pane, type Desk, type Place } from './desk';
-import { BLOCKED, Progress, RUN_STATES, icon, live, owner, runDetails, section, statusOf, taskTitle, when } from './progress';
+import { BLOCKED, Progress, RUN_STATES, badge, type Badge, icon, live, owner, runDetails, section, statusOf, taskTitle, when } from './progress';
 import { RunActions, lock } from './run-actions';
 import { ChangeCard, labelOf, pathOf, receipt, type Shown } from './review';
 
@@ -33,6 +34,7 @@ function page<T extends Past | Shown>(desk: Desk, group: ReturnType<typeof secti
 
 export class Overview extends Pane {
   private title: HTMLElement;
+  private counts: HTMLElement;
   private running: HTMLElement;
   private lines: Rows<{ run: AgentRun; seconds: number }>;
   private notice: HTMLElement;
@@ -62,6 +64,7 @@ export class Overview extends Pane {
     this.title = bar.createEl('h1', { text: 'Agents', attr: { tabindex: '-1' } });
     button(bar, { text: 'New agent', icon: 'plus', action: 'new-agent', run: () => desk.go({ kind: 'new', id: '' }) });
     this.el.createDiv({ cls: 'crosscheck-faint', text: 'Pilot · Use a separate vault that does not sync. Keep a backup.' });
+    this.counts = this.el.createDiv({ cls: 'crosscheck-tally' });
     this.actions = new RunActions(desk, this.el, () => {
       const next = this.el.find('.crosscheck-change[data-state="held"]') ?? this.title;
       next.focus({ preventScroll: true });
@@ -69,13 +72,13 @@ export class Overview extends Pane {
     this.empty = this.el.createDiv({ cls: 'crosscheck-section' });
     this.empty.createEl('h2', { text: 'Give a job once, then run it when you need it' });
     this.empty.createDiv({ text: 'Choose New agent to get started. An agent gets a task and the notes you choose. It changes them without asking about each step. You see every line it changed and can undo it. Moves, deletions and removed lines wait for you.' });
-    const running = section(this.el, 'Running now');
-    this.running = running.el;
-    this.lines = this.addChild(new Rows<{ run: AgentRun; seconds: number }>(running.body, item => item.run.id, () => new Running(desk)));
-    const needs = section(this.el, 'Needs you');
+    const needs = section(this.el, 'Needs you', 'needs');
     const waiting = this.addChild(new Rows<Shown>(needs.body, item => item.run.id + ':' + item.index, () => new Waiting(desk, this.actions)));
     this.waiting = page(desk, needs, waiting, 4, 'more-waiting');
     this.notice = this.el.createDiv({ cls: 'crosscheck-faint crosscheck-blocked', text: BLOCKED });
+    const running = section(this.el, 'Running now', 'working');
+    this.running = running.el;
+    this.lines = this.addChild(new Rows<{ run: AgentRun; seconds: number }>(running.body, item => item.run.id, () => new Running(desk)));
     this.people = section(this.el, 'Your agents');
     this.agents = this.addChild(new Rows<PersonInfo>(this.people.body, item => item.id, () => new Person(desk)));
     const finished = section(this.el, 'Finished');
@@ -166,6 +169,12 @@ export class Overview extends Pane {
     this.waiting(held);
     this.notice.toggle(blocked && !!(held.length || finished.some(r => r.run.changes.some(c => c.canUndo))));
     this.history(finished);
+    const waits = held.filter(item => !item.space).length;
+    fill(this.counts, [waits, working.length, finished.length], () => {
+      const tally: [Badge, number, string][] = [['needs', waits, waits === 1 ? 'needs you' : 'need you'], ['working', working.length, 'running'], ['done', finished.length, 'finished']];
+      for (const [state, n, words] of tally) badge(this.counts.createSpan({ text: n + ' ' + words }), n ? state : 'idle');
+    });
+    this.counts.toggle(!!view.runs.length);
     this.people.show(view.agents.length);
     const agents = new Map<string, PersonInfo>(view.agents.map(a => [a.id, {
       id: a.id, name: a.name, job: a.problem || a.job, status: statusOf(a), archived: false, agent: a,
@@ -189,8 +198,13 @@ export class Overview extends Pane {
       person.status = states.filter(Boolean).join(' · ')
         || (last && person.status === 'Idle' ? (last.state === 'done' ? 'Finished' : RUN_STATES[last.state]) + ' · ' + when(last.startedAt, true) : person.status);
       person.run = run;
+      person.state = count ? 'needs' : run ? 'working' : last && person.agent?.enabled && !person.agent.problem
+        ? last.state === 'done' ? 'done' : 'failed' : 'idle';
       (person.archived ? past : people).push(person);
     }
+    // Most urgent first. Within a group the saved order stays.
+    const rank: Record<Badge, number> = { needs: 0, working: 1, failed: 2, done: 2, idle: 3 };
+    people.sort((a, b) => rank[a.state!] - rank[b.state!]);
     this.agents.set(people);
     this.archive.show(past.length);
     this.past.set(past);
@@ -206,6 +220,16 @@ function link(row: HTMLElement, desk: Desk, run: AgentRun, mark: string, descrip
   const info = open.createSpan({ cls: 'crosscheck-info' });
   taskTitle(info.createEl('strong'), run.task);
   info.createSpan({ cls: 'crosscheck-faint', text: runDetails(run, description) });
+  return info;
+}
+
+/** The first line a waiting change would take away or add, as it is. Review shows all of them. */
+function preview(change: AgentChange) {
+  const before = change.steps.map(s => s.before).find(t => t !== null)?.split('\n') ?? [];
+  const after = change.steps.map(s => s.after).find(t => t !== null)?.split('\n') ?? [];
+  if (change.kind === 'move') return '';
+  const gone = before.find(line => line.trim() && !after.includes(line)), added = after.find(line => line.trim() && !before.includes(line));
+  return markedText(gone !== undefined ? 'Removes: ' + gone.trim() : added !== undefined ? 'Adds: ' + added.trim() : '');
 }
 
 export class Waiting extends Row<Shown> {
@@ -228,7 +252,11 @@ export class Waiting extends Row<Shown> {
       if (this.inThread) {
         icon(this.line, 'circle-alert');
         this.line.createSpan({ cls: 'crosscheck-info', text: label });
-      } else link(this.line, this.desk, run, 'circle-alert', label);
+      } else {
+        const what = preview(change);
+        const info = link(this.line, this.desk, run, 'circle-alert', label);
+        if (what) info.createSpan({ cls: 'crosscheck-preview', text: what });
+      }
       const review = button(this.line, { text: 'Review', action: 'review', run: () => {
         const open = review.getAttribute('aria-expanded') !== 'true';
         review.setAttr('aria-expanded', String(open));
@@ -262,7 +290,9 @@ class Finished extends Row<Past> {
       const mark = run.state === 'stopped' ? 'circle-stop' : issue || run.state !== 'done' ? 'circle-alert' : undone ? 'undo-2' : 'check';
       const description = run.state !== 'done' ? RUN_STATES[run.state] + ' · ' + summary(run)
         : summary(run) || 'No record of changes.';
-      link(this.el, this.desk, run, mark, description);
+      const info = link(this.el, this.desk, run, mark, description);
+      const files = run.changes.filter(c => c.state === 'applied').map(c => markedText(pathOf(c)));
+      if (files.length) info.createSpan({ cls: 'crosscheck-files', text: 'Files changed: ' + files.join(', ') });
       this.undo = undefined;
       if (run.changes.some(c => c.canUndo)) {
         this.undo = button(this.el, { text: 'Undo run', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo-run', run: e => this.actions.undo(run, e.currentTarget as HTMLElement) });
@@ -288,7 +318,7 @@ class Running extends Row<{ run: AgentRun; seconds: number }> {
   }
 }
 
-interface PersonInfo { id: string; name: string; job: string; status: string; archived: boolean; agent?: AgentView; run?: AgentRun }
+interface PersonInfo { id: string; name: string; job: string; status: string; archived: boolean; agent?: AgentView; run?: AgentRun; state?: Badge }
 
 /** One agent: what it is doing, and the ways to open it, give it a task or stop it. Nothing here sends anything. */
 class Person extends Row<PersonInfo> {
@@ -301,16 +331,17 @@ class Person extends Row<PersonInfo> {
   private place!: Place;
   private run?: AgentRun;
   constructor(private desk: Desk) { super(); }
-  draw({ id, name, job, status, archived, agent, run }: PersonInfo) {
+  draw({ id, name, job, status, archived, agent, run, state = 'idle' }: PersonInfo) {
     this.place = { kind: archived ? 'archive' : 'task', id };
     this.run = run;
     this.link.dataset.place = this.place.kind + ':' + id;
-    fill(this.link, [name, job, status], () => {
+    this.el.dataset.state = state;
+    fill(this.link, [name, job, status, state], () => {
       icon(this.link, archived ? 'archive' : 'bot');
       const info = this.link.createSpan({ cls: 'crosscheck-info' });
       info.createEl('strong', { text: name });
       if (job) info.createSpan({ cls: 'crosscheck-faint', text: job });
-      this.link.createSpan({ cls: 'crosscheck-agent-time', text: status });
+      badge(this.link.createSpan({ cls: 'crosscheck-agent-time', text: status }), state);
       icon(this.link, 'chevron-right');
     });
     this.task.toggle(!run && !!agent && !agent.problem);
