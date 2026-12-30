@@ -71,6 +71,33 @@ test('a profile without a sign that it is his starts left out, and his own name 
   assert.deepEqual((await suggested({ 'JOSÉ ruiz.md': 'x', 'Jose Ruizo.md': 'x' }, { me: ['jose Ruiz'] })).list, [included('JOSÉ ruiz.md', named)]);
 });
 
+test('a property that only names him says nothing, unless the note is a profile', async () => {
+  const him = ['owner: me', 'owner: Mira Sandoval', 'person: me', 'person: "[[Me]]"', 'person: Mira Sandoval', 'name: me', 'name: Mira Sandoval', 'tags: [me, work]', 'category: self', 'type: me', 'tags: [my-resume]'];
+  for (const one of him) for (const path of ['Fix the shed.md', 'Meeting on Friday.md', 'Company profile.md']) assert.deepEqual((await suggested({ [path]: `---\n${one}\n---\nx` }, { me: ME })).list, [], `${path} ${one}`);
+  for (const one of him) assert.deepEqual((await suggested({ 'Profile.md': `---\n${one}\n---\nx` }, { me: ME })).list, [included('Profile.md')], one);
+  assert.deepEqual((await suggested({ 'Text.md': '---\ntype: profile\nowner: me\ntitle: Profile\n---\nx', 'More.md': '---\ntags: [cv]\naliases: [CV]\nowner: me\n---\nx' })).list.map(one => one[2]), ['other-person', 'other-person']);
+  for (const me of [undefined, ME]) assert.deepEqual((await suggested({ 'Anna Lee.md': '---\nperson: true\n---\nx', 'Boiler.md': '---\nowner: me\n---\nx' }, { me })).list, []);
+  // These say it alone, and a plain yes only for "self".
+  for (const one of ['about: me', 'about: "[[Me]]"', 'self: true', 'self: me', 'tags: [about-me]', 'type: about me']) assert.deepEqual((await suggested({ 'Plain text.md': `---\n${one}\n---\nx` })).list, [included('Plain text.md')], one);
+  for (const one of ['about: true', 'owner: true', 'person: true', 'name: true', 'self: false', 'about: boats']) assert.deepEqual((await suggested({ 'Plain text.md': `---\n${one}\n---\nx` })).list, [], one);
+});
+
+test('a note about him that was saved from a website starts left out', async () => {
+  const web = '---\nsource: https://example.org/anna\n---\nx', reason = 'saved from a website, so it may not be about you';
+  for (const path of ['About me.md', 'My CV.md', 'Mira Sandoval.md', 'CV Mira Sandoval.md']) assert.deepEqual((await suggested({ [path]: web }, { me: ME })).list, [unsure(path, reason)], path);
+  assert.deepEqual((await suggested({ 'About me.md': 'My page is https://example.org' })).list, [included('About me.md')]);
+  assert.deepEqual((await suggested({ 'People/About me.md': web })).list, [other('People/About me.md')]);
+});
+
+test('an unclear note that he added stays included with the next question', async () => {
+  const { finder, notes: [profile] } = await suggested({ 'Profile.md': 'I sail.' }), { path, print, state, why } = profile!;
+  assert.deepEqual([state, why], ['left-out', 'unsure']);
+  for (const more of [{ added: [{ path, print }] }, { last: [{ path, print }] }]) for (const question of [ASK, 'What about boats?']) {
+    const { notes } = await finder.find(asking(question, more));
+    assert.deepEqual(notes.map(n => [n.path, n.state, n.why]), [[path, 'included', undefined]]);
+  }
+});
+
 test('without his name nobody guesses it', async () => {
   const files = { 'About me.md': 'x', 'CV Mira Sandoval.md': 'x', 'Mira Sandoval.md': 'I am Mira Sandoval.' };
   for (const me of [undefined, [], ['', ' ', 'M'], [undefined as unknown as string], 'Mira' as unknown as string[]]) assert.deepEqual((await suggested(files, { me })).list, [included('About me.md'), other('CV Mira Sandoval.md')]);

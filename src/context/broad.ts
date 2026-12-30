@@ -1,4 +1,5 @@
 import { opening } from './gate';
+import { originOf } from './index';
 import { words } from './words';
 
 const START = String.raw`^\s*(?:(?:hey|hi|hello|ok|okay|so|well|hallo|also)[,\s]+)?(?:(?:please|bitte)[,\s]+)?(?:(?:can|could|would) you\s+|(?:kannst|könntest|koenntest) du\s+)?(?:(?:please|bitte)\s+)?`;
@@ -29,8 +30,11 @@ const THINGS = set('company customer user color colour browser project team prod
 const OTHERS = set('person persons people contact contacts client clients customer customers friend friends family colleague colleagues candidate candidates relative relatives crm kontakt kontakte personen leute menschen kunde kunden freund freunde familie kollege kollegen bewerber');
 const PLAIN = set('notes note meeting meetings talk talks letter letters plan plans goals list ideas journal diary work home life notizen plane ziele');
 
+// A tag "me" is on many notes, one that says "about me" only on those that are.
+const ME = set('me myself self ich'), ABOUT_HIM = new Set(OWN.slice(0, 6));
+
 /** What the name and the properties of a note say about whose it is. Its text says nothing here, because anyone can have written it. */
-export interface Card { names: string[]; kinds: string[]; name: string[]; mine: boolean; person: boolean }
+export interface Card { names: string[]; kinds: string[]; name: string[]; /** It says that it is about him. */ mine: boolean; /** It names him, which says so only in a profile: a task can have `owner: me` too. */ hints: string[]; person: boolean; /** Saved from a website, where "About me" is about whoever wrote it. */ saved: boolean }
 
 const value = (s: string) => s.trim().replace(/^["'](.*)["']$/, '$1').replace(/^\[\[([^\]|]*)(?:\|[^\]]*)?\]\]$/, '$1').trim();
 function properties(text: string) {
@@ -46,10 +50,13 @@ function properties(text: string) {
 
 export function cardOf(path: string, text: string): Card {
   const all = properties(text), of = (...keys: string[]) => keys.flatMap(key => all.get(key) ?? []);
-  const kinds = of('type', 'category', 'categories', 'kind', 'class', 'tag', 'tags').map(kind => words(kind).join(' ')), folders = path.split('/').slice(0, -1);
+  const plain = (list: string[]) => list.map(one => words(one).join(' ')), kinds = plain(of('type', 'category', 'categories', 'kind', 'class', 'tag', 'tags')), folders = path.split('/').slice(0, -1);
+  // A piece cut from a text keeps the whole text in memory, so what stays is copied.
+  const copy = (list: string[]) => list.map(one => Buffer.from(one).toString());
   return {
-    names: [path.split('/').at(-1)!.replace(/\.md$/i, ''), ...of('title', 'alias', 'aliases')].filter(name => name.length < 200).slice(0, 20), kinds, name: of('name', 'full name', 'person'),
-    mine: kinds.some(kind => ['me', 'about me', 'self', 'myself', 'ich'].includes(kind)) || of('about', 'self', 'person', 'owner', 'name').some(said => /^(?:me|myself|self|ich|true)$/i.test(said)),
+    names: copy([path.split('/').at(-1)!.replace(/\.md$/i, ''), ...of('title', 'alias', 'aliases')].filter(name => name.length < 200).slice(0, 20)), kinds: copy(kinds), name: copy(of('name', 'full name', 'person')), saved: originOf(text) === 'website',
+    mine: kinds.some(kind => ABOUT_HIM.has(kind)) || plain(of('about', 'self')).some(said => ME.has(said)) || plain(of('self')).includes('true'),
+    hints: copy([...of('owner', 'person', 'name', 'full name'), ...kinds.filter(kind => ME.has(kind) || OWN.includes(kind))]),
     person: folders.some(folder => words(folder).some(word => OTHERS.has(word))) || kinds.some(kind => kind.split(' ').some(word => OTHERS.has(word))) || ['relationship', 'relation', 'how we met', 'met', 'contact'].some(key => all.has(key)),
   };
 }
@@ -61,8 +68,7 @@ export const OTHER = 'May be about someone else';
 export function whose(card: Card, me: readonly string[] = []): Whose | undefined {
   const own = (Array.isArray(me) ? me : []).filter(name => typeof name === 'string').map(name => words(name).join(' ')).filter(name => name.length > 1);
   const is = (name: string) => own.includes(words(name).join(' '));
-  let sure = card.mine || card.name.some(is), card_ = card.kinds.some(kind => CARD.has(kind)), named = false, other = card.person || card.name.some(name => !is(name) && !/^(?:me|myself|self|ich|true)$/i.test(name)), clear = true;
-  if (card.kinds.some(kind => OWN.includes(kind))) sure = true;
+  let sure = card.mine, card_ = card.kinds.some(kind => CARD.has(kind)), named = false, other = card.person || card.name.some(name => !is(name) && !/^(?:me|myself|self|ich|true)$/i.test(name)), clear = true;
   card.names.forEach((name, i) => {
     const title = words(name).join(' ');
     if (OWN.includes(title)) { sure = true; return; }
@@ -83,8 +89,10 @@ export function whose(card: Card, me: readonly string[] = []): Whose | undefined
     if (!without.length) return;
     if (mine.length) clear = false;
   });
+  if (card_ && card.hints.some(hint => is(hint) || ME.has(words(hint).join(' ')) || OWN.includes(words(hint).join(' ')))) sure = true;
   if (!sure && !card_ && !named) return;
   if (other) return { mine: false, why: 'other-person', reason: OTHER };
+  if (card.saved && (sure || (named && (clear || card_)))) return { mine: false, why: 'unsure', reason: 'saved from a website, so it may not be about you' };
   if (sure) return { mine: true, reason: 'looks like a note about you' };
   if (named && (clear || card_)) return { mine: true, reason: 'has your name in its title' };
   return { mine: false, why: 'unsure', reason: named ? 'has your name in its title' : 'looks like a profile, but nothing says whose' };
