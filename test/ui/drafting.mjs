@@ -450,6 +450,95 @@ try {
     assert.deepEqual(await askedOf(), ['own-00000004']);
   });
 
+  for (const other of ['right', 'middle']) for (const first of ['left', other]) {
+    await check(`Ask merge: two buttons, ${first} then ${first === 'left' ? other : 'left'}, the model changes`, async () => {
+      await router();
+      const button = at('[data-action="ask-draft"]');
+      await button.hover();
+      await page.mouse.down({ button: first });
+      await page.mouse.down({ button: first === 'left' ? other : 'left' });
+      await t(() => { window.t.models['own-00000004'] = 'kayak-green'; window.t.tell(); });
+      await page.clock.fastForward(900);
+      await button.hover();
+      await page.mouse.up();
+      await page.mouse.up({ button: other });
+      assert.deepEqual(await askedOf(), []);
+      assert.match(await spoken(), /This press sent nothing\. Press Ask again\./);
+      await press('ask-draft');
+      assert.deepEqual(await askedOf(), ['own-00000004']);
+    });
+  }
+
+  await check('Ask merge: a fresh left press after a change while only right was held', async () => {
+    await router();
+    const button = at('[data-action="ask-draft"]');
+    await button.hover();
+    await page.mouse.down({ button: 'right' });
+    await t(() => { window.t.models['own-00000004'] = 'kayak-green'; window.t.tell(); });
+    await page.clock.fastForward(900);
+    const shown = await exactText();
+    await button.hover();
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.mouse.up({ button: 'right' });
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+    assert.equal(await t(() => window.t.asked[0].prompt), shown);
+  });
+
+  for (const other of ['right', 'middle']) await check('Ask merge: two buttons, release left outside while holding ' + other, async () => {
+    await router();
+    const button = at('[data-action="ask-draft"]');
+    await button.hover();
+    await page.mouse.down();
+    await page.mouse.down({ button: other });
+    await field('wish').hover();
+    await page.mouse.up();
+    await page.mouse.up({ button: other });
+    assert.deepEqual(await askedOf(), []);
+    await pointerClick(button, 9);
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+  });
+
+  for (const blurred of [false, true]) await check('Ask merge: release without a known start, earlier blur ' + blurred, async () => {
+    await router();
+    const button = at('[data-action="ask-draft"]');
+    if (blurred) {
+      await button.dispatchEvent('pointerdown', { pointerId: 8 });
+      await t(() => window.dispatchEvent(new Event('blur')));
+    }
+    await button.dispatchEvent('pointerup', { pointerId: 3, button: 0 });
+    await pointerClick(button, 3);
+    assert.deepEqual(await askedOf(), []);
+    assert.equal(await spoken(), 'This press sent nothing. Press Ask again.');
+    await rest();
+    await pointerClick(button, 3);
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+  });
+
+  await check('Ask merge: after a refused release, two presses on the label and icon both work', async () => {
+    await router();
+    const button = at('[data-action="ask-draft"]');
+    await button.dispatchEvent('pointerup', { pointerId: 1 });
+    await pointerClick(button, 1);
+    assert.deepEqual(await askedOf(), []);
+    await shot('draft-unmatched-release');
+    await t(() => { window.t.ai.broken = 'No answer.'; });
+    await rest();
+    await button.locator('span').click();
+    await has(/No answer\./);
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+    // Ask has a label only. Give it a nested icon too.
+    await button.evaluate(el => {
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('width', '14');
+      icon.setAttribute('height', '14');
+      el.prepend(icon);
+    });
+    await rest();
+    await button.locator('svg').click();
+    assert.deepEqual(await askedOf(), ['own-00000004', 'own-00000004']);
+  });
+
   await check('Ask merge: another pointer is cancelled while the mouse is held', async () => {
     await router();
     const button = at('[data-action="ask-draft"]');

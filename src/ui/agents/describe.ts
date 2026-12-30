@@ -207,7 +207,12 @@ export class Describe extends Component {
     const actions = el.createDiv({ cls: 'crosscheck-actions' });
     this.ask = button(actions, { text: 'Ask', cls: 'crosscheck-main', action: 'ask-draft', run: () => { void this.send(); } });
     const begin = () => performance.now() - (this.since.get(this.ask) ?? -SETTLE) < SETTLE ? -1 : this.revision;
-    this.ask.addEventListener('pointerdown', e => { if (e.button === 0) this.down = { id: e.pointerId, revision: begin() }; });
+    // While another button is held, pressing and releasing the left button both come as pointermove.
+    const down = (e: PointerEvent) => {
+      if (e.button === 0 && (e.type === 'pointerdown' || (e.buttons & 1))) this.down = { id: e.pointerId, revision: begin() };
+    };
+    this.ask.addEventListener('pointerdown', down);
+    this.ask.addEventListener('pointermove', down);
     this.ask.addEventListener('pointercancel', e => { if (this.down?.id === e.pointerId) this.down = undefined; });
     this.ask.addEventListener('click', e => {
       // A keyboard or voice click never consumes a mouse press still in progress.
@@ -257,16 +262,27 @@ export class Describe extends Component {
     const { doc, win } = this.el;
     // The click belongs to this release. If it never comes, forget only this press.
     const up = (e: PointerEvent) => {
+      if (e.button !== 0 || (e.buttons & 1)) return;
+      if (!this.ask.contains(e.target as Node)) {
+        if (this.down?.id === e.pointerId) this.down = undefined;
+        return;
+      }
+      // A release with no known start is not a stand-alone voice click.
+      if (!this.down || this.down.blurred) this.down = { id: e.pointerId, revision: -1 };
       const down = this.down;
-      if (!down || e.pointerId !== down.id || e.button !== 0) return;
-      if (!this.ask.contains(e.target as Node)) this.down = undefined;
-      else win.setTimeout(() => { if (this.down === down) this.down = undefined; }, 350);
+      if (down.id === e.pointerId) win.setTimeout(() => { if (this.down === down) this.down = undefined; }, 350);
     };
     // An old release must still be refused, but a different voice click can work.
     const blur = () => { if (this.down) this.down.blurred = true; };
     doc.addEventListener('pointerup', up, true);
+    doc.addEventListener('pointermove', up, true);
     win.addEventListener('blur', blur);
-    return () => { blur(); doc.removeEventListener('pointerup', up, true); win.removeEventListener('blur', blur); };
+    return () => {
+      blur();
+      doc.removeEventListener('pointerup', up, true);
+      doc.removeEventListener('pointermove', up, true);
+      win.removeEventListener('blur', blur);
+    };
   }
 
   onunload() {
