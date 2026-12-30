@@ -82,11 +82,15 @@ export function correctMemory(book: MemoryBook, ctx: Context, id: string, curren
 }
 
 /** The confirmation before Forget: where the note goes and what can't be removed. */
-export function forgetQuestion(book: MemoryBook, id: string, name: string, deleted: DeletedFiles, done?: () => void) {
+export function forgetQuestion(book: MemoryBook, id: string, name: string, deleted: DeletedFiles, done?: () => void, state: 'approved' | 'changed' | 'missing' = 'approved') {
   const p = book.forgetPreview(deleted);
+  const text = state === 'changed'
+    ? `The file of "${name}" was changed or replaced since you approved it, so it stays where it is and is not moved to the trash. Crosscheck stops using this memory and removes it from its records.`
+    : state === 'missing' ? `No note was found for "${name}", so nothing is moved. Crosscheck stops using this memory and removes it from its records.`
+    : `"${name}" moves to ${p.where}. Crosscheck stops using it and removes it from its records.`;
   return {
-    title: 'Forget this memory?', text: `"${name}" moves to ${p.where}. Crosscheck stops using it and removes it from its records.`,
-    items: p.remains, more: 'Crosscheck can\'t remove these. If an AI or note suggests it again, you\'ll be told you forgot it.', action: 'Forget',
+    title: 'Forget this memory?', text,
+    items: state === 'approved' ? p.remains : p.remains.filter(r => !r.startsWith('The note itself')), more: 'Crosscheck can\'t remove these. If an AI or note suggests it again, you\'ll be told you forgot it.', action: 'Forget',
     run: async () => {
       try {
         const r = await book.forget(id, deleted); if (!r) return 'That memory is already gone.'; done?.();

@@ -117,15 +117,18 @@ export class MemoryBook {
   private approvedWords = new Map<string, Set<string>>();
   private noteApproved(id: string, hash: string) { const s = this.approvedWords.get(id) ?? new Set<string>(); s.add(hash); this.approvedWords.set(id, s); }
   /** Every memory Marc has, for the Forget list: also paused, changed, moved or missing ones, and while notes aren't ready. Never for sending. */
-  async forgetList(): Promise<{ id: string; text: string }[]> {
-    const out: { id: string; text: string }[] = [];
+  async forgetList(): Promise<{ id: string; text: string; state: 'approved' | 'changed' | 'missing' }[]> {
+    const out: { id: string; text: string; state: 'approved' | 'changed' | 'missing' }[] = [];
     for (const rec of this.records.file.memories) {
       let note: string | null = null;
       try { note = await this.vault.read(this.currentPath(rec)); } catch { note = null; }
       const body = note === null ? '' : noteBody(note);
       const ok = note !== null && approvedCopy(note, rec.hash, t => this.records.hash(t));
       const name = rec.path.slice(rec.path.lastIndexOf('/') + 1);
-      out.push({ id: rec.id, text: ok ? body : note === null ? `(note not found) ${name}` : `(changed since you approved it) ${name}` });
+      // A changed file is found by its file name and by the words it holds now; the old words are not kept anywhere.
+      const nowWords = body.split('\n')[0]!.slice(0, 80);
+      out.push({ id: rec.id, state: ok ? 'approved' : note === null ? 'missing' : 'changed',
+        text: ok ? body : note === null ? `(note not found) ${name}` : `(changed since you approved it) ${name}${nowWords ? `: ${nowWords}` : ''}` });
     }
     return out;
   }

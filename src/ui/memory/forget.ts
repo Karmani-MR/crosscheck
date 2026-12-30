@@ -2,7 +2,7 @@
 import { Modal, Notice, SuggestModal, type App } from 'obsidian';
 import type { DeletedFiles, MemoryBook } from '../../memory';
 import { forgetQuestion } from '../../memory/screens';
-type Item = { id: string; text: string };
+type Item = { id: string; text: string; state?: 'approved' | 'changed' | 'missing' };
 
 const firstLine = (t: string) => t.split('\n')[0]!.slice(0, 80);
 
@@ -18,7 +18,7 @@ class ForgetConfirm extends Modal {
   private pressed = false;
   constructor(app: App, private book: MemoryBook, private m: Item, private done: () => void, private deleted: DeletedFiles) { super(app); }
   onOpen() {
-    const q = forgetQuestion(this.book, this.m.id, firstLine(this.m.text), this.deleted, this.done);
+    const q = forgetQuestion(this.book, this.m.id, firstLine(this.m.text), this.deleted, this.done, this.m.state);
     this.modalEl.addClass('crosscheck-modal'); this.setTitle(q.title);
     const c = this.contentEl; c.createEl('p', { text: q.text });
     if (q.items.length) { const ul = c.createEl('ul'); for (const i of q.items) ul.createEl('li', { text: i }); c.createEl('p', { cls: 'crosscheck-faint', text: q.more }); }

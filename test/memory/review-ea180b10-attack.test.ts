@@ -195,3 +195,14 @@ test('the Forget list holds every memory, also changed or missing ones', async (
   assert.ok(list.some(i => /changed since you approved it/.test(i.text)));
   assert.ok(list.some(i => i.text === 'Sam likes made-up maps.'));
 });
+
+test('Forget\'s question for a changed file says it stays in place, and the list finds it by the words it holds now', async () => {
+  const { forgetQuestion } = await import('../../src/memory/screens');
+  const { book, files, path, id } = await setup();
+  files.set(path, UNRELATED);
+  const [item] = await book.forgetList();
+  assert.equal(item!.state, 'changed'); assert.ok(item!.text.includes('# Groceries'));
+  const q = forgetQuestion(book, id, 'x', 'local', undefined, item!.state);
+  assert.ok(/stays where it is/.test(q.text) && !/trash folder|system trash/.test(q.text));
+  assert.ok(/\.trash folder/.test(forgetQuestion(book, id, 'x', 'local').text), 'an approved copy names the local .trash when Obsidian is set to it');
+});
