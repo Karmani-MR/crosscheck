@@ -15,6 +15,7 @@ try {
     await store.setProvider('codex', { file });
     await vault.createFolder('Guide');
     await vault.create('Guide/Map.md', 'Original map.\n');
+    await vault.create('Guide/Pier.md', 'Meet at the pier.\u200b\n');
     const agents = store.agents;
     agents.turnOn(true);
     window.attempts = 0;
@@ -85,6 +86,26 @@ try {
     assert.ok(saved.ok, saved.message);
     await check(change + ' changed', () => start.click());
   }
+  // Leave the preview open, scroll away from it and select another note.
+  await page.evaluate(() => {
+    const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view;
+    view.containerEl.style.width = '300px';
+    const desk = view.containerEl.querySelector('.crosscheck-desk');
+    desk.style.height = '580px';
+    desk.scrollTop = desk.querySelector('.crosscheck-desk-main').scrollTop = 0;
+  });
+  if (await action('add-notes').count()) await action('add-notes').click();
+  await desk.locator('[data-note="Guide/Pier.md"]:visible').click();
+  if (await action('add-notes').count()) await action('add-notes').click();
+  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Meet at the pier.'));
+  assert.ok(await text.isVisible());
+  assert.ok(await text.evaluate(el => {
+    const host = el.closest('.crosscheck-desk');
+    const bar = host.querySelector('.crosscheck-run-bar');
+    return el.getBoundingClientRect().top >= Math.min(host.getBoundingClientRect().bottom, bar.getBoundingClientRect().top);
+  }));
+  await o.shot('check-offscreen');
+  await check('Note added with preview offscreen', () => start.click());
   assert.deepEqual(o.errors, []);
   assert.deepEqual(failures, []);
   console.log('passed');
