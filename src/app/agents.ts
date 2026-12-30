@@ -244,7 +244,7 @@ export class AgentRuns implements Agents {
       notes = distinct([...earlier.behind, ...job.preview.files.map(({ path }) => ({ path, identity: gate.identify(agent.grants, path) }))]);
     } catch (error) { return no(`${why(error)} Look at the text again.`); }
     const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '', from, notes };
-    try { log.save([...this.runs, run]); }
+    try { log.ready(); log.save([...this.runs, run]); }
     catch (error) { return no(`The run could not be recorded, so it was not started. ${why(error)}`); }
     this.runs = [...this.runs, run];
     const active: Active = { run, job, control, activity: '', written: [] };
@@ -524,7 +524,8 @@ export class AgentRuns implements Agents {
       message: active ? '' : [
         run.message, receipt && (entries.length || !spoke) && summary(receipt, run.stage === 'stopped' && !run.message),
         (refused || (receipt && !entries.length && spoke)) && `${UNCHANGED}.`,
-        run.stage === 'answered' && run.agentId && !spoke && !refused && UNSAID,
+        // Runs of 0.3.0 and before have no `from`: those agents were never asked to say it.
+        run.stage === 'answered' && run.from && run.agentId && !spoke && !refused && UNSAID,
         lost(run) ? 'The reply could not be read.' : run.replyLength && `The reply had ${run.replyLength.toLocaleString('en')} characters, so only its beginning was kept.`,
       ].filter(Boolean).join(' '),
       reply: active ? '' : run.reply ?? '', noteChanges, leftOut: keptOut(run),
@@ -580,13 +581,26 @@ function told(entry: Entry) {
 
 /** Without the characters that do not show, which could hide text from the user, and without halves of characters. What emoji and some scripts need stays. */
 function visible(text: string) {
-  const lines = text.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/\p{Cs}/gu, '');
-  let clean = '', from = 0;
-  for (const { index, length } of hiddenCharacters(lines)) { clean += lines.slice(from, index); from = index + length; }
-  return (clean + lines.slice(from)).trim();
+  let clean = text.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/\p{Cs}/gu, '').trim();
+  // Again until none is left: without the one between them, two others can stand together and count.
+  for (let found = hiddenCharacters(clean); found.length; found = hiddenCharacters(clean)) {
+    let rest = '', from = 0;
+    for (const { index, length } of found) { rest += clean.slice(from, index); from = index + length; }
+    clean = (rest + clean.slice(from)).trim();
+  }
+  return clean;
 }
-/** At most this long, and never through the middle of a character. */
-const cut = (text: string, length: number) => text.length > length ? text.slice(0, length).replace(/[\ud800-\udbff]$/, '') : text;
+const signs = new Intl.Segmenter('en');
+/** At most this long, never through the middle of what shows as one character, and with nothing hidden in it that was not hidden in the whole text. */
+export function cut(text: string, length: number) {
+  if (text.length <= length) return text;
+  const { index } = signs.segment(text).containing(length)!;
+  // Someone can pile up marks on one letter without end. Then the cut goes between two of them.
+  let kept = text.slice(0, length - index < 100 ? index : length).replace(/[\ud800-\udbff]$/, '');
+  const known = new Set(hiddenCharacters(text).map(it => it.index));
+  for (let torn; (torn = hiddenCharacters(kept).find(it => !known.has(it.index)));) kept = text.slice(0, torn.index);
+  return kept;
+}
 const minute = (time: number) => new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');
 
 function changeOf(entry: Entry): AgentChange {

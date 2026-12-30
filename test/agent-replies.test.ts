@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hiddenCharacters } from '../src/hidden';
+import { cut } from '../src/app/agents';
 import type { Plan } from '../src/app/agents-contract';
 import { monday, op, reply, says, test, text } from './agent-files/fixture';
 import { both, ids, refused, setup, value } from './agents-setup';
+import { AgentLog as Log030 } from './frozen/agent-log-0.3.0';
 
 type Setup = ReturnType<typeof setup>;
 const april = 'Archive/April.md';
@@ -87,6 +89,45 @@ test('Characters nobody can see are taken out of a reply, and an empty one is no
   assert.deepEqual([empty.reply, empty.message], ['', "The agent proposed no change. The agent didn't say whether it finished everything."]);
 });
 
+test('Taking out one character that does not show never leaves two others that then count', async t => {
+  const s = setup(t, () => says('Fine.')), id = s.on();
+  for (const [said, kept] of [
+    ...['\u200b', '\u202e', '\u2060'].map(between => [`Hi ا\u200c${between}\u200cا end`, 'Hi اا end']), ['Hi ا\u200d\u200b\u200d\u200b\u200dا end', 'Hi اا end'],
+    ['Go 👍\ufe0f\u200b\ufe0f now', 'Go 👍\ufe0f now'], ['葛\u{e0100}\u200b\u{e0101}', '葛\u{e0100}'], ['\u200b \ufeffHi\u2028\u200b', 'Hi'],
+  ] as const) {
+    const { run } = await again(s, id, () => says(said!));
+    assert.equal(run.reply, kept, JSON.stringify(said));
+    assert.deepEqual(hiddenCharacters(run.reply), []);
+  }
+});
+
+test('A cut never goes through an emoji, a flag or a joined letter, so it leaves nothing behind that does not show', () => {
+  const signs = ['🚣', '👩‍💻', '👩🏽‍💻', '👨‍👩‍👧', '1️⃣', '❤️‍🔥', '🇫🇷', '\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}', '葛\u{e0100}', 'e\u0301', 'ا\u200cا', 'ا\u200dا', 'PDF\u200cها', 'ก\u200bข', 'ក\u200bខ', 'ក្\u200dខ'];
+  for (const sign of signs) for (let at = 0; at <= sign.length; at++) {
+    const text = `ab${sign}cd`, kept = cut(text, 2 + at), said = JSON.stringify([sign, at, kept]);
+    assert.ok(text.startsWith(kept) && kept.length <= 2 + at && kept.length >= 2, said);
+    assert.deepEqual(hiddenCharacters(kept), [], said);
+    assert.doesNotMatch(kept, /\p{Cs}/u, said);
+  }
+  for (const sign of signs.slice(0, 8)) for (let at = 1; at < sign.length; at++) assert.equal(cut(`ab${sign}cd`, 2 + at), 'ab');
+  // What was hidden in the whole text still is, and still counts.
+  assert.equal(cut('a\u200b\u200bcd', 3), 'a\u200b\u200b');
+  // Marks piled on one letter do not take the whole text with them.
+  assert.equal(cut(`a${'\u0301'.repeat(30000)}`, 20000).length, 20000);
+});
+
+test('A long reply cut beside an emoji, a flag or a joined letter: nothing hidden is kept, sent or warned about', async t => {
+  const s = setup(t, () => says('Fine.')), id = s.on();
+  for (const [sign, inside] of [['\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}', 8], ['👩‍💻', 3], ['1️⃣', 2], ['ก\u200bข', 2]] as const) {
+    const { run } = await again(s, id, () => says(`${'x'.repeat(20000 - inside)}${sign}${'y'.repeat(50)}`));
+    assert.deepEqual(hiddenCharacters(run.reply), [], sign);
+    assert.ok(run.reply.length <= 20000 && run.reply.length >= 20000 - inside);
+    const { run: { id: short } } = await again(s, id, () => says(`${'x'.repeat(4000 - inside)}${sign}${'y'.repeat(50)}`));
+    const plan = planned(s, id, [short, run.id]);
+    assert.deepEqual([plan.invisible, hiddenCharacters(plan.text)], [[], []], sign);
+  }
+});
+
 test('A part of the task the agent left out: its own words stand beside what was done, or the run says that it said nothing', async t => {
   const task = 'Add Ana as the owner, make a note for June and delete the April note.', left = 'I did not propose to delete the April note, because it is only for reading.';
   const two = (p: string) => [op('append', { file: ids(p).file, text: '- Owner: Ana.' }), op('create', { folder: ids(p).folder, name: 'June.md', text: '# June' })];
@@ -158,6 +199,35 @@ test('A reply that cannot be kept is not used, and neither are its changes', asy
 });
 
 // A task without notes
+
+test('A change to a note that is only for reading is skipped with the reason, and the rest of the run goes on', async t => {
+  const file = (p: string, name: string) => new RegExp(` id="([^"]+)" name="${name}\\.md"`).exec(p)![1]!;
+  const add = (p: string) => op('append', { file: file(p, 'Monday'), text: '- Owner: Ana.' }), before = (s: Setup) => [s.read(april), statSync(s.path(april)).ino, statSync(s.path(april)).mtimeMs];
+  for (const bad of [
+    (p: string) => op('delete', { file: file(p, 'April') }), (p: string) => op('append', { file: file(p, 'April'), text: 'More.' }), (p: string) => op('replace', { file: file(p, 'April'), text: 'Else.' }),
+    (p: string) => op('move', { file: file(p, 'April'), folder: ids(p).folder, name: 'Moved.md' }),
+  ]) {
+    const s = setup(t, p => says('Done.', bad(p), add(p), bad(p))), was = before(s), { id, run } = await s.go([monday, april]);
+    assert.deepEqual(run.changes.map(c => c.state), ['conflict', 'applied', 'conflict']);
+    for (const skipped of [run.changes[0]!, run.changes[2]!]) {
+      assert.deepEqual([skipped.message, skipped.steps, skipped.reasons, skipped.canUndo], ['Skipped April.md: This note is only for reading.', [], [], false]);
+    }
+    assert.match(s.read(monday), /Owner: Ana/);
+    // Nothing is left to approve, and Undo does not reach it either.
+    refused(await s.agents.approve(run.id, run.version, 0), /./);
+    value(await s.agents.undo(run.id, run.version, { trash: true }));
+    assert.deepEqual(before(s), was);
+    assert.equal(s.exists('Shop/Moved.md'), false);
+    // The only change in an answer: refused with the same reason, and the reply stays.
+    const { run: alone } = await again(s, id, p => says('Done.', bad(p)), { notes: [monday, april] });
+    assert.deepEqual([alone.state, alone.reply, alone.noteChanges], ['failed', 'Done.', 'none']);
+    assert.match(alone.message, /This note is only for reading\. No notes were changed\./);
+    // A note that was never chosen still makes the whole answer unusable.
+    const { run: unknown } = await again(s, id, p => says('Done.', op('delete', { file: 'made-up' }), add(p)), { notes: [monday, april] });
+    assert.deepEqual([unknown.state, unknown.changes], ['failed', []]);
+    assert.deepEqual(before(s), was);
+  }
+});
 
 test('Without notes and folders a question can be asked, and any change in the answer is refused', async t => {
   const s = setup(t, () => says('Life jackets come first.')), only = { ...s.draft, folders: [{ path: 'Archive', edit: true, create: false }] };
@@ -389,6 +459,9 @@ for (const [what, change, reason] of [
   ['replaced by another note of that name', s => { renameSync(s.path(plan), s.path('Other/Plan.md')); s.write(plan, 'Plan'); }, /Plan\.md is not the same file/],
   ['replaced by a link', s => { renameSync(s.path(plan), s.path('Other/Plan.md')); symlinkSync(s.path('Other/Plan.md'), s.path(plan)); }, /can no longer read it/],
   ['protected now', s => { s.excluded.push(plan); }, /can no longer read it/],
+  ['turned into a Crosscheck page in place', s => s.write(plan, '---\ncrosscheck: 2\n---\nPlan'), /can no longer read it/],
+  ['made too large in place', s => s.write(plan, 'Paddles.\n'.repeat(15000)), /can no longer read it/],
+  ['made a binary file in place', s => s.write(plan, 'Plan\u0000'), /can no longer read it/],
   ['no longer a text the gate gives out', s => writeFileSync(s.path(plan), Buffer.from([0xff, 0xfe, 0])), /can no longer read it/],
 ] as [string, (s: Setup) => void, RegExp][]) {
   test(`A message stays out once a note behind it was ${what}, also on the press`, async t => {
@@ -553,6 +626,57 @@ test('A reply that is gone, changed or not a real file is not shown or sent. The
     rmSync(file, { force: true }); writeFileSync(file, good);
   }
   assert.equal(s.last(s.reopen()).reply, 'Hello.');
+});
+
+test('A folder of replies that is a link is neither read nor written, on loading, before a run and after an answer', async t => {
+  const s = setup(t, () => says('Hello.')), { id, runId } = await s.go(), other = join(s.dir, 'elsewhere'), names = readdirSync(repliesDir(s));
+  renameSync(repliesDir(s), other); symlinkSync(other, repliesDir(s));
+  const same = () => assert.deepEqual(readdirSync(other), names);
+  // No new run begins, and nothing is sent.
+  refused(s.agents.run(planned(s, id, [])), /not started\. The place for replies .* is not a folder of its own/);
+  assert.equal(s.asked(), 1); same();
+  s.close();
+  const next = s.reopen(), run = s.last(next), plan = planned(s, id, [runId], {}, next);
+  assert.deepEqual([next.get().on, run.reply, run.message], [true, '', 'No notes were changed. The reply could not be read.']);
+  assert.deepEqual([plan.earlier[0]!.reply, /Hello/.test(plan.text)], [false, false]);
+  // The user's own mark is still kept.
+  value(next.keepOut(runId, true)); value(next.keepOut(runId, false)); same();
+  // A folder of its own again: everything is back.
+  s.close(); rmSync(repliesDir(s)); renameSync(other, repliesDir(s));
+  const last = s.reopen();
+  assert.equal(s.last(last).reply, 'Hello.');
+  // Swapped while the agent works: the answer is not used, and nothing is written or cleaned up there.
+  s.next(p => says('Ana owns it.', op('append', { file: ids(p).file, text: '- Owner: Ana.' })));
+  value(last.run(planned(s, id, [], {}, last)));
+  await s.begun();
+  renameSync(repliesDir(s), other); symlinkSync(other, repliesDir(s));
+  s.release(); await s.over(last);
+  const failed = s.last(last);
+  assert.deepEqual([failed.state, failed.reply, failed.noteChanges], ['failed', '', 'none']);
+  assert.match(failed.message, /is not a folder of its own/);
+  assert.equal(s.read(monday), text); same();
+});
+
+test('The private folder can go back to 0.3.0 and forward again: nothing is lost, and what 0.3.0 did is never included', async t => {
+  const s = setup(t, p => says('Ana owns it now.', op('append', { file: ids(p).file, text: '- Owner: Ana.' }))), { id, runId, run } = await s.go();
+  value(s.agents.keepOut(runId, true));
+  s.close();
+  // 0.3.0 opens the list, and writes it again with a run of its own.
+  const old = new Log030(s.dir), runs = old.load();
+  assert.deepEqual([runs.length, runs[0]!.message, 'reply' in runs[0]!], [1, saved(s)[0].message, false]);
+  old.save([...runs, { id: 'from-0.3.0', agentId: id, revision: runs[0]!.revision, agent: 'Editor', task: 'Old task.', model: '', started: runs[0]!.started + 1, stage: 'answered', message: 'Changed 1 note.' }]);
+  const next = s.reopen(), [first, second] = [...next.get().runs].reverse();
+  assert.equal(next.get().on, true);
+  assert.deepEqual([first!.reply, first!.leftOut, first!.changes.length, first!.noteChanges], [run.reply, true, 1, 'some']);
+  assert.deepEqual([second!.id, second!.reply, second!.message], ['from-0.3.0', '', 'Changed 1 note.']);
+  value(next.keepOut(runId, false));
+  const plan = planned(s, id, [runId, 'from-0.3.0'], {}, next);
+  assert.deepEqual(plan.earlier.map(e => [e.run, e.included]), [['from-0.3.0', false], [runId, true]]);
+  assert.match(plan.text, /Ana owns it now\./);
+  assert.doesNotMatch(plan.text, /Old task/);
+  // The change made before is still undone by the newer version.
+  value(await next.undo(runId, first!.version, { trash: true }));
+  assert.equal(s.read(monday), text);
 });
 
 const historyOf = (s: Setup) => join(s.dir, readdirSync(s.dir).find(n => n.endsWith('-agents'))!);

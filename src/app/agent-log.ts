@@ -54,6 +54,13 @@ export class AgentLog {
   /** Never the ID itself: the list can be changed by hand, and must not lead to a file elsewhere. */
   private replyFile(id: string) { return path.join(this.replies, `${digest(id).slice(0, 32)}.json`); }
 
+  /** Throws if replies would be read or written somewhere else, through a link. */
+  ready() {
+    try { if (lstatSync(this.replies).isDirectory() && realpathSync.native(this.replies) === this.replies) return; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; }
+    throw new Error('The place for replies on this computer is not a folder of its own, for example because it is a link. Nothing was read or written there.');
+  }
+
   load(): SavedRun[] {
     const runs = readFile(this.file, UNREADABLE, []);
     if (!Array.isArray(runs) || !runs.every(r => r && [r.id, r.agentId, r.revision, r.agent, r.task, r.model, r.message].every(text)
@@ -64,6 +71,7 @@ export class AgentLog {
       delete run.reply;
       // One lost reply is no reason to keep agents off. The run says so.
       try {
+        this.ready();
         const reply = readFile(this.replyFile(run.id), UNREADABLE, null);
         if (typeof reply === 'string' && digest(reply) === run.replyHash) run.reply = reply;
       } catch { /* Shown without it. */ }
@@ -75,8 +83,9 @@ export class AgentLog {
   save(runs: SavedRun[]) {
     // First the new replies, so the list never names one that is not there.
     const fresh = new Map(runs.filter(r => r.reply && !r.replyHash).map(r => [r, digest(r.reply!)]));
+    // Before anything that could write or clean up there.
+    if (fresh.size) { this.ready(); mkdirSync(this.replies, { recursive: true, mode: 0o700 }); }
     try {
-      if (fresh.size) mkdirSync(this.replies, { recursive: true, mode: 0o700 });
       for (const run of fresh.keys()) saveFile(this.replyFile(run.id), run.reply);
       saveFile(this.file, runs.map(r => r.reply ? { ...r, reply: undefined, replyHash: r.replyHash ?? fresh.get(r) } : r));
     } catch (error) {

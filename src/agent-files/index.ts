@@ -183,7 +183,9 @@ export class FileGate {
       };
       const source = op.file === null ? undefined : snapshot.files.get(op.file);
       if (op.kind !== 'create') {
-        check(source?.grant.edit, 'Only selected, editable notes can be changed.');
+        check(source, 'Only selected, editable notes can be changed.');
+        // Never written: it gets no steps, here or later.
+        if (!source.grant.edit) return refuse(source.name, new Error('This note is only for reading.'));
         reserve(pathOf(source));
       }
       if (op.kind === 'create' || op.kind === 'move') {
