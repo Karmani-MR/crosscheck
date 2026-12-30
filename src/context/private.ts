@@ -10,7 +10,8 @@ import { opening } from './gate';
  * "Password? hunter", "[Password](hunter)", "The password is only hunter", two columns of backup codes, a second password
  * later in a sentence, wallet words and answers to security questions under other labels, letters of another alphabet that
  * look the same, and labels in languages that are not listed. `warnings` is the second net: whatever may hold a password
- * starts left out, so that he looks at the text first.
+ * starts left out, so that he looks at the text first. It misses a name and a password without any label, "u: ada p: otter77Q"
+ * and letters of another alphabet that look the same. No more patterns are added for these.
  */
 type Range = [number, number];
 export const HIDDEN = '[hidden]';
@@ -324,6 +325,30 @@ const LABELS = [
 const COLUMN = new RegExp(`^[\\s*_\`>]*(?:[^|\\t]{0,30}[ /&+,(])?${TELLS}[^|\\t]{0,20}$`, 'iu');
 const SHOWS = /\[hidden\]/g;
 
+// The second net only leaves a note out, so it may be wrong more often than the list of keys.
+const WALLET = '(?<!\\p{L})(?:(?:seed|wallet|recovery|mnemonic|backup)[ _-]?(?:words?|phrases?)|mnemonics?|wiederherstellungsw(?:ö|oe?)rter)', ANSWER = '(?<!\\p{L})(?:(?:security|secret)[ _-]questions?|sicherheitsfragen?)';
+const MORE = new RegExp(`(?:${TELLS}|${WALLET}|${ANSWER}|(?<!\\p{L})(?:wallets?|seeds?))(?![\\p{L}])`, 'giu');
+const IN_NAME_TOO = new RegExp(`(?:${WALLET}|${ANSWER})(?![\\p{L}])`, 'iu');
+// What a line is about, if one of these follows: "Password reset page", "Password is required".
+const SUBJECT = '(?:resets?|managers?|rules?|polic(?:y|ies)|pages?|fields?|flows?|habits?|hygiene|tips|cryptography|concepts?|ideas|figures|expires?|changes?|last|richtlinien?|vergessen)(?!\\p{L})', STATE = '(?:required|needed|wrong|incorrect|expired|changed|reset|saved|stored|missing|falsch|abgelaufen|gespeichert|beim)(?!\\p{L})';
+// "Password heronlake", "Password? heronlake", "[Password](heronlake)".
+const STARTS = new RegExp(`^${LEAD}[*_\\["'\`“„«(]{0,4}${TELLS}(?![ _-]${SUBJECT})`, 'iu'), SHORT = 6;
+// "The password for the shop is only heronlake", also in the middle of a long line.
+const IS = new RegExp(`${PASS}(?![\\p{L}])[*_"'\`”)\\]]{0,4}(?:[ \\t](?:for|of|to|at|für|zum|zur|vom|von)[ \\t][^\\n.:]{1,40}?)?[ \\t]{1,9}(?:is|are|was|ist|sind|war|lautet)(?![\\p{L}])(?![ \\t]${STATE})`, 'iu');
+const LOGIN_PASS = /(?<!\p{L})log-?in(?!\p{L})[^\n]{0,60}?[ \t,;/]pass[ \t]{1,9}\S{1,100}[ \t]*$/iu;
+const LABEL_TOO = [
+  new RegExp(`(?:${WALLET}|${ANSWER})(?![\\p{L}])[*_"'\`”)\\]]{0,4}[ \\t]{0,5}(?:\\([^)\\n]{0,40}\\)[ \\t]{0,5})?(?::|=|\\?|→|[–—]|[ \\t]-[ \\t]|$)`, 'iu'),
+  new RegExp(`^[ \\t]*(?:>[ \\t]{0,4}){0,9}(?:\\[![^\\]\\n]{1,20}\\][+-]?[ \\t]*|#{1,6}[ \\t]+)[^\\n]{0,80}?(?:${WALLET}|${ANSWER})(?![\\p{L}])`, 'iu'),
+  new RegExp(`^${LEAD}[*_]{0,3}(?:[\\p{L}\\d'’.-]{1,30}[ \\t]){0,2}wallets?[*_]{0,3}[ \\t]*:?[*_]{0,3}[ \\t]*$`, 'iu'),
+];
+// Twelve words or more, as a wallet has them. A text in small letters looks the same, so only after one of these words.
+const TWELVE = /(?<!\p{L})(?:wallets?|seeds?)(?!\p{L})[^\n:=]{0,40}[:=][ \t]{0,9}(?:(?:\d{1,2}[.)][ \t]?)?[a-z]{3,8}[ \t,;]{1,3}){11}(?:\d{1,2}[.)][ \t]?)?[a-z]{3,8}(?!\p{L})/iu;
+const named = (name: string) => [IN_NAME, IN_NAME_TOO].some(shape => shape.test(name.replace(/_/g, ' ')));
+function mayTell(line: string) {
+  const start = line.slice(0, 600);
+  return (line.length < 200 && STARTS.test(line) && line.replace(ITEM, '').trim().split(/\s+/).length <= SHORT) || IS.test(line) || LOGIN_PASS.test(line) || TWELVE.test(line) || LABEL_TOO.some(label => label.test(start));
+}
+
 /** Whether a line that names a password does so as a label, or next to something with letters and digits. */
 function tells(line: string) {
   const start = line.slice(0, 600);
@@ -358,20 +383,21 @@ export interface Warnings {
 export function warnings(path: string, text: string): Warnings {
   const found = new Set<Detail>(), marked = new Map<number, number>(), name = path.split('/').at(-1)!.replace(/\.md$/i, '');
   for (const plain of plainly(`${name}\n${text}`)) for (const detail of details(plain.text)) found.add(detail);
-  let place = path.replace(/\.md$/i, '').split('/').some(part => hideKeys(part).keys > 0 || part.includes(HIDDEN) || plainly(part).some(plain => IN_NAME.test(plain.text.replace(/_/g, ' '))));
+  let place = path.replace(/\.md$/i, '').split('/').some(part => hideKeys(part).keys > 0 || part.includes(HIDDEN) || plainly(part).some(plain => named(plain.text)));
   const mark = (at: number) => { const from = text.lastIndexOf('\n', at - 1) + 1, end = text.indexOf('\n', at), to = end < 0 ? text.length : end; if (at >= 0) marked.set(from, text[to - 1] === '\r' && to > from ? to - 1 : to); };
   let known = -1;
   for (const m of text.matchAll(SHOWS)) if (m.index > known) { mark(m.index); known = text.indexOf('\n', m.index); if (known < 0) break; }
   for (const plain of plainly(text)) {
     let end = -1;
-    for (const m of plain.text.matchAll(TELL)) {
+    for (const m of plain.text.matchAll(MORE)) {
       if (m.index < end) continue;
       const from = plain.text.lastIndexOf('\n', m.index) + 1, stop = plain.text.indexOf('\n', m.index);
       end = stop < 0 ? plain.text.length : stop;
-      if (tells(plain.text.slice(from, end).replace(/\r$/, ''))) mark(plain.at(m.index));
+      const line = plain.text.slice(from, end).replace(/\r$/, '');
+      if (tells(line) || mayTell(line)) mark(plain.at(m.index));
     }
   }
-  for (const plain of plainly(opening(text) ?? '')) for (const [, key] of plain.text.matchAll(/^[ \t]{0,9}(?:- )?["']?([^\s:"'][^:\n]{0,60}):/gm)) if (IN_NAME.test(key!.replace(/_/g, ' '))) place = true;
+  for (const plain of plainly(opening(text) ?? '')) for (const [, key] of plain.text.matchAll(/^[ \t]{0,9}(?:- )?["']?([^\s:"'][^:\n]{0,60}):/gm)) if (named(key!)) place = true;
   if (marked.size || place) found.add('possible password');
   return { details: [...found], ...(marked.size && { passwordLines: [...marked].sort((a, b) => a[0] - b[0]).map(([from, to]) => ({ from, to })) }), ...(place && { passwordPlace: true as const }) };
 }

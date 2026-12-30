@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { isBroadAboutMe } from '../../src/context/broad';
+import { asBlock, Finder, type Ask } from '../../src/context/index';
+import { asking, WHOLE } from './rate';
+import { shelfOf } from './vault';
+
+const ASK = 'Tell me everything you know about me', ME = ['Mira Sandoval'];
+async function suggested(files: Record<string, string>, more: Partial<Ask> = {}, excluded: string[] = []) {
+  const shelf = shelfOf({ ...files }), finder = new Finder(shelf);
+  finder.use({ ...WHOLE, excluded });
+  await finder.ready();
+  const found = await finder.find(asking(ASK, more));
+  return { ...found, shelf, finder, list: found.notes.map(n => [n.path, n.state, n.why, n.reason]) };
+}
+const included = (path: string, reason = 'looks like a note about you') => [path, 'included', undefined, reason];
+const other = (path: string) => [path, 'left-out', 'other-person', 'May be about someone else'];
+const unsure = (path: string, reason = 'looks like a profile, but nothing says whose') => [path, 'left-out', 'unsure', reason];
+const links = (to: string, count: number, folder = 'Work') => Object.fromEntries(Array.from({ length: count }, (_, i) => [`${folder}/day ${i}.md`, `Call [[${to}]].`]));
+
+test('only a question about himself without a subject is a broad one, in English and German', () => {
+  for (const yes of ['Tell me everything you know about me', 'what do you know about me?', 'What do you remember about me', 'who am I?', 'Hey, who am i', 'describe me', 'Please describe me in three sentences.', 'Tell me about myself', 'summarise me', 'can you tell me what you know about me',
+    'Everything you know about me, please', 'What do my notes say about me?', 'Wer bin ich?', 'Was weißt du über mich?', 'was weisst du ueber mich', 'Erzähl mir alles, was du über mich weißt', 'Beschreibe mich bitte', 'Sag mir alles was du von mir weißt']) assert.ok(isBroadAboutMe(yes), yes);
+  for (const no of ['What do you know about me and the kayak shop?', 'who am I meeting on Friday?', 'describe me a heron', 'What did Anna say about me?', 'What do you know about metal?', 'Tell me about Mexico', 'Who am I to judge?', 'Was weißt du über Michael?', 'Wer bin ich für Anna?', 'What do you know about my work?',
+    'What am I working on?', 'tell me', 'about me', '', `who am i ${'x'.repeat(300)}`]) assert.ok(!isBroadAboutMe(no), no);
+  const start = performance.now();
+  for (const bad of [' '.repeat(1e6), 'tell me '.repeat(2e5), `${'please '.repeat(27)}x`, `who am i${' '.repeat(180)}x`]) isBroadAboutMe(bad);
+  assert.ok(performance.now() - start < 300);
+});
+
+test('with nothing marked, notes that say they are about him are suggested and start included', async () => {
+  const { broad, list, notes } = await suggested({ 'About me.md': 'I like maps.', 'Work/My CV 2026.md': 'Boat builder.', 'Bio.md': '---\nabout: me\n---\nShort.', 'Text.md': '---\naliases: [Über mich]\n---\nKurz.', 'Heron.md': 'A bird.' });
+  assert.equal(broad, true);
+  assert.deepEqual(list, [included('About me.md'), included('Bio.md'), included('Text.md'), included('Work/My CV 2026.md')]);
+  assert.ok(notes.every(n => n.from === 'self'));
+  assert.ok(asBlock(notes).includes('I like maps.'));
+});
+
+test('with one note marked, only that one comes and the question is not broad any more', async () => {
+  const files = { 'About me.md': 'I like maps.', 'Marked.md': 'I sail.' }, { finder } = await suggested(files), { print } = (await finder.open('Marked.md'))!;
+  const found = await finder.find(asking(ASK, { always: [{ path: 'Marked.md', print }] }));
+  assert.deepEqual([found.broad, found.notes.map(n => [n.path, n.from, n.state])], [false, [['Marked.md', 'always', 'included']]]);
+});
+
+test('without a fitting note the list is empty and the question stays broad', async () => {
+  const { broad, list } = await suggested({ 'Heron.md': 'About me: I am a heron. My name is Mira Sandoval. This is my resume.', 'Resume work on the boat.md': 'Paint.', 'Company profile.md': 'Text.' }, { me: ME });
+  assert.deepEqual([broad, list], [true, []]);
+});
+
+test('an excluded note about him is not read, named or suggested', async () => {
+  const { broad, list, refused, shelf } = await suggested({ 'Private/About me.md': 'SECRETLY', 'About me too.md': '---\ncrosscheck-context: false\n---\nx', 'Mira Sandoval.md': '---\ncrosscheck-context: false\n---\nx' }, { me: ME }, ['Private']);
+  assert.deepEqual([broad, list, refused, shelf.asked, shelf.linksOf], [true, [], [], [], []]);
+});
+
+test('a profile of someone else starts left out, whatever says so', async () => {
+  const files = { 'Resume Anna Berg.md': 'x', 'People/About me.md': 'x', 'About me.md': '---\ntype: person\n---\nx', 'Profile.md': '---\naliases:\n  - Anna Berg\n---\nx', 'CV.md': '---\nname: Anna Berg\n---\nx', 'Bio.md': '---\ntags: [contact]\n---\nx' };
+  for (const [path, text] of Object.entries(files)) assert.deepEqual((await suggested({ [path]: text }, { me: ME })).list, [other(path)], path);
+  // A folder full of them does not push out what may be his.
+  const many = Object.fromEntries('ABCDEFGH'.split('').map(x => [`Contacts/Resume ${x}nna Berg.md`, 'x']));
+  assert.deepEqual((await suggested({ ...many, 'Zoo/About me.md': 'x' })).list.map(one => one[1]), ['included', 'left-out', 'left-out']);
+});
+
+test('a note about him that also names someone else starts left out', async () => {
+  for (const path of ['About me and Anna Berg.md', 'Mira Sandoval and Anna Berg.md']) assert.deepEqual((await suggested({ [path]: 'x' }, { me: ME })).list, [other(path)], path);
+});
+
+test('a profile without a sign that it is his starts left out, and his own name is such a sign', async () => {
+  const files = { 'Profile.md': 'x', 'Resume.md': 'x', 'CV Mira Sandoval.md': 'x', 'Mira Sandoval.md': 'x', 'Letter to Mira Sandoval.md': 'x' }, named = 'has your name in its title';
+  assert.deepEqual((await suggested(files, { me: ME })).list, [included('CV Mira Sandoval.md', named), included('Mira Sandoval.md', named), unsure('Letter to Mira Sandoval.md', named), unsure('Profile.md'), unsure('Resume.md')]);
+  // Accents and capitals do not count, and a name inside another word does.
+  assert.deepEqual((await suggested({ 'JOSÉ ruiz.md': 'x', 'Jose Ruizo.md': 'x' }, { me: ['jose Ruiz'] })).list, [included('JOSÉ ruiz.md', named)]);
+});
+
+test('without his name nobody guesses it', async () => {
+  const files = { 'About me.md': 'x', 'CV Mira Sandoval.md': 'x', 'Mira Sandoval.md': 'I am Mira Sandoval.' };
+  for (const me of [undefined, [], ['', ' ', 'M'], [undefined as unknown as string], 'Mira' as unknown as string[]]) assert.deepEqual((await suggested(files, { me })).list, [included('About me.md'), other('CV Mira Sandoval.md')]);
+});
+
+test('his name stays out of the result and is not kept', async () => {
+  const { finder, notes } = await suggested({ 'About me.md': 'x', 'Profile.md': 'x' }, { me: ['Zebulon Quist'] });
+  assert.ok(!/zebulon|quist/i.test(JSON.stringify(notes) + JSON.stringify(finder)));
+});
+
+test('personal details and possible passwords leave a note about him out, too', async () => {
+  const { notes } = await suggested({ 'About me.md': 'Mail ada@example.org', 'My bio.md': 'Password heronlake' });
+  assert.deepEqual(notes.map(n => [n.state, n.why, n.personal]), [['left-out', 'personal', ['email address']], ['left-out', 'personal', ['possible password']]]);
+});
+
+test('a central note starts left out with the number of notes that link to it', async () => {
+  const { broad, list } = await suggested({ 'Heron Boats.md': 'Client.', 'Clients/Otter Ltd.md': 'x', 'Rare.md': 'x', ...links('Heron Boats', 7), ...links('Otter Ltd', 5, 'Other'), ...links('Rare', 4, 'Few') });
+  assert.deepEqual([broad, list], [true, [unsure('Heron Boats.md', '7 notes link to it'), ['Clients/Otter Ltd.md', 'left-out', 'other-person', 'May be about someone else, 5 notes link to it']]]);
+});
+
+test('links from excluded notes do not count and lead nowhere', async () => {
+  const files = { 'Heron Boats.md': 'x', ...links('Heron Boats', 4), ...links('Heron Boats', 9, 'Private'), 'No.md': '---\ncrosscheck-context: false\n---\n[[Heron Boats]]', 'Chat.md': '---\ncrosscheck: 1\n---\n[[Heron Boats]]' };
+  const few = await suggested(files, {}, ['Private']);
+  assert.deepEqual(few.list, []);
+  assert.ok(!few.shelf.linksOf.some(path => /Private|No\.md|Chat/.test(path)));
+  const { list, finder, shelf } = await suggested({ ...files, 'More.md': '[[Heron Boats]]' }, {}, ['Private']);
+  assert.deepEqual(list, [unsure('Heron Boats.md', '5 notes link to it')]);
+  // One of them says no since it was indexed.
+  shelf.files['More.md'] = '---\ncrosscheck-context: false\n---\n[[Heron Boats]]';
+  assert.deepEqual((await finder.find(asking(ASK))).notes, []);
+});
+
+test('what a note says now counts, not what it said when it was indexed', async () => {
+  const { finder, shelf } = await suggested({ 'Text.md': '---\ntitle: About me\n---\nx' });
+  shelf.files['Text.md'] = '---\ntitle: About me\ntype: person\n---\nx';
+  assert.equal((await finder.find(asking(ASK))).notes[0]!.why, 'other-person');
+  shelf.files['Text.md'] = 'x';
+  assert.deepEqual((await finder.find(asking(ASK))).notes, []);
+});
+
+test('at most five are suggested, notes he added stay, and removed ones do not come back', async () => {
+  const files = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`${i}/About me.md`, 'x']));
+  assert.equal((await suggested(files)).notes.length, 5);
+  const { list } = await suggested({ ...files, 'N.md': 'x' }, { added: [{ path: 'N.md' }], removed: ['0/About me.md'] });
+  assert.deepEqual(list.map(one => one[0]), ['N.md', ...[1, 2, 3, 4, 5].map(i => `${i}/About me.md`)]);
+});
+
+test('a broken list of notes stops the work, fails the search, and is tried again later', async () => {
+  const shelf = shelfOf({ 'A.md': 'heron' }), notes = shelf.notes;
+  let asked = 0, works = true;
+  shelf.notes = () => { asked++; if (!works) throw new Error('Private/x.md'); return notes(); };
+  const finder = new Finder(shelf);
+  finder.use({ ...WHOLE, excluded: [] });
+  await finder.ready();
+  works = false; asked = 0;
+  shelf.files['B.md'] = 'heron';
+  finder.changed('B.md');
+  await finder.ready();
+  await new Promise(done => setTimeout(done, 20));
+  assert.equal(asked, 1);
+  await assert.rejects(finder.find(asking('heron')), (error: Error) => !error.message.includes('Private') && !error.cause);
+  assert.equal(await finder.open('A.md'), undefined);
+  works = true;
+  assert.equal((await finder.find(asking('heron'))).building, true);
+  await finder.ready();
+  assert.deepEqual((await finder.find(asking('heron'))).notes.map(n => n.path), ['A.md', 'B.md']);
+  // Broken from the start, and a change brings it back.
+  works = false;
+  const late = new Finder(shelf);
+  late.use({ ...WHOLE, excluded: [] });
+  await late.ready();
+  works = true;
+  late.changed('A.md');
+  await late.ready();
+  assert.equal((await late.find(asking('heron'))).notes.length, 2);
+});
+
+test('a new note with a character that does not show in its path is found at once, and an excluded one is never opened', async () => {
+  const shelf = shelfOf({ 'A.md': 'otter' }), finder = new Finder(shelf), touched: string[] = [], read = shelf.read;
+  shelf.read = (path, may) => { touched.push(path); return read(path, may); };
+  finder.use({ ...WHOLE, excluded: ['Private'], missing: ['Private'] });
+  await finder.ready();
+  touched.length = 0;
+  const odd = 'He\u200bron.md', hidden = ['Private/x.md', 'Priv\u200bate/x.md', '.trash/x.md'];
+  for (const path of [odd, ...hidden]) { shelf.files[path] = 'heron'; finder.changed(path); }
+  await finder.ready();
+  assert.deepEqual([(await finder.find(asking('heron'))).notes.map(n => n.path), [...new Set(touched)]], [[odd], [odd]]);
+});

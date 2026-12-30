@@ -125,7 +125,8 @@ test('always relevant notes come first, only with the text he saw, and never for
   const marked = await finder.find(asking(ABOUT_ME, { always }));
   assert.deepEqual([marked.broad, marked.notes.map(n => [n.path, n.reason, n.state])], [false, [[path, 'always included', 'included']]]);
   const bare = await finder.find(asking(ABOUT_ME));
-  assert.deepEqual([bare.broad, bare.notes], [true, []]);
+  assert.deepEqual([bare.broad, bare.notes.map(n => [n.path, n.from, n.state])], [true, [[path, 'self', 'included']]]);
+  assert.deepEqual((await finder.find(asking(ABOUT_ME, { agent: { folders: ['Shop'] } }))).notes, []);
   assert.equal((await paths(finder, 'tandem kayak seats', { always }))[0], path);
   assert.ok(!(await paths(finder, 'tandem kayak seats', { always, agent: { folders: ['Shop'] } })).includes(path));
   assert.deepEqual((await finder.find(asking(ABOUT_ME, { always, removed: [path] }))).notes, []);
@@ -429,7 +430,7 @@ test('a note that may hold a password starts left out until he has seen this tex
   assert.deepEqual([cabin!.path, cabin!.state, cabin!.why, cabin!.personal, cabin!.hidden], ['Work/Cabin.md', 'left-out', 'personal', ['possible password'], 1]);
   assert.ok(!cabin!.reason.includes('otter77Q') && !cabin!.reason.includes('hidden'));
   assert.throws(() => asBlock([cabin!]), /left out/);
-  assert.deepEqual(saw.passwordLines!.map(({ from, to }) => saw.text.slice(from, to)), ['wifi password: [hidden]']);
+  assert.deepEqual(saw.passwordLines!.map(({ from, to }) => saw.text.slice(from, to)), ['Password heronlake', 'wifi password: [hidden]']);
   assert.deepEqual([cabin!.passwordLines, cabin!.passwordPlace, saw.personal], [saw.passwordLines, undefined, ['possible password']]);
   const named = (await finder.find(asking('otter', { added: [{ path: 'Passwords/Heron.md' }] }))).notes.find(n => n.path === 'Passwords/Heron.md')!;
   assert.deepEqual([named.state, named.passwordPlace, named.passwordLines], ['left-out', true, undefined]);

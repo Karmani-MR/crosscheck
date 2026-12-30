@@ -1,6 +1,7 @@
 import { digest } from '../agent-files/guard';
 import { Gate, judge, opening, type Bounds, type Kind } from './gate';
 import { chooseParts, type Part } from './parts';
+import { cardOf, isBroadAboutMe, OTHER, whose, type Card, type Whose } from './broad';
 import { hideKeys, unseen, warnings, type Detail, type Warnings } from './private';
 import { WordIndex } from './word-index';
 import { asked, stopped, words } from './words';
@@ -39,11 +40,13 @@ export interface Ask {
   written: Record<string, number>;
   /** For an agent: only these folders, and no always relevant notes. */
   agent?: { folders: string[] };
+  /** His name, as he typed it. Only to tell his notes from those about others: it is never kept, logged or part of an error. */
+  me?: string[];
   /** Characters for all notes together, if something else needs some of the room. Never more than LIMITS.all. */
   room?: number;
 }
 
-export type From = 'always' | 'added' | 'last' | 'named' | 'linked' | 'words';
+export type From = 'always' | 'added' | 'last' | 'named' | 'linked' | 'words' | 'self';
 export interface Found {
   /** For this computer only. */
   path: string;
@@ -51,7 +54,7 @@ export interface Found {
   from: From;
   reason: string;
   state: 'included' | 'left-out';
-  why?: 'personal' | 'changed' | 'unreadable' | 'no-room';
+  why?: 'personal' | 'changed' | 'unreadable' | 'no-room' | 'unsure' | 'other-person';
   personal: Detail[];
   /** The lines of the whole note, as `open` gives it, that may hold a password, and whether its name, folder or a property says so. For the screen only. */
   passwordLines?: Warnings['passwordLines'];
@@ -78,7 +81,7 @@ export interface Findings {
   /** The exclusions to confirm. For the screen only, never for an AI. */
   missing: string[];
   building: boolean;
-  /** A question about himself, and no note about him is marked. */
+  /** A question about himself, and no note about him is marked. The notes are then only a guess at which ones could be about him. */
   broad: boolean;
   notes: Found[];
   /** For the screen only, never for an AI: of the paths the caller handed in, those that may not be used. Nothing else about excluded notes is ever told. */
@@ -86,14 +89,15 @@ export interface Findings {
 }
 
 export const LIMITS = { suggested: 5, always: 3, notes: 10, note: 6000, all: 24000 };
-const LEAST = 300, SLICE = 8;
+// How many notes have to link to one before it counts as central, and how many of such notes are shown.
+const CENTRAL = 5, CENTRALS = 3, SOURCES = 100, OTHERS = 2;
+const LEAST = 300, SLICE = 8, NO_LIST = 'The list of notes in the vault could not be read.';
 const LINKED = 0.6, LINKING = 0.5, STEP = 0.2, HUB = 25;
 const WEAK_SHARE = 0.34, WEAK_SCORE = 0.5;
 
 const reasons = (path: string, text: string) => { const { details: personal, ...password } = warnings(path, text); return { personal, ...password }; };
 interface Read { name: string; text: string; hidden: number }
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
-const about = /\b(?:about|know) (?:me|myself)\b|\bwho am i\b|\b(?:über|ueber) mich\b|\bwer bin ich\b/i;
 
 /** Where a note says it comes from. */
 export function originOf(text: string): Found['origin'] {
@@ -106,6 +110,7 @@ export function originOf(text: string): Found['origin'] {
 
 export class Finder {
   private index = new WordIndex();
+  private cards = new Map<string, Card>();
   private gate?: Gate;
   private run = 0;
   private waiting = new Set<string>();
@@ -114,6 +119,8 @@ export class Finder {
   private empty = true;
   /** Whether the exclusions were compared with the vault since the last change. */
   private checked = false;
+  /** The vault's list could not be read. Then nothing is tried again until the next change or search. */
+  private broken = false;
   /** The vault's own list of notes at the last check. A path that is not exactly one of them is not read. */
   private there = new Set<string>();
 
@@ -124,7 +131,8 @@ export class Finder {
     this.forget();
     this.gate = undefined;
     try { this.gate = bounds && new Gate(structuredClone(bounds)); } catch { return; }
-    if (this.gate?.chosen) this.check();
+    // A search tries again, and says so if it still fails.
+    if (this.gate?.chosen) try { this.check(); } catch { /* broken is set */ }
   }
 
   close() { this.use(); }
@@ -133,7 +141,10 @@ export class Finder {
   changed(path: string) {
     if (!this.gate?.chosen) return;
     this.checked = false;
-    if (this.gate.allows(path)) this.waiting.add(path); else this.index.drop(path);
+    this.broken = false;
+    // The vault's list is from before this change. So `look` decides with a new one, by the path before anything of the note.
+    if (!this.gate.allows(path)) this.drop(path);
+    this.waiting.add(path);
     this.start();
   }
 
@@ -142,7 +153,7 @@ export class Finder {
 
   /** The whole text of one note as he may see it, for the moment before he adds or marks it. For an agent, only from its folders. */
   async open(path: string, only?: string[]): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[]; passwordLines?: Warnings['passwordLines']; passwordPlace?: true } | undefined> {
-    if (!this.gate?.chosen || this.check().length) return;
+    try { if (!this.gate?.chosen || this.check().length) return; } catch { return; }
     const run = this.run, read = await this.look(path, only);
     if (run !== this.run || typeof read === 'string') return;
     return { ...read, print: digest(read.text), unseen: unseen(read.name + read.text), ...reasons(path, read.text) };
@@ -150,9 +161,13 @@ export class Finder {
 
   /** The exclusions that name nothing. While there is one, nothing is known. Once there is none, everything is read again. */
   private check() {
-    this.there = new Set(this.shelf.notes());
+    let folders: string[], there: Set<string>;
+    // The error of the vault could name a note, so it is not passed on.
+    try { there = new Set(this.shelf.notes()); folders = [...this.shelf.folders()]; } catch { this.broken = true; throw new Error(NO_LIST); }
+    this.broken = false;
+    this.there = there;
     this.gate!.listed = this.there;
-    const missing = this.gate!.unsure([...this.shelf.folders(), ...this.there]);
+    const missing = this.gate!.unsure([...folders, ...this.there]);
     this.checked = true;
     if (missing.length) { if (!this.empty) this.forget(); this.waiting.clear(); this.checked = true; }
     else if (this.empty) {
@@ -163,18 +178,21 @@ export class Finder {
     return missing;
   }
 
+  private drop(path: string) { this.index.drop(path); this.cards.delete(path); }
+
   private forget() {
     this.run++;
     this.index = new WordIndex();
+    this.cards.clear();
     this.waiting.clear();
     this.there.clear();
     this.empty = true;
-    this.checked = false;
+    this.checked = this.broken = false;
   }
 
   private start() {
-    if (this.work || !(this.waiting.size || (this.gate?.chosen && !this.checked))) return;
-    const work = this.fill().finally(() => {
+    if (this.work || this.broken || !(this.waiting.size || (this.gate?.chosen && !this.checked))) return;
+    const work = this.fill().catch(() => { this.broken = true; }).finally(() => {
       if (this.work === work) this.work = undefined;
       this.start();
     });
@@ -185,14 +203,17 @@ export class Finder {
   private async fill() {
     const pause = this.options.pause ?? (() => new Promise<void>(done => setTimeout(done)));
     await null; // Many notes can change at once, and one check is enough for all of them.
-    if (this.gate?.chosen) this.check();
     let since = performance.now();
-    for (let path = this.first(); path !== undefined; path = this.first()) {
+    for (let path = this.first(); path !== undefined || !this.checked; path = this.first()) {
+      if (!this.gate?.chosen) return;
+      // What is waiting stays, if the list cannot be read. An exclusion that is gone clears it.
+      if (!this.checked) { this.check(); continue; }
+      if (path === undefined) return;
       this.waiting.delete(path);
       const run = this.run, read = await this.look(path);
       if (run === this.run) {
-        if (typeof read !== 'string') this.index.put(path, read.name, read.text);
-        else this.index.drop(path);
+        if (typeof read !== 'string') { this.index.put(path, read.name, read.text); this.cards.set(path, cardOf(path, read.text)); }
+        else this.drop(path);
       }
       if (performance.now() - since > SLICE) { await pause(); since = performance.now(); this.checked = false; }
     }
@@ -203,7 +224,7 @@ export class Finder {
   private async look(path: string, only?: string[]): Promise<Read | 'excluded' | 'unreadable'> {
     const gate = this.gate;
     try {
-      if (!gate?.allows(path, only) || (!this.checked && this.check().length)) return 'excluded';
+      if (!gate || (!this.checked && this.check().length) || !gate.allows(path, only)) return 'excluded';
       if (!this.there.has(path)) return 'unreadable';
       let kind: Kind = 'unreadable';
       const may = (properties: string | null | undefined) => { kind = judge(properties, this.options.parseYaml); return this.fits(kind, gate); };
@@ -225,12 +246,15 @@ export class Finder {
     return kind;
   }
 
+  /** Fails if the vault's list cannot be read, because an empty list would look as if nothing fitted. */
   async find(ask: Ask): Promise<Findings> {
     const none: Findings = { state: 'off', missing: [], building: false, broad: false, notes: [], refused: [] };
     const gate = this.gate;
     if (!gate?.chosen) return none;
     const missing = this.check();
     if (missing.length) return { ...none, state: 'confirm', missing };
+
+    this.start(); // After a failure something may still be waiting.
 
     // The gate of this run, because the finder can be closed or changed at every wait below.
     const run = this.run, building = !!this.work, only = ask.agent?.folders, may = (path: string) => gate.allows(path, only);
@@ -240,7 +264,7 @@ export class Finder {
     const room = ask.room ?? LIMITS.all;
     let left = room > 0 ? Math.min(room, LIMITS.all) : 0;
 
-    const take = async (path: string, from: From, reason: string, saw?: string, shown?: (read: Read) => boolean): Promise<boolean> => {
+    const take = async (path: string, from: From, reason: string, saw?: string, shown?: (read: Read) => boolean, about?: (read: Read) => Whose | undefined): Promise<boolean> => {
       if (seen.has(path) || removed.has(path)) return false;
       seen.add(path);
       const read = await this.look(path, only), handed = from === 'always' || from === 'added' || from === 'last';
@@ -248,7 +272,7 @@ export class Finder {
       if (typeof read === 'string') {
         // A note outside an agent's folders may still be used in chats.
         if (may(path) && this.index.has(path)) {
-          this.index.drop(path);
+          this.drop(path);
           // It may only have been in the middle of being saved.
           if (read === 'unreadable') { this.waiting.add(path); this.start(); }
         }
@@ -258,9 +282,13 @@ export class Finder {
         return true;
       }
       if (shown && !shown(read)) return false;
+      // By what it says now, not by what it said when it was indexed.
+      const him = about?.(read);
+      if (about && !him) return false;
+      if (him) reason = him.reason;
       const print = digest(read.text), { personal, ...password } = reasons(path, read.text), known = saw === print;
       const full = notes.length >= LIMITS.notes || left < Math.min(LEAST, read.text.length);
-      const why = from === 'always' && !known ? 'changed' as const : personal.length && !known ? 'personal' as const : full ? 'no-room' as const : undefined;
+      const why = him?.why === 'other-person' ? him.why : from === 'always' && !known ? 'changed' as const : personal.length && !known ? 'personal' as const : him?.why ? him.why : full ? 'no-room' as const : undefined;
       const chosen = chooseParts(read.text, Math.min(LIMITS.note, why ? LIMITS.note : left), weights);
       if (!why) left -= chosen.text.length;
       notes.push({ path, name: read.name, from, reason, state: why ? 'left-out' : 'included', ...(why && { why }), personal, ...password, ...chosen, size: chosen.text.length, whole: read.text.length, hidden: read.hidden, unseen: unseen(read.name + read.text), origin: originOf(read.text), print });
@@ -272,9 +300,17 @@ export class Finder {
     for (const { path, print } of ask.added) await take(path, 'added', 'added by you', print);
     for (const { path, print } of ask.last) await take(path, 'last', 'sent with your last question', print);
 
-    // A question about himself names no subject, so a search could only guess.
-    const self = !terms.size && about.test(ask.question);
-    if (!self) {
+    // A question about himself names no subject, so there is nothing to search for.
+    const self = isBroadAboutMe(ask.question);
+    if (self) {
+      if (!marked && !ask.agent) {
+        let taken = 0;
+        for (const { path, about } of await this.likely(ask, may, gate)) {
+          if (run !== this.run || taken >= LIMITS.suggested || notes.length >= LIMITS.notes) break;
+          if (await take(path, 'self', '', undefined, undefined, about)) taken++;
+        }
+      }
+    } else {
       let taken = 0;
       for (const { path, from, reason, terms: found } of await this.candidates(ask, terms, may, gate)) {
         if (run !== this.run || taken >= LIMITS.suggested || notes.length >= LIMITS.notes) break;
@@ -285,7 +321,36 @@ export class Finder {
     }
     // What may be used changed in the meantime, so nothing from before counts.
     if (run !== this.run) return this.find(ask);
+    if (this.broken) throw new Error(NO_LIST);
     return { state: 'ready', missing: [], building, broad: self && !marked && !ask.agent, notes, refused };
+  }
+
+  /** Notes that could be about him: first those that look like his, then those that may be about someone else, then what many notes link to. */
+  private async likely(ask: Ask, may: (path: string) => boolean, gate: Gate) {
+    const run = this.run, usable = (path: string) => this.index.has(path) && may(path) && path !== ask.chat && !ask.removed.includes(path);
+    const out: { path: string; about: (read: Read) => Whose | undefined; rank: number }[] = [], seen = new Set<string>();
+    for (const [path, card] of this.cards) {
+      const said = usable(path) && whose(card, ask.me);
+      if (said) { out.push({ path, about: read => whose(cardOf(path, read.text), ask.me), rank: said.mine ? 0 : said.why === 'unsure' ? 1 : 2 }); seen.add(path); }
+    }
+    // A folder of other people's resumes must not fill the list.
+    out.sort((a, b) => a.rank - b.rank || (a.path < b.path ? -1 : 1));
+    out.splice(out.filter(one => one.rank < 2).length + OTHERS);
+    if (out.length >= LIMITS.suggested) return out.slice(0, LIMITS.suggested * 2);
+    // Only links from notes that may be used themselves.
+    const from = new Map<string, string[]>();
+    for (const path of this.index.paths) if (usable(path)) for (const to of Object.keys(this.shelf.links(path))) if (to !== path && !seen.has(to) && usable(to)) from.set(to, [...(from.get(to) ?? []), path]);
+    let centrals = 0;
+    for (const [path, sources] of [...from].filter(([, all]) => all.length >= CENTRAL).sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1)).slice(0, CENTRALS * 2)) {
+      let links = 0;
+      // Their properties can be newer than the index.
+      for (const source of sources.slice(0, SOURCES)) { if (this.fits(await this.kind(source), gate)) links++; if (run !== this.run) return []; }
+      if (links < CENTRAL) continue;
+      const reason = `${links}${sources.length > SOURCES ? ' or more' : ''} notes link to it`;
+      out.push({ path, about: read => cardOf(path, read.text).person ? { mine: false, why: 'other-person', reason: `${OTHER}, ${reason}` } : { mine: false, why: 'unsure', reason }, rank: 3 });
+      if (++centrals >= CENTRALS) break;
+    }
+    return out;
   }
 
   private async candidates(ask: Ask, terms: Map<string, string>, may: (path: string) => boolean, gate: Gate) {

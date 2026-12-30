@@ -4,7 +4,7 @@ import { Gate, judge, opening } from '../../src/context/gate';
 import { chooseParts } from '../../src/context/parts';
 import { hideKeys, personalDetails, unseen, warnings } from '../../src/context/private';
 import { LIFE } from './people';
-import { cases, keep, lost, MISSED, missed } from './key-forms';
+import { cases, keep, lost, MISSED, missed, UNNOTICED, unnoticed } from './key-forms';
 import { WHOLE } from './rate';
 import { chance } from './vault';
 
@@ -238,6 +238,23 @@ test('a note that may hold passwords is noticed by one check, from its path and 
   assert.deepEqual(warnings('A.md', 'ada@example.org\n[hidden]').details, ['email address', 'possible password']);
   assert.deepEqual(personalDetails('Boats\nThe box says [hidden] today.'), ['possible password']);
   assert.deepEqual(warnings('Boats.md', 'Plain.'), { details: [] });
+});
+
+test('a password that is not hidden still leaves its note out, apart from the written limits', () => {
+  assert.deepEqual(unnoticed().map(([name]) => name).filter(name => !UNNOTICED.includes(name)), []);
+  const marked = (text: string) => (warnings('Note.md', text).passwordLines ?? []).map(({ from, to }) => text.slice(from, to)), long = 'We talked about boats. '.repeat(60);
+  for (const line of ['Password heronlake', 'Password? heronlake', '- Password, heronlake', '[Password](heronlake)', 'Kennwort reiher', 'login ada pass heronlake', `${long}The password for the shop is only heronlake`, 'Das Passwort für den Router ist reiher', '# Wallet', 'Recovery words', '## My seed words for the boat', 'Mnemonic: river',
+    'Wallet: river otter heron maple stone cloud amber field north plain light grass', 'Seed (old): 1. river 2. otter 3. heron 4. maple 5. stone 6. cloud 7. amber 8. field 9. north 10. plain 11. light 12. grass', 'Security question: first pet? Answer: heronlake', 'Sicherheitsfrage – reiher']) assert.deepEqual(marked(`One.\n${line}\nTwo.`), [line], line);
+  for (const line of ['Password reset page', 'The password is required.', 'Seeds: tomato, beans, kale', '# Seeds', 'Wallet: brown leather, 30 euros', 'I lost my wallet in the bus', 'He told us that the login page is slow and we will pass on it']) assert.deepEqual(marked(line), [], line);
+  for (const path of ['Seed words.md', 'Security questions/a.md']) assert.equal(warnings(path, 'Plain.').passwordPlace, true, path);
+});
+
+test('a note written to slow the second check down does not', () => {
+  for (const part of ['password ', 'password for ', 'wallet ', 'wallet: ', 'seed river ', 'login ', 'login pass ', 'security question ', 'password is ', '1. river ', '# wallet ', 'recovery ', '[password]( ', 'mnemonic (', 'password\n', 'wallet: river otter heron\n', 'seed 1. ']) {
+    const text = part.repeat(Math.ceil(1e6 / part.length)), start = performance.now();
+    warnings('Note.md', text);
+    assert.ok(performance.now() - start < 4000, `${part}: ${performance.now() - start}`);
+  }
 });
 
 test('a shortened note marks a missing heading and missing properties', () => {

@@ -45,12 +45,15 @@ export const keep = ['The key difference is 40 percent.', 'Key: C major', 'Key: 
 export const MISSED = ['user / password', 'password,', 'p:', 'question mark', 'is with ". "', 'passphrase is the', 'password is only', 'link', 'backup list 2 col', 'Wallet words', 'security answer', 'homoglyph', 'email newline', 'is a. b', 'login pass', 'title', 'url user:pw no scheme'];
 export const missed = () => cases.filter(([, text, secret]) => hideKeys(text).text.includes(secret));
 export const lost = () => keep.filter(text => hideKeys(text).keys);
-const left = (text: string) => warnings('Note.md', hideKeys(text).text).details.includes('possible password');
+const why = (text: string) => warnings('Note.md', hideKeys(text).text).details, left = (text: string) => why(text).includes('possible password');
+/** What gets through in a note that would start included. A change must not add to it. */
+export const UNNOTICED = ['user / password', 'p:', 'homoglyph'];
+export const unnoticed = () => missed().filter(([, text]) => !why(text).length);
 
 if (process.argv[1]?.endsWith('key-forms.ts')) {
-  for (const [name, text] of missed()) console.log('gets through', name, JSON.stringify(hideKeys(text).text), left(text) ? '(the note starts left out)' : '(NOT NOTICED)');
+  for (const [name, text] of missed()) console.log('gets through', name, JSON.stringify(hideKeys(text).text), why(text).length ? `(starts left out: ${why(text).join(', ')})` : '(NOT NOTICED)');
   for (const text of lost()) console.log('loses words', JSON.stringify(text), '->', JSON.stringify(hideKeys(text).text));
   for (const text of keep) if (left(text)) console.log('starts left out', JSON.stringify(text));
-  console.log(`${missed().length} of ${cases.length} get through, ${missed().filter(([, text]) => !left(text)).length} of them without a warning`);
+  console.log(`${missed().length} of ${cases.length} get through, ${missed().filter(([, text]) => !left(text)).length} of them without a warning about passwords, ${unnoticed().length} in a note that starts included`);
   console.log(`${lost().length} of ${keep.length} ordinary texts lose something, ${keep.filter(left).length} start left out`);
 }
