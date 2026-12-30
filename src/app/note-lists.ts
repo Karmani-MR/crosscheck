@@ -45,22 +45,27 @@ function writeLists(file: string, lists: Saved) {
  * The questions about exclusions that are open, and the exclusions he confirmed as missing. Only entries of the exclusion list, never a note's text.
  * They stand in a small file in the plugin's folder. Each computer has its own, because a synced vault must not let one answer for another. Which one is
  * this computer's stands in Obsidian's local storage, and that can be lost: after a crash in the first seconds, or in another copy of the vault.
- * So whatever is not certain can only make him answer again. Without any file it is the first day: he is asked about each exclusion that names nothing, but a
- * folder that was renamed and replaced by another of the same name is not noticed then.
+ * So whatever is not certain can only make him answer again. An ID without its file says that there were lists once, so he is asked about every exclusion.
+ * Only without an ID and without any file it is the first day: he is asked about each exclusion that names nothing, but a folder that was renamed and
+ * replaced by another of the same name is not noticed then.
  */
 export function noteLists(storage: Storage, folder: string) {
   const stored = (): string => { try { const id = storage.loadLocalStorage(KEY) as unknown; return typeof id === 'string' && NAME.test(nameOf(id)) ? id : ''; } catch { return ''; } };
-  let id = stored(), now: Saved | undefined, all = false, asked: string[] = [];
-  try {
-    const files = readdirSync(folder).filter(name => NAME.test(name));
-    if (id && files.includes(nameOf(id))) { now = readLists(path.join(folder, nameOf(id))); all = !now; }
-    else if (files.length) {
-      const others = files.map(name => readLists(path.join(folder, name)));
-      // Nobody knows what was in one that cannot be read. What was confirmed there does not count here.
-      all = others.includes(undefined);
-      asked = others.flatMap(one => one?.open ?? []);
+  let id = stored(), now: Saved | undefined, first: { all: boolean; asked: string[] } | undefined, unlisted = false;
+
+  /** What the files say at the first use. Fails if the folder cannot be read, because a file nobody saw could hold a question. */
+  const load = () => {
+    let files: string[];
+    try { files = readdirSync(folder).filter(name => NAME.test(name)); } catch { unlisted = true; throw new Error('The questions about exclusions could not be read.'); }
+    if (id && files.includes(nameOf(id))) {
+      const own = readLists(path.join(folder, nameOf(id)));
+      if (own && !unlisted) now = own;
+      return { all: true, asked: own?.open ?? [] };
     }
-  } catch { all = true; }
+    const others = files.map(name => readLists(path.join(folder, name)));
+    // Nobody knows what was in one that cannot be read, or in the one that this ID was made for. What was confirmed on another computer does not count here.
+    return { all: !!id || unlisted || others.includes(undefined), asked: others.flatMap(one => one?.open ?? []) };
+  };
 
   const save = ({ open, missing }: Saved) => {
     const next = { open: [...open], missing: [...missing] };
@@ -76,11 +81,15 @@ export function noteLists(storage: Storage, folder: string) {
     now = next;
   };
   return {
-    /** `excluded`: his exclusions as they are now, because sometimes he has to be asked about each of them. */
+    /** `excluded`: his exclusions as they are now, because sometimes he has to be asked about each of them. Fails if the folder cannot be read, and then nothing may be used. */
     read(excluded: string[]): Saved {
+      if (!now) first ??= load();
       if (now) return structuredClone(now);
       // Every question of another computer as it was written there, also if the list of now spells that entry otherwise or has it no more.
-      return { open: [...new Set([...all ? excluded : [], ...asked])], missing: [] };
+      const { all, asked } = first!, lists: Saved = { open: [...new Set([...all ? excluded : [], ...asked])], missing: [] };
+      // They are this computer's own from here on, or an answer on the other one would close them here too. Until that is saved they stay open, and each look tries again.
+      if (lists.open.length) try { save(lists); } catch { /* The next look. */ }
+      return lists;
     },
     /** Fails if it is not there afterwards. */
     save,

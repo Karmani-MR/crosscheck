@@ -11,7 +11,7 @@ import type { Who } from '../../src/context/contract';
 import { Finder, type Saved } from '../../src/context/index';
 import { withRaw } from '../../src/context/raw';
 import { NOT_SAVED } from '../../src/context/sentences';
-import { shelfOf, stampOf } from './vault';
+import { shelfOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' }, NONE: Saved = { open: [], missing: [] };
 const asking = { question: 'What about the kayak tour?', always: [], last: [], added: [], removed: [], written: {} };
@@ -37,7 +37,7 @@ const GONE = { 'Old/Diary.md': 'kayak MARKER-PRIVATE', 'Shop/Rain.md': 'A kayak 
 function start(app: Computer = computer(), files: Record<string, string> = { ...GONE }, limit?: number, excluded = ['Private']) {
   const shelf = shelfOf(files), hook: { stuck?: boolean } = {}, lists = noteLists(app, app.folder);
   let last = '', version = 0;
-  const below = withRaw({ ...shelf, stamp: stampOf(files), read: (path, may) => hook.stuck ? new Promise(() => {}) : shelf.read(path, may), version: () => { const now = Object.keys(files).join('\n'); if (now !== last) { last = now; version++; } return version; } });
+  const below = withRaw({ ...shelf, stamp: path => files[path], read: (path, may) => hook.stuck ? new Promise(() => {}) : shelf.read(path, may), version: () => { const now = Object.keys(files).join('\n'); if (now !== last) { last = now; version++; } return version; } });
   const finder = new Finder(below, { pause: async () => {}, save: next => { lists.save(next); }, ...(limit ? { limit } : {}) });
   const notes = new NotesConnector(finder, below, { bounds: () => ({ whole: true, folders: [], excluded, fixed: [], chats: false, ...lists.read(excluded) }), about: () => ({}), allowed: () => true, always: () => [], version: () => 0 });
   notes.refresh();
@@ -171,26 +171,58 @@ test('a damaged or unreadable file asks about every exclusion and gives out noth
     assert.deepEqual(app.lists(), { open: ['Letters'], missing: [] });
     await closed(start(app, { ...files }, undefined, excluded), ['Letters']);
   }
-  const app = start().app, undo = failing('readdirSync', refuse);
+  // A folder that cannot be listed: nothing may be used, and nothing is written over a file nobody read. Once it can be, he is asked about everything.
+  const app = start().app, text = '{"open":["Old/Diary "],"missing":["Private"]}', undo = failing('readdirSync', refuse);
+  fs.writeFileSync(app.file(), text);
   let it;
-  try { it = start(app, { ...files }, undefined, excluded); } finally { undo(); }
-  await closed(it, excluded, 'a folder that cannot be listed');
+  try {
+    it = start(app, { ...files }, undefined, excluded);
+    await closed(it, []);
+    assert.equal(fs.readFileSync(app.file(), 'utf8'), text);
+  } finally { undo(); }
+  it.notes.refresh();
+  assert.deepEqual(app.lists().open.filter(one => excluded.includes(one)), excluded);
+  await closed(it, it.asks());
+  for (const one of excluded) assert.ok(it.asks().includes(one));
 });
 
-test('without any file it is the first day, which asks about an exclusion that names nothing', async () => {
+test('without an ID and without any file it is the first day, which asks about an exclusion that names nothing', async () => {
   assert.deepEqual(noteLists(computer(), computer().folder).read(['Private']), NONE);
   await closed(start(), ['Private']);
   assert.deepEqual(start(undefined, { ...SWAPPED }).asks(), []);
-  // The same with an ID whose file is gone. A limit: what has the old name now is taken for the excluded folder.
-  const { app } = start();
-  fs.rmSync(app.file());
-  await closed(start(app), ['Private']);
-  fs.rmSync(app.file());
-  assert.deepEqual(start(app, { ...SWAPPED }).asks(), []);
   // Nothing that a test build kept there is read.
   const old = computer();
   old.kept.set('crosscheck-note-exclusions', JSON.stringify({ open: [], missing: ['Private'] }));
   await closed(start(old), ['Private']);
+});
+
+test('an ID without its file: there were lists once, so every exclusion is asked, and what is open elsewhere too', async () => {
+  const files = { ...SWAPPED, 'Letters/One.md': 'x' }, excluded = ['Private', 'Letters'];
+  for (const other of [false, true]) {
+    const { app } = start();
+    fs.rmSync(app.file());
+    if (other) fs.writeFileSync(path.join(app.folder, 'note-questions-00000000-0000-4000-8000-000000000000.json'), '{"open":["Old/"],"missing":["Private"]}');
+    assert.deepEqual(noteLists(app, app.folder).read(excluded), { open: [...excluded, ...other ? ['Old/'] : []], missing: [] });
+    fs.rmSync(app.file());
+    await closed(start(app, { ...files }, undefined, excluded), excluded);
+    assert.deepEqual(app.lists().open.slice(0, 2), excluded, 'and it is saved at once');
+  }
+});
+
+test('a question of another computer is written here before anything else, and again if that fails', async () => {
+  // One that is open there, and one that is asked because that file is damaged.
+  for (const text of ['{"open":["Private"],"missing":[]}', 'x']) for (const fails of [false, true]) {
+    const here = computer(), there = path.join(here.folder, 'note-questions-00000000-0000-4000-8000-000000000000.json');
+    fs.writeFileSync(there, text);
+    const undo = fails ? failing('renameSync', refuse) : () => {};
+    let it;
+    try { it = start(here, { ...SWAPPED }); await closed(it, ['Private']); if (fails) assert.equal(here.names().length, 1); } finally { undo(); }
+    if (fails) { assert.equal(it.notes.standing('Shop/Rain.md'), 'confirm'); await closed(it, ['Private']); }
+    assert.deepEqual(here.lists(), { open: ['Private'], missing: [] });
+    // He quits here, answers there, and something new has the old name.
+    fs.writeFileSync(there, '{"open":[],"missing":["Private"]}');
+    await closed(start(here, { ...SWAPPED }), ['Private'], 'answered there only');
+  }
 });
 
 test('a lost ID: every open question is asked again, no confirmation counts, and no other file is touched', async () => {
@@ -213,14 +245,14 @@ test('another computer: its open question is asked here too, its confirmation do
   assert.equal(await answer(one), true);
   const text = fs.readFileSync(one.app.file(), 'utf8');
   assert.deepEqual(one.app.lists(), { open: [], missing: ['Private'] });
-  const it = start(here);
+  const it = start(here, { ...SWAPPED });
   await closed(it, ['Private'], 'confirmed there only');
   assert.equal(await answer(it), true);
   assert.equal(fs.readFileSync(one.app.file(), 'utf8'), text);
   assert.notEqual(here.file(), one.app.file());
   // With a file of its own, only that counts.
   fs.writeFileSync(one.app.file(), '{"open":["Private"],"missing":[]}');
-  assert.deepEqual(start(here).asks(), []);
+  assert.deepEqual(start(here, { ...SWAPPED }).asks(), []);
   // One of the others cannot be read, so nobody knows what was asked there.
   fs.writeFileSync(one.app.file(), 'x');
   await closed(start(computer(one.app.folder), { ...SWAPPED }), ['Private']);
