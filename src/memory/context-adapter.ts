@@ -77,7 +77,7 @@ export const MEMORY_LEAD_MUST_SAY = ['The Memory block holds facts the user appr
  */
 export function memoryContext(notes: {
   standing(path: string): string; openForUser(path: string): Promise<OpenedNoteLike | undefined>;
-  stillForUser(path: string, print: string): string | undefined; ensureQuestionsCurrent(): boolean;
+  stillForUser(path: string, print: string): string | undefined; ensureQuestionsCurrent(): boolean; refresh(): void;
 }, finder: { safe(): boolean }, more: { excluded: (path: string) => boolean; ownerNames: string[]; parseYaml?: (text: string) => unknown }) {
   return {
     ...more,
@@ -85,7 +85,8 @@ export function memoryContext(notes: {
     openForUser: (p: string) => notes.openForUser(p),
     stillForUser: (p: string, print: string) => notes.stillForUser(p, print),
     // Fails closed: the disk check itself (finder.safe), not checking(), which turns a disk error into 'not checking'. Any error counts as not missing.
-    stillMissing: (p: string) => { try { return notes.ensureQuestionsCurrent() && finder.safe() === true && notes.standing(p) === 'missing'; } catch { return false; } },
+    // refresh() first has the finder follow exclusions added since it last looked, as stillForUser's own check does (followed === used); then safe() looks at those too.
+    stillMissing: (p: string) => { try { notes.refresh(); return notes.ensureQuestionsCurrent() && finder.safe() === true && notes.standing(p) === 'missing'; } catch { return false; } },
   };
 }
 type OpenedNoteLike = Opened & { print: string };

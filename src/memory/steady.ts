@@ -31,7 +31,10 @@ class Writes {
     const call = this.write(name, text);
     call.then(() => this.landed(name, gen), () => this.failed(name, gen));
     // Settles only once a write of the newest text that this one caused has settled too, within the same time limit.
-    const self: Promise<void> = limit(call.then(() => { const a = this.again.get(name); return a === self ? undefined : a; }), this.ms, `write ${name}`);
+    // Landed or failed, it settles only after a write of the newest text that it caused, so no caller is answered while an older text is on top.
+    const after = () => { const a = this.again.get(name); return a === self ? undefined : a; };
+    // The rewrite has its own time limit, so waiting for it is bounded too.
+    const self: Promise<void> = limit(call, this.ms, `write ${name}`).then(() => after(), async e => { const a = after(); if (a) await a.catch(() => {}); throw e; });
     return self;
   }
   private failed(name: string, gen: number) {

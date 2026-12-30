@@ -19,8 +19,8 @@ export interface MemoryRecord {
   /** Marc chose to keep it after its source was deleted. */
   keptWithoutSource?: boolean;
   /** Keyed hashes of the source lines it came from, so an edit to those words pauses it. */
-  /** Keyed HMAC and length of the selected words; roll is a keyed rolling hash (mod a 26-bit prime) used only to find candidates fast. */
-  anchor?: { hash: string; length: number; roll?: number };
+  /** Keyed HMAC and length of the selected words, and their rough place in the source's plain text (in steps of PLACE_STEP characters), so they are looked for there first. Nothing else is derived from the words. */
+  anchor?: { hash: string; length: number; place?: number };
 }
 export interface ForgottenRecord { sourceHash: string; forgotten: string }
 export interface RecordFile { version: 1; vaultPath: string; folder: string; memories: MemoryRecord[]; forgotten: ForgottenRecord[] }

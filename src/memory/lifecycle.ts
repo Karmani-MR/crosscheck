@@ -8,7 +8,9 @@ import { mayRemember, plain } from './context-adapter';
 /** The selected words as plain text; only a keyed hash and their length are stored. */
 export const anchorText = (t: string) => plain(t.replace(/\r\n?/g, '\n')).toLowerCase();
 import { foreignProperties, hasOptOut, isMemoryNote, noteBody, noteName, renderNote } from './note';
-import { Records, normalize, type PrivateIO } from './records';
+import { PLACE_STEP, Records, normalize, type PrivateIO } from './records';
+/** Keyed hashes one check may spend on watched words (about 0.1 s here), and one usable() call on all of them. Past that the memory pauses. */
+const SCAN_BUDGET = 40_000, SCAN_BUDGET_ALL = 120_000;
 import { steadyPrivate, steadyVault } from './steady';
 import type { Memory, MemoryRecord, Source } from './types';
 
@@ -88,7 +90,8 @@ export class MemoryBook {
    * One check of a memory's source for every path that stores or gives out: approve, corrections, reapprove, both keeps, usable.
    * Only through the connector. A gone source counts only if Marc kept the memory without it (or is about to).
    */
-  private async gate(s: Source, ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser' | 'stillMissing'>, o: { keptWithoutSource?: boolean; anchor?: MemoryRecord['anchor'] } = {}): Promise<Gate> {
+  private async gate(s: Source, ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser' | 'stillMissing'>, o: { keptWithoutSource?: boolean; anchor?: MemoryRecord['anchor']; id?: string } = {}): Promise<Gate> {
+    if (!this.inUsable) this.budget = { left: SCAN_BUDGET };
     if (s.kind === 'typed') return { ok: true, gone: false, final: () => true };
     const path = s.path;
     if (ctx.excluded(path)) return { ok: false, why: 'excluded-source' };
@@ -103,33 +106,40 @@ export class MemoryBook {
     // The connector's password warnings count every time, not only when the memory was made.
     if (opened.passwordPlace || (opened.personal?.includes('possible password') && !opened.passwordLines?.length)) return { ok: false, why: 'secret' };
     if (o.anchor) {
-      const where = this.anchorIn(opened, o.anchor);
+      const where = this.anchorIn(opened, o.anchor, o.id);
       if (where === 'password') return { ok: false, why: 'secret' };
       if (where === 'gone') return { ok: false, why: 'source-changed' };
     }
     const print = opened.print;
     return { ok: true, gone: false, opened, final: () => !ctx.excluded(path) && ctx.stillForUser(path, print) === undefined };
   }
+  /** Where each memory's words were last found, in this session only. Never written anywhere. */
+  private seen = new Map<string, number>();
+  private inUsable = false;
+  /** Keyed hashes one check may spend looking for watched words; usable() shares one budget across all memories. */
+  private budget = { left: SCAN_BUDGET };
   /**
    * Whether the selected words are still in the source. Same rule as Remember this: if they appear on any line the connector flags for passwords, the memory pauses.
-   * A keyed rolling hash finds the few places worth the keyed HMAC, so a long note costs one pass, not one HMAC per character.
+   * Looked for first where they were last seen (in memory) or at their stored rough place; a scan that runs out of budget counts as gone, so the memory pauses.
    */
-  private anchorIn(opened: OpenedNote, anchor: NonNullable<MemoryRecord['anchor']>): 'found' | 'password' | 'gone' {
-    const find = (text: string) => this.records.findAnchor(anchorText(text), anchor);
+  private anchorIn(opened: OpenedNote, anchor: NonNullable<MemoryRecord['anchor']>, id?: string): 'found' | 'password' | 'gone' {
+    const find = (text: string, first?: number) => this.records.findAnchor(anchorText(text), anchor, this.budget, first);
     const lines = opened.passwordLines ?? [];
     if (lines.length) {
-      // Only the flagged lines, everything else blanked: the watched words on any of them is a password hit.
-      let only = '', at = 0;
-      for (const r of [...lines].sort((a, b) => a.from - b.from)) { only += opened.text.slice(at, r.from).replace(/[^\n]/g, ' ') + opened.text.slice(Math.max(at, r.from), r.to); at = Math.max(at, r.to); }
-      if (find(only)) return 'password';
-      // Partly on a flagged line: found in the note, but not once the flagged lines are cut out.
-      let rest = opened.text;
-      for (const r of lines) rest = rest.slice(0, r.from) + rest.slice(r.from, r.to).replace(/[^\n]/g, '\u0000') + rest.slice(r.to);
-      const whole = find(opened.text);
-      if (whole && !rest.split('\u0000').some(part => find(part))) return 'password';
-      return whole ? 'found' : 'gone';
+      // The watched words on a flagged line, checked one short line at a time.
+      for (const r of lines) { const k = find(opened.text.slice(r.from, r.to)); if (k === -2) return 'gone'; if (k >= 0) return 'password'; }
+      // Partly on a flagged line: in the note, but not in any stretch between flagged lines.
+      const cuts = [...lines].sort((a, b) => a.from - b.from); let at = 0; const parts: string[] = [];
+      for (const r of cuts) { parts.push(opened.text.slice(at, r.from)); at = Math.max(at, r.to); }
+      parts.push(opened.text.slice(at));
+      let clean = false;
+      for (const part of parts) { const k = find(part); if (k === -2) return 'gone'; if (k >= 0) { clean = true; break; } }
+      if (!clean) return find(opened.text) >= 0 ? 'password' : 'gone';
     }
-    return find(opened.text) ? 'found' : 'gone';
+    const hint = (id !== undefined ? this.seen.get(id) : undefined) ?? (anchor.place !== undefined ? anchor.place * PLACE_STEP : undefined);
+    const k = find(opened.text, hint);
+    if (k >= 0 && id !== undefined) this.seen.set(id, k);
+    return k >= 0 ? 'found' : 'gone';
   }
 
   private checks(d: Draft, ctx: Context) {
@@ -197,7 +207,7 @@ export class MemoryBook {
     const approved = this.now().toISOString();
     const rec: MemoryRecord = old
       ? { ...old, path: this.currentPath(old), hash: this.records.hash(d.text), approved, confirmedIn: this.here }
-      : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here, anchor: this.anchorOf(d) };
+      : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here, anchor: this.anchorOf(d, g.opened) };
     // The last step before anything is stored: the source may still be used and is what Marc was shown. Nothing is awaited between it and the change.
     if (!g.final()) return back('changed-while-saving');
     const before = this.records.snapshot();
@@ -209,10 +219,13 @@ export class MemoryBook {
   }
 
   /** A memory from a note or chat watches the words it came from: the selection, or else its own wording. */
-  private anchorOf(d: Draft) {
+  private anchorOf(d: Draft, opened?: OpenedNote) {
     if (d.source.kind === 'typed') return undefined;
     const a = anchorText(d.selection ?? d.text);
-    return a ? { hash: this.records.hash(a), length: a.length, roll: this.records.roll(a) } : undefined;
+    if (!a) return undefined;
+    // Only a rough place, in steps of PLACE_STEP characters: where to look first, not where exactly the words are.
+    const k = opened ? anchorText(opened.text).indexOf(a) : -1;
+    return { hash: this.records.hash(a), length: a.length, ...(k >= 0 ? { place: Math.floor(k / PLACE_STEP) } : {}) };
   }
   /** What the confirmation says before Forget. */
   forgetPreview(deleted: DeletedFiles) {
@@ -247,7 +260,7 @@ export class MemoryBook {
     const m = this.records.file.memories.find(r => r.id === id);
     if (!m || m.source.kind === 'typed') return 'missing';
     // He is answering 'keep it without the source', so a gone source counts here. Its words must still be there if it is back.
-    const g = await this.gate(m.source, ctx, { keptWithoutSource: true, anchor: m.anchor });
+    const g = await this.gate(m.source, ctx, { keptWithoutSource: true, anchor: m.anchor, id: m.id });
     // Right before the change, nothing awaited after: a source that's back must still be what was opened; a gone one must still be gone, with no late question.
     if (!g.ok || !g.final()) return 'excluded';
     const back = !g.gone;
@@ -289,7 +302,7 @@ export class MemoryBook {
     if (card.refused) return { ok: false, why: card.refused };
     const m = this.records.file.memories.find(r => r.id === id)!;
     // Its source is checked through the connector, also when it was kept without it, and last of all with the gate's final step.
-    const g = await this.gate(m.source, ctx, { keptWithoutSource: m.keptWithoutSource, anchor: m.anchor });
+    const g = await this.gate(m.source, ctx, { keptWithoutSource: m.keptWithoutSource, anchor: m.anchor, id: m.id });
     if (!g.ok) return { ok: false, why: g.why === 'source-missing' ? 'source-gone' : g.why };
     // Put back the memory properties if they were stripped, so the note isn't asked about again at once.
     const note = await this.vault.read(this.currentPath(m));
@@ -308,6 +321,8 @@ export class MemoryBook {
   /** Memories that may be used now, and those that need Marc first. A note without a matching record is never used. */
   async usable(ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser' | 'stillForUser' | 'stillMissing'>) {
     const fileMoved = this.records.moved(this.vaultPath, this.folder);
+    this.inUsable = true; this.budget = { left: SCAN_BUDGET_ALL };
+    try {
     type Why = 'changed' | 'moved' | 'paused' | 'source-excluded' | 'source-changed' | 'missing' | 'no-record' | 'records-unreadable';
     const memories: Memory[] = [], needsApproval: { id: string | null; path: string; why: Why }[] = [];
     const known = new Set<string>(); let cleared = false;
@@ -317,7 +332,7 @@ export class MemoryBook {
       if ((rec.confirmedIn ? rec.confirmedIn !== this.here : fileMoved) || !rec.path.startsWith(this.folder + '/')) { needsApproval.push({ id: rec.id, path: this.currentPath(rec), why: 'moved' }); continue; }
       if (rec.source.kind !== 'typed') {
         // Checked every time through the connector: a left-out, opted-out or password source always pauses; a gone one pauses until Marc keeps it.
-        const g = await this.gate(rec.source, ctx, { keptWithoutSource: rec.keptWithoutSource && !rec.paused, anchor: rec.anchor });
+        const g = await this.gate(rec.source, ctx, { keptWithoutSource: rec.keptWithoutSource && !rec.paused, anchor: rec.anchor, id: rec.id });
         if (!g.ok) {
           const why: Why = g.why === 'source-changed' ? 'source-changed' : g.why === 'source-missing' ? 'paused' : 'source-excluded';
           needsApproval.push({ id: rec.id, path: rec.path, why }); continue;
@@ -341,6 +356,7 @@ export class MemoryBook {
     const out = this.stillUsable(memories, ctx, prints);
     for (const m of [...out.memories]) if (finals.has(m.id) && !finals.get(m.id)!()) { out.memories.splice(out.memories.indexOf(m), 1); out.paused.push({ id: m.id, path: m.path, why: 'source-excluded' }); }
     return { memories: out.memories, needsApproval: [...needsApproval, ...out.paused], prints };
+    } finally { this.inUsable = false; }
   }
   /**
    * Answers at once and reads nothing: keeps only memories whose source may still be used and is what was opened,
