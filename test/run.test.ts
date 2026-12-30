@@ -22,10 +22,13 @@ const fake = path.resolve('test/fixtures/fake-cli.mjs');
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 // The stand-in tool is a script, which Windows cannot start directly, and some tests use /bin/sh.
 const posixOnly = { skip: process.platform === 'win32' && 'needs a POSIX system' };
+const there = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const alive = (pid: number) => {
-  try { process.kill(pid, 0); } catch { return false; }
+  if (!there(pid)) return false;
   // An ended process its parent has not collected yet still accepts signals.
-  return !spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim().startsWith('Z');
+  const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim();
+  // It may have been collected just before ps looked, which then says nothing.
+  return state ? !state.startsWith('Z') : there(pid);
 };
 // A file is there a moment before what is in it.
 const written = (file: string) => existsSync(file) && readFileSync(file, 'utf8') !== '';

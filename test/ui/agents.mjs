@@ -28,41 +28,89 @@ const holdModels = () => page.evaluate(id => {
     window.releaseModels = () => { store.models = list; resolve(list.call(store, provider)); };
   });
 }, manifest.id);
-const press = action => pane(`[data-action="${action}"]`).first().click();
-const card = i => pane(`[data-change="${i}"]`);
-const lines = async i => (await card(i).locator('.crosscheck-diff-line:not([data-line="same"])').evaluateAll(els => els.map(e => ({ added: '+', removed: '-' })[e.dataset.line] + e.querySelector('.crosscheck-diff-text').textContent)));
+const press = async action => {
+  const tools = pane('[data-action="agent-tools"][aria-expanded="false"]');
+  if (['copy', 'remove', 'edit'].includes(action) && await tools.count()) await tools.click();
+  await pane(`[data-action="${action}"]:visible`).last().click();
+  const more = pane('.crosscheck-agent-form details:not([open]) summary');
+  if (['edit', 'copy'].includes(action) && await more.count()) await more.click();
+};
+const launch = async () => {
+  const start = pane('[data-action="run"]');
+  if ((await start.innerText()).trim() === 'Check the text') {
+    await press('run');
+    assert.ok(await pane('.crosscheck-exact-text').isVisible());
+  }
+  assert.match(await start.innerText(), /Run /);
+  await press('run');
+};
+const overview = async () => {
+  const back = page.locator('.crosscheck-desk [data-action="back"]:visible');
+  if (await back.count()) await back.click();
+};
+const place = async name => {
+  await overview();
+  const entry = page.locator(`[data-place="${name}"]:visible`).first();
+  if (!await entry.count() && await pane('[data-action="more-runs"]:visible').count()) await press('more-runs');
+  await entry.click();
+};
+const choice = note => pane(`[data-note="${note}"]`);
+const selected = note => pane(`[data-chosen="${note}"] button`);
+const choose = async (note, add = true) => {
+  if (await selected(note).count()) {
+    if (!add) await selected(note).click();
+  } else if (add) {
+    if (await pane('[data-action="add-notes"][aria-expanded="false"]').count()) await press('add-notes');
+    await choice(note).click();
+  }
+};
+const latest = () => pane('[data-turn]').last();
+const review = async () => {
+  for (const b of await latest().locator('[data-action="review"]').all()) {
+    if (await b.getAttribute('aria-expanded') === 'false') await b.click();
+  }
+};
+const card = i => latest().locator(`[data-change="${i}"]`);
+const expand = async i => {
+  const fold = card(i).locator('[data-action="expand"][aria-expanded="false"]');
+  if (await fold.count()) await fold.click();
+};
+const lines = async i => {
+  await expand(i);
+  return card(i).locator('.crosscheck-diff-line:not([data-line="same"])').evaluateAll(els => els.map(e => ({ added: '+', removed: '-' })[e.dataset.line] + e.querySelector('.crosscheck-diff-text').textContent));
+};
 const inPane = () => page.evaluate(() => !!document.activeElement.closest('.crosscheck-pane'));
 const shot = name => o.shot(`agents-${name}-${look}`);
 const ran = () => until('the run ends', async () => !['working', 'changing'].includes((await engine('get')).runs[0].state));
-const text = () => page.locator('.crosscheck-desk-main').innerText();
+const text = () => page.locator('.crosscheck-desk:visible').innerText();
 
 async function doubleClicks() {
-  step('two clicks at one point settle just one deletion, also on a long scrolled run');
   const agent = await engine('saveAgent', { name: 'Dock checker', job: '', instructions: '', model: '', enabled: true, folders: [{ path: 'Harbor', edit: true, create: false }] });
   assert.ok(agent.ok);
-  step('when progress replaces Stop during a click, a quick second click still stops the run');
+  step('Stop stays in place during a progress update and accepts a quick retry');
   tool({ gate, operations: [] });
   const active = await page.evaluate(([id, agent, note]) => {
     const agents = window.app.plugins.plugins[id].store.agents;
     return agents.run(agents.prepare({ agent, task: 'Review the fleet.', notes: [note] }).value);
   }, [manifest.id, agent.value, FLEET]);
-  await page.locator(`[data-place="run:${active.value}"]`).click();
+  await place('run:' + active.value);
   const stop = pane('[data-action="stop"]'), point = await stop.boundingBox();
   await stop.evaluate(button => button.addEventListener('pointerdown', () => {
     const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view;
     const data = view.agents.get();
     data.runs[0].activity = 'Checking the fleet';
     view.panes.get(view.place.kind + ':' + view.place.id).draw(data);
-    window.replacedStop = !button.isConnected;
+    window.keptStop = button.isConnected;
   }, { once: true }));
-  await page.mouse.click(point.x + 10, point.y + 10);
-  assert.ok(await page.evaluate(() => window.replacedStop));
+  await page.mouse.move(point.x + 10, point.y + 10);
   await page.mouse.down({ clickCount: 2 });
+  assert.ok(await page.evaluate(() => window.keptStop));
   await page.mouse.up({ clickCount: 2 });
   await wait(300);
   const run = (await engine('get')).runs[0];
   assert.ok(run.stopping || run.state === 'stopped', run.state);
   await ran();
+  step('two clicks at one point settle just one deletion, also on a long scrolled run');
   const results = [];
   for (const count of [8, 3]) for (const action of ['approve', 'leave-out']) {
     const files = Array.from({ length: count }, (_, i) => 'Dock ' + count + ' ' + action + ' ' + i + '.md');
@@ -76,7 +124,8 @@ async function doubleClicks() {
     }, [manifest.id, agent.value, files]);
     assert.ok(started.ok, started.message);
     await ran();
-    await page.locator(`[data-place="run:${started.value}"]`).click();
+    await place('run:' + started.value);
+    await review();
     await card(0).evaluate(el => el.scrollIntoView({block: 'start'}));
     await wait(800);
     const at = async i => card(i).locator(`[data-action="${action}"]`).boundingBox({timeout: 1000});
@@ -98,6 +147,7 @@ async function doubleClicks() {
   }
   assert.deepEqual(results, [true, true, true, true]);
 }
+
 const noOverflow = async () => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.crosscheck-desk *')].filter(e => e.checkVisibility() && !e.closest('.crosscheck-unseen, textarea') && e.clientWidth && e.scrollWidth > e.clientWidth + 8 && getComputedStyle(e).overflowX === 'visible' && getComputedStyle(e).display !== 'inline').map(e => e.className)), []);
 
 try {
@@ -116,7 +166,7 @@ try {
   await shot('first');
 
   step('make an agent, by keyboard');
-  await pane('button').first().focus();
+  await pane('[data-action="new-agent"]').focus();
   await keys.press('Enter');
   assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'name');
   await keys.type('Editor');
@@ -134,7 +184,8 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement.value), 'read', 'a new folder is read only');
     await page.locator(`[data-folder="${folder}"] select`).selectOption(access);
   }
-  assert.match(await text(), /Not available yet\s+Search the web\s+Run commands on this computer\s+Work in the cloud/);
+  await pane('summary').click();
+  assert.match(await text(), /Web search, commands and cloud are not available yet/);
   assert.equal(await pane(':is(input[type="checkbox"], .checkbox-container)').count(), 0, 'no switches for what is not there');
   step('choose a Codex model for this agent only');
   await model().locator('option[value="stand-in-small"]').waitFor({ state: 'attached' });
@@ -151,10 +202,11 @@ try {
 
   step('type a task, choose notes and see exactly what goes out');
   assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'task');
-  await press('run');
-  assert.match(await pane('[role="alert"]').innerText(), /Write a task first/);
+  assert.equal(await pane('[data-action="run"]').isDisabled(), true);
+  assert.match(await text(), /Write a task/);
   await keys.type('Add an owner to each open point.');
-  for (const note of [PLAN, FLEET, OPENING, BOOKING]) await pane(`[data-note="${note}"]`).check();
+  for (const note of [PLAN, FLEET, OPENING, BOOKING]) await choose(note);
+  await press('add-notes');
   await until('what is sent shows', async () => /It may change Harbor\/Kayak rental plan\.md/.test(await text()));
   await press('show-text');
   let exact = await pane('.crosscheck-exact-text').inputValue();
@@ -169,11 +221,11 @@ try {
   const plan = o.read(PLAN);
   writeFileSync(path.join(o.vault, PLAN), `${plan}- Changed\n`);
   await wait(300);
-  await press('run');
+  await launch();
   assert.match(await pane('[role="alert"]').innerText(), /Look at the text again/);
   writeFileSync(path.join(o.vault, PLAN), plan);
   await wait(300);
-  await press('run');
+  await launch();
   assert.match(await pane('[role="alert"]').innerText(), /Look at the text again/);
   assert.equal(asked().length, 0);
 
@@ -182,7 +234,7 @@ try {
   const fleet = o.read(FLEET);
   // Every new look has IDs of its own.
   exact = await pane('.crosscheck-exact-text').inputValue();
-  await press('run');
+  await launch();
   await pane('[data-action="stop"]').waitFor();
   await until('it started', () => asked().length === 1);
   assert.equal(asked()[0].prompt, exact, 'what was on screen is what was sent');
@@ -207,16 +259,17 @@ try {
     { kind: 'delete', file: 'Fleet.md' },
   ] });
   const opening = o.read(OPENING);
-  await page.locator('[data-place^="task:"]').click();
-  await press('run');
+  await place('task:' + agent.id);
+  await launch();
   await ran();
+  await review();
   await until('the result shows', () => card(4).isVisible());
   assert.deepEqual(await lines(0), ['+- Owner: Ana', '+- Backup: Ben']);
   assert.deepEqual(await lines(1), [`-${first}`, `+${changed}`, '+- Who calls the school group?']);
   assert.deepEqual(await lines(2), ['+# Handoff', '+', '+- Call Ana first']);
   assert.deepEqual(await lines(4), fleet.replace(/\n$/, '').split('\n').map(l => `-${l}`));
   assert.ok((await lines(3)).includes('+supplier: North pier'));
-  assert.equal(await pane('.crosscheck-changes').last().locator('[data-state="held"]').count(), 2, 'what waits is at the end');
+  assert.deepEqual(await latest().locator('[data-change]').evaluateAll(nodes => nodes.slice(0, 2).map(el => el.dataset.state)), ['held','held'], 'what waits comes first');
   await noOverflow();
   await shot('result');
   const nameless = await page.evaluate(() => [...document.querySelectorAll('.crosscheck-desk :is(button, input, select, textarea)')].filter(e => e.checkVisibility()
@@ -224,8 +277,7 @@ try {
   assert.deepEqual(nameless, []);
 
   step('approve one with its property, then leave the other out');
-  await press('waiting');
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.change), '3');
+  await card(3).focus();
   await shot('waiting');
   const tick = card(3).locator('[data-allow="supplier"]');
   assert.equal(await tick.isChecked(), false);
@@ -248,10 +300,11 @@ try {
   const mine = `${o.read(OPENING)}Mine.\n`;
   writeFileSync(path.join(o.vault, OPENING), mine);
   await wait(500);
+  await expand(3);
   await card(3).locator('[data-action="undo"]').click();
   await until('it says why', async () => /changed after this run/.test(await card(3).innerText()));
   assert.equal(o.read(OPENING), mine);
-  assert.match(await card(3).innerText(), /^Changed, not undone/);
+  assert.match(await card(3).innerText(), /Changed, not undone/);
   await shot('undone');
 
   step('after a restart the same lines show, and the whole run can be undone');
@@ -281,10 +334,9 @@ try {
   const openNote = path => page.evaluate(async path => { const { workspace, vault } = window.app; await workspace.getLeaf('tab').openFile(vault.getFileByPath(path)); }, path);
   const closeNotes = () => page.evaluate(() => { const { workspace } = window.app; workspace.detachLeavesOfType('markdown'); workspace.setActiveLeaf(workspace.getLeavesOfType('crosscheck-agents')[0]); });
   const back = () => page.evaluate(() => { const { workspace } = window.app; workspace.setActiveLeaf(workspace.getLeavesOfType('crosscheck-agents')[0], { focus: true }); });
-  const place = name => page.locator(`[data-place="${name}"]`).click();
   await place(`task:${agent.id}`);
   await pane('[data-field="task"]').fill('Tidy the harbor notes.');
-  for (const note of [FLEET, PLAN]) await pane(`[data-note="${note}"]`).check();
+  for (const note of [FLEET, PLAN]) await choose(note);
   await openNote(FLEET);
   await back();
   await until('it says so', async () => /Not sent: Harbor\/Fleet\.md\. Close the note/.test(await text()));
@@ -298,17 +350,16 @@ try {
     if (how === 'create') await vault.create(from, 'New');
     else await vault[how](vault.getFileByPath(from), to);
   }, [how, from, to]);
-  const choice = note => pane(`[data-note="${note}"]`);
-  const held = () => page.evaluate(() => document.activeElement.dataset.note ?? document.activeElement.dataset.field ?? document.activeElement.className);
-  const kept = async () => { assert.equal(await pane('[data-field="task"]').inputValue(), 'Tidy the harbor notes.'); assert.equal(await choice(PLAN).isChecked(), true); };
-  await choice(PLAN).focus();
+  const held = () => page.evaluate(() => document.activeElement.closest('[data-chosen]')?.dataset.chosen ?? document.activeElement.dataset.note ?? document.activeElement.dataset.field ?? document.activeElement.className);
+  const kept = async () => { assert.equal(await pane('[data-field="task"]').inputValue(), 'Tidy the harbor notes.'); assert.equal(await selected(PLAN).isVisible(), true); };
+  await selected(PLAN).focus();
   await change('create', 'Harbor/Extra.md');
   await choice('Harbor/Extra.md').waitFor();
   assert.equal(await held(), PLAN);
   await change('rename', FLEET, 'Harbor/Boats.md');
   await choice('Harbor/Boats.md').waitFor();
   assert.equal(await choice(FLEET).count(), 0);
-  assert.equal(await choice('Harbor/Boats.md').isChecked(), false, 'another name is not chosen by itself');
+  assert.equal(await selected('Harbor/Boats.md').isVisible(), false, 'another name is not chosen by itself');
   assert.match(await text(), /Not sent: Harbor\/Fleet\.md/);
   assert.equal(await held(), PLAN);
   await kept();
@@ -320,14 +371,14 @@ try {
     await vault.rename(vault.getFileByPath(from), to);
     [...document.querySelectorAll('.crosscheck-pane [data-action="run"]')].find(b => b.offsetParent).click();
   }, ['Harbor/Boats.md', FLEET]);
-  await choice(FLEET).waitFor({ timeout: 3000 });
+  await choice('Harbor/Boats.md').waitFor({ state: 'detached', timeout: 3000 });
   assert.equal(await choice('Harbor/Boats.md').count(), 0);
   assert.equal((await engine('get')).runs.length, runs);
   await choice('Harbor/Extra.md').focus();
   await change('delete', 'Harbor/Extra.md');
   await until('it is gone', async () => await choice('Harbor/Extra.md').count() === 0);
   assert.ok(await inPane(), 'the focus is not lost with its note');
-  assert.equal(await choice(FLEET).isChecked(), true);
+  assert.equal(await selected(FLEET).isVisible(), true);
   await until('all of it is sent again', async () => !/Not sent/.test(await text()));
   await kept();
 
@@ -409,14 +460,15 @@ try {
   ] });
   await place(`task:${agent.id}`);
   await wait(400);
-  await press('run');
+  await launch();
   await ran();
+  await review();
   await until('the result shows', () => card(1).isVisible());
   const gone = fleet.replace(/\n$/, '').split('\n');
-  assert.match(await card(0).innerText(), /^Wants to move\s+Harbor\/Fleet\.md to Harbor\/Boats\.md/);
+  assert.match(await latest().locator('[data-pending="0"]').innerText(), /^Wants to move\s+Harbor\/Fleet\.md to Harbor\/Boats\.md/);
   assert.deepEqual(await lines(0), [...gone.map(l => `+${l}`), ...gone.map(l => `-${l}`)], 'the new place and the old one');
   assert.match(await card(1).innerText(), /Price\s*U\+200B\s* list/);
-  assert.match(await card(2).innerText(), /^Skipped[\s\S]*already exists/);
+  assert.match(await card(2).innerText(), /Skipped[\s\S]*already exists/);
   await noOverflow();
   await shot('move');
 
@@ -424,7 +476,7 @@ try {
   await openNote(FLEET);
   await back();
   await card(0).locator('[data-action="approve"]').click();
-  await until('it says why', async () => /Close the note in every tab/.test(await card(0).innerText()));
+  await until('it says why', async () => /Close the note in every tab/.test(await text()));
   assert.equal(o.read(FLEET), fleet);
   await closeNotes();
   await card(0).locator('[data-action="approve"]').click();
@@ -440,18 +492,20 @@ try {
   assert.equal(await card(1).getAttribute('data-state'), 'held');
 
   step('after the agent changed, what waits can only be left out');
-  const moved = await page.locator('.crosscheck-desk-list .is-active').getAttribute('data-place');
+  const moved = 'run:' + (await engine('get')).runs[0].id;
   await place(`task:${agent.id}`);
   await press('edit');
   assert.equal(await pane('input[type="checkbox"]').isChecked(), true);
   await pane('[data-field="job"]').fill('Keep the harbor notes up to date');
   await press('save');
   await place(moved);
+  await review();
   assert.match(await text(), /changed after this run, so what still waits can only be left out/);
   assert.equal(await pane('[data-action="approve"]').count(), 0);
   await shot('no-approval');
   await card(1).locator('[data-action="leave-out"]').click();
   await until('it is left out', async () => await card(1).getAttribute('data-state') === 'left-out');
+  await expand(0);
   await card(0).locator('[data-action="undo"]').click();
   if (await page.locator('.modal:visible').count()) await page.locator('.modal:visible').getByRole('button', { name: 'Undo' }).click();
   await until('the move is undone', async () => await card(0).getAttribute('data-state') === 'undone');
@@ -463,7 +517,7 @@ try {
   await place(`task:${agent.id}`);
   await wait(400);
   const count = asked().length;
-  await press('run');
+  await launch();
   await until('it started', () => asked().length === count + 1);
   assert.deepEqual(o.errors, []);
   await o.close({ kill: true, keep: true });
@@ -475,8 +529,9 @@ try {
   assert.match(await text(), /Cut off[\s\S]*closed before Codex answered\. No notes were changed/);
   assert.equal(await pane('[data-action="stop"]:visible').count(), 0);
   assert.equal(asked().length, count + 1);
-  assert.match(await page.locator('.crosscheck-desk-list').innerText(), /Keep the harbor notes up to date[\s\S]*Reader/, 'the agents are as they were left');
   await shot('cut-off');
+  await overview();
+  assert.match(await page.locator('.crosscheck-desk-list').innerText(), /Keep the harbor notes up to date[\s\S]*Reader/, 'the agents are as they were left');
 
   step('Save uses only this tab’s form, including its model, folders and access');
   const otherTab = () => page.evaluate(async () => {
@@ -492,7 +547,7 @@ try {
     window.secondAgentTab.detach();
     window.app.workspace.setActiveLeaf(window.firstAgentTab, { focus: true });
   });
-  const openAgent = id => page.locator(`[data-place="task:${id}"]:visible`).click();
+  const openAgent = id => place('task:' + id);
   const instructions = () => pane('.crosscheck-agent-form textarea');
   const level = folder => pane(`[data-folder="${folder}"] select`);
   const savedReader = async () => (await engine('get')).agents.find(a => a.id === reader.id);
@@ -658,7 +713,7 @@ try {
   await press('save-anyway');
   assert.equal((await savedReader()).model, 'stand-in-lagoon');
   await closeOther();
-  const narrowRun = await page.locator('[data-place^="run:"]').nth(2).getAttribute('data-place');
+  const narrowRun = 'run:' + (await engine('get')).runs[2].id;
 
   step('Run sends only this tab’s task and notes, with the exact text hidden or open');
   tool({ operations: [] });
@@ -670,23 +725,23 @@ try {
     await switchTab(false);
     await openAgent(agent.id);
     await pane('[data-field="task"]').fill('Check the fleet.');
-    await choice(PLAN).uncheck();
-    await choice(FLEET).check();
+    await choose(PLAN, false);
+    await choose(FLEET);
     await switchTab(true);
     await pane('[data-field="task"]').fill('Check the plan.');
-    await choice(FLEET).uncheck();
-    await choice(PLAN).check();
+    await choose(FLEET, false);
+    await choose(PLAN);
     await switchTab(false);
     await openAgent(agent.id);
     await wait(400);
-    if (show) await press('show-text');
+    if (show !== await pane('.crosscheck-exact-text').isVisible()) await press('show-text');
     assert.equal(await pane('[data-field="task"]').inputValue(), 'Check the fleet.');
     assert.equal(await pane('.crosscheck-exact-text').isVisible(), show);
     await shot(show ? 'two-tasks-open' : 'two-tasks-closed');
     const preview = await pane('.crosscheck-exact-text').inputValue();
-    const fleetTick = await choice(FLEET).isChecked(), planTick = await choice(PLAN).isChecked();
+    const fleetTick = await selected(FLEET).isVisible(), planTick = await selected(PLAN).isVisible();
     const start = asked().length;
-    await press('run');
+    await launch();
     await until('the stand-in got a task', () => asked().length === start + 1);
     await ran();
     const { prompt } = asked()[start];
@@ -699,8 +754,8 @@ try {
   await otherTab();
   await openAgent(agent.id);
   assert.equal(await pane('[data-field="task"]').inputValue(), 'Check the plan.');
-  assert.equal(await choice(PLAN).isChecked(), true);
-  assert.equal(await choice(FLEET).isChecked(), false);
+  assert.equal(await selected(PLAN).isVisible(), true);
+  assert.equal(await selected(FLEET).isVisible(), false);
   await closeOther();
   await place(narrowRun);
 
@@ -709,7 +764,7 @@ try {
   await wait(300);
   await noOverflow();
   await shot('narrow');
-  await page.getByRole('button', { name: 'All agents' }).click();
+  await overview();
   assert.equal(await page.locator('.crosscheck-desk-list').isVisible(), true);
   assert.equal(await page.locator('.crosscheck-desk-main').isVisible(), false);
   await shot('narrow-list');

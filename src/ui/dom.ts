@@ -94,6 +94,9 @@ export function button(parent: HTMLElement, { text, icon, key, keyName, action, 
 /** Obsidian puts dialogs and notices in the window that last had the focus. A button can be pressed in another one. */
 export const inUse = (el: HTMLElement) => el.win === activeWindow;
 
+/** A tab behind another one cannot count as having shown its text. */
+export const onScreen = (el: HTMLElement) => el.isShown() && el.doc.visibilityState === 'visible';
+
 /** False once its tab has moved on or another pane or window is in use. Every window has an active pane of its own. */
 export const inFront = (el: HTMLElement) => inUse(el) && !!el.closest('.workspace-leaf.mod-active');
 
