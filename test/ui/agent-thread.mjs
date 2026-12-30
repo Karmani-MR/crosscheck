@@ -87,10 +87,12 @@ try {
   await desk.locator('[data-note="Guide/Packing list.md"]:visible').click();
   await press('add-notes');
   await until(()=>action('run').isEnabled());
-  assert.match(await thread.innerText(),/Earlier messages are not sent/);
+  assert.match(await thread.innerText(),/3 earlier messages/);
   const exact = await thread.locator('.crosscheck-exact-text').inputValue();
   assert.ok(exact.includes('spare dry bag'));
-  assert.doesNotMatch(exact,/Check the opening time|Remove the old opening time/);
+  assert.match(exact,/Check the opening time/);
+  assert.match(exact,/Remove the old opening time/);
+  assert.doesNotMatch(exact,/pickup/);
   await shots('thread');
   await press('waiting');
   await press('review');

@@ -13,9 +13,10 @@ export class RunTurn extends Row<Turn> {
   readonly el = createEl('article', { cls: 'crosscheck-turn', attr: { tabindex: '-1' } });
   private task = this.el.createDiv({ cls: 'crosscheck-bubble' });
   private by = this.el.createDiv({ cls: 'crosscheck-author' });
+  private reply = this.el.createDiv({ cls: 'crosscheck-agent-reply' });
   private running = this.el.createDiv();
-  private bar = this.el.createDiv({ cls: 'crosscheck-outcome' });
-  private result = this.bar.createDiv();
+  private bar = this.el.createDiv({ cls: 'crosscheck-outcome-bar' });
+  private result = this.bar.createDiv({ cls: 'crosscheck-outcome' });
   private undo = button(this.bar, { text: 'Undo run', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo-run', run: e => {
     this.actions.undo(this.run, e.currentTarget as HTMLElement);
   } });
@@ -40,9 +41,12 @@ export class RunTurn extends Row<Turn> {
       this.by.createEl('strong', { text: run.agent });
       this.by.createSpan({ cls: 'crosscheck-faint', text: [when(run.startedAt), run.model || 'Default model'].join(' · ') });
     });
+    // An answer is not a receipt. Never render its links, or let it replace the recorded outcome.
+    this.reply.toggle(!!run.reply);
+    fill(this.reply, run.reply, () => this.reply.setText(run.reply));
     this.running.toggle(live(run));
-    this.bar.toggle(!live(run));
     if (live(run)) {
+      this.bar.hide();
       fill(this.running, [run.written, run.stopping, run.state], () => {
         for (const path of run.written) this.running.createDiv({ text: 'Written: ' + path });
         if (run.stopping && run.state === 'changing') this.running.createDiv({ text: 'A change already under way may finish.' });
@@ -65,11 +69,12 @@ export class RunTurn extends Row<Turn> {
     this.notice.toggle(blocked && (run.changes.some(c => c.state === 'held') || undoable));
     const failed = run.state !== 'done' && run.state !== 'needs-you';
     const message = run.message || 'No record of changes.';
-    this.result.setText(failed ? RUN_STATES[run.state] + ' · ' + message : message);
-    const single = !failed && !waiting.length && notes.length === 1 && run.changes[0]!.state === 'applied'
-      && run.changes[0]!.steps.every(step => step.state === 'done');
-    this.result.toggle(!single);
-    this.bar.toggleClass('is-single', single);
+    this.result.setText(failed ? RUN_STATES[run.state] + '. ' + message : message);
+    // Move only the outcome in reading order. Undo stays with the notes, below the reply.
+    const first = !!run.reply && (failed || run.changes.some(c => ['conflict', 'left-out', 'stopped', 'interrupted'].includes(c.state)));
+    if (first && this.result.parentElement !== this.el) this.by.before(this.result);
+    if (!first && this.result.parentElement !== this.bar) this.bar.prepend(this.result);
+    this.bar.toggle(!first || undoable);
   }
 
   private next() {

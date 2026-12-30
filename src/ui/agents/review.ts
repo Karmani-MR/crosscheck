@@ -101,6 +101,11 @@ export class ChangeCard extends Row<Shown> {
   private note(change: AgentChange, expanded: boolean) {
     const { el } = this, path = pathOf(change);
     const head = el.createDiv({ cls: 'crosscheck-note-head' });
+    // A skipped request on a read-only note has a reason, but no diff to open.
+    if (!change.steps.length) {
+      head.setText(change.message || labelOf(change));
+      return;
+    }
     const details = el.createDiv();
     details.hide();
     const fold = button(head, { text: path || 'Details', icon: 'chevron-right', action: 'expand', cls: 'crosscheck-quiet', run: () => {

@@ -7,7 +7,7 @@ import { TaskPane } from './task';
 
 const PAGE = 8;
 
-/** A thread is a view of independent tasks, not additional input to the next one. */
+/** Only the prepared plan says which of these turns go to the agent again. */
 export class ThreadPane extends Pane {
   private top = this.el.createDiv({ cls: 'crosscheck-thread-top' });
   private nav = this.top.createEl('nav', { cls: 'crosscheck-thread-nav' });
