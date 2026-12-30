@@ -7,7 +7,7 @@ import type { Bounds } from '../../src/context/gate';
 import { Finder, type Found } from '../../src/context/index';
 import * as S from '../../src/context/sentences';
 import { withRaw } from '../../src/context/raw';
-import { shelfOf, stampOf } from './vault';
+import { shelfOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' };
 const MARK = 'ATTACK-MARK-NEVER-SENT';
@@ -26,7 +26,7 @@ function setup(files: Record<string, string> = base(), b: Bounds = bounds()) {
   const shelf = shelfOf(files);
   const now = { bounds: b, version: 0 };
   const rules: Rules = { bounds: () => now.bounds, about: () => ({}), allowed: ai => ai === 'codex' || ai === 'claude', always: () => [], version: () => now.version };
-  const below = withRaw({ ...shelf, stamp: stampOf(shelf.files), notes: () => shelf.notes(), folders: () => shelf.folders(), read: (p, may) => shelf.read(p, may), version: counting(shelf) });
+  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], notes: () => shelf.notes(), folders: () => shelf.folders(), read: (p, may) => shelf.read(p, may), version: counting(shelf) });
   const finder = new Finder(below, { pause: async () => {} });
   return { shelf, now, finder, notes: new NotesConnector(finder, below, rules) };
 }
@@ -114,7 +114,7 @@ test('watch stops after an exclusion is changed and taken back', async () => {
   for (const c of checked) it.notes.mayUse(c.path, (await it.notes.openForUser(c.path))!.text, CODEX);
   it.now.bounds = bounds({ excluded: ['Private', 'Shop'] }); it.now.version++;
   it.now.bounds = bounds(); it.now.version++;
-  assert.ok(w(checked), 'watch missed a change that was taken back');
+  assert.ok(w([checked[0]!, ...checked.slice(1)]), 'watch missed a change that was taken back');
 });
 // An edit that nobody has read yet is not noticed. That is a written limit, and in the vault the finder reads a changed note after Obsidian's event.
 for (const [name, text] of [['edited', `# Rain\n\nkayak ${MARK}`], ['opted out', `---\ncrosscheck-context: false\n---\nkayak ${MARK}`]] as const) test(`watch stops the run once the finder has read a note that was ${name} after it was checked`, async () => {

@@ -8,7 +8,7 @@ import { NotesConnector, type Rules } from '../../src/context/connector';
 import type { Kept, Who } from '../../src/context/contract';
 import { Finder, diskLook, diskReader, type Found } from '../../src/context/index';
 import { diskStamp, withRaw } from '../../src/context/raw';
-import { shelfOf, stampOf } from './vault';
+import { shelfOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' }, AGENT: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] };
 const RAIN = 'Shop/Rain policy.md', WIND = 'Shop/Wind policy.md', TRAIL = 'Shop/Trail.md', TOOL = 'Shop/Tool.md', NEVER = '---\ncrosscheck-context: false\n---\nMARKER-LATER';
@@ -159,7 +159,7 @@ test('an event counts while the finder is off, and a rename counts for both path
 test('right after a start a note he added goes out, while the rest is still being read', async () => {
   const files = base(), shelf = shelfOf(files), rest: (() => void)[] = [];
   let slow = false;
-  const below = withRaw({ ...shelf, stamp: stampOf(files), version: () => 1, read: async (path, may) => { if (slow && path !== RAIN) await new Promise<void>(done => { rest.push(done); }); return shelf.read(path, may); } });
+  const below = withRaw({ ...shelf, stamp: path => files[path], version: () => 1, read: async (path, may) => { if (slow && path !== RAIN) await new Promise<void>(done => { rest.push(done); }); return shelf.read(path, may); } });
   const finder = new Finder(below, { pause: async () => {} }), notes = new NotesConnector(finder, below, rulesOf({ version: 0 }));
   slow = true;
   notes.refresh();
@@ -305,7 +305,6 @@ test('nothing outside the vault is looked at', async () => {
     writeFileSync(`${it.root}-away.md`, 'x');
     symlinkSync(dirname(it.root), it.at('Link'));
     assert.ok(stamp(RAIN));
-    assert.match(stamp('Shop') ?? '', /^folder /);
-    for (const path of [`../${it.root.split('/').at(-1)}-away.md`, `Link/${it.root.split('/').at(-1)}-away.md`, 'Link', 'Shop/None.md', 'Shop/./Trail.md', '\0']) assert.equal(stamp(path), undefined, path);
+    for (const path of [`../${it.root.split('/').at(-1)}-away.md`, `Link/${it.root.split('/').at(-1)}-away.md`, 'Shop', 'Link', 'Shop/None.md', 'Shop/./Trail.md', '\0']) assert.equal(stamp(path), undefined, path);
   } finally { rmSync(`${it.root}-away.md`, { force: true }); it.end(); }
 });

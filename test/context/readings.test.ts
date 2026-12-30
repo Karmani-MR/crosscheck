@@ -1,6 +1,6 @@
 // A text on screen and the print of what was read have to be from the same reading. Here the file changes at every wait of a search, of opening a note and of packing, and another part of Crosscheck reads the new text first.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -9,6 +9,7 @@ import type { Kept, Who } from '../../src/context/contract';
 import { diskLook, diskReader } from '../../src/context/disk';
 import { Finder } from '../../src/context/index';
 import { diskStamp, withRaw } from '../../src/context/raw';
+import { shelfOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' }, KAYAK = 'Work/Kayak.md', OTHER = 'Work/Other.md';
 const folders: string[] = [];
@@ -148,4 +149,55 @@ test('a folder name goes only if that folder is on the disk now, by this name, a
     assert.ok(said, what);
     assert.ok(!/Tours|Work/.test(said), 'it names no folder');
   }
+});
+
+test('the name of a folder only goes while a note that carries it is on the disk as it was read', async () => {
+  const base = mkdtempSync(path.join(realpathSync(tmpdir()), 'carried-')), at = (name: string) => path.join(base, name), only = 'Work/Tours/Kayak.md', no = '---\ncrosscheck-context: false\n---\nA kayak note.';
+  folders.push(base);
+  const files = [only, 'Work/Plan.md', 'Other/Chat.md'], dirs = ['Work', 'Work/Tours', 'Other'], who: Who = { kind: 'agent', ai: 'codex', folders: ['Work', 'Other'] };
+  const lay = () => { rmSync(base, { recursive: true, force: true }); for (const dir of dirs) mkdirSync(at(dir), { recursive: true }); for (const file of files) writeFileSync(at(file), 'A kayak note.'); };
+  // Another program does it, and Obsidian has not said so yet.
+  const cases: Record<string, (notes: NotesConnector) => void> = {
+    'it opts out': () => writeFileSync(at(only), no),
+    'it opts out and keeps its size and time': () => { const { mtime, atime } = statSync(at(only)), size = statSync(at(only)).size; writeFileSync(at(only), 'x'.repeat(size)); utimesSync(at(only), atime, mtime); },
+    'it is moved out': () => renameSync(at(only), at('Other/Kayak.md')),
+    'it is deleted': () => rmSync(at(only)),
+    'it is a link now': () => { rmSync(at(only)); symlinkSync(at('Work/Plan.md'), at(only)); },
+    'Obsidian says it changed, and nobody has read it since': notes => notes.changed(only),
+  };
+  for (const [what, act] of Object.entries(cases)) for (const second of [false, true]) {
+    lay();
+    const names = second ? [...files, 'Work/Tours/Second.md'] : files;
+    if (second) writeFileSync(at('Work/Tours/Second.md'), 'Another note.');
+    const shelf = withRaw({ notes: () => names, folders: () => dirs, links: () => ({}), version: () => 1, gone: diskLook(base), stamp: diskStamp(base), read: diskReader(base) });
+    const finder = new Finder(shelf, { pause: async () => {} }), notes = new NotesConnector(finder, shelf, {
+      bounds: () => ({ whole: true, folders: [], excluded: [], fixed: [], missing: [], chats: false }), about: () => ({}), allowed: () => true, always: () => [], version: () => 1,
+    });
+    notes.refresh();
+    await finder.ready();
+    const still = notes.watch(who);
+    assert.equal(still([{ folder: 'Work/Tours' }]), undefined, what);
+    act(notes);
+    const said = still([{ folder: 'Work/Tours' }]);
+    if (second) assert.equal(said, undefined, `${what}, but another note carries it`);
+    else { assert.ok(said, what); assert.doesNotMatch(said, /Tours|Work|Kayak/); }
+    // The folder above has a note of its own.
+    assert.equal(still([{ folder: 'Work' }]), undefined, what);
+  }
+});
+
+test('a note that keeps the name of its folder to itself does not carry it, even if it is unchanged', async () => {
+  const files: Record<string, string> = { 'Work/Private.md': '---\ncrosscheck-context: false\n---\nx', 'Work/Plan.md': 'A plan.' }, shelf = shelfOf(files);
+  let old = '';
+  const below = withRaw({ ...shelf, version: () => 1, stamp: name => name === 'Work/Plan.md' ? old || 'new' : files[name] }), finder = new Finder(below, { pause: async () => {} });
+  const notes = new NotesConnector(finder, below, { bounds: () => ({ whole: true, folders: [], excluded: [], fixed: [], missing: [], chats: false }), about: () => ({}), allowed: () => true, always: () => [], version: () => 1 });
+  notes.refresh();
+  await finder.ready();
+  // Somebody read all of it for another reason.
+  await below.read('Work/Private.md', () => true);
+  assert.equal(below.unchanged('Work/Private.md'), true);
+  const still = notes.watch({ kind: 'chat', ai: 'codex' });
+  assert.equal(still([{ folder: 'Work' }]), undefined);
+  old = 'another file';
+  assert.ok(still([{ folder: 'Work' }]));
 });

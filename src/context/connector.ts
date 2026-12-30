@@ -1,5 +1,5 @@
 import { digest } from '../agent-files/guard';
-import type { Checked, Connector, Kept, Packed, Refusal, Verdict, Who } from './contract';
+import type { Checked, Connector, Kept, Packed, Refusal, Verdict, Watched, Who } from './contract';
 import { Gate, judge, opening, type Bounds } from './gate';
 import { LIMITS, asBlock, originOf, type Ask, type Finder, type Findings, type Found, type Shelf } from './index';
 import { hideKeys, warnings } from './private';
@@ -27,6 +27,7 @@ const ODD = /[\\\p{Cc}]|(^|\/)\.{0,2}(\/|$)/u;
 const NOT_READ = 'The list of notes could not be read, so nothing was sent.';
 const UNSURE = 'An excluded folder or note changed, or could not be checked, so nothing was sent.';
 const CHECKING = 'Your vault just changed, so nothing was sent. Please try again.';
+const NOT_TOLD = 'It could not be told which notes are in the text, so nothing was sent.';
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
 
 /** The only way for a chat, an agent or a call to get text of notes for an AI. A thin layer around the finder, which alone reads. */
@@ -207,6 +208,12 @@ export class NotesConnector implements Connector {
     if (ODD.test(folder) || hideKeys(folder).keys) return 'unreadable';
     // A folder whose notes all opted out keeps its name to itself. So does one that was not read yet, or that the finder does not know with the choices of now.
     return this.followed === this.used && this.finder.holds(folder, folders) ? undefined : 'unreadable';
+  }
+
+  /** The finder's list can be behind the disk. So at least one note that lets the name of its folder out has to be there, as it was read. Its path being real makes the folder real too. */
+  private carried(folder: string, folders?: string[]) {
+    for (const path of this.listed?.notes ?? []) if (path.startsWith(`${folder}/`) && !this.path(path, folders) && this.finder.holds(path, folders) && this.shelf.unchanged(path)) return true;
+    return false;
   }
 
   mayName(folder: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal } {
@@ -412,7 +419,7 @@ export class NotesConnector implements Connector {
     // Also takes note of what is known about this AI now.
     if (!this.closed(who)) this.refresh();
     const { age } = this;
-    return (checked: Checked[]) => this.stands(who, checked, age, ({ path, print, added }) => {
+    return (checked: Watched) => checked !== 'nothing' && !(Array.isArray(checked) && checked.length) ? NOT_TOLD : this.stands(who, checked === 'nothing' ? [] : checked, age, ({ path, print, added }) => {
       const it = this.checked.get(path), now = this.shelf.raw(path);
       if (!it?.print || it.print !== print) return false;
       // Left out until he added it to this run, with exactly this text opened for this AI or marked as always relevant.
@@ -432,7 +439,7 @@ export class NotesConnector implements Connector {
     if (closed === 'unreadable' && checked.length) return NOT_READ;
     if (this.age !== since || (closed && checked.length)) return 'What you allowed for notes changed, so nothing was sent.';
     for (const it of checked) {
-      if ('folder' in it) { if (this.folder(it.folder, folders) || !this.shelf.isFolder(it.folder)) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, folders) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
+      if ('folder' in it) { if (this.folder(it.folder, folders) || !this.carried(it.folder, folders)) return 'A folder changed or may no longer be used, so nothing was sent.'; } else if (this.path(it.path, folders) || !same(it as Exclude<T, { folder: string }>)) return 'A note changed, moved or may no longer be used, so nothing was sent.';
     }
     // Last, because only this asks the disk, and nothing is waited for between it and the send.
     if (checked.length && (this.followed !== this.used || !this.finder.safe())) return this.checking() ? CHECKING : this.closed(who) === 'unreadable' ? NOT_READ : UNSURE;

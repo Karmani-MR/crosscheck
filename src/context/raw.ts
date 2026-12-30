@@ -14,8 +14,8 @@ export interface Raw {
   changed(path: string): void;
   /** From now until `end`, takes down what every reading gives. The only way to say which print belongs to a text that was just read. */
   follow(): Readings;
-  /** Whether this is a real folder of the vault on the disk now, by this name and behind no link. It answers without waiting. */
-  isFolder(path: string): boolean;
+  /** Whether the last reading gave the text of this note, and its file is still that one, by this path and behind no link. It answers without waiting. */
+  unchanged(path: string): boolean;
 }
 
 /** `print`: that of this note, if every reading of it that began since gave the same. Otherwise nobody can tell which of them a text is from, and there is none. */
@@ -33,6 +33,7 @@ export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
   const followed = new Set<{ from: number; prints: Map<string, Set<string>> }>();
   let begun = 0;
   const stampOf = (path: string) => { try { return shelf.stamp(path); } catch { return; } };
+  const unchanged = (path: string) => { const last = known.get(path); return !!last?.text && last.stamp !== undefined && stampOf(path) === last.stamp; };
   // One by one, because a copy of an object made from a class has none of its methods.
   return {
     notes: () => shelf.notes(),
@@ -63,18 +64,16 @@ export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
       followed.add(one);
       return { print: path => { const all = one.prints.get(path); return all?.size === 1 ? [...all][0] : undefined; }, end: () => { followed.delete(one); } };
     },
-    isFolder: path => stampOf(path)?.startsWith(FOLDER) === true,
+    unchanged,
     raw(path) {
       const last = known.get(path);
       if (!last?.text) return last?.print;
-      return last.stamp !== undefined && stampOf(path) === last.stamp ? last.print : `other file ${++begun}`;
+      return unchanged(path) ? last.print : `other file ${++begun}`;
     },
   };
 }
 
-const FOLDER = 'folder ';
-
-/** For files of one vault: size, times and file number. A changed text with the old time put back still has another `ctime`. The same rules as in `diskReader`, so that no link leads elsewhere. For a folder only which one it is. */
+/** For files of one vault: size, times and file number. A changed text with the old time put back still has another `ctime`. The same rules as in `diskReader`, so that no link leads elsewhere. */
 export function diskStamp(root: string) {
   return (path: string): string | undefined => {
     try {
@@ -83,7 +82,6 @@ export function diskStamp(root: string) {
       const full = join(realpathSync.native(root), ...parts);
       if (realpathSync.native(full).normalize('NFC') !== full.normalize('NFC')) return;
       const file = lstatSync(full, { bigint: true });
-      if (file.isDirectory()) return `${FOLDER}${file.dev},${file.ino}`;
       return file.isFile() && file.nlink === 1n ? [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join() : undefined;
     } catch { return; }
   };

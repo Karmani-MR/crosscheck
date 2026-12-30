@@ -6,7 +6,7 @@ import { NotesConnector, type Rules } from '../../src/context/connector';
 import type { Kept, Who } from '../../src/context/contract';
 import type { Bounds } from '../../src/context/gate';
 import { Finder, type Found } from '../../src/context/index';
-import { shelfOf, stampOf } from './vault';
+import { shelfOf } from './vault';
 import { withRaw } from '../../src/context/raw';
 const counting = (shelf: { files: Record<string, string> }) => { let last = '', n = 0; return () => { const now = Object.keys(shelf.files).join('\n'); if (now !== last) { last = now; n++; } return n; }; };
 
@@ -21,7 +21,7 @@ function setup(files: Record<string, string>, b: Bounds) {
   const shelf = shelfOf({ ...filler, 'Shop/Rain.md': '# Rain\n\nkayak tour thunderstorm cancelled.', ...files });
   const now = { bounds: b, version: 0 };
   const rules: Rules = { bounds: () => now.bounds, about: () => ({}), allowed: ai => ai === 'codex', always: () => [], version: () => now.version };
-  const below = withRaw({ ...shelf, stamp: stampOf(shelf.files), notes: () => shelf.notes(), folders: () => shelf.folders(), read: (p, may) => shelf.read(p, may), version: counting(shelf) });
+  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], notes: () => shelf.notes(), folders: () => shelf.folders(), read: (p, may) => shelf.read(p, may), version: counting(shelf) });
   const finder = new Finder(below, { pause: async () => {} });
   return { shelf, now, finder, notes: new NotesConnector(finder, below, rules) };
 }

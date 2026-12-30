@@ -49,6 +49,12 @@ export interface Policy {
  */
 export type Checked = { path: string; print: string; added?: true } | { folder: string };
 
+/**
+ * All that a text holds from the vault, notes and names of folders. An empty list would be a yes without a look, so it is refused.
+ * 'nothing' says that the text holds nothing from the vault, neither from a note nor the name of a folder. Whoever says it has to be sure of that.
+ */
+export type Watched = readonly [Checked, ...Checked[]] | 'nothing';
+
 /** What the list showed for one note, or the whole text that was opened for this AI, exactly. */
 export interface Kept { path: string; print: string; text: string }
 
@@ -87,19 +93,21 @@ export interface Connector extends Policy {
    * For the screen, after `open` or `openForUser` gave nothing. It looks at the disk, so not for every note of a list. `pack` says 'checking' itself.
    */
   checking(): boolean;
-  /** Checks everything again and gives the exact text to send. Without notes it gives the sentence that says so. `room` is as in `find`. */
+  /** Checks everything again and gives the exact text to send. Without notes it gives the sentence that says so, and an empty block. That is a yes for this text only: one that was built before from notes may never go with it. `room` is as in `find`. */
   pack(who: Who, kept: Kept[], room?: number): Promise<Packed>;
   /**
    * For an agent run, called once before its first `mayRead`. What it returns is asked right before the text leaves, as `stillAllowed`:
    * with the notes `mayUse` and the folders `mayName` allowed, it says why they may not go, or undefined. It answers at once and reads no text. It asks the disk about each of these notes, and last whether the excluded folders are still there, so call it last, wait for nothing after it, and do not call it while he types.
-   * Any choice that changed since `watch` stops it, also one that was taken back. Without notes only that counts.
+   * Any choice that changed since `watch` stops it, also one that was taken back. With 'nothing' only that counts.
+   * For a folder, at least one note in it that lets its name out has to be on the disk as it was read.
    * Every note has to be what the finder read last, with its keys. If the finder is behind, the run is refused until it has read the note again.
    * It counts as changed from Obsidian's event on, or if its file has another size, time or number, also if the text is the same. So have the finder read each note (`openForUser`) right before `mayUse`.
    * An open question about an exclusion is in a file on this computer before anything from a note can go out. It can be lost in a power cut or a crash of the whole system in the moment of writing,
-   * or if another program deletes that file or puts an older one back. Then a folder that was renamed and replaced by another of the same name is not noticed.
+   * if it could not be written (a full disk, no permission) until Obsidian was closed,
+   * or if another program deletes that file together with the ID in Obsidian's storage, or puts an older one back. Then a folder that was renamed and replaced by another of the same name is not noticed.
    * What stays unnoticed is a change in the moment between this last look and the send, or one the file system does not show in size, times or file number.
    */
-  watch(who: Who): (checked: Checked[]) => string | undefined;
+  watch(who: Who): (checked: Watched) => string | undefined;
 }
 
 /** One part of what is sent beside the question. Notes are one; memory will be another. */

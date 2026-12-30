@@ -5,7 +5,7 @@ import { NotesConnector, type Rules } from '../../src/context/connector';
 import type { Kept, Who } from '../../src/context/contract';
 import { Finder, type Found } from '../../src/context/index';
 import { withRaw } from '../../src/context/raw';
-import { shelfOf, stampOf } from './vault';
+import { shelfOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' }, AGENT: Who = { kind: 'agent', ai: 'codex', folders: ['Shop', 'People'] };
 const RAIN = 'Shop/Rain policy.md', WIND = 'Shop/Wind policy.md', TRAIL = 'Shop/Trail.md', ADA = 'People/Ada.md', NEVER = '---\ncrosscheck-context: false\n---\nMARKER-LATER';
@@ -24,7 +24,7 @@ const kept = (notes: Found[]): Kept[] => notes.filter(note => note.state === 'in
 async function setup(files = base(), about: Rules['about'] = () => ({})) {
   const shelf = shelfOf(files), now = { excluded: [] as string[], whole: true, allowed: true, about, always: [] as { path: string; print: string }[], version: 0 }, hook: { fn?: (n: number) => Promise<void>; n: number; blind?: true } = { n: 0 };
   let last = '', version = 0;
-  const low = { stamp: (path: string) => hook.blind ? 'the same' : stampOf(shelf.files)(path), notes: () => shelf.notes(), folders: () => shelf.folders(), gone: (paths: string[]) => shelf.gone(paths), links: (path: string) => shelf.links(path), version: () => { const list = Object.keys(shelf.files).join('\n'); if (list !== last) { last = list; version++; } return version; }, read: async (...[path, may]: Parameters<typeof shelf.read>) => { hook.n++; await hook.fn?.(hook.n); return shelf.read(path, may); } };
+  const low = { stamp: (path: string) => hook.blind ? 'the same' : shelf.files[path], notes: () => shelf.notes(), folders: () => shelf.folders(), gone: (paths: string[]) => shelf.gone(paths), links: (path: string) => shelf.links(path), version: () => { const list = Object.keys(shelf.files).join('\n'); if (list !== last) { last = list; version++; } return version; }, read: async (...[path, may]: Parameters<typeof shelf.read>) => { hook.n++; await hook.fn?.(hook.n); return shelf.read(path, may); } };
   const below = withRaw(low), finder = new Finder(below, { pause: async () => {} });
   const notes = new NotesConnector(finder, below, { bounds: () => ({ whole: now.whole, folders: [], excluded: now.excluded, fixed: [], missing: [], chats: false }), about: ai => now.about(ai), allowed: () => now.allowed, always: () => now.always, version: () => now.version });
   notes.refresh();

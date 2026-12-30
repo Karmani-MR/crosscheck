@@ -10,7 +10,7 @@ import { MEMORIES_ONLY, NO_LIST, NOTES_ONLY, WITH_BOTH, WITH_NOTES, WITHOUT_BOTH
 import { wholeLines } from '../../src/context/whole-lines';
 import { chooseParts } from '../../src/context/parts';
 import { withRaw } from '../../src/context/raw';
-import { chance, shelfOf, stampOf } from './vault';
+import { chance, shelfOf } from './vault';
 
 const CODEX: Who = { kind: 'chat', ai: 'codex' };
 // Made-up markers. None of them may ever reach an AI.
@@ -37,7 +37,7 @@ function setup(more: { bounds?: Bounds | undefined; ais?: string[]; always?: { p
   const now = { bounds: 'bounds' in more ? more.bounds : bounds(), ais: new Set(more.ais ?? ['codex']), always: more.always ?? [], broken: false, version: 0 };
   const rules: Rules = { bounds: () => { if (now.broken) throw new Error('unknown'); return now.bounds; }, about: more.about ?? (() => ({})), allowed: ai => now.ais.has(ai), always: () => now.always, version: () => now.version };
   // Not the shelf itself, whose functions some tests replace later.
-  const below = withRaw({ ...shelf, stamp: stampOf(shelf.files), notes: () => shelf.notes(), folders: () => shelf.folders(), read: (path, may) => shelf.read(path, may), version: counting(shelf) }), finder = new Finder(below, { pause: async () => {} });
+  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], notes: () => shelf.notes(), folders: () => shelf.folders(), read: (path, may) => shelf.read(path, may), version: counting(shelf) }), finder = new Finder(below, { pause: async () => {} });
   return { shelf, now, finder, notes: new NotesConnector(finder, below, rules) };
 }
 const asking = (question: string, more = {}) => ({ question, always: [], last: [], added: [], removed: [], written: {}, ...more });
@@ -484,7 +484,7 @@ test('what was opened or shown before a permission changed no longer counts', as
 });
 
 test('a permission that was taken away and given back unseen counts as a change', async () => {
-  const shelf = shelfOf(files()), below = withRaw({ ...shelf, stamp: stampOf(shelf.files), version: () => 1 });
+  const shelf = shelfOf(files()), below = withRaw({ ...shelf, stamp: path => shelf.files[path], version: () => 1 });
   let version = 1;
   const rules: Rules = { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => version };
   const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, rules), path = 'People/Ada.md';
@@ -604,13 +604,13 @@ test('an agent run is asked once more too, about every choice since it began', a
     const it = setup({ ais: ['codex', 'claude'] });
     await known(it);
     const still = it.notes.watch(as);
-    const use = () => { const may = it.notes.mayUse(path, it.shelf.files[path]!, who); return [{ path, print: may.use === 'yes' ? may.print : '' }]; };
+    const use = () => { const may = it.notes.mayUse(path, it.shelf.files[path]!, who); return [{ path, print: may.use === 'yes' ? may.print : '' }] as const; };
     return { ...it, still, use };
   };
   let it = await begin();
   const read = it.shelf.asked.length;
   assert.equal(it.still(it.use()), undefined);
-  assert.equal(it.still([]), undefined);
+  assert.equal(it.still('nothing'), undefined);
   assert.equal(it.shelf.asked.length, read, 'reads nothing');
   for (const [name, change] of [
     ['taken away and given back', () => { it.now.ais.delete('codex'); it.notes.mayRead(path, who); it.now.ais.add('codex'); }],
@@ -622,7 +622,7 @@ test('an agent run is asked once more too, about every choice since it began', a
     const checked = it.use();
     change();
     assert.match(it.still(checked) ?? '', /allowed/, name);
-    assert.match(it.still([]) ?? '', /allowed/, `${name}, without notes`);
+    assert.match(it.still('nothing') ?? '', /allowed/, `${name}, without notes`);
     it = await begin();
     change();
     assert.match(it.still(it.use()) ?? '', /allowed/, `${name}, between watch and mayUse`);
@@ -630,7 +630,7 @@ test('an agent run is asked once more too, about every choice since it began', a
   for (const other of [{ ...who, folders: ['Kitchen'] }, { ...who, folders: [] }, { kind: 'agent', ai: 'codex' }, { ...who, ai: 'gemini' }, { ...who, model: 'sonar-pro' }] as Who[]) {
     it = await begin(other);
     assert.ok(it.still(it.use()), JSON.stringify(other));
-    assert.equal(it.still([]), undefined);
+    assert.equal(it.still('nothing'), undefined);
   }
   it = await begin();
   const checked = it.use();
@@ -738,7 +738,7 @@ test('a shelf written as a class keeps all it has', async () => {
 });
 
 test('a text nobody was shown is refused even if nothing is known about its raw text', async () => {
-  const shelf = shelfOf(files()), below = { ...withRaw({ ...shelf, stamp: stampOf(shelf.files), version: () => 1 }), raw: () => undefined };
+  const shelf = shelfOf(files()), below = { ...withRaw({ ...shelf, stamp: path => shelf.files[path], version: () => 1 }), raw: () => undefined };
   const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => 1 });
   const path = 'Shop/Rain policy.md', { print, text } = (await notes.openForUser(path))!;
   assert.deepEqual(why(await notes.pack(CODEX, [{ path, print, text }])), [{ path, why: 'changed' }]);
@@ -747,7 +747,7 @@ test('a text nobody was shown is refused even if nothing is known about its raw 
 test('no answer goes through the whole vault again while its paths stay the same', () => {
   const shelf = shelfOf(files());
   let walks = 0, version = 1;
-  const below = withRaw({ ...shelf, stamp: stampOf(shelf.files), notes: () => { walks++; return shelf.notes(); }, version: () => version });
+  const below = withRaw({ ...shelf, stamp: path => shelf.files[path], notes: () => { walks++; return shelf.notes(); }, version: () => version });
   const notes = new NotesConnector(new Finder(below, { pause: async () => {} }), below, { bounds: () => bounds(), about: () => ({}), allowed: () => true, always: () => [], version: () => 1 });
   notes.mayRead('Shop/Rain policy.md', CODEX);
   const once = walks;
@@ -973,10 +973,10 @@ test('the two saved lists reach the finder as they were saved, and what it saves
   it.finder.use = next => { handed.push(structuredClone(next)); use(next); };
   it.notes.refresh();
   assert.deepEqual(handed, [saved]);
-  const later = it.notes.watch(CODEX)([]);
+  const later = it.notes.watch(CODEX)('nothing');
   it.now.bounds = { ...saved, open: open.slice(1), missing: [] };
   it.notes.refresh();
-  assert.equal(it.notes.watch(CODEX)([]), later);
+  assert.equal(it.notes.watch(CODEX)('nothing'), later);
   assert.deepEqual(handed, [saved]);
   assert.deepEqual([open, missing], [['Health', 'Büro/Ärzte', 'health '], ['Gone', '../x']], 'the saved lists themselves stay as they are');
 });
@@ -1078,4 +1078,13 @@ test('his name serves only his own list: no agent passes it on, and it is in no 
     const held = JSON.stringify([it.finder, it.notes], (_, value: unknown) => value instanceof Map ? [...value] : value instanceof Set ? [...value] : value);
     for (const text of [JSON.stringify(found), JSON.stringify(packed), String(failed), held, ...said]) assert.ok(!text.includes('Quillon'));
   } finally { Object.assign(console, { log, warn, error }); }
+});
+
+test('an empty list is no yes: who watches has to say that the text holds nothing from the vault', async () => {
+  const it = setup();
+  await known(it);
+  const still = it.notes.watch(CODEX);
+  assert.equal(still('nothing'), undefined);
+  // From code without types, or with a list that lost its entries on the way.
+  for (const bad of [[], undefined, null, '', 'Nothing', 0, {}, { length: 1 }, new Set(), [{}], [null], [undefined], ['nothing']]) assert.match(still(bad as never) ?? '', /nothing was sent\.$/, JSON.stringify(bad));
 });
