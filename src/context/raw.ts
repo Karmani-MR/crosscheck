@@ -140,14 +140,18 @@ export function diskHoldsOnly(root: string) {
     try {
       const until = performance.now() + TIME, full = placeOf(root, folder);
       if (!full) return false;
-      const own = new Set(names.map(name => name.normalize('NFC'))), missing = new Set(own), rest = [full];
+      const own = new Set(names.map(name => name.normalize('NFC')));
+      // Two expected names that are one in this spelling could not be told apart.
+      if (own.size !== names.length) return false;
+      const missing = new Set(own), rest = [full];
       for (let seen = 0; rest.length;) {
         const at = rest.pop()!, dir = opendirSync(at);
         try {
           for (let one = dir.readSync(); one; one = dir.readSync()) {
             if (++seen > NAMES || performance.now() > until || !(one.isFile() || one.isDirectory())) return false;
             const name = one.name.normalize('NFC');
-            if (at === full && one.isFile() && own.has(name)) missing.delete(name);
+            // Each only once: a second entry that reads the same is another file.
+            if (at === full && one.isFile() && own.has(name)) { if (!missing.delete(name)) return false; }
             else if (NOTE.test(one.name)) return false;
             else if (one.isDirectory()) rest.push(join(at, one.name));
           }
