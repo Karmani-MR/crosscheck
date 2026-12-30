@@ -6,11 +6,14 @@ import type { LiveStore } from '../../app/live-store';
 import { MemoryBook, NOT_MINE, type Context, type DeletedFiles, type PrivateIO, type VaultIO } from '../../memory';
 import { memoryReader } from '../../memory/disk';
 import { memoryContext } from '../../memory/context-adapter';
-import { DEFAULT_MEMORY_SETTINGS, memorySwitch, normalSettings, switchSaver, type MemorySettings } from '../../memory/settings';
+import { memoryLocked, sameTarget, targetFrom, type RecipientLike } from '../../memory/perplexity';
+import { defaultsOffer, itself, notesUsable, memorySwitch, settingsNow, switchSaver, type SwitchValue } from '../../memory/settings';
+import type { Result } from '../../app/store';
+import type { Target } from '../../memory/perplexity';
 import { rememberSelection, writeMemory, type Card } from '../../memory/screens';
 import { MemoryWire } from '../../memory/wire';
-import { memoryLocked, sameTarget, targetFrom, type RecipientLike } from '../../memory/perplexity';
 import { MemoryCardModal, ReapproveModal } from './cards';
+import { setMemoryControls } from './controls';
 
 const SETTINGS = 'memory-settings.json';
 /** For Marc, when the connector isn't ready or a question about exclusions arrived after startup. */
@@ -68,9 +71,18 @@ export function vaultFiles(app: App, readSync?: (p: string) => string | null): V
   };
 }
 
+/** The offer changed since it was made (for example, a switch was set in another view), so nothing changed. */
+export const STALE_OFFER = 'Your memory settings changed since this was offered, so nothing changed. Look again.';
+/** On the store as `memoryDefaults`. `setupOffer`: an id while there is something to turn on; `enableDefaults` turns on only that. */
+export interface MemoryDefaults { setupOffer(): string | undefined; enableDefaults(offer: string): Promise<Result<void>> }
+
 /** The one line in main. */
 export function registerMemory(plugin: Plugin, store: LiveStore) {
   const { app } = plugin;
+  // Declared by the vault lead on LiveStore; read through this narrow type so this compiles before and after their change.
+  const hooks = store as LiveStore & { freshProfile?: boolean; memoryDefaults?: MemoryDefaults; defaultsChanged?: () => void };
+  /** Whether this AI may get notes now and some notes are in use (not "None"), as the notes settings say. Any error, or no notes yet: no. */
+  const notesOn = (ai: string) => notesUsable(store.notes, ai);
   let gone = false; plugin.register(() => { gone = true; });
   app.workspace.onLayoutReady(async () => {
     try {
@@ -79,15 +91,20 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       const disk = base ? memoryReader(base) : undefined;
       const readSync = (p: string) => { if (!disk) throw new Error('no disk'); return disk(p); };
       const priv = privateFiles(plugin), ctx = liveContext(app);
-      let settings: MemorySettings = DEFAULT_MEMORY_SETTINGS;
-      try { const raw = await priv.read(SETTINGS); if (raw) settings = normalSettings(JSON.parse(raw)); } catch { settings = DEFAULT_MEMORY_SETTINGS; }
+      // Read from disk before every use and every save, so a switch turned off in another view is off here too. See settingsNow.
+      // Fresh: the vault lead's freshProfile and no file at start. Only then are Codex and Claude on without a choice.
+      const settingsPath = `${plugin.manifest.dir}/memory/${SETTINGS}`;
+      const readText = () => readSync(settingsPath);
+      let atStart: string | null | undefined; try { atStart = readText(); } catch { atStart = undefined; }
+      const fresh = hooks.freshProfile === true && atStart === null;
+      const settingsNowRead = () => settingsNow(readText, fresh);
       const book = await MemoryBook.open({ vault: vaultFiles(app, readSync), priv, vaultPath: (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.() ?? '', chatFolder: store.get().settings.folder, parseYaml });
-      const saver = switchSaver(text => priv.write(SETTINGS, text), settings, () => priv.read(SETTINGS));
+      const saver = switchSaver(text => priv.write(SETTINGS, text), settingsNowRead);
+      const about = (ai: string) => { try { return store.noteChoices?.about(ai); } catch { return { program: true }; } };
       // The recipient as saved now, read fresh from this computer's preferences on every call, never kept from when this window opened.
       const recipientNow = (ai: string) => { try { return store.recipient({ provider: ai, model: '' }) as RecipientLike | undefined; } catch { return undefined; } };
       const current = (ai: string) => targetFrom(ai, recipientNow(ai));
-      const on = (ai: string) => memorySwitch(saver.get(), ai2 => { try { return store.noteChoices?.about(ai2); } catch { return { program: true }; } }, undefined, current)(ai);
-      const about = (ai: string) => { try { return store.noteChoices?.about(ai); } catch { return { program: true }; } };
+      const on = (ai: string) => memorySwitch(saver.get(), about, undefined, current, notesOn)(ai);
       const live = () => { const n = sharedNotes(app); return !!n && n.ensureQuestionsCurrent() === true; };
       // Memory notes are read from disk at the last check, like vault context reads notes (no symbolic or hard links), so an edit or a deletion that Obsidian hasn't reported yet still counts.
       if (gone) return;
@@ -117,10 +134,42 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
         const { ForgetPicker } = await import('./forget');
         new ForgetPicker(app, book, () => items, () => void wire.refresh(), trashWhere(app)).open();
       } });
+      const after = () => wire.refresh().then(() => { store.agents.memoryChanged(); try { hooks.defaultsChanged?.(); } catch { /* their notice only */ } });
+      const save = (ai: string, value: SwitchValue) => saver.set(ai, value).then(after);
+      const accept = (t: Target) => saver.accept(t, () => sameTarget(t, current(t.provider))).then(after);
+      // For the vault lead's one "Turn on" in New chat: an existing profile where Codex or Claude was never chosen.
+      const locked = (ai: string) => { try { return memoryLocked(ai, itself(about(ai)), saver.get(), undefined, current); } catch { return true; } };
+      const offerNow = () => { let text: string | null; try { text = readText(); } catch { return undefined; } return defaultsOffer(text, settingsNow(() => text, fresh), locked); };
+      hooks.memoryDefaults = {
+        setupOffer: () => { try { return offerNow()?.id; } catch { return undefined; } },
+        enableDefaults: async (offer: string): Promise<Result<void>> => {
+          try {
+            await saver.change(saved => {
+              // Read again from disk right here, in the queue: an offer made before a change elsewhere is refused.
+              const o = offerNow();
+              if (!o || o.id !== offer) return STALE_OFFER;
+              const memoryOn = { ...saved.memoryOn };
+              for (const ai of o.ais) if (!Object.prototype.hasOwnProperty.call(memoryOn, ai)) memoryOn[ai] = true;
+              return { ...saved, memoryOn };
+            });
+            await after();
+            return { ok: true, value: undefined };
+          } catch (e) { return { ok: false, message: e instanceof Error && e.message === STALE_OFFER ? STALE_OFFER : 'Memory could not be turned on, so nothing changed.' }; }
+        },
+      };
+      const mine = hooks.memoryDefaults; plugin.register(() => { if (hooks.memoryDefaults === mine) hooks.memoryDefaults = undefined; });
+      try { hooks.defaultsChanged?.(); } catch { /* their notice only */ }
       plugin.addCommand({ id: 'memory-ai-switches', name: 'Memory: choose which AIs may get memories', callback: async () => {
         const { MemorySwitchesModal } = await import('./switches');
-        new MemorySwitchesModal(app, store, saver.get, (ai: string, value: boolean) => saver.set(ai, value).then(() => wire.refresh()), t => saver.accept(t, () => sameTarget(t, current(t.provider))).then(() => wire.refresh()), current).open();
+        new MemorySwitchesModal(app, store, saver.get, save, notesOn, accept, current).open();
       } });
+      // For the Settings part: the same switches and the same commands.
+      const run = (id: string) => (app as unknown as { commands?: { executeCommandById(id: string): boolean } }).commands?.executeCommandById(`${plugin.manifest.id}:${id}`);
+      setMemoryControls(app, { store, settings: saver.get, save, notesOn, accept, current, run, subscribe: changed => store.notes?.subscribe(changed) ?? (() => {}) });
+      plugin.register(() => setMemoryControls(app, undefined));
+      // A change of who may get notes changes whom memories follow to: screens make their text again.
+      const stopNotes = store.notes?.subscribe(() => { if (!gone) void wire.refresh().then(() => store.agents.memoryChanged()); });
+      if (stopNotes) plugin.register(stopNotes);
       // A deleted or renamed source pauses its memories at once.
       plugin.registerEvent(app.vault.on('delete', f => { void book.sourceRemoved(f.path).then(() => wire.refresh()); }));
       plugin.registerEvent(app.vault.on('rename', (_f, old) => { void book.sourceRemoved(old).then(() => wire.refresh()); }));

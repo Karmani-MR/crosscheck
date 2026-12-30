@@ -163,8 +163,11 @@ test('8: fence-like words only matter at the memory block\'s own slot', async ()
 });
 
 test('10: switch saves run one at a time from what is saved, and a corrupt file is all off', async () => {
-  for (const raw of [{}, null, [], { memoryOn: null }, { memoryOn: { codex: 'yes', claude: 1 } }, 'x']) assert.deepEqual(normalSettings(raw), { memoryOn: {} });
-  assert.deepEqual(normalSettings({ memoryOn: { codex: true, claude: false } }), { memoryOn: { codex: true } });
+  // Changed by the memory-default-on rule (Marc, Dec 30): the result now says version 2 and that nothing follows notes (absent: 'off'); still all off.
+  for (const raw of [{}, { memoryOn: null }, { memoryOn: { codex: 'yes', claude: 1 } }]) assert.deepEqual(normalSettings(raw), { version: 2, memoryOn: {}, absent: 'off' });
+  for (const raw of [null, [], 'x']) assert.deepEqual(normalSettings(raw), { version: 2, memoryOn: {}, absent: 'off', broken: true });
+  // Changed by the memory-default-on rule (Marc, Dec 30): same values, in the version-2 shape; a file from before version 2 follows nothing.
+  assert.deepEqual(normalSettings({ memoryOn: { codex: true, claude: false } }), { version: 2, memoryOn: { codex: true }, absent: 'off' });
   const disk: string[] = []; const held: (() => void)[] = [];
   const s = switchSaver(t => new Promise<void>(ok => held.push(() => { disk.push(t); ok(); })), { memoryOn: { codex: true } });
   const a = s.set('codex', false), b = s.set('claude', true);
@@ -172,8 +175,9 @@ test('10: switch saves run one at a time from what is saved, and a corrupt file 
   held.shift()!(); await a;
   while (held.length < 1) await new Promise(r => setTimeout(r, 1));
   held.shift()!(); await b;
-  assert.deepEqual(JSON.parse(disk.at(-1)!), { memoryOn: { claude: true } }, 'Codex stays off');
-  assert.deepEqual(s.get(), { memoryOn: { claude: true } });
+  // Changed by the memory-default-on rule (Marc, Dec 30): his off is now kept as an explicit false, in the version-2 shape.
+  assert.deepEqual(JSON.parse(disk.at(-1)!), { version: 2, memoryOn: { codex: false, claude: true }, absent: 'off' }, 'Codex stays off');
+  assert.deepEqual(s.get(), { version: 2, memoryOn: { codex: false, claude: true }, absent: 'off' });
 });
 
 test('11: the packet says which memory block it holds, so a text seen for one AI is checked against today\'s block', async () => {

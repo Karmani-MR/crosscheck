@@ -1,9 +1,17 @@
-// Each AI's own memory switch, off unless Marc turns it on. Locked-off AIs can't be turned on in this version.
-// Perplexity first needs its own yes on the memory warning screen; until then it has a button to read the warning, not a toggle.
+// Each AI's own memory switch. Not set by Marc: on from the start for Codex and Claude in a fresh profile, else it follows whether that AI may get notes. Locked-off AIs can't be turned on in this version.
 import { ButtonComponent, Modal, Notice, Setting, type App } from 'obsidian';
 import type { LiveStore } from '../../app/live-store';
-import { ALLOW, CANCEL, memoryLocked, needsWarning, WARNING_TITLE, WARNING_WORDS, warningChoice, type Current, type Target } from '../../memory/perplexity';
-import { itself, type MemorySettings } from '../../memory/settings';
+import { ALLOW, CANCEL, needsWarning, WARNING_TITLE, WARNING_WORDS, warningChoice, type Current, type Target } from '../../memory/perplexity';
+import { itself, memoryState, type MemorySettings, type MemoryState, type SwitchValue } from '../../memory/settings';
+
+const SAYS: Record<MemoryState, string> = {
+  'on': 'On: you turned it on.',
+  'off': 'Off.',
+  'default-on': 'On from the start for this AI. Turn it off here if you like.',
+  'follows-notes-on': 'Follows notes: on. This AI may get notes, so it may get memories.',
+  'follows-notes-off': 'Follows notes: off. This AI may not get notes, so it gets no memories.',
+  'locked': 'Crosscheck shares no memories with this AI in this version.',
+};
 
 /** Perplexity's memory warning, about the program saved when it opened. Cancel is the default; only Allow writes the yes, once, and
  * only if that program is still the one saved. Escape or closing writes nothing. */
@@ -30,30 +38,50 @@ export class PerplexityMemoryWarning extends Modal {
   onClose() { this.choice.cancel(); this.contentEl.empty(); this.after(); }
 }
 
-export class MemorySwitchesModal extends Modal {
-  /** `save` changes one switch; saves run one at a time from what is saved. `accept` only for the warning screen's Allow. */
-  constructor(app: App, private store: LiveStore, private settings: () => MemorySettings, private save: (ai: string, on: boolean) => Promise<void>, private accept: (t: Target) => Promise<void> = async () => { throw new Error('no'); }, private current: Current = () => undefined) { super(app); }
-  onOpen() { this.draw(); }
-  private draw() {
-    this.contentEl.empty();
-    this.modalEl.addClass('crosscheck-modal');
-    this.setTitle('Which AIs may get memories');
-    this.contentEl.createEl('p', { cls: 'crosscheck-faint', text: 'An AI gets memories only when its switch is on. You still see every memory in the text before it is sent.' });
-    for (const p of this.store.get().providers) {
-      let info; try { info = this.store.noteChoices?.about(p.id); } catch { info = { program: true }; }
-      const s = this.settings();
-      if (needsWarning(p.id, itself(info), s, undefined, this.current)) {
-        new Setting(this.contentEl).setName(p.name).setDesc('Crosscheck shares no memories with this AI until you read the warning and allow it.')
-          .addButton(b => b.setButtonText('Read the warning').onClick(() => new PerplexityMemoryWarning(this.app, p.id, this.current, this.accept, () => this.draw()).open()));
+/** Draws one row per AI into `el`, and draws them again after each change. */
+export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settings: () => MemorySettings, save: (ai: string, value: SwitchValue) => Promise<void>, notesOn: (ai: string) => boolean,
+  accept: (t: Target) => Promise<void> = async () => { throw new Error('no'); }, current: Current = () => undefined) {
+  const about = (ai: string) => { try { return store.noteChoices?.about(ai); } catch { return { program: true }; } };
+  const draw = () => {
+    el.empty();
+    for (const p of store.get().providers) {
+      // Perplexity: a button to read its own warning, not a toggle, until he allowed it for the program saved now.
+      if (needsWarning(p.id, itself(about(p.id)), settings(), undefined, current)) {
+        const w = new Setting(el).setName(p.name).setDesc('Crosscheck shares no memories with this AI until you read the warning and allow it.')
+          .addButton(b => b.setButtonText('Read the warning').onClick(() => new PerplexityMemoryWarning(app, p.id, current, accept, () => draw()).open()));
+        w.settingEl.dataset.memoryAi = p.id; w.settingEl.dataset.memoryState = 'warning';
         continue;
       }
-      const locked = memoryLocked(p.id, itself(info), s, undefined, this.current);
-      new Setting(this.contentEl).setName(p.name).setDesc(locked ? 'Crosscheck shares no memories with this AI in this version.' : '')
-        .addToggle(t => t.setValue(!locked && s.memoryOn?.[p.id] === true).setDisabled(locked).onChange(async v => {
-          try { await this.save(p.id, v); } catch { /* not saved: show what is saved */ }
-          t.setValue(this.settings().memoryOn?.[p.id] === true);
-        }));
+      const state = memoryState(settings(), about, undefined, current, notesOn)(p.id), locked = state === 'locked';
+      const own = settings().memoryOn?.[p.id];
+      const setting = new Setting(el).setName(p.name).setDesc(SAYS[state]);
+      setting.settingEl.dataset.memoryAi = p.id; setting.settingEl.dataset.memoryState = state;
+      // Off from a file older than version 2, or set by him: he can let it follow notes again.
+      if (!locked && own !== 'notes' && !(own === undefined && settings().absent === 'notes')) setting.addExtraButton(b => b.setIcon('rotate-ccw').setTooltip('Follow notes again').onClick(async () => {
+        try { await save(p.id, 'notes'); } catch { /* not saved: show what is saved */ }
+        draw();
+      }));
+      setting.addToggle(t => t.setValue(state === 'on' || state === 'default-on' || state === 'follows-notes-on').setDisabled(locked).onChange(async v => {
+        try { await save(p.id, v); } catch { /* not saved: show what is saved */ }
+        draw();
+      }));
     }
+  };
+  draw();
+  return draw;
+}
+
+export class MemorySwitchesModal extends Modal {
+  /** `save` changes one switch; saves run one at a time from what is saved. */
+  constructor(app: App, private store: LiveStore, private settings: () => MemorySettings, private save: (ai: string, value: SwitchValue) => Promise<void>, private notesOn: (ai: string) => boolean = () => false,
+    private accept: (t: Target) => Promise<void> = async () => { throw new Error('no'); }, private current: Current = () => undefined) { super(app); }
+  onOpen() {
+    this.modalEl.addClass('crosscheck-modal');
+    this.setTitle('Which AIs may get memories');
+    this.contentEl.createEl('p', { cls: 'crosscheck-faint', text: 'Approved memories can go with your question to the AIs switched on here. In a new vault Codex and Claude start on; other AIs get them only when they may get notes. You still see every memory in the text before it is sent.' });
+    drawSwitches(this.app, this.contentEl.createDiv(), this.store, this.settings, this.save, this.notesOn, this.accept, this.current);
   }
   onClose() { this.contentEl.empty(); }
 }
+
+

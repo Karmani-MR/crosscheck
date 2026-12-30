@@ -199,7 +199,8 @@ await check('Two quick switch clicks: Codex off then Claude on leaves Codex off'
   await wait(1000);
   await page.keyboard.press('Escape');
   const saved = JSON.parse(readFileSync(path.join(memDir, 'memory-settings.json'), 'utf8'));
-  assert.equal(saved.memoryOn.codex, undefined, `codex is off: ${JSON.stringify(saved)}`);
+  // Changed by the memory-default-on rule (Marc, Dec 30): his off is kept as an explicit false (version 2), no longer as a missing key.
+  assert.equal(saved.memoryOn.codex, false, `codex is off: ${JSON.stringify(saved)}`);
   assert.equal(saved.memoryOn.claude, true);
   await memorySwitch('Codex', true);
 });
@@ -416,6 +417,82 @@ await check('two identical copies after a chat-folder move: the picker and the r
 
 assert.deepEqual(o.errors, [], 'no errors in the window');
 await o.close?.();
+
+// The memory-default-on rule (Marc, Dec 30), in a fresh profile: no memory settings file at all.
+{
+  const vault2 = path.join(mkdtempSync(path.join(tmpdir(), 'obsidian-test-')), 'Demo');
+  cpSync(path.join(root, 'test/obsidian/vault'), vault2, { recursive: true });
+  writeFileSync(script, JSON.stringify({ reply: 'Noted.' }));
+  const o2 = await open({ env, vault: vault2 });
+  const p2 = o2.page; p2.setDefaultTimeout(10000);
+  const call2 = (name, ...args) => p2.evaluate(([id, name, args]) => { const { store } = window.app.plugins.plugins[id]; return store[name](...args); }, [manifest.id, name, args]);
+  const good2 = async (name, ...args) => { const r = await call2(name, ...args); assert.ok(r.ok, `${name}: ${r.message}`); return r.value; };
+  const until2 = async (what, test) => { for (let i = 0; i < 100; i++) { if (await test()) return; await wait(100); } throw new Error(`Timed out: ${what}`); };
+  await Promise.all(['codex', 'claude'].map(id => call2('setProvider', id, { file: path.join(root, 'test/fixtures/fake-tool.mjs') })));
+  await until2('memory is set up', () => p2.evaluate(id => !!window.app.plugins.plugins[id].store.memory, manifest.id));
+  const FACT2 = 'Sam keeps made-up blue kites.';
+  const preview2 = async provider => (await good2('preview', { path: await good2('newChat'), provider, model: '', question: ABOUT_ME })).text;
+
+  const settingsFile = path.join(vault2, '.obsidian/plugins', manifest.id, 'memory/memory-settings.json');
+  const fresh = await p2.evaluate(id => window.app.plugins.plugins[id].store.freshProfile === true, manifest.id);
+  console.log(`  (store.freshProfile is ${fresh}: ${fresh ? 'zero-click default' : 'no vault-lead hook yet, so the existing-profile offer path is used'})`);
+
+  await check('A new vault, no Settings clicks: one typed memory, a new chat, Codex: the preview holds the memory and Send after reading delivers it', async () => {
+    await p2.evaluate(id => window.app.commands.executeCommandById(`${id}:memory-write`), manifest.id);
+    await p2.locator('.modal textarea').fill(FACT2);
+    await p2.locator('.modal button.mod-cta', { hasText: 'Approve' }).click();
+    await p2.locator('.modal textarea').waitFor({ state: 'detached' });
+    if (!fresh) {
+      // Before the vault lead's freshProfile: an existing profile with nothing chosen is off, and the one offer turns it on.
+      await wait(800);
+      assert.equal(block(await preview2('codex')), undefined, 'not fresh and nothing chosen: off');
+      const offer = await p2.evaluate(id => window.app.plugins.plugins[id].store.memoryDefaults?.setupOffer(), manifest.id);
+      assert.match(offer ?? '', /^memory-defaults-/);
+      const stale = await p2.evaluate(id => window.app.plugins.plugins[id].store.memoryDefaults.enableDefaults('memory-defaults-00000000'), manifest.id);
+      assert.equal(stale.ok, false, 'a stale offer changes nothing');
+      assert.ok(!existsSync(settingsFile), 'nothing written for a stale offer');
+      const r = await p2.evaluate(([id, offer]) => window.app.plugins.plugins[id].store.memoryDefaults.enableDefaults(offer), [manifest.id, offer]);
+      assert.ok(r.ok, r.message);
+      assert.deepEqual(JSON.parse(readFileSync(settingsFile, 'utf8')).memoryOn, { codex: true, claude: true });
+      assert.equal(await p2.evaluate(id => window.app.plugins.plugins[id].store.memoryDefaults.setupOffer(), manifest.id), undefined, 'nothing more to offer');
+    } else assert.equal(await p2.evaluate(id => window.app.plugins.plugins[id].store.memoryDefaults?.setupOffer(), manifest.id), undefined, 'fresh: already on, no offer');
+    const input = { path: await good2('newChat'), provider: 'codex', model: '', question: ABOUT_ME };
+    let text;
+    await until2('Codex gets the memory', async () => block(text = (await good2('preview', input)).text)?.includes(FACT2));
+    if (fresh) assert.ok(!existsSync(settingsFile), 'zero clicks: no settings were written');
+    const before = (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : []).length;
+    const sent = await p2.evaluate(([id, input, text]) => { const { store } = window.app.plugins.plugins[id]; return store.send({ ...input, packet: text, seen: true }, store.recipient(input)); }, [manifest.id, input, text]);
+    assert.ok(sent.ok, sent.message);
+    await until2('the tool starts', () => runs().length > before);
+    assert.equal(runs().at(-1).prompt, text, 'what was shown is what was sent');
+    assert.ok(runs().at(-1).prompt.includes(FACT2));
+    await until2('the answer is in', async () => !(await p2.evaluate(id => window.app.plugins.plugins[id].store.get().runs?.length, manifest.id)));
+    assert.ok(block(await preview2('claude'))?.includes(FACT2), 'Claude gets it too');
+  });
+
+  await check('Settings shows Shared memory; turning Codex off there takes the memory out of the next preview', async () => {
+    const settings = await o2.openSettings();
+    const part = settings.locator('[data-cc="memory-settings"]');
+    await part.waitFor();
+    assert.match(await part.innerText(), /Shared memory/);
+    const row = part.locator('[data-memory-ai="codex"]');
+    await row.waitFor();
+    assert.equal(await row.getAttribute('data-memory-state'), fresh ? 'default-on' : 'on');
+    assert.equal(await part.locator('[data-memory-ai="perplexity"]').getAttribute('data-memory-state'), 'locked');
+    for (const name of ['Write', 'Review', 'Forget']) assert.equal(await part.locator('button', { hasText: name }).count(), 1, `${name} button`);
+    await row.locator('.checkbox-container').click();
+    await until2('Codex shows off', async () => (await part.locator('[data-memory-ai="codex"]').getAttribute('data-memory-state')) === 'off');
+    await o2.closeSettings();
+    const saved = JSON.parse(readFileSync(settingsFile, 'utf8'));
+    assert.equal(saved.memoryOn.codex, false); assert.equal(saved.version, 2);
+    await until2('the preview has no memory', async () => block(await preview2('codex')) === undefined);
+    assert.ok(block(await preview2('claude'))?.includes(FACT2), 'Claude still on');
+    assert.equal(await p2.evaluate(id => window.app.plugins.plugins[id].store.memoryDefaults.setupOffer(), manifest.id), undefined, 'an explicit off: no offer');
+  });
+
+  assert.deepEqual(o2.errors, [], 'no errors in the second window');
+  await o2.close?.();
+}
 rmSync(box, { recursive: true, force: true });
 if (failed.length) { console.log(`FAILED: ${failed.join('; ')}`); process.exit(1); }
 console.log('memory: all passed');

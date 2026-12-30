@@ -90,11 +90,13 @@ test('the yes counts only as this version with a real time', () => {
   reset();
   for (const a of [{ ...YES, version: 0 }, { ...YES, version: 2 }, { ...YES, version: '1' }, { version: 1, at: AT }, { ...YES, at: 'soon' }, { ...YES, at: 5 }, { ...YES, nonce: '' }, { ...YES, nonce: undefined },
     { ...YES, target: undefined }, { ...YES, target: { ...TX, moved: -1 } }, { ...YES, target: { ...TX, moved: '0' } }, { ...YES, target: { ...TX, file: 5 } }, { ...YES, target: { ...TX, resolvedFile: undefined } }, { ...YES, target: { ...TX, file: '', resolvedFile: '' } }, { ...YES, target: { ...TX, provider: 'own-x' } }, true, 'yes', [YES]]) {
-    const s = normalSettings({ memoryOn: { perplexity: true }, perplexityMemoryAccepted: a });
+    // Changed by the memory-default-on rule (Marc, Dec 30): the file is version 2, so the yes itself is what gets checked (a file from before version 2 drops any yes).
+    const s = normalSettings({ version: 2, memoryOn: { perplexity: true }, perplexityMemoryAccepted: a });
     assert.equal(accepted(s), false, JSON.stringify(a)); assert.equal(sw(s)('perplexity'), false);
     assert.equal(accepted({ memoryOn: { perplexity: true }, perplexityMemoryAccepted: a as never }), false, 'also when not read through normalSettings');
   }
-  assert.deepEqual(normalSettings({ memoryOn: { perplexity: true }, perplexityMemoryAccepted: { ...YES, extra: 'x', target: { ...TX, more: 1 } } }), both, 'kept as its exact shape');
+  // Changed by the memory-default-on rule (Marc, Dec 30): a version-2 file, read back in the version-2 shape; the yes is still kept as its exact shape.
+  assert.deepEqual(normalSettings({ version: 2, memoryOn: { perplexity: true }, perplexityMemoryAccepted: { ...YES, extra: 'x', target: { ...TX, more: 1 } } }), { version: 2, memoryOn: { perplexity: true }, absent: 'notes', perplexityMemoryAccepted: YES }, 'kept as its exact shape');
 });
 
 test('locked models, addresses, programs and aliases stay locked with a yes and the switch on', () => {
@@ -206,7 +208,8 @@ test('only Allow writes the versioned yes, once; Cancel, Escape and closing writ
   c.cancel();
   assert.equal(file.writes, 1);
   const written = JSON.parse(file.text!);
-  assert.deepEqual({ ...written, perplexityMemoryAccepted: { ...written.perplexityMemoryAccepted, nonce: 'x' } }, { memoryOn: { perplexity: true }, perplexityMemoryAccepted: { version: ACCEPT_VERSION, at: AT, nonce: 'x', target: TX } });
+  // Changed by the memory-default-on rule (Marc, Dec 30): the saver writes version 2; the old file's AIs he never set stay off (absent: 'off').
+  assert.deepEqual({ ...written, perplexityMemoryAccepted: { ...written.perplexityMemoryAccepted, nonce: 'x' } }, { version: 2, memoryOn: { perplexity: true }, absent: 'off', perplexityMemoryAccepted: { version: ACCEPT_VERSION, at: AT, nonce: 'x', target: TX } });
   assert.ok(written.perplexityMemoryAccepted.nonce.length >= 8, 'a fresh nonce');
   assert.equal(accepted(w.saver.get(), 'perplexity', current), true);
   // Switch saves keep the yes, and the yes keeps the switches.
@@ -305,4 +308,33 @@ test('the switch screen offers the warning only where the yes would open it', ()
   assert.equal(needsWarning('codex', itself({}), DEFAULT_MEMORY_SETTINGS), false);
   assert.equal(needsWarning('own-perplexity', itself({ address: 'https://x.example', model: 'm' }), DEFAULT_MEMORY_SETTINGS), false);
   assert.equal(needsWarning('perplexity', itself({}), DEFAULT_MEMORY_SETTINGS, () => { throw new Error('x'); }), false);
+});
+
+// Added for the memory-default-on rule (Marc, Dec 30): a file from before version 2, or a broken file, never carries a yes.
+test('a legacy file carrying a yes: the yes is dropped, Perplexity stays locked until Marc allows it again; a broken file carries none', async () => {
+  reset();
+  const old = { memoryOn: { perplexity: true, codex: true }, perplexityMemoryAccepted: YES };
+  const s = normalSettings(old);
+  assert.equal(s.perplexityMemoryAccepted, undefined, 'dropped when read');
+  assert.equal(accepted(s, 'perplexity', current), false); assert.equal(sw(s)('perplexity'), false);
+  assert.equal(memoryLocked('perplexity', {}, s), true); assert.equal(needsWarning('perplexity', {}, s), true, 'the warning comes back');
+  // Through the saver: a switch save rewrites the file as version 2 without the old yes.
+  const file = { text: JSON.stringify(old) as string | null, writes: 0 };
+  const saver = switchSaver(async t => { file.text = t; file.writes++; }, () => normalSettings(JSON.parse(file.text!)));
+  assert.equal(accepted(saver.get(), 'perplexity', current), false);
+  await saver.set('claude', true);
+  const written = JSON.parse(file.text!);
+  assert.equal(written.version, 2); assert.equal(written.perplexityMemoryAccepted, undefined, 'not written back');
+  assert.deepEqual(written.memoryOn, { perplexity: true, codex: true, claude: true });
+  assert.equal(memoryLocked('perplexity', {}, saver.get()), true);
+  // Only a new Allow brings it back, bound to the program saved now.
+  assert.equal(await saver.accept(TX, () => sameTarget(TX, current('perplexity'))).then(() => true, () => false), true);
+  assert.equal(accepted(saver.get(), 'perplexity', current), true);
+  assert.notEqual(JSON.parse(file.text!).perplexityMemoryAccepted.nonce, YES.nonce, 'a fresh yes, not the old one');
+  // A broken file: all off, no yes.
+  for (const text of ['{', '[]', 'null', '{"memoryOn": 5, "perplexityMemoryAccepted": ' + JSON.stringify(YES) + '}']) {
+    let parsed: unknown; try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+    const b = normalSettings(parsed as never);
+    assert.equal(b.perplexityMemoryAccepted, undefined, text); assert.equal(accepted(b, 'perplexity', current), false, text);
+  }
 });
