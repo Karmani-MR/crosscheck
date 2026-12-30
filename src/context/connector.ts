@@ -274,7 +274,9 @@ export class NotesConnector implements Connector {
       // `named` has just listed the vault.
       for (const path of this.listed!.notes) if (path.startsWith(`${folder}/`) && !own.has(path)) return false;
       return ours.every(({ path, text }) => !this.gate!.excluded(path) && this.gate!.allows(path, only(who)) && judge(opening(text), this.parseYaml) === 'note')
-        && !this.shelf.gone([folder]).length && this.finder.safe();
+        && !this.shelf.gone([folder]).length && this.finder.safe()
+        // Last the disk itself: Obsidian's list, and so everything above about what is there, can be behind it.
+        && ours.every(note => note.path.startsWith(`${folder}/`)) && this.shelf.holdsOnly(folder, ours.map(note => note.path.slice(folder.length + 1)));
     }, false);
   }
 

@@ -1,12 +1,12 @@
 // The whole-vault choice, through the real gate, the real process code and a stand-in for Codex.
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FileGate } from '../src/agent-files';
 import { NotesConnector } from '../src/context/connector';
 import { diskLook, diskReader } from '../src/context/disk';
 import { Finder, type Bounds } from '../src/context/index';
-import { diskEmpty, diskStamp, withRaw } from '../src/context/raw';
+import { diskEmpty, diskHoldsOnly, diskStamp, withRaw } from '../src/context/raw';
 import { refused, setup, value } from './agents-setup';
 import { monday, op, reply, test } from './agent-files/fixture';
 
@@ -93,7 +93,7 @@ async function chosen(t: Parameters<typeof setup>[0], answer: (prompt: string) =
   let choice: Pick<Bounds, 'whole' | 'folders'> = { whole: false, folders: ['Shop'] }, version = 1;
   const names: string[] = [...EVERY, 'Landing.md', 'Fresh/A.md', 'Fresh/B.md'];
   s.around.tree = () => ({ folders: ['Shop', 'Archive', 'Other', 'Shop/April', ...(s.exists('Fresh') ? ['Fresh'] : [])], notes: names.filter(name => s.exists(name)) });
-  const shelf = withRaw({ notes: () => s.around.tree().notes, folders: () => s.around.tree().folders, links: () => ({}), version: () => version, gone: diskLook(s.root), stamp: diskStamp(s.root), empty: diskEmpty(s.root), read: diskReader(s.root) });
+  const shelf = withRaw({ notes: () => s.around.tree().notes, folders: () => s.around.tree().folders, links: () => ({}), version: () => version, gone: diskLook(s.root), stamp: diskStamp(s.root), empty: diskEmpty(s.root), holdsOnly: diskHoldsOnly(s.root), read: diskReader(s.root) });
   const finder = new Finder(shelf, { pause: async () => {}, patience: 5 });
   const connector = new NotesConnector(finder, shelf, { bounds: () => ({ ...choice, excluded: [], fixed: [], missing: [], chats: false }), about: () => ({}), allowed: () => true, always: () => [], version: () => version });
   const choose = async (next: typeof choice) => { choice = next; version++; connector.refresh(); await finder.ready(); };
@@ -216,6 +216,12 @@ for (const [what, spoil, second] of [
   ['nothing', () => {}, true],
   ['a policy read that throws', (s: Chosen) => { (s.connector as unknown as { closed(): never }).closed = () => { throw new Error('No list.'); }; }, false],
   ['a kept-out note arriving there', (s: Chosen) => { s.write('Fresh/Private.md', '---\nai: false\n---\nPrivate'); arrives(s, 'Fresh/Private.md'); }, false],
+  ['a kept-out note that Obsidian has not told of', (s: Chosen) => { s.write('Fresh/Private.md', '---\ncrosscheck-context: false\n---\nPrivate'); }, false],
+  ['a kept-out note listed without an event', (s: Chosen) => { s.write('Fresh/Private.md', '---\ncrosscheck-context: false\n---\nPrivate'); s.names.push('Fresh/Private.md'); }, false],
+  ['an ordinary file appearing there', (s: Chosen) => { s.write('Fresh/data.csv', 'x'); }, true],
+  ['a note below it that Obsidian has not told of', (s: Chosen) => { mkdirSync(join(s.root, 'Fresh/Below')); s.write('Fresh/Below/Private.md', 'Private'); }, false],
+  ['a cloud-only note appearing there', (s: Chosen) => { s.write('Fresh/Private.md.icloud', 'x'); }, false],
+  ['a link appearing there', (s: Chosen) => { symlinkSync(join(s.root, 'Landing.md'), join(s.root, 'Fresh/Link.md')); }, false],
   ['its own first note being kept out', (s: Chosen) => { s.write('Fresh/A.md', '---\nai: false\n---\nA'); }, false],
 ] as const) {
   test(`${what} between two new notes in an empty folder: the second is ${second ? 'made' : 'not made'}`, async t => {

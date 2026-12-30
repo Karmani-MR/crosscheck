@@ -18,6 +18,8 @@ export interface Raw {
   unchanged(path: string): boolean;
   /** Whether this folder is on the disk, behind no link, and no note is in it or below. It answers without waiting, and with no whenever that cannot be told. */
   empty(folder: string): boolean;
+  /** Whether the disk has, at this moment, each of these notes right in this folder and no other note there or below, and no link. No whenever that cannot be told. */
+  holdsOnly(folder: string, names: readonly string[]): boolean;
 }
 
 /** `print`: that of this note, if every reading of it that began since gave the same. Otherwise nobody can tell which of them a text is from, and there is none. */
@@ -31,6 +33,8 @@ export interface Stamps {
   stamp(path: string): string | undefined;
   /** Without it no folder counts as empty. */
   empty?(folder: string): boolean;
+  /** Without it no folder counts as holding only certain notes. */
+  holdsOnly?(folder: string, names: readonly string[]): boolean;
 }
 
 /** The finder hides keys before anything else sees a text, so only the shelf below it can tell that a hidden one changed. */
@@ -72,6 +76,7 @@ export function withRaw(shelf: Shelf & Paths & Stamps): Shelf & Paths & Raw {
     },
     unchanged,
     empty: folder => shelf.empty?.(folder) === true,
+    holdsOnly: (folder, names) => shelf.holdsOnly?.(folder, names) === true,
     raw(path) {
       const last = known.get(path);
       if (!last?.text) return last?.print;
@@ -122,6 +127,33 @@ export function diskEmpty(root: string) {
         } finally { dir.closeSync(); }
       }
       return performance.now() <= until;
+    } catch { return false; }
+  };
+}
+
+/**
+ * Like `diskEmpty`, but the folder may hold the named notes right in it, and has to: each of them must be seen.
+ * Any other note there or below, also one that iCloud has only in the cloud, a link, or more than it can look at is a no.
+ */
+export function diskHoldsOnly(root: string) {
+  return (folder: string, names: readonly string[]): boolean => {
+    try {
+      const until = performance.now() + TIME, full = placeOf(root, folder);
+      if (!full) return false;
+      const own = new Set(names.map(name => name.normalize('NFC'))), missing = new Set(own), rest = [full];
+      for (let seen = 0; rest.length;) {
+        const at = rest.pop()!, dir = opendirSync(at);
+        try {
+          for (let one = dir.readSync(); one; one = dir.readSync()) {
+            if (++seen > NAMES || performance.now() > until || !(one.isFile() || one.isDirectory())) return false;
+            const name = one.name.normalize('NFC');
+            if (at === full && one.isFile() && own.has(name)) missing.delete(name);
+            else if (NOTE.test(one.name)) return false;
+            else if (one.isDirectory()) rest.push(join(at, one.name));
+          }
+        } finally { dir.closeSync(); }
+      }
+      return !missing.size && performance.now() <= until;
     } catch { return false; }
   };
 }
