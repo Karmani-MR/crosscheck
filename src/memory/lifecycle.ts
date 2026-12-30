@@ -2,7 +2,8 @@
 import { randomBytes } from 'node:crypto';
 import { refusal, mentionsOtherPeople, type Refusal } from './checks';
 import { MEMORY_SUBFOLDER, memoryFolder } from './paths';
-import { foreignProperties, noteBody, noteName, optedOut, renderNote } from './note';
+import { judge, opening } from '../context/gate';
+import { foreignProperties, noteBody, noteName, renderNote } from './note';
 import { Records, normalize, type PrivateIO } from './records';
 import type { Memory, MemoryRecord, Source } from './types';
 
@@ -16,7 +17,11 @@ export interface VaultIO {
   exists?(path: string): Promise<boolean>;
 }
 export type DeletedFiles = 'system' | 'local' | 'none';
-export interface Context { excluded: (path: string) => boolean; ownerNames: string[] }
+export interface Context { excluded: (path: string) => boolean; ownerNames: string[]; /** Obsidian's parseYaml, for vault context's property check. */ parseYaml?: (text: string) => unknown;
+  /** The connector's standing(path): 'yes', or why the note may not be used now ('missing' when deleted). When given, memory reads no source note itself. */
+  standing?: (path: string) => Promise<string> | string }
+/** One rule with vault context: a source whose properties opt out, or can't be read for certain, may not be used. */
+export const sourceOptedOut = (text: string, parseYaml?: (t: string) => unknown) => { const k = judge(opening(text), parseYaml); return k === 'excluded' || k === 'unreadable'; };
 
 export interface Draft {
   id: string; text: string; source: Source; sourceLabel: string; untrusted: boolean;
@@ -138,7 +143,7 @@ export class MemoryBook {
     const key = sourceKey(rec.source);
     if (key) this.records.file.forgotten.push({ sourceHash: this.records.hash(key), forgotten: this.now().toISOString() });
     await this.records.save();
-    return moved ? preview : { ...preview, notFound: true };
+    return moved ? preview : { ...preview, notFound: true, remains: WHAT_REMAINS };
   }
 
   /** A source note or chat was deleted or excluded: those memories pause until Marc decides. */
@@ -150,11 +155,12 @@ export class MemoryBook {
     return hit.map(m => m.id);
   }
   /** Marc's answer "keep it". A left-out source can't be kept; a source that's back just unpauses; a gone one is kept without it. */
-  async keepAfterSourceRemoved(id: string, ctx: Pick<Context, 'excluded'>): Promise<'kept' | 'source-back' | 'excluded' | 'missing'> {
+  async keepAfterSourceRemoved(id: string, ctx: Pick<Context, 'excluded' | 'parseYaml'>): Promise<'kept' | 'source-back' | 'excluded' | 'missing'> {
     const m = this.records.file.memories.find(r => r.id === id);
     if (!m || m.source.kind === 'typed') return 'missing';
     if (ctx.excluded(m.source.path)) return 'excluded';
-    const back = await this.exists(m.source.path);
+    const src = await this.vault.read(m.source.path), back = src !== null;
+    if (src !== null && sourceOptedOut(src, ctx.parseYaml)) return 'excluded';
     delete m.paused; if (!back) m.keptWithoutSource = true;
     await this.records.save(); return back ? 'source-back' : 'kept';
   }
@@ -189,19 +195,22 @@ export class MemoryBook {
   }
 
   /** Memories that may be used now, and those that need Marc first. A note without a matching record is never used. */
-  async usable(ctx: Pick<Context, 'excluded'>) {
+  async usable(ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing'>) {
     const fileMoved = this.records.moved(this.vaultPath, this.folder);
     type Why = 'changed' | 'moved' | 'paused' | 'source-excluded' | 'missing' | 'no-record' | 'records-unreadable';
     const memories: Memory[] = [], needsApproval: { id: string | null; path: string; why: Why }[] = [];
-    const known = new Set<string>();
+    const known = new Set<string>(); let cleared = false;
     for (const rec of this.records.file.memories) {
       known.add(this.currentPath(rec));
       if ((rec.confirmedIn ? rec.confirmedIn !== this.here : fileMoved) || !rec.path.startsWith(this.folder + '/')) { needsApproval.push({ id: rec.id, path: this.currentPath(rec), why: 'moved' }); continue; }
       if (rec.source.kind !== 'typed') {
         // Checked every time: a left-out or opted-out source always pauses; a gone one pauses until Marc keeps it.
-        const src = ctx.excluded(rec.source.path) ? null : await this.vault.read(rec.source.path);
-        if (ctx.excluded(rec.source.path) || (src !== null && optedOut(src))) { needsApproval.push({ id: rec.id, path: rec.path, why: 'source-excluded' }); continue; }
+        let src: string | null = null, out = ctx.excluded(rec.source.path);
+        if (!out && ctx.standing) { const s = await ctx.standing(rec.source.path); out = s !== 'yes' && s !== 'missing'; src = s === 'missing' ? null : ''; }
+        else if (!out) { src = await this.vault.read(rec.source.path); out = src !== null && sourceOptedOut(src, ctx.parseYaml); }
+        if (out) { needsApproval.push({ id: rec.id, path: rec.path, why: 'source-excluded' }); continue; }
         if (src === null && (rec.paused || !rec.keptWithoutSource)) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
+        if (src !== null && rec.paused) { delete rec.paused; cleared = true; }
       }
       const note = await this.vault.read(rec.path);
       if (note === null) { needsApproval.push({ id: rec.id, path: rec.path, why: 'missing' }); continue; }
@@ -213,6 +222,7 @@ export class MemoryBook {
     for (const p of await this.vault.list(this.folder))
       if (!known.has(p) && p.endsWith('.md') && !p.slice(this.folder.length + 1).includes('/'))
         needsApproval.push({ id: null, path: p, why: this.records.broken ? 'records-unreadable' : 'no-record' });
+    if (cleared && !this.records.broken) await this.records.save();
     return { memories, needsApproval };
   }
 }

@@ -7,11 +7,9 @@ import type { AiId, LeftOut, Memory, Picked } from './types';
 /** Fixed share of vault context's 24,000 characters, counted as sent. */
 export const MEMORY_SHARE = 6000;
 /** AIs whose memory switch can't be turned on in this version. */
-const PPLX = /perplexity|sonar|pplx/i;
-/** What Crosscheck knows about an AI beyond its id: its address, its model, and whether it is a program Marc added. */
-export interface AiInfo { address?: string; model?: string; program?: boolean }
-/** Perplexity, by id, address or model, and programs Marc added himself (Crosscheck can't limit what they do) stay off. */
-export const isLockedOff = (ai: AiId, info?: AiInfo) => PPLX.test(ai) || PPLX.test(info?.address ?? '') || PPLX.test(info?.model ?? '') || info?.program === true;
+import { isLockedOff, type AiInfo } from '../context/locked';
+/** One lock for notes and memory, from vault context. */
+export { isLockedOff, type AiInfo };
 
 // The whole question must be about Marc himself. Anything else is not broad.
 const LEAD = String.raw`^\s*(?:(?:hey|hi|ok|okay|so)[,\s]+)?(?:please[,\s]+)?(?:can you\s+|could you\s+)?`;

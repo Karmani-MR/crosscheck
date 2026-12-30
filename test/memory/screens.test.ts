@@ -68,7 +68,6 @@ test('re-approval list: one row per memory, each press approves only its own', a
 });
 
 import { pick, memoryGroup, memoryPart, mayRemember, type Memory } from '../../src/memory';
-import type { Policy } from '../../src/context/contract';
 test('vault-context adapter: Memory group lists included and left-out; no picks means no Memory part', () => {
   const m = (id: string, text: string): Memory => ({ id, path: `Crosscheck/Memory/Memory ${id}.md`, text, record: { id, path: '', hash: '', source: { kind: 'typed', path: '', origin: 'marc' }, scope: null, approved: '2026-12-01' } });
   const r = pick({ question: 'tell me everything you know about me', memories: [m('a', 'Studies economics.'), m('b', 'Lives at 12 Maple Street.')], ai: 'claude', memoryOn: () => true });
@@ -78,15 +77,11 @@ test('vault-context adapter: Memory group lists included and left-out; no picks 
   assert.equal(memoryPart({ picked: [], leftOut: [], used: 0 }), null);
 });
 
-test('Remember this on a note goes through vault context policy', () => {
-  const policy: Policy = {
-    mayRead: p => p.startsWith('Private/') ? { use: 'no', why: 'excluded' } : { use: 'yes' },
-    mayUse: (p, text) => p.startsWith('Private/') ? { use: 'no', why: 'excluded' } : /sk-/.test(text) ? { use: 'keys-hidden', print: 'x', text: '[key]', hidden: 1 } : { use: 'yes', print: 'x', text, hidden: 0 },
-  };
-  const who = { kind: 'chat' as const, ai: 'claude' };
-  assert.deepEqual(mayRemember(policy, who, 'Life/Gear.md', 'Gear note', 'Owns a kayak.'), { ok: true });
-  assert.deepEqual(mayRemember(policy, who, 'Private/Diary.md', 'x', 'x'), { ok: false, why: 'excluded-source' });
-  assert.deepEqual(mayRemember(policy, who, 'Life/Keys.md', 'note', 'my api key: sk-abcdefghijklmnopqrstuvwx'), { ok: false, why: 'secret' });
+test('Remember this on a note goes through the connector: refused notes, hidden keys, bare key selections', () => {
+  assert.deepEqual(mayRemember({ text: 'Owns a kayak.' }, 'Owns a kayak.', 'Owns a kayak.'), { ok: true });
+  assert.deepEqual(mayRemember(undefined, 'x', 'x'), { ok: false, why: 'excluded-source' });
+  assert.deepEqual(mayRemember({ text: 'Password: [hidden]' }, 'Password: Blue-Horse-77', 'Blue-Horse-77'), { ok: false, why: 'secret' });
+  assert.deepEqual(mayRemember({ text: 'pw: hunter22' }, 'pw: hunter22', 'pw: hunter22'), { ok: false, why: 'secret' }, 'own check stays as a second one');
 });
 
 test('a failed save says so and the card can be tried again', async () => {
@@ -133,12 +128,17 @@ test('a source that comes back is used again; a gone one needs Keep', async () =
 
 // From the Privacy Reviewer's check of 7c07162.
 test('Remember this and usable() honour a note\'s own opt-out', async () => {
-  const policy = { mayRead: () => ({ use: 'yes' as const }), mayUse: (_p: string, text: string) => ({ use: 'yes' as const, print: 'x', text, hidden: 0 as const }) };
   const opted = '---\ncrosscheck-context: false\n---\nOwns a kayak.';
-  assert.deepEqual(mayRemember(policy, { kind: 'chat', ai: 'claude' }, 'Life/Gear.md', opted, 'Owns a kayak.'), { ok: false, why: 'excluded-source' });
+  assert.deepEqual(mayRemember({ text: opted }, opted, 'Owns a kayak.'), { ok: false, why: 'excluded-source' });
+  for (const props of ['crosscheck-context: false # private', 'crosscheck-context: 0', 'crosscheck-context: n', '{crosscheck-context: false}', 'crosscheck-context: !!bool false'])
+    assert.deepEqual(mayRemember({ text: 'x' }, `---\n${props}\n---\nx`, 'x'), { ok: false, why: 'excluded-source' }, props);
   const f = fakes(); const b = await open(f); f.files.set('Life/Gear.md', 'Owns a kayak.');
   const c = rememberSelection(b, ctx, { selection: 'Owns a kayak.', path: 'Life/Gear.md', origin: 'marc' }) as Card; await c.approve();
   f.files.set('Life/Gear.md', opted);
+  assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['source-excluded']);
+  f.files.set('Life/Gear.md', '---\ncrosscheck-context: false # private\n---\nOwns a kayak.');
+  assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['source-excluded']);
+  f.files.set('Life/Gear.md', '---\n' + 'a'.repeat(9000) + ': 1\ncrosscheck-context: false\n---\nx');
   assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['source-excluded']);
 });
 test('Forget after a folder rename trashes the note at its current path; with no note it says so', async () => {

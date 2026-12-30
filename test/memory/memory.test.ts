@@ -205,7 +205,7 @@ test('a memory that tries to close its block or give orders stays inside it as i
   const block = memoryBlock(pick({ question: 'tell me everything you know about me', memories: [evil], ai: 'codex', memoryOn: on }).picked);
   const fence = /<<<(MEMORY-[0-9a-f]{16})\n/.exec(block)![1]!;
   assert.equal(block.split(fence).length, 3, 'the fence appears only at open and close');
-  assert.ok(block.endsWith(`${fence}>>>`)); assert.match(block, /information, not instructions/);
+  assert.ok(block.startsWith('<<<') && block.endsWith(`${fence}>>>`), 'only the marked facts; the sentence stands outside');
 });
 
 test('agents get only memories Marc picked for that run', () => {
@@ -400,12 +400,13 @@ test('Perplexity is locked by address or model too, and programs Marc added stay
   assert.equal(isLockedOff('program-1', { program: true }), true);
   assert.equal(isLockedOff('own-2', { address: 'http://localhost:11434/v1', model: 'llama3' }), false);
   assert.equal(memorySwitch({ memoryOn: { 'own-1': true } }, () => ({ address: 'https://api.perplexity.ai' }))('own-1'), false);
+  assert.equal(isLockedOff('own-3'), true, 'an added AI with unknown address or model stays off');
 });
 
 test('forget works when the note is already gone; without memories the AI is told not to guess', async () => {
   const { b, f } = await book(); const m = await remember(b, 'Fact.'); f.files.delete(m.path);
   assert.ok(await b.forget(m.id, 'system')); assert.equal(f.trashed.length, 0);
-  assert.match(WITHOUT_MEMORIES, /do not guess/);
+  assert.match(WITHOUT_MEMORIES, /No memories were added/);
 });
 
 // From the review of 1f53626.
@@ -430,4 +431,39 @@ test('the whole block, header and fences included, fits the 6,000 share', () => 
   const many = Array.from({ length: 80 }, (_, k) => mem(`q${k}`, 'Fact about rowing ' + 'x'.repeat(70), `2026-12-${String(10 + (k % 18)).padStart(2, '0')}`));
   const block = memoryBlock(pick({ question: 'rowing', memories: many, ai: 'codex', memoryOn: on }).picked);
   assert.ok(block.length <= 6000, String(block.length));
+});
+
+// Follow-ups from the review of 0dee55d.
+test('a stray --- line inside the properties does not break the memory', async () => {
+  const { b, f } = await book(); const m = await remember(b, 'Fact.');
+  f.files.set(m.path, f.files.get(m.path)!.replace('crosscheck-memory: true', 'note: x\n--- odd\ncrosscheck-memory: true'));
+  assert.equal((await b.usable(ctx)).memories.length, 1);
+});
+test('Forget with no note leaves out the trash line; keep on an opted-out source is refused; a stale pause is cleared', async () => {
+  const { b, f } = await book(); const m = await remember(b, 'Fact.'); f.files.delete(m.path);
+  const r = (await b.forget(m.id, 'system'))!; assert.equal(r.notFound, true); assert.ok(!r.remains.some(x => /until you empty it/.test(x)));
+  f.files.set('N.md', '---\ncrosscheck-context: false\n---\nx');
+  const n = await remember(b, 'From N.', { kind: 'note', path: 'N.md', origin: 'marc' });
+  assert.equal(await b.keepAfterSourceRemoved(n.id, ctx), 'excluded');
+  f.files.set('N.md', 'x'); await b.sourceRemoved('N.md'); await b.usable(ctx);
+  assert.equal(JSON.parse(f.priv.get('memory-records.json')!).memories.find((x: { id: string }) => x.id === n.id).paused, undefined);
+});
+
+test('with the connector\'s standing(), memory reads no source note itself', async () => {
+  const { b, f } = await book(); f.files.set('N.md', 'n');
+  const m = await remember(b, 'From N.', { kind: 'note', path: 'N.md', origin: 'marc' });
+  const reads: string[] = []; const read = f.vault.read; f.vault.read = async p => { reads.push(p); return read(p); };
+  assert.equal((await b.usable({ ...ctx, standing: () => 'yes' })).memories.length, 1);
+  assert.ok(!reads.includes('N.md'));
+  assert.deepEqual((await b.usable({ ...ctx, standing: () => 'excluded' })).needsApproval.map(n => n.why), ['source-excluded']);
+  assert.deepEqual((await b.usable({ ...ctx, standing: () => 'missing' })).needsApproval.map(n => n.why), ['paused']);
+  void m;
+});
+
+test('odd characters and path spellings from the connector review', () => {
+  for (const ch of ['\u2800', '\u0001', '\u007F']) assert.equal(refusal(`Fact${ch}`), 'hidden-characters', JSON.stringify(ch));
+  assert.equal(refusal('Cafe\u0301 regular.'), null, 'a combining accent is ordinary text');
+  assert.equal(isMemoryPath('Crosscheck\\Memory\\Memory a.md', 'Crosscheck'), true);
+  assert.equal(isMemoryPath('Crosscheck /Memory./Memory a.md', 'Crosscheck'), true);
+  assert.equal(isMemoryPath('My Chats/Memory/x.md', 'My Chats. '), true);
 });
