@@ -9,6 +9,7 @@ import { mayRemember, plain } from './context-adapter';
 export const anchorText = (t: string) => plain(t.replace(/\r\n?|\n/g, ' ')).toLowerCase();
 import { foreignProperties, hasOptOut, isMemoryNote, noteBody, noteName, renderNote } from './note';
 import { Records, normalize, type PrivateIO } from './records';
+import { steadyPrivate, steadyVault } from './steady';
 import type { Memory, MemoryRecord, Source } from './types';
 
 export interface VaultIO {
@@ -70,9 +71,10 @@ const sourceKey = (s: Source) => s.kind === 'typed' ? null : `${s.kind}:${s.path
 export class MemoryBook {
   private drafts = new Map<string, Draft>();
   private constructor(private vault: VaultIO, public records: Records, private folder: string, private vaultPath: string, private now: () => Date) {}
-  static async open(o: { vault: VaultIO; priv: PrivateIO; vaultPath: string; chatFolder: string; now?: () => Date }) {
+  static async open(o: { vault: VaultIO; priv: PrivateIO; vaultPath: string; chatFolder: string; now?: () => Date; fileLimitMs?: number }) {
     const folder = memoryFolder(o.chatFolder);
-    return new MemoryBook(o.vault, await Records.open(o.priv, o.vaultPath, folder), folder, o.vaultPath, o.now ?? (() => new Date()));
+    // Every file call has a time limit, so one lost answer can't hang memory or hold later writes.
+    return new MemoryBook(steadyVault(o.vault, o.fileLimitMs), await Records.open(steadyPrivate(o.priv, o.fileLimitMs), o.vaultPath, folder), folder, o.vaultPath, o.now ?? (() => new Date()));
   }
   private get here() { return `${this.vaultPath}\n${this.folder}`; }
 
@@ -141,8 +143,9 @@ export class MemoryBook {
       : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here, anchor: d.selection && anchorText(d.selection) ? { hash: this.records.hash(anchorText(d.selection)), length: anchorText(d.selection).length } : undefined };
     try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved, keep)); }
     catch { this.drafts.set(d.id, d); throw new Error('write-failed'); }
+    const before = this.records.snapshot();
     this.records.file.memories = [...this.records.file.memories.filter(m => m.id !== rec.id), rec];
-    await this.records.save();
+    try { await this.records.saveOrUndo(before); } catch { this.drafts.set(d.id, d); throw new Error('write-failed'); }
     return { ok: true, memory: { id: rec.id, path: rec.path, text: normalize(d.text), record: rec }, remains: old ? WHAT_REMAINS : [] };
   }
 
@@ -183,11 +186,12 @@ export class MemoryBook {
     if (s !== 'yes' && s !== 'missing') return 'excluded';
     const back = s === 'yes';
     if (back) { const o = await ctx.openForUser(m.source.path); if (!o || sourceOptedOut(o.text, ctx.parseYaml)) return 'excluded'; }
+    const before = this.records.snapshot();
     delete m.paused; if (!back) m.keptWithoutSource = true;
-    await this.records.save(); return back ? 'source-back' : 'kept';
+    await this.records.saveOrUndo(before); return back ? 'source-back' : 'kept';
   }
   /** Marc keeps a memory whose source words changed: it stops watching those words. */
-  async keepAfterSourceChanged(id: string) { const m = this.records.file.memories.find(r => r.id === id); if (!m) return false; delete m.anchor; await this.records.save(); return true; }
+  async keepAfterSourceChanged(id: string) { const m = this.records.file.memories.find(r => r.id === id); if (!m) return false; const before = this.records.snapshot(); delete m.anchor; await this.records.saveOrUndo(before); return true; }
   /** Whether a paused memory's source is back, for the row's wording. */
   async sourceIsBack(id: string, ctx: Pick<Context, 'standing'>) { const m = this.records.file.memories.find(r => r.id === id); return !!m && m.source.kind !== 'typed' && (await ctx.standing(m.source.path)) === 'yes'; }
 
@@ -212,9 +216,10 @@ export class MemoryBook {
     if (!card) return { ok: false, why: 'missing' };
     if (normalize(card.text) !== normalize(shownText)) return { ok: false, why: 'changed-since-shown' };
     if (card.refused) return { ok: false, why: card.refused };
+    const before = this.records.snapshot();
     const m = this.records.file.memories.find(r => r.id === id)!;
     m.path = this.currentPath(m); m.hash = this.records.hash(card.text); m.approved = this.now().toISOString(); m.confirmedIn = this.here;
-    await this.records.save(); return { ok: true };
+    await this.records.saveOrUndo(before); return { ok: true };
   }
 
   /** Memories that may be used now, and those that need Marc first. A note without a matching record is never used. */

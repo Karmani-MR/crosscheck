@@ -25,6 +25,12 @@ export class Records {
   hash(text: string) { return createHmac('sha256', this.key).update(normalize(text)).digest('hex'); }
   /** True when the vault or memory folder moved, or this is another computer: nothing is used until Marc confirms. */
   moved(vaultPath: string, folder: string) { return this.file.vaultPath !== vaultPath || this.file.folder !== folder; }
+  snapshot() { return JSON.stringify(this.file); }
+  /** Saves; if that fails or times out, puts back what was there and saves that, so a memory Marc was told failed is never used, now or after a late write lands. */
+  async saveOrUndo(before: string) {
+    try { await this.save(); }
+    catch (e) { this.file = JSON.parse(before) as RecordFile; await this.save().catch(() => {}); throw e; }
+  }
   async save() {
     if (this.broken) throw new Error('Crosscheck could not read its memory records, so it will not change them.'); await this.io.write(RECORDS, JSON.stringify(this.file, null, 1)); }
 }
