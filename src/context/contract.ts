@@ -1,0 +1,72 @@
+import type { Ask, Detail, Findings } from './index';
+
+/**
+ * The one way for a chat, an agent or a call to get notes. It can only narrow what the user allowed.
+ * Types only, so that every part can be built against them at the same time.
+ */
+
+/** Who asks, and the AI that would get the text. `folders` are an agent's own, and only ever narrow. */
+export interface Who { kind: 'chat' | 'agent' | 'call'; ai: string; folders?: string[] }
+
+/** 'not-chosen': nothing chosen yet. 'confirm': an exclusion names nothing any more. 'ai': this AI may not get notes. */
+export type Refusal = 'not-chosen' | 'confirm' | 'ai' | 'folder' | 'excluded' | 'unreadable';
+
+/**
+ * `print` is the fingerprint of the text with its keys hidden. It stays the same if only the policy or a hidden key changes,
+ * so whoever compares has to compare the whole verdict and the raw text too.
+ * With `hidden` above 0 or a changed text, a note may never be edited in that run.
+ */
+export type Verdict =
+  | { use: 'yes'; print: string; text: string; hidden: 0 }
+  | { use: 'keys-hidden'; print: string; text: string; hidden: number }
+  /** Usable after the user has seen the text and added the note. */
+  | { use: 'left-out'; why: 'personal'; details: Detail[]; print: string; text: string; hidden: number }
+  | { use: 'no'; why: Refusal };
+
+/** Both answer at once, read nothing and change nothing. */
+export interface Policy {
+  /** Before a note is read: its path, the folders and the AI. */
+  mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal };
+  /** On the text that was just read. Asks `mayRead` too. */
+  mayUse(path: string, text: string, who: Who): Verdict;
+}
+
+/** What the list showed for one note, exactly. */
+export interface Kept { path: string; print: string; text: string }
+
+export type Packed =
+  /** `block` is the only text for the AI. `lead` is the sentence that stands outside it. */
+  | { ok: true; lead: string; block: string; notes: { path: string; print: string }[] }
+  /** For the screen only. Nothing may be sent. */
+  | { ok: false; changed: { path: string; why: Refusal | 'changed' }[] };
+
+export interface Connector extends Policy {
+  /** The list for the screen. Reads nothing if this AI may not get notes. */
+  find(who: Who, ask: Omit<Ask, 'agent'>): Promise<Findings & { refusal?: Refusal }>;
+  /** The whole text as the user may see it, before he adds or marks it. */
+  open(who: Who, path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } | undefined>;
+  /** Checks everything again and gives the exact text to send. Without notes it gives the sentence that says so. */
+  pack(who: Who, kept: Kept[]): Promise<Packed>;
+}
+
+/** One part of what is sent beside the question. Notes are one; memory will be another. */
+export interface ContextPart { name: 'notes' | 'memory'; block: string }
+/** For `buildPacket`: the sentence first, then the parts, all outside the question. */
+export interface SentContext { lead: string; parts: ContextPart[] }
+
+/** The list above Send. Each source of context gives one group, and the list draws them the same way. */
+export interface ListRow {
+  key: string;
+  name: string;
+  reason: string;
+  size: number;
+  state: 'included' | 'left-out';
+  /** Why it is left out, shortened or marked, in words for the screen. */
+  say?: string;
+  open(): void;
+  /** Only for an included row. */
+  remove?(): void;
+  /** Only for a row that is left out. Opens its text first if it was never seen. */
+  add?(): void;
+}
+export interface ListGroup { id: 'notes' | 'memory'; label: string; rows: ListRow[]; say?: string }
