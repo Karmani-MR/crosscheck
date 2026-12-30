@@ -21,6 +21,8 @@ export const SECRET_PATTERNS: RegExp[] = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./,
   /\b(passwort|kennwort|contrase\u00f1a|mot de passe|wifi key|wi-fi key|wlan key|network key|pw|recovery phrase|seed phrase|recovery code|backup code|private key|secret key|access key)\s*(is\b|:|=)\s*\S{3,}/i,
   /\b(pass|mnemonic)\s*(is\b|:|=)\s*(?=\S*[\d\W_])\S{4,}/i,
+  /\b(password|passwd|passphrase|pwd|passwort)\s*[-\u2013\u2014]\s*\S{4,}/i,
+  /\b(key|password|token|secret|passphrase)\b[^.\n]{0,40}\b(is|:|=)\s+(?=\S*\d)\S{8,}/i,
   /\bpin\s*(is\b|:|=)?\s*(?!(19|20)\d\d\b)\d{4,8}\b/i,
   /\b[A-Z][A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD|PASS)[A-Z0-9_]*\s*[=:]\s*\S{6,}/,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@]+@/i,
@@ -49,13 +51,15 @@ export function mentionsOtherPeople(text: string, ownerNames: string[]) {
   return false;
 }
 
-export type Refusal = 'empty' | 'secret' | 'hidden-characters' | 'too-long';
+export type Refusal = 'empty' | 'secret' | 'hidden-characters' | 'too-long' | 'id-number';
 export const MAX_MEMORY = 1000;
 export function refusal(raw: string): Refusal | null {
   const text = raw.replace(/\r\n?/g, '\n');
   if (!text.trim()) return 'empty';
   if (hasHiddenCharacters(text)) return 'hidden-characters';
   if (looksLikeSecret(text)) return 'secret';
+  // ID, card and account numbers are never saved as memories, not even held back.
+  if (personalDetails(text).some(d => d === 'ID number' || d === 'card number' || d === 'bank details') || /\b\d{3}-\d{2}-\d{4}\b/.test(text)) return 'id-number';
   if (text.length > MAX_MEMORY) return 'too-long';
   return null;
 }

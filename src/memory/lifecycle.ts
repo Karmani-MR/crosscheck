@@ -3,7 +3,10 @@ import { randomBytes } from 'node:crypto';
 import { refusal, mentionsOtherPeople, type Refusal } from './checks';
 import { MEMORY_SUBFOLDER, memoryFolder } from './paths';
 import { judge, opening } from '../context/gate';
-import { foreignProperties, noteBody, noteName, renderNote } from './note';
+import { mayRemember, plain } from './context-adapter';
+/** The selected lines, as plain text, for keyed hashes that notice when the source's words change. */
+export const anchorLines = (t: string) => t.split(/\r?\n|\r/).map(plain).filter(x => x.length > 0);
+import { foreignProperties, hasOptOut, isMemoryNote, noteBody, noteName, renderNote } from './note';
 import { Records, normalize, type PrivateIO } from './records';
 import type { Memory, MemoryRecord, Source } from './types';
 
@@ -29,6 +32,8 @@ export const sourceOptedOut = (text: string, parseYaml?: (t: string) => unknown)
 export interface Draft {
   id: string; text: string; source: Source; sourceLabel: string; untrusted: boolean;
   warnings: string[]; refused: Refusal | 'excluded-source' | null; replaces?: string;
+  /** The words Marc selected in the source, kept in memory only until approval; only keyed hashes of their lines are stored. */
+  selection?: string;
 }
 export type Approved = { ok: true; memory: Memory; remains: string[] } | { ok: false; why: string };
 
@@ -82,8 +87,8 @@ export class MemoryBook {
   }
 
   /** A card for Marc: the full wording that will be saved and where it came from. Nothing is saved yet. */
-  draft(text: string, source: Source, ctx: Context): Draft {
-    const d: Draft = { id: randomBytes(6).toString('hex'), text, source, sourceLabel: sourceLabel(source), untrusted: isUntrusted(source), warnings: [], refused: null };
+  draft(text: string, source: Source, ctx: Context, selection?: string): Draft {
+    const d: Draft = { id: randomBytes(6).toString('hex'), text, source, sourceLabel: sourceLabel(source), untrusted: isUntrusted(source), warnings: [], refused: null, selection };
     this.drafts.set(d.id, this.checks(d, ctx));
     return d;
   }
@@ -111,17 +116,28 @@ export class MemoryBook {
     if (d.refused) return { ok: false, why: d.refused };
     const old = d.replaces ? this.records.file.memories.find(m => m.id === d.replaces) : undefined;
     if (d.replaces && !old) { this.drafts.delete(draftId); return { ok: false, why: 'memory-gone' }; }
+    // Settled before any wait, so two presses at once can't both write; put back if it doesn't go through.
+    this.drafts.delete(draftId);
+    const back = (why: string): Approved => { this.drafts.set(d.id, d); return { ok: false, why }; };
+    // A source note is checked again through the connector at the moment of approval.
+    if (d.source.kind !== 'typed' && !d.replaces) {
+      if (!ctx) return back('excluded-source');
+      const s = await ctx.standing(d.source.path);
+      if (s !== 'yes') return back('excluded-source');
+      const o = await ctx.openForUser(d.source.path);
+      const ok = mayRemember(o, o?.text ?? '', d.selection ?? d.text, ctx.parseYaml);
+      if (!ok.ok) return back(ok.why);
+    }
     let keep: string[] = [];
     if (old) {
       const now = await this.vault.read(this.currentPath(old));
-      if (now === null || this.records.hash(noteBody(now)) !== old.hash) return { ok: false, why: 'note-changed' };
+      if (now === null || this.records.hash(noteBody(now)) !== old.hash) return back('note-changed');
       keep = foreignProperties(now);
     }
-    this.drafts.delete(draftId);
     const approved = this.now().toISOString();
     const rec: MemoryRecord = old
       ? { ...old, path: this.currentPath(old), hash: this.records.hash(d.text), approved, confirmedIn: this.here }
-      : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here };
+      : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here, anchor: d.selection ? anchorLines(d.selection).map(x => this.records.hash(x)) : undefined };
     try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved, keep)); }
     catch { this.drafts.set(d.id, d); throw new Error('write-failed'); }
     this.records.file.memories = [...this.records.file.memories.filter(m => m.id !== rec.id), rec];
@@ -169,6 +185,8 @@ export class MemoryBook {
     delete m.paused; if (!back) m.keptWithoutSource = true;
     await this.records.save(); return back ? 'source-back' : 'kept';
   }
+  /** Marc keeps a memory whose source words changed: it stops watching those words. */
+  async keepAfterSourceChanged(id: string) { const m = this.records.file.memories.find(r => r.id === id); if (!m) return false; delete m.anchor; await this.records.save(); return true; }
   /** Whether a paused memory's source is back, for the row's wording. */
   async sourceIsBack(id: string, ctx: Pick<Context, 'standing'>) { const m = this.records.file.memories.find(r => r.id === id); return !!m && m.source.kind !== 'typed' && (await ctx.standing(m.source.path)) === 'yes'; }
 
@@ -201,7 +219,7 @@ export class MemoryBook {
   /** Memories that may be used now, and those that need Marc first. A note without a matching record is never used. */
   async usable(ctx: Pick<Context, 'excluded' | 'parseYaml' | 'standing' | 'openForUser'>) {
     const fileMoved = this.records.moved(this.vaultPath, this.folder);
-    type Why = 'changed' | 'moved' | 'paused' | 'source-excluded' | 'missing' | 'no-record' | 'records-unreadable';
+    type Why = 'changed' | 'moved' | 'paused' | 'source-excluded' | 'source-changed' | 'missing' | 'no-record' | 'records-unreadable';
     const memories: Memory[] = [], needsApproval: { id: string | null; path: string; why: Why }[] = [];
     const known = new Set<string>(); let cleared = false;
     for (const rec of this.records.file.memories) {
@@ -214,7 +232,16 @@ export class MemoryBook {
         if (!out) {
           const s = await ctx.standing(rec.source.path);
           out = s !== 'yes' && s !== 'missing'; if (s === 'missing') src = null;
-          if (s === 'yes') { const o = await ctx.openForUser(rec.source.path); out = !o || sourceOptedOut(o.text, ctx.parseYaml); }
+          if (s === 'yes') {
+            const o = await ctx.openForUser(rec.source.path); out = !o || sourceOptedOut(o.text, ctx.parseYaml);
+            // The words it came from must still be in the source; an edit elsewhere changes nothing.
+            if (!out && o && rec.anchor?.length) {
+              const have = new Set(anchorLines(o.text).map(x => this.records.hash(x)));
+              const lines = o.text.split(/\r?\n|\r/).map(plain);
+              const joined = this.records.hash(lines.join(' '));
+              if (!rec.anchor.every(h => have.has(h)) && !have.has(joined)) { needsApproval.push({ id: rec.id, path: rec.path, why: 'source-changed' }); continue; }
+            }
+          }
         }
         if (out) { needsApproval.push({ id: rec.id, path: rec.path, why: 'source-excluded' }); continue; }
         if (src === null && (rec.paused || !rec.keptWithoutSource)) { needsApproval.push({ id: rec.id, path: rec.path, why: 'paused' }); continue; }
@@ -223,7 +250,7 @@ export class MemoryBook {
       const note = await this.vault.read(rec.path);
       if (note === null) { needsApproval.push({ id: rec.id, path: rec.path, why: 'missing' }); continue; }
       const text = noteBody(note);
-      if (this.records.hash(text) !== rec.hash) { needsApproval.push({ id: rec.id, path: rec.path, why: 'changed' }); continue; }
+      if (!isMemoryNote(note) || !hasOptOut(note) || this.records.hash(text) !== rec.hash) { needsApproval.push({ id: rec.id, path: rec.path, why: 'changed' }); continue; }
       memories.push({ id: rec.id, path: rec.path, text, record: rec });
     }
     // Notes in the folder with no record are listed, never used. They can only become memories as new cards.

@@ -13,6 +13,8 @@ export const REFUSED: Record<string, string> = {
   'memory-gone': 'The memory this corrects was forgotten, so there is nothing to correct.',
   'changed-since-shown': 'The note changed after you looked. Look again before approving.',
   missing: 'The note is missing.',
+  'id-number': 'This looks like an ID, card or account number. Crosscheck never saves those as memories.',
+  'source-changed': 'The words this came from changed in the source note. Keep it as it is, or forget it.',
   'not-in-note': "Crosscheck couldn't match this to the note. Select it in the editor, or type it yourself.",
   'note-changed': 'The note changed. Look again.',
   changed: 'Changed outside Crosscheck. Approve the new wording to use it.',
@@ -64,7 +66,7 @@ export async function rememberSelection(book: MemoryBook, ctx: Context, at: { se
   const source: Source = at.chatAi
     ? { kind: 'chat', path: at.path, ai: at.chatAi, turn: at.turn, origin: 'ai' }
     : { kind: 'note', path: at.path, origin: at.origin ?? 'unknown' };
-  return new Card(book, book.draft(at.selection.trim(), source, ctx), ctx);
+  return new Card(book, book.draft(at.selection.trim(), source, ctx, at.selection), ctx);
 }
 
 export function correctMemory(book: MemoryBook, ctx: Context, id: string, current: string): Card | string {
@@ -87,6 +89,13 @@ export async function reapprovalList(book: MemoryBook, ctx: Context) {
   const { needsApproval } = await book.usable(ctx);
   const rows = [];
   for (const n of needsApproval) {
+    if (n.why === 'source-changed' && n.id) {
+      const id = n.id; let done = false;
+      rows.push({ path: n.path, text: null as string | null, source: '', warnings: [] as string[], why: REFUSED['source-changed']!, approve: null as null | (() => Promise<string>),
+        keep: async () => { if (done) return REFUSED['already-settled']!; done = true; try { return (await book.keepAfterSourceChanged(id)) ? '' : 'That memory is gone.'; } catch { done = false; return REFUSED['records-unreadable']!; } },
+        forgetId: id as string | null });
+      continue;
+    }
     if (n.why === 'paused' && n.id) {
       const id = n.id; let done = false;
       const why = (await book.sourceIsBack(id, ctx)) ? 'Its source note is back. Keep using it?' : REFUSED[n.why] ?? n.why;
@@ -107,7 +116,7 @@ export async function reapprovalList(book: MemoryBook, ctx: Context) {
     let done = false; const id = n.id, shown = card?.text ?? '';
     rows.push({
       path: n.path, text: card?.text ?? null, source: card ? `${card.sourceLabel}${card.untrusted ? ' (untrusted)' : ''}` : '', warnings: card?.warnings ?? [], why: card?.refused ? (REFUSED[card.refused] ?? card.refused) : REFUSED[n.why] ?? n.why,
-      keep: null, forgetId: n.id, approve: card && !card.refused ? async () => { if (done) return REFUSED['already-settled']!; done = true; const r = await book.reapprove(id, shown, ctx); if (!r.ok) done = false; return r.ok ? '' : REFUSED[r.why!] ?? r.why!; } : null,
+      keep: null, forgetId: n.id, approve: card && !card.refused ? async () => { if (done) return REFUSED['already-settled']!; done = true; try { const r = await book.reapprove(id, shown, ctx); if (!r.ok) done = false; return r.ok ? '' : REFUSED[r.why!] ?? r.why!; } catch { done = false; return REFUSED['records-unreadable']!; } } : null,
     });
   }
   return rows;

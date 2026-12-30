@@ -31,7 +31,11 @@ async function book(f = fakes(), vaultPath = '/vaults/test', chatFolder = 'Cross
   return { f, b: await MemoryBook.open({ vault: f.vault, priv: f.io, vaultPath, chatFolder, now }) };
 }
 async function remember(b: MemoryBook, text: string, source = typed) {
-  const r = await b.approve(b.draft(text, source, ctx).id); assert.ok(r.ok); return r.memory;
+  // A made-up source note that holds the words, as Remember this needs; the test may change or delete it later.
+  let added = false;
+  if (source.kind !== 'typed' && !(cur.get(source.path) ?? '').includes(text)) { cur.set(source.path, `${cur.get(source.path) ?? ''}\n${text}`); added = true; }
+  const r = await b.approve(b.draft(text, source, ctx, text).id, ctx); assert.ok(r.ok, r.ok ? '' : r.why);
+  void added; return r.memory;
 }
 const on = () => true, off = () => false;
 
@@ -257,7 +261,7 @@ test('a correction keeps a pause, checks excluded sources, and lists where old w
   const { b } = await book();
   const src: Source = { kind: 'note', path: 'Life/Gear.md', origin: 'marc' };
   const m = await remember(b, 'Owns a kayak.', src);
-  await b.sourceRemoved('Life/Gear.md');
+  cur.delete('Life/Gear.md'); await b.sourceRemoved('Life/Gear.md');
   const c = b.correct(m.id, 'Owns two kayaks.', ctx)!;
   const r = await b.approve(c.id); assert.ok(r.ok);
   assert.ok(r.remains.some(x => /Earlier answers/.test(x)));
@@ -443,10 +447,11 @@ test('a stray --- line inside the properties does not break the memory', async (
 test('Forget with no note leaves out the trash line; keep on an opted-out source is refused; a stale pause is cleared', async () => {
   const { b, f } = await book(); const m = await remember(b, 'Fact.'); f.files.delete(m.path);
   const r = (await b.forget(m.id, 'system'))!; assert.equal(r.notFound, true); assert.ok(!r.remains.some(x => /until you empty it/.test(x)));
-  f.files.set('N.md', '---\ncrosscheck-context: false\n---\nx');
+  f.files.set('N.md', 'From N.');
   const n = await remember(b, 'From N.', { kind: 'note', path: 'N.md', origin: 'marc' });
+  f.files.set('N.md', '---\ncrosscheck-context: false\n---\nFrom N.');
   assert.equal(await b.keepAfterSourceRemoved(n.id, ctx), 'excluded');
-  f.files.set('N.md', 'x'); await b.sourceRemoved('N.md'); await b.usable(ctx);
+  f.files.set('N.md', 'From N.'); await b.sourceRemoved('N.md'); await b.usable(ctx);
   assert.equal(JSON.parse(f.priv.get('memory-records.json')!).memories.find((x: { id: string }) => x.id === n.id).paused, undefined);
 });
 
@@ -485,4 +490,48 @@ test('keep uses the connector\'s standing() when given, without reading the sour
   assert.equal(await b.keepAfterSourceRemoved(m.id, { ...ctx, standing: () => 'folder' }), 'excluded');
   assert.equal(await b.keepAfterSourceRemoved(m.id, { ...ctx, standing: () => 'missing' }), 'kept');
   assert.ok(!reads.includes('N.md'));
+});
+
+// From the build lead's reviewer, 6c790dd. Permanent.
+test('editing the remembered words in the source pauses the memory; an edit elsewhere does not', async () => {
+  const { b, f } = await book(); f.files.set('M.md', 'Notes.\nMarc prefers morning meetings.\nOther.');
+  const m = await remember(b, 'Marc prefers morning meetings.', { kind: 'note', path: 'M.md', origin: 'marc' });
+  f.files.set('M.md', 'Notes, edited.\nMarc prefers morning meetings.\nOther, changed.');
+  assert.equal((await b.usable(ctx)).memories.length, 1);
+  f.files.set('M.md', 'Notes.\nActually Marc hates morning meetings.');
+  assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['source-changed']);
+  await b.keepAfterSourceChanged(m.id); assert.equal((await b.usable(ctx)).memories.length, 1);
+});
+test('approve rechecks the source through the connector: an opt-out added after the card opened refuses it', async () => {
+  const { b, f } = await book(); f.files.set('O.md', 'Owns a kayak.');
+  const d = b.draft('Owns a kayak.', { kind: 'note', path: 'O.md', origin: 'marc' }, ctx, 'Owns a kayak.');
+  f.files.set('O.md', '---\ncrosscheck-context: false\n---\nOwns a kayak.');
+  assert.deepEqual(await b.approve(d.id, ctx), { ok: false, why: 'excluded-source' });
+  assert.deepEqual(await b.approve(d.id), { ok: false, why: 'excluded-source' }, 'no ctx, no source memory');
+});
+test('ID, card and account numbers are refused outright', () => {
+  for (const t of ['SSN 123-45-6789', 'Card 4111 1111 1111 1111', 'Account number: 12345678']) assert.equal(refusal(t), 'id-number', t);
+});
+test('a memory note that lost its own properties is not trusted; long other properties are fine', async () => {
+  const { b, f } = await book(); const m = await remember(b, 'Fact.');
+  const orig = f.files.get(m.path)!;
+  f.files.set(m.path, orig.replace('crosscheck-context: false\n', ''));
+  assert.equal((await b.usable(ctx)).memories.length, 0);
+  f.files.set(m.path, orig.replace('---\n', '---\n').replace(/\n---\n/, '\nnotes: "' + 'x'.repeat(9000) + '"\n---\n'));
+  assert.equal((await b.usable(ctx)).memories.length, 1);
+  assert.equal(isMemoryNote(f.files.get(m.path)!), true);
+});
+test('more key forms from the reviewer', () => {
+  for (const t of ['WiFi password - SuperSecret99!', 'My OpenAI key for work is not-standard-99887766.']) assert.equal(refusal(t), 'secret', t);
+});
+test('two approvals at once on a correction write once', async () => {
+  const { b, f } = await book(); const m = await remember(b, 'One.');
+  let writes = 0; const w = f.vault.write; f.vault.write = async (p, t) => { writes++; return w(p, t); };
+  const c = b.correct(m.id, 'Two.', ctx)!;
+  const [x, y] = await Promise.all([b.approve(c.id, ctx), b.approve(c.id, ctx)]);
+  assert.equal([x.ok, y.ok].filter(Boolean).length, 1); assert.equal(writes, 1);
+});
+test('full-width letters and .. still count as the memory folder', () => {
+  assert.equal(isMemoryPath('\uFF23rosscheck/Memory/x.md', 'Crosscheck'), true);
+  assert.equal(isMemoryPath('A/../Crosscheck/Memory/x.md', 'Crosscheck'), true);
 });
