@@ -13,7 +13,7 @@ import { modelOptions, OTHER, showModel, typedModel } from './model-menu';
 import { label, remedy, usable } from './providers';
 
 /** `notes`: where they stand in `from`. `kept`: every note whose text is in it, and without it nobody knows. */
-interface Edit { text: string; from: string; notes?: readonly NoteAt[]; kept?: Kept[] }
+interface Edit { text: string; from: string; notes?: readonly NoteAt[]; kept?: Kept[]; /** The memory block in `from`, '' for none. */ memory?: string }
 
 /** Kept until the question is sent, also while its tab is closed. */
 export interface Draft {
@@ -21,7 +21,7 @@ export interface Draft {
   provider?: string;
   model?: string;
   /** The text last on screen for this question, and what it was built for. */
-  seen?: { text: string; question: string; provider: string; notes?: readonly NoteAt[]; kept?: Kept[] };
+  seen?: { text: string; question: string; provider: string; notes?: readonly NoteAt[]; kept?: Kept[]; memory?: string };
   /** The last change to that text that was not the user's own typing. Every view has to show it before it sends. */
   unseen?: { why: string; /** Where the new text begins to be another one. */ at: number };
   /** The user's own version of that text, and the text it started from. */
@@ -168,8 +168,8 @@ export class Composer extends Component {
     });
     this.packetText.addEventListener('input', () => {
       // Without `kept` nobody knows which notes it holds, and then it is never sent.
-      const { from = '', notes, kept } = this.field ?? { kept: this.above ? undefined : [] };
-      this.draft.edit = this.field = { text: this.packetText.value, from, notes, kept };
+      const { from = '', notes, kept, memory } = this.field ?? { kept: this.above ? undefined : [] };
+      this.draft.edit = this.field = { text: this.packetText.value, from, notes, kept, memory };
       this.editChanged();
     });
     const on = this.draft.shownBy ??= new Set();
@@ -440,13 +440,13 @@ export class Composer extends Component {
     // Text that was built after the tab moved on was never seen.
     if (!draft.shownBy?.has(this)) return;
     if (!draft.edit && packet && this.packetFor) {
-      const { question, provider } = this.packetFor, now = { text: packet.text, question, provider, notes: packet.notes, kept: this.packetFor.notes ?? [] };
+      const { question, provider } = this.packetFor, now = { text: packet.text, question, provider, notes: packet.notes, kept: this.packetFor.notes ?? [], memory: packet.memory ?? '' };
       const what = draft.seen && !same(draft.seen.text, packet.text) ? whatChanged(draft.seen, now) : 'question';
       if (what !== 'question') this.lookAgain((draft.unseen = { why: changedSince(what), at: firstChange(draft.seen!.text, now.text) }).why);
       draft.seen = now;
     }
     const text = draft.edit?.text ?? draft.seen?.text ?? '';
-    this.field = draft.edit ?? (draft.seen && { text, from: text, notes: draft.seen.notes, kept: draft.seen.kept });
+    this.field = draft.edit ?? (draft.seen && { text, from: text, notes: draft.seen.notes, kept: draft.seen.kept, memory: draft.seen.memory });
     if (same(el.value, text)) return;
     const { scrollTop, selectionStart, selectionEnd } = el;
     el.value = text;
@@ -655,7 +655,7 @@ export class Composer extends Component {
     // Both reasons at once, so that one press shows everything.
     const holds = asks && hiddenCharacters(text).length ? hiddenIn(packet, edit?.text) || 'The text holds characters that do not show.' : '';
     const missed = !unread.length ? '' : !edit
-      ? `Read ${unread.length === 1 ? `"${unread[0]!.name}"` : `the ${unread.length} notes you have not seen yet`} in the text below, then press Send again.`
+      ? `Read ${unread.length === 1 ? `"${unread[0]!.name}"` : `the ${unseenWords(unread)} you have not seen yet`} in the text below, then press Send again.`
       : this.editedLook?.complete && this.editedLook.key === this.editKey(to, edit) ? ''
       : 'Read all of your edited text below, then press Send again.';
     const lack = this.above?.lacks(known, edit?.kept);
@@ -679,7 +679,8 @@ export class Composer extends Component {
       return;
     }
     // The text was built for whoever was set at the press. The store sends it to nobody else.
-    const result = await store.send({ ...ask, ...edit && { notes: edit.kept }, packet: text, seen: !!edit || shown !== undefined || !!seen }, to);
+    // Which memory block stands in the text he saw, so the store can check it is still exactly that one (or that there was none).
+    const result = await store.send({ ...ask, ...edit && { notes: edit.kept }, packet: text, seen: !!edit || shown !== undefined || !!seen, memory: (edit ? edit.memory : packet.memory) ?? '' }, to);
     done = true;
     if (!result.ok) { this.refuse(result.message); return; }
     this.out = true;
@@ -797,3 +798,10 @@ function whatChanged(before: Draft['seen'], now: NonNullable<Draft['seen']>) {
 
 /** The text ends with the question. */
 const rest = ({ text, question }: { text: string; question: string }) => text.endsWith(question.trim()) ? text.slice(0, text.length - question.trim().length) : text;
+
+/** "2 notes", "2 memories" or "1 note and 2 memories": memories are named as memories. */
+function unseenWords(unread: readonly { name: string }[]) {
+  const m = unread.filter(u => u.name.startsWith('memory "')).length, n = unread.length - m;
+  const words = [n && (n === 1 ? '1 note' : `${n} notes`), m && (m === 1 ? '1 memory' : `${m} memories`)].filter(Boolean);
+  return words.join(' and ');
+}

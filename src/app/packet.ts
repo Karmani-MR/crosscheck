@@ -53,7 +53,8 @@ export function buildPacket(input: { page: Page; question: string; structure: 's
   ].join('\n\n');
   // Counted, not searched for: the question or the page could hold the same words.
   const block = added.find(it => it.name === 'notes')?.block ?? '', after = added.slice(added.findIndex(it => it.name === 'notes') + 1), at = text.length - [block, ...after.map(it => it.block), asked].join('\n\n').length, notes = placed.map(it => ({ ...it, from: at + it.from, to: at + it.to }));
-  return { text, ...notes.length && { notes }, parts: [...parts, ...notes.length ? [{ label: notes.length === 1 ? '1 note' : `${notes.length} notes`, characters: block.length }] : [], { label: 'Question', characters: input.question.trim().length }], omittedTurns, damagedTurns, missingTurns, mustShow: mustShow(input.page),
+  const memory = memoryAt(text, added, asked), all = [...notes, ...memory.at];
+  return { text, ...all.length && { notes: all }, memory: added.find(it => it.name === 'memory')?.block ?? '', parts: [...parts, ...notes.length ? [{ label: notes.length === 1 ? '1 note' : `${notes.length} notes`, characters: block.length }] : [], ...memory.part, { label: 'Question', characters: input.question.trim().length }], omittedTurns, damagedTurns, missingTurns, mustShow: mustShow(input.page),
     invisible: countHidden([...places, ...pieces.map(({ place, text }) => [{ place }, text] as const), [{ place: 'your question' }, input.question.trim()]]) };
 }
 
@@ -122,3 +123,24 @@ const describeTurn = (turn: Turn): Piece[] => turn.state === 'pasted'
   ? [[{ place: `text pasted from ${markedText(turn.by)}` }, `[${turn.at}] Pasted from ${turn.by}:\n${cut(turn.reply, TURN_LIMIT)}`]]
   : [[{ place: 'an earlier question' }, `[${turn.at}] The user asked: ${turn.question.trimEnd().endsWith(LEFT_OUT) ? '(not included, because the user edited what was sent)' : cut(turn.question, TURN_LIMIT)}\n`],
     [{ place: `an answer from ${markedText(turn.by)}` }, `${turn.by} answered:\n${cut(turn.reply, TURN_LIMIT)}`]];
+
+/**
+ * Each memory in the text, as a range that must have been in view before Send, exactly like a note. Counted, not searched for.
+ * One line of the block is one memory; its name says it is a memory and where it came from.
+ */
+function memoryAt(text: string, added: { name: string; block: string }[], asked: string) {
+  const i = added.findIndex(it => it.name === 'memory');
+  if (i < 0) return { at: [] as { name: string; version: string; from: number; to: number }[], part: [] as { label: string; characters: number }[] };
+  const block = added[i]!.block, after = added.slice(i + 1);
+  let from = text.length - [block, ...after.map(it => it.block), asked].join('\n\n').length;
+  const lines = block.split('\n'), at: { name: string; version: string; from: number; to: number }[] = [];
+  from += lines[0]!.length + 1;
+  for (const line of lines.slice(1, -1)) {
+    const words = line.replace(/^-\s*/, '');
+    at.push({ name: `memory "${words.length > 40 ? `${words.slice(0, 40)}...` : words}"`, version: createHash('sha256').update(line).digest('hex'), from, to: from + line.length });
+    from += line.length + 1;
+  }
+  const n = at.length;
+  const sources = [...new Set(lines.slice(1, -1).map(l => /\(([^;()]+); approved [\d-]+\)$/.exec(l)?.[1]).filter(Boolean))];
+  return { at, part: [{ label: `${n === 1 ? '1 memory' : `${n} memories`}${sources.length ? ` (${sources.join(', ')})` : ''}`, characters: block.length }] };
+}

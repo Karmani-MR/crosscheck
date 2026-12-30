@@ -50,24 +50,36 @@ export function openForget(app: App, at: HTMLElement, book: MemoryBook, id: stri
 
 /** One screen for all memories that need approval again; one press per memory. */
 export class ReapproveModal extends Modal {
-  constructor(app: App, private book: MemoryBook, private ctx: Context, private deleted: DeletedFiles) { super(app); }
+  constructor(app: App, private book: MemoryBook, private ctx: Context, private deleted: DeletedFiles, private active: () => readonly { id: string; text: string; record: { source: { kind: string } } }[] = () => [], private done?: () => void) { super(app); }
   async onOpen() {
     this.modalEl.addClass('crosscheck-modal');
-    this.setTitle('Approve your memories again');
-    const c = this.contentEl;
-    c.createEl('p', { cls: 'crosscheck-faint', text: 'The vault or the memory folder moved, or this is another computer. Nothing here is used until you approve it.' });
-    const list = c.createEl('ul');
-    for (const row of await reapprovalList(this.book, this.ctx)) {
+    this.setTitle('Your memories');
+    const c = this.contentEl, rows = await reapprovalList(this.book, this.ctx), active = this.active();
+    // What is in use now, each with Forget. Said only as it is: no message about a move unless something needs approving.
+    c.createEl('p', { cls: 'crosscheck-faint', text: active.length ? `${active.length === 1 ? '1 memory is' : `${active.length} memories are`} in use. Each goes only to AIs whose memory switch is on, and only after you see it in the text.` : 'No memory is in use.' });
+    if (active.length) {
+      const used = c.createEl('ul', { attr: { 'data-cc': 'memories-in-use' } });
+      for (const m of active) {
+        const li = used.createEl('li');
+        li.createDiv({ text: m.text });
+        li.createDiv({ cls: 'crosscheck-source', text: `Source: ${m.record.source.kind === 'typed' ? 'typed by you' : m.record.source.kind === 'chat' ? 'a chat' : 'a note'}` });
+        button(li, { text: 'Forget', run: () => openForget(this.app, li, this.book, m.id, m.text, this.deleted, () => { li.remove(); this.done?.(); }) });
+      }
+    }
+    if (!rows.length) return;
+    c.createEl('p', { cls: 'crosscheck-faint', text: 'These are not used until you decide. Each says why.' });
+    const list = c.createEl('ul', { attr: { 'data-cc': 'memories-waiting' } });
+    for (const row of rows) {
       const li = list.createEl('li');
       li.createDiv({ text: row.text ?? row.path });
       if (row.source) li.createDiv({ cls: 'crosscheck-source', text: `Source: ${row.source}` });
       for (const w of row.warnings) li.createDiv({ cls: 'crosscheck-faint', text: w });
       const status = li.createDiv({ cls: 'crosscheck-faint', text: String(row.why ?? '') });
-      if (row.keep) { const keep = row.keep; const k = button(li, { text: 'Keep it', run: () => { k.disabled = true; void keep().then(p => { status.setText(p || 'Kept'); if (p) k.disabled = false; }, () => { status.setText('Something went wrong. Nothing was changed.'); k.disabled = false; }); } }); }
-      if (row.forgetId) { const id = row.forgetId; button(li, { text: 'Forget', run: () => openForget(this.app, li, this.book, id, row.text ?? row.path, this.deleted, () => li.remove()) }); }
+      if (row.keep) { const keep = row.keep; const k = button(li, { text: 'Keep it', run: () => { k.disabled = true; void keep().then(p => { status.setText(p || 'Kept'); if (p) k.disabled = false; else this.done?.(); }, () => { status.setText('Something went wrong. Nothing was changed.'); k.disabled = false; }); } }); }
+      if (row.forgetId) { const id = row.forgetId; button(li, { text: 'Forget', run: () => openForget(this.app, li, this.book, id, row.text ?? row.path, this.deleted, () => { li.remove(); this.done?.(); }) }); }
       if (!row.approve) continue;
       const run = row.approve;
-      const b = button(li, { text: 'Approve this one', run: () => { b.disabled = true; void run().then(p => { status.setText(p || 'Approved'); if (p) b.disabled = false; }, () => { status.setText('Something went wrong. Nothing was changed.'); b.disabled = false; }); } });
+      const b = button(li, { text: 'Approve this one', run: () => { b.disabled = true; void run().then(p => { status.setText(p || 'Approved'); if (p) b.disabled = false; else this.done?.(); }, () => { status.setText('Something went wrong. Nothing was changed.'); b.disabled = false; }); } });
     }
   }
   onClose() { this.contentEl.empty(); }

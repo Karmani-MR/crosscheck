@@ -310,7 +310,7 @@ export class TaskPane extends Pane {
     // An added reply may be waiting for room. Never renew consent when the note changes again.
     this.addBack = this.addBack.filter(added => plan?.earlier.some(e => e.run === added.run && (!e.changed || e.changed === added.changed)));
     this.warning.toggle(!!plan?.earlier.some(e => e.reply));
-    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped, plan.invisible, plan.earlier, plan.omitted, plan.noChanges], this.history, problem, adds, !task.trim()], () => {
+    fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped, plan.invisible, plan.earlier, plan.omitted, plan.noChanges, plan.memories], this.history, problem, adds, !task.trim()], () => {
       if (!plan) {
         const why = this.sent.createDiv({ text: task.trim() ? problem : 'Write a task. Choose the notes it needs, if any.' });
         why.createDiv({ cls: 'crosscheck-faint', text: adds });
@@ -328,6 +328,12 @@ export class TaskPane extends Pane {
         (count ? plural(count, 'earlier message') : 'no earlier messages') + ' to Codex.',
         'Also sent: the agent’s name, job and instructions' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
       explainMarks(sends, plan);
+      // Every memory that goes, word for word, here in the summary: it is read before Run, not somewhere down in the text.
+      if (plan.memories.length) {
+        const m = line('Memories', `${plan.memories.length === 1 ? '1 memory goes' : `${plan.memories.length} memories go`} with this task, exactly as written here:`, 'You approved these in Crosscheck. Turn memory off for Codex, or forget one, to leave it out.');
+        const ul = m.createEl('ul', { attr: { 'data-cc': 'agent-memories' } });
+        for (const line of plan.memories) ul.createEl('li', { text: line.replace(/^-\s*/, '') });
+      }
       earlierChoices(sends, plan, runs.filter(r => r.agentId === this.id && !live(r)),
         (run, restore) => this.chooseEarlier(run, restore), entry => { if (this.plan) this.exact.open(entry); }, () => this.desk.hold());
       const edits = plan.files.filter(f => f.edit).map(f => f.path);

@@ -24,7 +24,7 @@ import { asAsked, buildPacket, copyText } from './packet';
 import type { Choices } from './note-shelf';
 import type { VaultNotes } from './notes';
 import { neverWhy } from './notes-words';
-import { checkSent, hasMemoryBlock, withMemory, type MemoryHook, type Prepared as MemoryPrepared } from '../memory/wire';
+import { checkSent, hasMemoryBlock, MEMORY_CHANGED, withMemory, type MemoryHook, type Prepared as MemoryPrepared } from '../memory/wire';
 import type { AiInfo } from '../context/locked';
 import { sentNotes } from './sent-notes';
 import { mayNameForDraft, watchNamesForDraft } from './shared-notes';
@@ -344,9 +344,14 @@ export class LiveStore implements Store {
     const added = await sentNotes(this.notes, ask, provider.id, file);
     if (!added.ok) return added;
     // Memory as it is now, not as it was shown: the text must hold exactly this block, seen, or none.
-    const mem = this.memoryFor(ask.question, provider.id, ask.model), memWhy = checkSent(ask.packet, mem, !!ask.seen);
+    const mem = this.memoryFor(ask.question, provider.id, ask.model), memWhy = checkSent(ask.packet, mem, !!ask.seen, ask.memory);
     if (memWhy) return no(memWhy);
-    const memStill = () => hasMemoryBlock(ask.packet) ? mem.still() : '';
+    // Right before the text leaves: everything again (switch, lock, model, exclusions, records, block text), waiting for nothing.
+    const memStill = () => {
+      if (ask.memory === '' || (ask.memory === undefined && !hasMemoryBlock(ask.packet)) || (ask.memory && !ask.packet.includes(ask.memory))) return '';
+      const again = this.memoryFor(ask.question, provider.id, ask.model);
+      return again.block === mem.block ? again.still() : MEMORY_CHANGED;
+    };
     // Asked before the question is saved, after that, and by the runtime right before the text leaves. Nothing is waited for between the last time and that.
     const stopped = () => moved() || ask.still?.() || added.value.still() || memStill();
     if (this.closed) return no('Crosscheck is closing.');

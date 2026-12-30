@@ -244,6 +244,7 @@ export class AgentRuns implements Agents {
         text, files: preview.files.map(({ path, edit, reason }) => ({ path: safePath(path), edit, ...(reason && { reason }) })),
         folders: preview.folders.map(f => safePath(f.path)), skipped: (preview.skipped ?? []).map(s => ({ ...s, path: safePath(s.path) })),
         noChanges: mayChange(preview) ? '' : 'It may change nothing.',
+        memories: mem.block ? mem.block.split('\n').slice(1, -1) : [],
         earlier: earlier.messages.map(m => ({ ...m, at: at.get(m.run) ?? null })), omitted: this.omitted(agent, ids, look),
       };
       this.plans.set(plan, { agent, task, text, memory: mem.block, memoryStill: mem.still, preview, expected, earlier: ids, addBack, unusable });
@@ -298,13 +299,17 @@ export class AgentRuns implements Agents {
    * At Run: whether everything is still as it was on screen, with every note read again and every permission asked again. What it reads is watched from here on.
    * Gives the earlier messages, or nothing if something changed. It can also throw.
    */
-  private recheck({ agent, task, text, preview, earlier: ids, addBack, memory }: Job, gate: FileGate, watched: Watched) {
+  private recheck(job: Job, gate: FileGate, watched: Watched) {
+    const { agent, task, text, preview, earlier: ids, addBack, memory } = job;
     // Also the folders that no chosen note is in.
     gate.preview(agent.grants, [], []);
     const first = this.look(agent), earlier = this.earlier(agent, ids, addBack, first);
     // Memory as it is now must give the same block that was shown, or nothing runs.
-    if (first.blocked || !earlier || this.memoryFor(task, agent.model).block !== memory || agentText(agent, task, gate.packet(preview, this.control(agent), watched), earlier, memory).text !== text) return undefined;
+    const fresh = this.memoryFor(task, agent.model);
+    if (first.blocked || !earlier || fresh.block !== memory || agentText(agent, task, gate.packet(preview, this.control(agent), watched), earlier, memory).text !== text) return undefined;
     // Once more for those that go, because only their notes may be watched. A change between the two reads shows here.
+    // From here on the last checks use this fresh memory's own check.
+    job.memoryStill = fresh.still;
     const look = this.look(agent, watched), again = this.earlier(agent, earlier.texts.map(e => e.run), addBack, look);
     return !look.blocked && again && again.texts.length === earlier.texts.length ? { ...earlier, gone: look.gone } : undefined;
   }
@@ -329,7 +334,7 @@ export class AgentRuns implements Agents {
       // What the watch says stays out of the record: it could tell what was found in a note.
       () => watched.changed(gone) === undefined || since,
       // A memory forgotten, paused or changed since Run.
-      () => !job.memoryStill() || job.memoryStill(),
+      () => { const again = this.memoryFor(job.task, agent.model); return again.block !== job.memory ? since : !job.memoryStill() || job.memoryStill(); },
     ];
   }
 
@@ -671,6 +676,8 @@ export class AgentRuns implements Agents {
   /** The notes and the gate's own record are right even if this fails, so it is only said. */
   private keepLog() { try { this.log!.save(this.runs); this.logProblem = ''; } catch (error) { this.logProblem = `The list of runs could not be saved. ${why(error)}`; } }
 
+  /** Memory was read again: plans are made again, so the screen shows what would go now. */
+  memoryChanged() { this.emit(); }
   private emit() { this.refresh(); for (const listener of [...this.listeners]) listener(); }
 
   private refresh() {

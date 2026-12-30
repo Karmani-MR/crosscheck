@@ -93,3 +93,81 @@ test('memory follows the one lock with notes, including an address that hides Pe
   assert.equal(wire.prepare({ question: ABOUT_ME, ai: 'own-1', info: { address: 'not a url', model: 'some-model' } }).block, '', 'an unreadable address is locked');
   assert.notEqual(wire.prepare({ question: ABOUT_ME, ai: 'own-1', info: { address: 'https://api.example.com/v1', model: 'some-model' } }).block, '');
 });
+
+// Review of f0f29c5a, items 6-11. Each one a permanent test.
+import { buildPacket } from '../../src/app/packet';
+import { normalSettings, switchSaver } from '../../src/memory/settings';
+const page = { title: 'Test', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] } as never;
+
+test('6: no memory, typed ones too, while the connector is missing or an exclusions question is open; and the last check says so', async () => {
+  const { book } = await setup(['Sam drinks made-up oolong.']);
+  let ready = false;
+  const wire = new MemoryWire(book, ctx, () => true, () => ready);
+  await wire.refresh();
+  assert.equal(wire.prepare({ question: ABOUT_ME, ai: 'codex' }).block, '', 'not ready at refresh: nothing read');
+  ready = true; await wire.refresh();
+  const m = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
+  assert.notEqual(m.block, '');
+  ready = false;
+  assert.equal(wire.prepare({ question: ABOUT_ME, ai: 'codex' }).block, '', 'not ready at prepare');
+  assert.equal(m.still(), MEMORY_CHANGED, 'not ready at the last check');
+  const throws = new MemoryWire(book, ctx, () => true, () => { throw new Error('gone'); });
+  await throws.refresh();
+  assert.equal(throws.prepare({ question: ABOUT_ME, ai: 'codex' }).block, '', 'a check that throws is a no');
+});
+
+test('7: the last check re-reads his switch and the lock with fresh information about the AI', async () => {
+  const { book } = await setup(['Sam likes made-up kayaks.']);
+  let on = true, address = 'https://api.example.com/v1';
+  const wire = new MemoryWire(book, ctx, () => on, () => true, () => ({ address }));
+  await wire.refresh();
+  const a = wire.prepare({ question: ABOUT_ME, ai: 'own-1', info: { address, model: 'm' } });
+  assert.notEqual(a.block, ''); assert.equal(a.still(), '');
+  on = false; assert.equal(a.still(), MEMORY_CHANGED, 'switched off after Send');
+  on = true; address = 'https://api.example.com/%70erplexity';
+  assert.equal(a.still(), MEMORY_CHANGED, 'locked by what is known about the AI now');
+});
+
+test('8: fence-like words only matter at the memory block\'s own slot', async () => {
+  const { wire } = await setup(['Sam likes made-up rowing.']);
+  const q = 'Why does my log say <<<MEMORY-0123456789abcdef here?';
+  // Memory off for this AI: nothing from memory goes, and the words don't stop anything.
+  const off = new MemoryWire((wire as never as { book: never }).book, ctx, () => false); await off.refresh();
+  const none = off.prepare({ question: q, ai: 'codex' });
+  const p1 = buildPacket({ page, question: q, structure: 'schema', context: withMemory({ lead: WITHOUT_NOTES, parts: [], pieces: [], placed: [] }, none) });
+  assert.equal(p1.memory, '');
+  assert.equal(checkSent(p1.text, none, true, p1.memory), '', 'a fence in the question is just text');
+  // Memory on, and a note quoting a fence: the real block is checked where it was built.
+  const m = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
+  const note = '<notes-aaaa>\n<notes-aaaa-1>\nQuote: <<<MEMORY-0123456789abcdef\n</notes-aaaa-1>\n</notes-aaaa>';
+  const p2 = buildPacket({ page, question: ABOUT_ME, structure: 'schema', context: withMemory({ lead: WITH_NOTES, parts: [{ name: 'notes', block: note }], pieces: [], placed: [] }, m) });
+  assert.equal(p2.memory, m.block);
+  assert.equal(checkSent(p2.text, m, true, p2.memory), '', 'an unchanged preview with a quoting note is sent');
+  // A copy of the block inside a note, with no block of Crosscheck's own: nothing of memory was shown, so nothing of memory counts.
+  const spoof = `${WITHOUT_NOTES}\n\n<notes-1>\n${m.block}\n</notes-1>\n\nQuestion from the user:\n${ABOUT_ME}`;
+  assert.equal(checkSent(spoof, m, true, ''), '', 'it is note text he approved as a note, not memory');
+  // The block shown is not today's: refused, whatever else the text holds.
+  assert.equal(checkSent(p2.text, { ...m, block: '' }, true, p2.memory), MEMORY_CHANGED);
+});
+
+test('10: switch saves run one at a time from what is saved, and a corrupt file is all off', async () => {
+  for (const raw of [{}, null, [], { memoryOn: null }, { memoryOn: { codex: 'yes', claude: 1 } }, 'x']) assert.deepEqual(normalSettings(raw), { memoryOn: {} });
+  assert.deepEqual(normalSettings({ memoryOn: { codex: true, claude: false } }), { memoryOn: { codex: true } });
+  const disk: string[] = []; const held: (() => void)[] = [];
+  const s = switchSaver(t => new Promise<void>(ok => held.push(() => { disk.push(t); ok(); })), { memoryOn: { codex: true } });
+  const a = s.set('codex', false), b = s.set('claude', true);
+  while (held.length < 1) await new Promise(r => setTimeout(r, 1));
+  held.shift()!(); await a;
+  while (held.length < 1) await new Promise(r => setTimeout(r, 1));
+  held.shift()!(); await b;
+  assert.deepEqual(JSON.parse(disk.at(-1)!), { memoryOn: { claude: true } }, 'Codex stays off');
+  assert.deepEqual(s.get(), { memoryOn: { claude: true } });
+});
+
+test('11: the packet says which memory block it holds, so a text seen for one AI is checked against today\'s block', async () => {
+  const { wire } = await setup(['Sam likes made-up maps.']);
+  const m = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
+  const p = buildPacket({ page, question: ABOUT_ME, structure: 'prompt', context: withMemory({ lead: WITHOUT_NOTES, parts: [], pieces: [], placed: [] }, m) });
+  assert.equal(p.memory, m.block);
+  assert.ok(p.notes?.some(n => n.name.startsWith('memory "')), 'each memory is a range to be read, as notes are; the screen keys reading by AI, model and destination');
+});

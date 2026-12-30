@@ -3,7 +3,7 @@
 import { MEMORIES_ONLY, NOTES_ONLY, WITH_BOTH, WITH_NOTES, WITHOUT_BOTH, WITHOUT_BOTH_LOCKED, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from '../context/sentences';
 import { memoryBlock, WITH_MEMORIES } from './block';
 import type { Context, MemoryBook } from './lifecycle';
-import { pick, type AiInfo } from './picker';
+import { isLockedOff, pick, type AiInfo } from './picker';
 import type { Memory, Picked } from './types';
 
 /** A memory block's opening line, whatever its fence. */
@@ -46,7 +46,15 @@ export function leadWith(notes: string | undefined, withMemories: boolean): stri
  * Checks a text at Send against what memory gives now. A text with no memory block is his own choice (he took it out);
  * one with a block must hold exactly today's block, and a block that goes must have been seen.
  */
-export function checkSent(packet: string, now: Prepared, seen: boolean): string {
+export function checkSent(packet: string, now: Prepared, seen: boolean, shown?: string): string {
+  // He was shown no memory block: fence-like words in a note, the question or an older turn are just text, and nothing from memory goes.
+  if (shown === '') return '';
+  if (shown !== undefined) {
+    // The block at its own slot, as built: it must be exactly today's. Taken out of the text is his choice.
+    if (shown !== now.block) return MEMORY_CHANGED;
+    if (!packet.includes(shown)) return '';
+    return seen ? '' : MEMORY_UNSEEN;
+  }
   if (!hasMemoryBlock(packet)) return '';
   if (!now.block || !packet.includes(now.block)) return MEMORY_CHANGED;
   // Only one block: a second one could be an old one he didn't notice.
@@ -58,29 +66,47 @@ export class MemoryWire implements MemoryHook {
   private memories: Memory[] = [];
   private prints: ReadonlyMap<string, string> = new Map();
   private read = false;
-  constructor(private book: MemoryBook, private ctx: Context, private memoryOn: (ai: string) => boolean) {}
+  private again?: Promise<void>;
+  /** Called after a refresh that changed what is usable, so screens make their text again. */
+  changed?: () => void;
+  /** `ready`: the shared connector is there and no exclusions question is open. Asked on every call; no memory, typed ones too, while it says no. */
+  constructor(private book: MemoryBook, private ctx: Context, private memoryOn: (ai: string) => boolean, private ready: () => boolean = () => true, private infoNow: (ai: string) => AiInfo | undefined = () => undefined) {}
+  private isReady() { try { return this.ready() === true; } catch { return false; } }
+  /** Switch and lock as they are now, with fresh information about the AI. */
+  private allowedNow(ai: string, model?: string) {
+    try { const info = { ...this.infoNow(ai), ...(model !== undefined && { model }) }; return this.memoryOn(ai) === true && !isLockedOff(ai, info); } catch { return false; }
+  }
 
   /** The memories as last read, for Marc's own lists. Not for sending: prepare() checks again. */
   list(): readonly Memory[] { return this.memories; }
 
   async refresh() {
+    if (!this.isReady()) { this.memories = []; this.prints = new Map(); this.read = false; return; }
     try { const u = await this.book.usable(this.ctx); this.memories = u.memories; this.prints = u.prints; this.read = true; }
     catch { this.memories = []; this.prints = new Map(); this.read = false; }
   }
 
   prepare({ question, ai, info }: { question: string; ai: string; info?: AiInfo }): Prepared {
     try {
-      if (!this.read || !this.memoryOn(ai)) return NONE;
+      if (!this.read || !this.isReady() || !this.memoryOn(ai) || isLockedOff(ai, info)) return NONE;
       // The book's own last check first: forgotten, paused or changed memories drop out here, also between showing and sending.
       const live = this.book.stillUsable(this.memories, this.ctx, this.prints).memories;
+      // What was read may be out of date (a note's print moved on): read again, and tell the screens once that is done.
+      if (live.length < this.memories.length && !this.again) {
+        const state = () => JSON.stringify([this.memories.map(m => m.id), [...this.prints]]), before = state();
+        // Only a refresh that changed something is told, so a memory that stays out can't start a loop.
+        this.again = this.refresh().finally(() => { this.again = undefined; if (state() !== before) this.changed?.(); });
+      }
       const r = pick({ question, memories: live, ai, aiInfo: info, memoryOn: this.memoryOn });
       if (!r.picked.length) return NONE;
       const block = memoryBlock(r.picked), ids = r.picked.map(p => p.id);
-      const book = this.book, ctx = this.ctx, prints = this.prints, all = this.memories;
+      const book = this.book, ctx = this.ctx, prints = this.prints, all = this.memories, model = info?.model;
       return {
         block, picked: r.picked, lead: l => leadWith(l, true),
         still: () => {
           try {
+            // Everything again, waiting for nothing: connector ready, his switch, the lock with fresh information, then the records.
+            if (!this.isReady() || !this.allowedNow(ai, model)) return MEMORY_CHANGED;
             const ok = new Set(book.stillUsable(all, ctx, prints).memories.map(m => m.id));
             return ids.every(id => ok.has(id)) ? '' : MEMORY_CHANGED;
           } catch { return MEMORY_CHANGED; }

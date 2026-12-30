@@ -162,7 +162,7 @@ export interface LiveRun {
 export interface OrphanRun { id: string; path: string; title: string; provider: string; stopping: boolean }
 
 /** `notes`: those in the list above Send, exactly as it showed them. Without them the text says that there are none. */
-export interface Ask { path: string; provider: string; model: string; question: string; notes?: Kept[]; /** Until the store has answered: why the list is not the one of the press any more, or nothing. */ still?: () => string }
+export interface Ask { path: string; provider: string; model: string; question: string; notes?: Kept[]; /** The memory block in the text he saw, '' for none. Undefined: not said, so any block is checked against memory as it is now. */ memory?: string; /** Until the store has answered: why the list is not the one of the press any more, or nothing. */ still?: () => string }
 
 /** Who gets a question and how, as it was set at one moment. The settings are only read again to see that it is still so. */
 export interface Recipient {
@@ -198,6 +198,8 @@ export interface Packet {
   invisible: readonly HiddenAt[];
   /** The notes in `text`, and where each one stands. Not there if it holds none. */
   notes?: readonly NoteAt[];
+  /** The memory block in `text`, '' when none. */
+  memory?: string;
 }
 
 /** `version` is the same only for the same note with the same text. */

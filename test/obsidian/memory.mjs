@@ -12,7 +12,7 @@ const step = name => console.log('-', name);
 const box = mkdtempSync(path.join(tmpdir(), 'memory-test-'));
 const script = path.join(box, 'script.json'), log = path.join(box, 'log');
 writeFileSync(script, JSON.stringify({ reply: 'Noted.' }));
-const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log };
+const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: path.join(box, 'state') };
 const runs = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
 const block = text => /<<<MEMORY-[0-9a-f]{16}\n[\s\S]*?\nMEMORY-[0-9a-f]{16}>>>/.exec(text)?.[0];
 
@@ -87,6 +87,160 @@ await check('Forget between showing and sending: nothing is sent, and the next t
   assert.equal(r.ok, false); assert.match(r.message, /memories changed/);
   await wait(500); assert.equal(runs().length, before, 'nothing was sent');
   assert.equal(block((await good('preview', input)).text), undefined, 'forgotten: not in the next text');
+});
+
+const writeMemory = async fact => {
+  await command('memory-write');
+  await page.locator('.modal textarea').fill(fact);
+  await page.locator('.modal button.mod-cta', { hasText: 'Approve' }).click();
+  await page.locator('.modal textarea').waitFor({ state: 'detached' });
+};
+/** His own switch for one AI, through the screen he uses. */
+const memorySwitch = async (name, on) => {
+  await command('memory-ai-switches');
+  const row = page.locator('.modal .setting-item', { hasText: name }), box = row.locator('.checkbox-container');
+  await box.waitFor();
+  if (await box.evaluate(el => el.classList.contains('is-enabled')) !== on) await box.click();
+  await wait(300);
+  await page.keyboard.press('Escape');
+};
+const leaf = name => page.locator(`.workspace-leaf.mod-active [data-cc="${name}"]`);
+const openChat = async at => page.evaluate(async path => {
+  const { workspace } = window.app, l = workspace.getLeaf('tab');
+  await l.setViewState({ type: 'crosscheck-page', state: { path }, active: true });
+  workspace.setActiveLeaf(l, { focus: true });
+}, at);
+
+await check('Two memories, Show the text at the top, no scrolling: Send refuses and names the memory; after reading, Send sends', async () => {
+  await writeMemory('Sam rows on made-up Lake Ober.');
+  await writeMemory('Sam reads made-up harbor reports.');
+  const at = await good('newChat');
+  await openChat(at);
+  await leaf('provider').selectOption('codex');
+  await leaf('question').fill(ABOUT_ME);
+  await wait(400);
+  await leaf('preview').click();
+  const packet = leaf('packet');
+  await packet.waitFor();
+  await until('the text is built', async () => (await packet.inputValue()).includes('<<<MEMORY-'));
+  await packet.evaluate(el => { el.scrollTop = 0; });
+  const summary = await page.locator('.workspace-leaf.mod-active').innerText();
+  assert.match(summary, /Sends .*2 memories \(/, `the summary names the memories and their source: ${summary.match(/Sends[^\n]*/)?.[0]}`);
+  const before = runs().length;
+  await wait(900);
+  await leaf('send').click();
+
+  await until('Send refuses', async () => /Read .*memor(y|ies)/.test(await page.locator('.workspace-leaf.mod-active').innerText()));
+  await wait(500); assert.equal(runs().length, before, 'memories never in view are not sent');
+  // He reads it: every line of the block comes into view.
+  await packet.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await wait(1500);
+  await leaf('send').click();
+  await until('sent after reading', () => runs().length > before);
+  assert.ok(runs().at(-1).prompt.includes('Sam rows on made-up Lake Ober.') && runs().at(-1).prompt.includes('Sam reads made-up harbor reports.'));
+});
+
+await check('Codex turned off for memory right after Send is pressed: Codex gets no memory', async () => {
+  const at = await good('newChat');
+  const input = { path: at, provider: 'codex', model: '', question: ABOUT_ME };
+  const text = (await good('preview', input)).text, before = runs().length;
+  assert.ok(block(text));
+  await command('memory-ai-switches');
+  const box = page.locator('.modal .setting-item', { hasText: 'Codex' }).locator('.checkbox-container');
+  await box.waitFor();
+  // The press and the switch in the same turn: the switch lands while Send is still on its way.
+  const r = await page.evaluate(([id, input, text]) => {
+    const { store } = window.app.plugins.plugins[id];
+    const p = store.send({ ...input, packet: text, seen: true }, store.recipient(input));
+    document.querySelector('.modal .setting-item .checkbox-container') && [...document.querySelectorAll('.modal .setting-item')].find(el => el.textContent.includes('Codex')).querySelector('.checkbox-container').click();
+    return p;
+  }, [manifest.id, input, text]);
+  await page.keyboard.press('Escape');
+  await wait(800);
+  const got = runs().slice(before).map(x => x.prompt);
+  assert.ok(!got.some(pr => pr.includes('<<<MEMORY-')), `no memory went to Codex (send said ${JSON.stringify(r)})`);
+  await memorySwitch('Codex', true);
+});
+
+await check('An agent: every memory is listed word for word before Run, and the run sends exactly those', async () => {
+  const agents = (name, ...args) => page.evaluate(([id, name, args]) => window.app.plugins.plugins[id].store.agents[name](...args), [manifest.id, name, args]);
+  const r = await agents('turnOn', true); assert.ok(r.ok !== false, r.message);
+  await o.allowNotes();
+  const agent = await agents('saveAgent', { name: 'Helper', job: 'Answer questions', instructions: '', model: '', enabled: true, folders: [{ path: 'Harbor', edit: false, create: false }] });
+  assert.ok(agent.ok, agent.message);
+  const plan = await page.evaluate(([id, ask]) => { const p = window.app.plugins.plugins[id].store.agents.prepare(ask); return p.ok ? { memories: p.value.memories, text: p.value.text } : p; }, [manifest.id, { agent: agent.value, task: ABOUT_ME, notes: [] }]);
+  assert.equal(plan.memories?.length, 2, JSON.stringify(plan));
+  for (const m of plan.memories) assert.ok(plan.text.includes(m), 'each listed line is in the text, as sent');
+  // Turned off before Run: nothing with memory goes.
+  await memorySwitch('Codex', false);
+  const ran = await page.evaluate(([id, ask]) => { const a = window.app.plugins.plugins[id].store.agents, p = a.prepare(ask); return p.ok ? { memories: p.value.memories.length } : p; }, [manifest.id, { agent: agent.value, task: ABOUT_ME, notes: [] }]);
+  assert.equal(ran.memories, 0, 'off: the plan has no memory');
+  await memorySwitch('Codex', true);
+});
+
+await check('Review lists the memories in use, each with Forget, and no false message about a move', async () => {
+  await command('memory-review');
+  const modal = page.locator('.modal.crosscheck-modal').last();
+  await modal.locator('[data-cc="memories-in-use"] li').first().waitFor();
+  const n = await modal.locator('[data-cc="memories-in-use"] li').count();
+  assert.ok(n >= 2, `rows: ${n}`);
+  assert.equal(await modal.locator('[data-cc="memories-in-use"] li button', { hasText: 'Forget' }).count(), n);
+  assert.ok(!/moved/.test(await modal.innerText()), 'nothing about a move');
+  await page.keyboard.press('Escape');
+});
+
+await check('Two quick switch clicks: Codex off then Claude on leaves Codex off', async () => {
+  await command('memory-ai-switches');
+  await page.locator('.modal .setting-item', { hasText: 'Codex' }).locator('.checkbox-container').waitFor();
+  await page.evaluate(() => {
+    const row = name => [...document.querySelectorAll('.modal .setting-item')].find(el => el.textContent.includes(name)).querySelector('.checkbox-container');
+    row('Codex').click(); row('Claude').click(); row('Claude').click();
+  });
+  await wait(1000);
+  await page.keyboard.press('Escape');
+  const saved = JSON.parse(readFileSync(path.join(memDir, 'memory-settings.json'), 'utf8'));
+  assert.equal(saved.memoryOn.codex, undefined, `codex is off: ${JSON.stringify(saved)}`);
+  assert.equal(saved.memoryOn.claude, true);
+  await memorySwitch('Codex', true);
+});
+
+await check('A text read for one model is not sent to another with the same text: its memories must be read again', async () => {
+  const at = await good('newChat');
+  await openChat(at);
+  await leaf('provider').selectOption('claude');
+  await leaf('question').fill(ABOUT_ME);
+  await wait(400);
+  await leaf('preview').click();
+  const packet = leaf('packet');
+  await until('the text is built', async () => (await packet.inputValue()).includes('<<<MEMORY-'));
+  await packet.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await wait(1500);
+  const models = await leaf('model').locator('option').allTextContents();
+  const other = models.find(m => /small/i.test(m)) ?? models.at(-2);
+  await leaf('model').selectOption({ label: other });
+  await wait(900);
+  const before = runs().length;
+  await leaf('send').click();
+  await wait(1500);
+  if (runs().length > before) assert.ok(!runs().at(-1).prompt.includes('<<<MEMORY-') || /small/i.test(JSON.stringify(runs().at(-1))) === false, 'memories went to a model they were not read for');
+  assert.equal(runs().length, before, 'nothing sent before the memories are read for this model');
+});
+
+await check('An agent notices a memory note edited on disk: the plan drops it', async () => {
+  const agents = (name, ...args) => page.evaluate(([id, name, args]) => window.app.plugins.plugins[id].store.agents[name](...args), [manifest.id, name, args]);
+  const list = await agents('get');
+  const agent = list.agents[0].id;
+  const plan = () => page.evaluate(([id, ask]) => { const p = window.app.plugins.plugins[id].store.agents.prepare(ask); return p.ok ? p.value.memories : p; }, [manifest.id, { agent, task: ABOUT_ME, notes: [] }]);
+  const before = await plan();
+  assert.equal(before.length, 2, JSON.stringify(before));
+  const files = await page.evaluate(() => window.app.vault.getMarkdownFiles().map(f => f.path).filter(p => /Memory\//.test(p)));
+  const target = [];
+  for (const f of files) if (readFileSync(path.join(o.vault, f), 'utf8').includes('Lake Ober')) target.push(f);
+  assert.equal(target.length, 1, JSON.stringify(files));
+  const full = path.join(o.vault, target[0]);
+  writeFileSync(full, readFileSync(full, 'utf8').replace('Lake Ober', 'Lake Unter'));
+  await until('the plan drops the edited memory', async () => (await plan()).length === 1);
+  assert.ok(!(await plan()).some(m => /Ober|Unter/.test(m)));
 });
 
 assert.deepEqual(o.errors, [], 'no errors in the window');

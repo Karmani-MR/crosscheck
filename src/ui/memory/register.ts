@@ -5,7 +5,7 @@ import { sharedFinder, sharedNotes } from '../../app/shared-notes';
 import type { LiveStore } from '../../app/live-store';
 import { MemoryBook, type Context, type PrivateIO, type VaultIO } from '../../memory';
 import { memoryContext } from '../../memory/context-adapter';
-import { DEFAULT_MEMORY_SETTINGS, memorySwitch, type MemorySettings } from '../../memory/settings';
+import { DEFAULT_MEMORY_SETTINGS, memorySwitch, normalSettings, switchSaver, type MemorySettings } from '../../memory/settings';
 import { rememberSelection, writeMemory, type Card } from '../../memory/screens';
 import { MemoryWire } from '../../memory/wire';
 import { MemoryCardModal, ReapproveModal } from './cards';
@@ -24,7 +24,7 @@ function liveContext(app: App): Context {
     refresh: () => { sharedNotes(app)?.refresh(); },
   };
   const finder = { safe: () => sharedFinder(app)?.safe() ?? false };
-  return memoryContext(notes as never, finder, { excluded: p => notes.standing(p) !== 'yes', ownerNames: [], parseYaml }) as Context;
+  return memoryContext(notes as never, finder, { excluded: p => { const s = notes.standing(p); return s !== 'yes' && s !== 'missing'; }, ownerNames: [], parseYaml }) as Context;
 }
 
 function privateFiles(plugin: Plugin): PrivateIO {
@@ -52,11 +52,17 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
     try {
       const priv = privateFiles(plugin), ctx = liveContext(app);
       let settings: MemorySettings = DEFAULT_MEMORY_SETTINGS;
-      try { const raw = await priv.read(SETTINGS); if (raw) settings = JSON.parse(raw); } catch { settings = DEFAULT_MEMORY_SETTINGS; }
+      try { const raw = await priv.read(SETTINGS); if (raw) settings = normalSettings(JSON.parse(raw)); } catch { settings = DEFAULT_MEMORY_SETTINGS; }
       const book = await MemoryBook.open({ vault: vaultFiles(app), priv, vaultPath: (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.() ?? '', chatFolder: store.get().settings.folder });
-      const on = (ai: string) => memorySwitch(settings, ai2 => { try { return store.noteChoices?.about(ai2); } catch { return { program: true }; } })(ai);
-      const wire = new MemoryWire(book, ctx, on);
+      const saver = switchSaver(text => priv.write(SETTINGS, text), settings);
+      const on = (ai: string) => memorySwitch(saver.get(), ai2 => { try { return store.noteChoices?.about(ai2); } catch { return { program: true }; } })(ai);
+      const about = (ai: string) => { try { return store.noteChoices?.about(ai); } catch { return { program: true }; } };
+      const live = () => { const n = sharedNotes(app); return !!n && n.ensureQuestionsCurrent() === true; };
+      const wire = new MemoryWire(book, ctx, on, live, about);
       store.memory = wire; store.agents.memory = wire;
+      wire.changed = () => store.agents.memoryChanged();
+      // Unloaded: nobody keeps asking an old book.
+      plugin.register(() => { if (store.memory === wire) store.memory = undefined; if (store.agents.memory === wire) store.agents.memory = undefined; });
       await wire.refresh();
       const ready = () => { if (!sharedNotes(app) || !sharedNotes(app)!.ensureQuestionsCurrent()) { new Notice(MEMORY_NOT_READY); return false; } return true; };
       let first = true;
@@ -69,7 +75,7 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
         if (typeof card === 'string') new Notice(card); else show(card);
       } });
       plugin.addCommand({ id: 'memory-write', name: 'Memory: write a memory', callback: () => { if (ready()) show(writeMemory(book, ctx)); } });
-      plugin.addCommand({ id: 'memory-review', name: 'Memory: review memories', callback: () => { if (ready()) new ReapproveModal(app, book, ctx, 'system').open(); } });
+      plugin.addCommand({ id: 'memory-review', name: 'Memory: review memories', callback: async () => { if (!ready()) return; await wire.refresh(); new ReapproveModal(app, book, ctx, 'system', () => wire.list(), () => void wire.refresh()).open(); } });
       plugin.addCommand({ id: 'memory-forget', name: 'Memory: forget a memory', callback: async () => {
         await wire.refresh();
         const { ForgetPicker } = await import('./forget');
@@ -77,11 +83,13 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       } });
       plugin.addCommand({ id: 'memory-ai-switches', name: 'Memory: choose which AIs may get memories', callback: async () => {
         const { MemorySwitchesModal } = await import('./switches');
-        new MemorySwitchesModal(app, store, settings, async (next: MemorySettings) => { await priv.write(SETTINGS, JSON.stringify(next)); settings = next; await wire.refresh(); }).open();
+        new MemorySwitchesModal(app, store, saver.get, (ai: string, value: boolean) => saver.set(ai, value).then(() => wire.refresh())).open();
       } });
       // A deleted or renamed source pauses its memories at once.
       plugin.registerEvent(app.vault.on('delete', f => { void book.sourceRemoved(f.path).then(() => wire.refresh()); }));
       plugin.registerEvent(app.vault.on('rename', (_f, old) => { void book.sourceRemoved(old).then(() => wire.refresh()); }));
+      // An edited note, a memory's own or its source, is read again, and plans are made again.
+      plugin.registerEvent(app.vault.on('modify', () => { void wire.refresh().then(() => store.agents.memoryChanged()); }));
     } catch { new Notice('Memory could not start, so no memory is used.'); }
   });
 }

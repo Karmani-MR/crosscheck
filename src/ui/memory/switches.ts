@@ -5,7 +5,8 @@ import { isLockedOff } from '../../memory/picker';
 import type { MemorySettings } from '../../memory/settings';
 
 export class MemorySwitchesModal extends Modal {
-  constructor(app: App, private store: LiveStore, private settings: MemorySettings, private save: (next: MemorySettings) => Promise<void>) { super(app); }
+  /** `save` changes one switch; saves run one at a time from what is saved. */
+  constructor(app: App, private store: LiveStore, private settings: () => MemorySettings, private save: (ai: string, on: boolean) => Promise<void>) { super(app); }
   onOpen() {
     this.modalEl.addClass('crosscheck-modal');
     this.setTitle('Which AIs may get memories');
@@ -14,9 +15,9 @@ export class MemorySwitchesModal extends Modal {
       let info; try { info = this.store.noteChoices?.about(p.id); } catch { info = { program: true }; }
       const locked = isLockedOff(p.id, info);
       new Setting(this.contentEl).setName(p.name).setDesc(locked ? 'Crosscheck shares no memories with this AI in this version.' : '')
-        .addToggle(t => t.setValue(!locked && this.settings.memoryOn[p.id] === true).setDisabled(locked).onChange(async v => {
-          const next = { memoryOn: { ...this.settings.memoryOn, [p.id]: v } };
-          try { await this.save(next); this.settings = next; } catch { t.setValue(!v); }
+        .addToggle(t => t.setValue(!locked && this.settings().memoryOn?.[p.id] === true).setDisabled(locked).onChange(async v => {
+          try { await this.save(p.id, v); } catch { /* not saved: show what is saved */ }
+          t.setValue(this.settings().memoryOn?.[p.id] === true);
         }));
     }
   }

@@ -98,6 +98,8 @@ export interface Plan {
   readonly invisible: readonly HiddenIn[];
   /** 'It may change nothing.' when that is so, otherwise empty. The gate then refuses any change. */
   readonly noChanges: string;
+  /** Each shared memory in `text`, word for word as sent, with where it came from. Show them all before Run. Empty when none goes. */
+  readonly memories: readonly string[];
   /** Each run that was asked for in `earlier`, newest first. Show them all before Run. If any has a `reply`, say there that earlier replies can quote notes that are not chosen this time. */
   readonly earlier: readonly EarlierMessage[];
   /**
