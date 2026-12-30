@@ -191,8 +191,26 @@ test('Closed while Codex works: marked as cut off at the next start, and never r
   assert.equal(s.read(monday), text);
   const again = s.reopen();
   assert.equal(s.last(again).state, 'interrupted');
-  assert.match(s.last(again).message, /before Codex answered\. No notes were changed, and nothing was sent again/);
+  assert.equal(s.last(again).message, 'This run ended before its answer was saved here, for example because Obsidian closed. Your task may or may not have been sent. Nothing was sent again. This run changed no notes.');
   assert.equal(s.asked(), 1);
+});
+
+test('A run cannot start writing notes if saving the changing stage fails', async t => {
+  const s = setup(t, both), id = s.on(), file = join(s.dir, 'runs.json');
+  const apply = t.mock.method(FileGate.prototype, 'apply');
+  value(s.agents.run(value(s.agents.prepare({ agent: id, task: 'Add owners.', notes: [monday] }))));
+  await s.begun();
+  assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].stage, 'working');
+  // A directory in place of the log makes its atomic replacement fail even as root.
+  rmSync(file);
+  mkdirSync(file);
+  s.release();
+  await s.over();
+  assert.equal(s.last().state, 'failed');
+  assert.match(s.last().message, /could not be recorded, so its answer was not used/);
+  assert.equal(apply.mock.callCount(), 0);
+  assert.equal(s.read(monday), text);
+  assert.equal(s.exists('Shop/Handoff.md'), false);
 });
 
 test('Closed between two notes: the next start shows what was written, and it can be undone', async t => {
