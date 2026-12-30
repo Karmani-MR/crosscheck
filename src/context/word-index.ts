@@ -1,8 +1,9 @@
 import { stem, stopped, words } from './words';
 
-const TITLE = 3, HEADING = 1, TAG = 2, FULL = 1.2, LENGTH = 0.5;
+const TITLE = 3, HEADING = 1, TAG = 2, FULL = 1.2, LENGTH = 0.5, RARE = 2;
 
-export interface Match { path: string; score: number; terms: string[]; share: number }
+/** `share` is how much of the question a note covers. `passing` means it has a single word of it, once, and that word is not rare. */
+export interface Match { path: string; score: number; terms: string[]; share: number; passing: boolean }
 
 /** Which note holds which words, and how often. It keeps no text, and lives in memory only. */
 export class WordIndex {
@@ -67,10 +68,11 @@ export class WordIndex {
       for (let i = 0; i < list.length; i += 2) {
         const note = this.notes.get(list[i]!), count = list[i + 1]!;
         if (!note) continue;
-        const match = found.get(list[i]!) ?? { path: note.path, score: 0, terms: [], share: 0 };
+        const match = found.get(list[i]!) ?? { path: note.path, score: 0, terms: [], share: 0, passing: true };
         match.score += weight * count * (FULL + 1) / (count + FULL * (1 - LENGTH + LENGTH * note.length / mean));
         match.share += weight;
         match.terms.push(term);
+        if (match.terms.length > 1 || count > 1 || list.length <= RARE * 2) match.passing = false;
         found.set(list[i]!, match);
       }
     }

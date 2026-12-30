@@ -22,8 +22,8 @@ const SUBJECTS: [string, string][] = [
 const GLUE = 'the a of to and in is that for it with as on was at by this be from or an not we can more when which there their one if will about up out so what would time'.split(' ');
 
 /**
- * About 730 notes and 3.1 million characters, with the notes about the kayak shop among them. The sizes follow what the plan
- * says about the real vault: half under 1,900 characters and nine in ten under 8,200. The rest of the words are noise on
+ * About 730 notes and 3.1 million characters, with the notes about the kayak shop among them. Half are under
+ * 2,200 characters and nine in ten under 12,000, so a little longer than the plan says about the real vault. The rest of the words are noise on
  * other subjects, some of it with words from the questions.
  */
 export function bigVault(notes = 730, characters = 3_100_000) {

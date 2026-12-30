@@ -1,7 +1,7 @@
 import { fold } from '../agent-files/guard';
 
-const STOP = new Set(`a about above after again all also although always am an and any anything are as ask at be because been before being below best between both but by
-can cannot could did do does doing done down each either else enough even ever every everything explain few find first for from further get give go going good got had has have having he help
+const STOP = new Set(`a about above access after again all also although always am an and any anything are as ask at be because been before being below best between both but by
+can cannot could did do does doing done down each either else enough even ever every everything explain few find first for from further get give go going good got had has have having he help helped helpful helps
 her here hers him his how i if in instead into is it its itself just keep kind know last let like long look made make many may maybe me mean might more most much must my myself need never no nor not nothing now
 of off often ok okay on once one only or other our out over own please possible put rather really right said same say see shall she short shorter should show since so some someone something still such
 take tell than thank thanks that the their them then there these they thing things think this those through to too under until up upon us use used using very want was way we well were what when where whether
@@ -22,15 +22,15 @@ let segmenter: Intl.Segmenter | undefined;
 export function words(text: string): string[] {
   const out: string[] = [];
   for (const word of plain(fold(text.replaceAll('[hidden]', ' '))).match(/[\p{L}\p{N}\p{M}]+/gu) ?? []) {
-    if (word.length > 60) continue;
-    if (!RUN.test(word)) { out.push(word); continue; }
+    if (!RUN.test(word)) { if (word.length <= 60) out.push(word); continue; }
     segmenter ??= new Intl.Segmenter(undefined, { granularity: 'word' });
     for (const part of segmenter.segment(word)) if (part.isWordLike) out.push(part.segment);
   }
   return out;
 }
 
-export const stopped = (word: string) => STOP.has(word) || (word.length === 1 && !RUN.test(word));
+// Short words in hiragana are nearly always grammar.
+export const stopped = (word: string) => STOP.has(word) || (word.length === 1 && !RUN.test(word)) || /^\p{Script=Hiragana}{1,3}$/u.test(word);
 
 /** Only an English plural is taken off. Other forms of a word, such as "paid" for "pay", are not found. */
 export function stem(word: string) {

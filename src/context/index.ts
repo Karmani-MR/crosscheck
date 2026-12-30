@@ -39,6 +39,8 @@ export interface Ask {
   written: Record<string, number>;
   /** For an agent: only these folders, and no always relevant notes. */
   agent?: { folders: string[] };
+  /** Characters for all notes together, if something else needs some of the room. Never more than LIMITS.all. */
+  room?: number;
 }
 
 export type From = 'always' | 'added' | 'last' | 'named' | 'linked' | 'words';
@@ -70,20 +72,20 @@ export interface Found {
 export interface Findings {
   /** Nothing chosen yet, or an exclusion that names nothing any more and has to be confirmed. */
   state: 'off' | 'confirm' | 'ready';
-  /** The exclusions to confirm. */
+  /** The exclusions to confirm. For the screen only, never for an AI. */
   missing: string[];
   building: boolean;
   /** A question about himself, and no note about him is marked. */
   broad: boolean;
   notes: Found[];
-  /** Of the paths the caller handed in, those that may not be used. Nothing else about excluded notes is ever told. */
+  /** For the screen only, never for an AI: of the paths the caller handed in, those that may not be used. Nothing else about excluded notes is ever told. */
   refused: string[];
 }
 
 export const LIMITS = { suggested: 5, always: 3, notes: 10, note: 6000, all: 24000 };
 const LEAST = 300, SLICE = 8;
 const LINKED = 0.6, LINKING = 0.5, STEP = 0.2, HUB = 25;
-const WEAK_SHARE = 0.34, WEAK_SCORE = 0.4;
+const WEAK_SHARE = 0.34, WEAK_SCORE = 0.5;
 
 interface Read { name: string; text: string; hidden: number }
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
@@ -131,9 +133,9 @@ export class Finder {
   /** Resolves when everything known so far is in the index. */
   async ready() { while (this.work) await this.work; }
 
-  /** The whole text of one note as he may see it, for the moment before he adds or marks it. */
-  async open(path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } | undefined> {
-    const run = this.run, read = await this.look(path);
+  /** The whole text of one note as he may see it, for the moment before he adds or marks it. For an agent, only from its folders. */
+  async open(path: string, only?: string[]): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } | undefined> {
+    const run = this.run, read = await this.look(path, only);
     if (run !== this.run || typeof read === 'string') return;
     return { ...read, print: digest(read.text), unseen: unseen(read.name + read.text), personal: personalDetails(`${read.name}\n${read.text}`) };
   }
@@ -174,10 +176,10 @@ export class Finder {
   /** The only place where a note is read. Its path decides first, then its properties, and its keys are gone before anything else sees it. */
   private async look(path: string, only?: string[]): Promise<Read | 'excluded' | 'unreadable'> {
     const gate = this.gate;
-    if (!gate?.allows(path, only) || this.unsure().length) return 'excluded';
     let kind: Kind = 'unreadable';
-    const may = (properties: string | null | undefined) => { kind = judge(properties, this.options.parseYaml); return kind === 'note' || (kind === 'chat' && gate.chats); };
+    const may = (properties: string | null | undefined) => { kind = judge(properties, this.options.parseYaml); return kind === 'note' || (kind === 'chat' && !!gate?.chats); };
     try {
+      if (!gate?.allows(path, only) || this.unsure().length) return 'excluded';
       const text = await this.shelf.read(path, may);
       // Judged again by the text itself, in case the shelf looked at something else.
       if (text === null || !may(opening(text))) return (kind as Kind) === 'unreadable' ? 'unreadable' : 'excluded';
@@ -197,7 +199,7 @@ export class Finder {
     const run = this.run, building = !!this.work, only = ask.agent?.folders, may = (path: string) => this.gate!.allows(path, only);
     const terms = asked(ask.question), weights = new Map([...terms.keys()].map(term => [term, this.index.weight(term)]));
     const removed = new Set(ask.removed), seen = new Set<string>(ask.chat ? [ask.chat] : []), notes: Found[] = [], refused: string[] = [];
-    let left = LIMITS.all;
+    let left = Math.max(0, Math.min(ask.room ?? LIMITS.all, LIMITS.all));
 
     const take = async (path: string, from: From, reason: string, saw?: string, shown?: (read: Read) => boolean): Promise<boolean> => {
       if (seen.has(path) || removed.has(path)) return false;
@@ -205,7 +207,8 @@ export class Finder {
       const read = await this.look(path, only), handed = from === 'always' || from === 'added' || from === 'last';
       if (run !== this.run) return false;
       if (typeof read === 'string') {
-        this.index.drop(path, true);
+        // A note outside an agent's folders may still be used in chats.
+        if (may(path)) this.index.drop(path, true);
         if (!handed) return false;
         if (read === 'excluded') { refused.push(path); return false; }
         notes.push({ path, name: hideKeys(nameOf(path)).text, from, reason, state: 'left-out', why: 'unreadable', personal: [], parts: [], text: '', size: 0, whole: 0, shortened: false, hidden: 0, unseen: false, origin: 'unknown', print: '' });
@@ -263,7 +266,7 @@ export class Finder {
     const near = await this.linked(ask, usable);
     for (const match of matches) {
       const link = near.get(match.path);
-      if (match.share < WEAK_SHARE || (match.score < best * WEAK_SCORE && !link)) continue;
+      if (match.share < WEAK_SHARE || (((match.passing && match.share < 1) || match.score < best * WEAK_SCORE) && !link)) continue;
       add(match.path, match.score / best * Math.min(1, match.share + 0.3), 'words', `mentions ${match.terms.map(term => terms.get(term)).join(', ')}`, match.terms);
       if (link && link.score === STEP) add(match.path, STEP, 'words', link.reason);
     }
