@@ -1,7 +1,7 @@
 // The text that asks for a draft of an agent, and the strict reading of the answer.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LONGEST, draftSchema, draftText, namedFolders, namesIn, namesOf, namesSent, readDraft as readAnswer, tooManyFolders, withoutNames, writtenNames } from '../src/app/agent-draft';
+import { LONGEST, draftSchema, draftText, namedFolders, namesIn, namesOf, namesSent, readDraft as readAnswer, tooManyFolders, writtenNames } from '../src/app/agent-draft';
 
 const good = { name: 'Trip notes', job: 'Turn rough notes into a clear trip note.', instructions: '- List who is coming.\n- Never change a price.', note: '' };
 const readDraft = (raw: string) => readAnswer(raw)?.reply;
@@ -149,25 +149,30 @@ test('Thousands of folders do not hold up an answer', () => {
 
 test('Folder names are found as whole words, whatever the capitals, accents or script', () => {
   const names = [...namesOf(['Bookings/Archive', 'Café Übung', "Guide's list", '東京', '보관함', 'folder', 'a.b', 'Straße', '📁 Old'])];
-  for (const [text, out] of [
-    ['Read Bookings/Archive first.', 'Read [folder] first.'], ['bookings, ARCHIVE_2', '[folder], [folder]_2'], ['Archives and rebookings', 'Archives and rebookings'],
-    ['the CAFE  U\u0308BUNG.', 'the [folder].'], ['cafe\nubung', '[folder]'], ['Guide’s list', '[folder]'], ['東京都に行く', '[folder]都に行く'], ['보관함에서', '[folder]에서'],
-    ['Arch\u200dive', '[folder]'], ['a [folder] and a folder', 'a [folder] and a [folder]'], ['axb a.b', 'axb [folder]'], ['STRASSE', '[folder]'], ['See 📁 Old', 'See [folder]'], ['𝒳 Archive 𝒳', '𝒳 [folder] 𝒳'], ['', ''],
-  ] as const) {
-    const now = withoutNames(text, names);
-    assert.equal(now, out);
-    assert.deepEqual(namesIn(now, names), [], 'nothing is left to replace');
-  }
+  const written = (text: string) => writtenNames({ name: '', job: '', instructions: text }, names);
+  for (const [text, found] of [
+    ['Read Bookings/Archive first.', ['Bookings/Archive']], ['bookings, ARCHIVE_2', ['bookings', 'ARCHIVE']], ['Archives and rebookings', []],
+    ['the CAFE  U\u0308BUNG.', ['CAFE  U\u0308BUNG']], ['cafe\nubung', ['cafe\nubung']], ['Guide’s list', ['Guide’s list']], ['東京都に行く', ['東京']], ['보관함에서', ['보관함']],
+    ['Arch\u200dive', ['Arch\u200dive']], ['a folder', ['folder']], ['axb a.b', ['a.b']], ['STRASSE', ['STRASSE']], ['See 📁 Old', ['📁 Old']], ['𝒳 Archive 𝒳', ['Archive']], ['', []],
+  ] as const) assert.deepEqual(written(text), found);
   assert.deepEqual(namesIn('Bookings/Archive', names).sort(), ['Archive', 'Bookings', 'Bookings/Archive']);
   assert.deepEqual(writtenNames({ name: 'Archive', job: 'archive', instructions: '- Bookings/Archive\n- Archive' }, names), ['Archive', 'archive', 'Bookings/Archive']);
-  assert.equal(withoutNames('Archive', []), 'Archive');
 });
 
 test('A folder with signs or a number in front is found without them, if enough letters are left', () => {
   const names = namesOf(['📁 Clients', 'Shop/01 - Prices', '2026', '3 Ab']);
   assert.deepEqual([...names], ['📁 Clients', 'Clients', 'Shop/01 - Prices', 'Shop', '01 - Prices', 'Prices', '2026', '3 Ab']);
-  assert.equal(withoutNames('Sort clients by PRICES in 2026, ab. See 📁 Clients and Shop/01 - Prices.', [...names]), 'Sort [folder] by [folder] in [folder], ab. See [folder] and [folder].');
+  assert.deepEqual(writtenNames({ name: '', job: '', instructions: 'Sort clients by PRICES in 2026, ab. See 📁 Clients and Shop/01 - Prices.' }, [...names]), ['clients', 'PRICES', '2026', '📁 Clients', 'Shop/01 - Prices']);
   assert.deepEqual([...namesOf(['01 Clients'])], ['01 Clients', 'Clients']);
+});
+
+test('What the search misses, as the README says: these go at the first press', () => {
+  const missed = (folder: string, text: string) => assert.deepEqual(namesIn(text, namesOf([folder])), [], `${folder}: ${text}`);
+  missed('01 HR', 'Ask HR.');
+  missed('02 客户', '客户');
+  missed('Clients 2026', 'Sort Clients.');
+  missed('(Clients)', 'Sort Clients.');
+  for (const text of ['acme_merger', 'AcmeMerger', '**Acme** Merger', '#acme-merger']) missed('Acme Merger', text);
 });
 
 test('The names of the form are marked where they stand in the text that is sent', () => {

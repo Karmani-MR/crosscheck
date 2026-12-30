@@ -4,7 +4,6 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import base, { type TestContext } from 'node:test';
-import { NO_NAME, namesOf, withoutNames } from '../src/app/agent-draft';
 import { AgentDrafter } from '../src/app/agent-drafter';
 import { AgentRuns } from '../src/app/agents';
 import { providers } from '../src/providers';
@@ -41,19 +40,19 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   else { print({ type: 'item.completed', item: { type: 'agent_message', text: say } }); print({ type: 'turn.completed' }); }
 });`);
   chmodSync(tool, 0o755);
-  const world = { model: '', closed: false, tool }, inputs: RunInput[] = [];
+  const world = { model: '', closed: false, tool, instead: undefined as RunInput['provider'] | undefined }, inputs: RunInput[] = [];
   const ask = (input: RunInput) => { inputs.push(input); return run({ ...input, graceMs: 200 }); };
   const agents = new AgentRuns({ folder: () => dir, gate: () => ({ history: () => [], historyProblems: [] }) as never, tool: () => '', ask, tree: () => ({ folders: [], notes: [] }), closed: () => world.closed });
   const drafter = new AgentDrafter({
-    ai: id => { const provider = [...providers, ...ADDED].find(p => p.id === id); return provider && { provider, file: world.tool, model: world.model }; },
+    ai: id => { const provider = world.instead ? { ...world.instead, id } as RunInput['provider'] : [...providers, ...ADDED].find(p => p.id === id); return provider && { provider, file: world.tool, model: world.model }; },
     ask, explain: o => o.message + (o.mayStillBeRunning ? ' It may still be working in the cloud.' : ''), closed: () => world.closed, runs: agents,
   });
   value(agents.turnOn(true));
   const begun = async () => { for (let i = 0; i < 500; i++) { try { return JSON.parse(readFileSync(sent, 'utf8')); } catch { await wait(10); } } throw new Error('Never asked'); };
-  return { world, inputs, agents, drafter, begun, plan: (provider = 'codex') => value(drafter.prepare({ provider, wish: 'Tidy trips', now: NOW, notHis: [] })) };
+  return { world, inputs, agents, drafter, begun, plan: (provider = 'codex') => value(drafter.prepare({ provider, wish: 'Tidy trips', now: NOW })) };
 }
 
-for (const { id } of providers) test(`${id} gets exactly the text on screen, without memory, and its answer comes back`, async t => {
+for (const id of ['codex', 'claude']) test(`${id} gets exactly the text on screen, without memory, and its answer comes back`, async t => {
   const s = setup(t, JSON.stringify(good)), plan = s.plan(id);
   assert.deepEqual(value(await s.drafter.write(plan, new AbortController())), { reply: good, ideas: [] });
   const sent = await s.begun();
@@ -72,16 +71,16 @@ test('A broken answer, or one that wants more, gives nothing', async t => {
 
 test('Nothing is sent without an AI, a wish or a model it needs', t => {
   const s = setup(t);
-  refused(s.drafter.prepare({ provider: 'nobody', wish: 'x', now: NOW, notHis: [] }), /Choose an AI/);
-  refused(s.drafter.prepare({ provider: 'codex', wish: ' ', now: NOW, notHis: [] }), /Say first/);
-  refused(s.drafter.prepare({ provider: 'codex', wish: 'x'.repeat(4001), now: NOW, notHis: [] }), /too long/);
+  refused(s.drafter.prepare({ provider: 'nobody', wish: 'x', now: NOW }), /Choose an AI/);
+  refused(s.drafter.prepare({ provider: 'codex', wish: ' ', now: NOW }), /Say first/);
+  refused(s.drafter.prepare({ provider: 'codex', wish: 'x'.repeat(4001), now: NOW }), /too long/);
   s.world.model = '--bad';
-  refused(s.drafter.prepare({ provider: 'codex', wish: 'x', now: NOW, notHis: [] }), /./);
+  refused(s.drafter.prepare({ provider: 'codex', wish: 'x', now: NOW }), /./);
   assert.equal(s.inputs.length, 0);
 });
 
 test('Suggested folders count only if the names were sent, and a list that is too long is not', async t => {
-  const s = setup(t, JSON.stringify({ ...good, suggestedFolders: [{ path: 'Trips', access: 'read' }] })), ask = { provider: 'codex', wish: 'Tidy', now: NOW, notHis: [] };
+  const s = setup(t, JSON.stringify({ ...good, suggestedFolders: [{ path: 'Trips', access: 'read' }] })), ask = { provider: 'codex', wish: 'Tidy', now: NOW };
   const plan = value(s.drafter.prepare({ ...ask, folders: ['Trips'] }));
   assert.match(plan.text, /"Trips"/);
   assert.deepEqual(value(await s.drafter.write(plan, new AbortController())).ideas, [{ path: 'Trips', access: 'read' }]);
@@ -89,65 +88,72 @@ test('Suggested folders count only if the names were sent, and a list that is to
   refused(s.drafter.prepare({ ...ask, folders: Array.from({ length: 501 }, (_, i) => `f${i}`) }), /too many folders.*501/);
 });
 
-test('Perplexity, however it was set up, and added programs never get folder names, whoever asks', t => {
-  const s = setup(t), ask = { wish: 'Look in Trips', now: NOW, notHis: [] }, last = { user: 'Sort it', note: 'Bookings may fit.' };
-  const tools = /because Crosscheck cannot turn off all of its tools\.$/;
-  for (const [provider, model, why] of [
-    ['perplexity', '', /Not available for Perplexity, because Crosscheck cannot turn off all of its tools\.$/], ['own-00000001', '', /Not available for My program \(added\), because Crosscheck cannot limit what this program does\.$/],
-    ['own-00000003', 'example', tools], ['own-00000004', 'perplexity/sonar-pro', tools], ['own-00000002', 'Sonar', tools], ['own-00000004', 'r1-1776', tools], ['own-00000004', 'r1_1776', tools], ['own-00000004', 'r11776', tools], ['own-00000005', 'example', tools],
-    ...['openrouter/auto', 'openrouter/auto-code', '@preset/x', 'openai/gpt-4@preset/x', 'openai/gpt-5:online', 'auto', 'Auto', ''].map(model => ['own-00000004', model, /Not available for Router \(added\), because Crosscheck cannot tell which model gets it\.$/] as const),
-  ] as const) {
+const TOOLS = 'turn off all of its tools', MODEL = 'tell which model gets the text';
+/** Every kind of AI that may not write a draft: its ID, its model, and why. Another kind is one more line. */
+const LOCKED: [string, string, string][] = [
+  ['perplexity', '', TOOLS], ['own-00000001', '', 'limit what this program does'],
+  ['own-00000003', 'example', TOOLS], ['own-00000005', 'example', TOOLS],
+  ...['Sonar', 'example/pplx-7b', 'perplexity'].map((model): [string, string, string] => ['own-00000002', model, TOOLS]),
+  ...['perplexity/sonar-pro', 'r1-1776', 'r1_1776', 'r11776', 'perplexity/sonar:online'].map((model): [string, string, string] => ['own-00000004', model, TOOLS]),
+  ...['', ' ', 'openrouter/auto', 'openrouter/auto-code', '@preset/x', 'openai/gpt-4@preset/x', 'openai/gpt-5:online', 'auto', 'Auto', 'auto:free', 'x/auto', 'openrouter:auto', 'switchpoint/router', 'router', 'router:free', 'x:router']
+    .map((model): [string, string, string] => ['own-00000004', model, MODEL]),
+];
+const SECRET = 'acme-merger';
+
+for (const [provider, model, why] of LOCKED) test(`${provider}${model && ` with the model ${model}`} writes no draft, whatever it would get`, t => {
+  const s = setup(t);
+  s.world.model = model;
+  const said = s.drafter.noDrafts(provider);
+  assert.ok(said.endsWith(` cannot write drafts, because Crosscheck cannot ${why}.`), said);
+  const form = { name: SECRET, job: SECRET, instructions: `- #${SECRET}` }, last = { user: SECRET, note: SECRET };
+  for (const wish of ['', ' ', 'Shorter', 'x'.repeat(4001)]) for (const now of [NOW, form]) for (const more of [{}, { last }, { folders: [] }, { folders: ['Acme Merger'] }, { folders: ['Acme Merger'], last }]) {
+    // The very same words, so none of what he wrote was looked at first.
+    assert.deepEqual(s.drafter.prepare({ provider, wish, now, ...more }), { ok: false, message: said });
+  }
+  // Not even read.
+  const unread = new Proxy(NOW, { get() { throw new Error('read'); } });
+  assert.equal(s.drafter.prepare({ provider, wish: 'x', now: unread, last: unread as never, folders: ['x'] }).ok, false);
+  assert.equal(s.inputs.length, 0);
+});
+
+test('Codex, Claude and an added AI that is not locked write drafts, with folder names', async t => {
+  for (const [provider, model] of [['codex', ''], ['claude', ''], ['own-00000002', 'example'], ['own-00000004', 'openai/gpt-5'], ['own-00000004', 'gpt-5'], ['own-00000004', 'autopilot-1']] as const) {
+    const s = setup(t);
     s.world.model = model;
-    assert.match(s.drafter.noFolders(provider), why);
-    for (const more of [{ folders: ['Bookings'] }, { folders: [] }, { last: { ...last, sawFolders: true } }]) refused(s.drafter.prepare({ ...ask, provider, ...more }), why);
-    if (provider === 'own-00000004' && (!model || model.startsWith('@'))) continue; // It cannot be asked at all.
-    const plan = value(s.drafter.prepare({ ...ask, provider, last: { ...last, sawFolders: false } }));
-    assert.match(plan.text, /Bookings may fit/, 'written without the list');
-    assert.match(plan.text, /Look in Trips$/, 'his own words stay');
-    assert.doesNotMatch(plan.text, /sawFolders/);
+    assert.equal(s.drafter.noDrafts(provider), '', `${provider} ${model}`);
+    assert.match(value(s.drafter.prepare({ provider, wish: 'Look in Trips', now: NOW, folders: ['Bookings'], last: { user: 'Sort it', note: 'Fine' } })).text, /"Bookings"/);
   }
-  s.world.model = 'openai/gpt-5';
-  for (const provider of ['codex', 'claude', 'own-00000002', 'own-00000004']) {
-    assert.equal(s.drafter.noFolders(provider), '');
-    assert.match(value(s.drafter.prepare({ ...ask, provider, folders: ['Bookings'] })).text, /"Bookings"/);
-  }
-  assert.equal(s.inputs.length, 0);
 });
 
-test('A folder name an AI wrote into the form goes to no AI that may not see folder names, whoever asks', t => {
-  const s = setup(t), notHis = [...namesOf(['Bookings/Archive', 'Café'])], ask = { wish: 'Shorter', notHis };
-  s.world.model = 'example';
-  for (const [part, words, named] of [
-    ['instructions', 'Read Bookings/Archive first.', 'Bookings/Archive'], ['job', 'Tidy the ARCHIVE.', 'ARCHIVE'], ['name', 'cafe helper', 'cafe'], ['instructions', '- One\n- Cafe\u0301, then more', 'Cafe\u0301'],
-  ] as const) for (const provider of ['perplexity', 'own-00000001', 'own-00000003']) {
-    const now = { ...NOW, [part]: words };
-    for (const wish of ['Shorter', '']) {
-      const no = s.drafter.prepare({ ...ask, wish, provider, now });
-      refused(no, /never gets folder names/);
-      assert.ok(!no.ok && no.message.includes(`have written: ${named}. `), 'says which');
-    }
-    assert.ok(value(s.drafter.prepare({ ...ask, provider, now, notHis: [] })).text.includes(JSON.stringify(words)), 'his own go');
-    assert.ok(value(s.drafter.prepare({ ...ask, provider, now: { ...now, [part]: withoutNames(words, notHis) } })).text.includes(NO_NAME));
-    value(s.drafter.prepare({ ...ask, provider: 'codex', now }));
+test('An AI that became locked between the look and the press gets nothing', async t => {
+  for (const [provider, model, why] of LOCKED.filter(([id]) => id === 'own-00000002' || id === 'own-00000004')) {
+    const s = setup(t);
+    s.world.model = 'example';
+    const plan = value(s.drafter.prepare({ provider, wish: 'x', now: { ...NOW, job: SECRET }, folders: ['Bookings'], last: { user: SECRET, note: SECRET } }));
+    s.world.model = model;
+    refused(await s.drafter.write(plan, new AbortController()), /changed in the settings/);
+    refused(s.drafter.prepare({ provider, wish: 'x', now: NOW }), new RegExp(why));
+    assert.equal(s.inputs.length, 0);
   }
-  assert.equal(s.inputs.length, 0);
+  // The same model, but another address, or another kind of AI under the same ID.
+  for (const now of [ADDED[2]!, ADDED[0]!]) {
+    const s = setup(t);
+    s.world.model = 'example';
+    const plan = s.plan('own-00000004');
+    s.world.instead = now;
+    refused(await s.drafter.write(plan, new AbortController()), /changed in the settings/);
+    assert.equal(s.inputs.length, 0);
+  }
 });
 
-test('A plan made before the model became one of Perplexity is not sent', async t => {
+test('The send checks the lock again itself', async t => {
+  // One that is locked by then, but looks unchanged to the first comparison.
   const s = setup(t);
   s.world.model = 'example';
-  const plan = value(s.drafter.prepare({ provider: 'own-00000004', wish: 'x', now: NOW, notHis: [], folders: ['Bookings'] }));
-  s.world.model = 'perplexity/sonar';
-  refused(await s.drafter.write(plan, new AbortController()), /changed in the settings/);
+  const plan = s.plan('own-00000004');
+  s.world.instead = Object.assign({ ...ADDED[2]! }, { toJSON: () => ADDED[3] });
+  refused(await s.drafter.write(plan, new AbortController()), /cannot write drafts/);
   assert.equal(s.inputs.length, 0);
-});
-
-test('Only for an added program, the plan says that its answer is on the disk for a while', t => {
-  const s = setup(t);
-  assert.match(s.plan('own-00000001').disk, /private temporary folder.*deletes the folder when the run ends.*tries again the next time it starts in this vault/);
-  for (const { id } of providers) assert.equal(s.plan(id).disk, '');
-  s.world.model = 'example';
-  assert.equal(s.plan('own-00000002').disk, '');
 });
 
 test('An AI that was changed after the look is not asked', async t => {

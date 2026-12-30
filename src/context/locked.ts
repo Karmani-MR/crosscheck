@@ -3,7 +3,7 @@ export interface AiInfo { address?: string; model?: string; program?: boolean }
 
 const PERPLEXITY = /perplexity|sonar|pplx|r1[-_. ]?1776/i;
 /** Names that leave it to somebody else which model gets the text, or that add a web search by another company. */
-const ANYONE = /^auto$|^openrouter\/|@preset\/|:online/i;
+const ANYONE = /^openrouter\/|(^|[/:])(auto|router)(:|$)|@preset\/|:online/i;
 
 /**
  * AIs that get no notes and no memories in this version, whatever a setting says. One rule for both.

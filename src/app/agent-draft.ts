@@ -138,8 +138,6 @@ export function namedFolders(words: string, folders: readonly string[]): string[
   return [...new Set(found)].sort().slice(0, MOST_FOLDERS);
 }
 
-/** What stands in the form instead of a folder name that may not go out. */
-export const NO_NAME = '[folder]';
 interface Range { from: number; to: number }
 /** They are written without spaces between words, or with endings right after a name. */
 const JOINED = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
@@ -178,9 +176,7 @@ function places(text: string, names: Iterable<string>) {
     if (!plain) continue;
     for (let i = whole.indexOf(plain); i >= 0; i = whole.indexOf(plain, i + 1)) {
       const first = unit[i]!, last = unit[i + plain.length - 1]!, { from } = at[first]!, { to } = at[last]!;
-      if (!apart(out[first]!, out[first - 1]) || !apart(out[last]!, out[last + 1])) continue;
-      // A folder can be called "folder".
-      if (text.slice(from - 1, to + 1) !== NO_NAME) found.push({ name, from, to });
+      if (apart(out[first]!, out[first - 1]) && apart(out[last]!, out[last + 1])) found.push({ name, from, to });
     }
   }
   return found;
@@ -199,7 +195,6 @@ function spots(text: string, names: Iterable<string>): Range[] {
 }
 /** The names as they are written there, each once. */
 export const writtenNames = (now: DraftWords, names: readonly string[]) => [...new Set(PARTS.flatMap(part => spots(now[part], names).map(({ from, to }) => now[part].slice(from, to))))];
-export const withoutNames = (text: string, names: readonly string[]) => spots(text, names).reduceRight((all, { from, to }) => all.slice(0, from) + NO_NAME + all.slice(to), text);
 
 /** Where the names in the form stand in the text that `draftText` made of it. There a line break is two characters. */
 export function namesSent(text: string, now: DraftWords, names: readonly string[]): Range[] {

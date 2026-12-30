@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Say in your own words what a new agent should do, typed or spoken, and an AI you have set up writes the name, job and instructions into the form. You check them, ask for changes and press **Save**.
-- If you let that AI see your folder names, it can suggest folders. Each one waits for your press. Perplexity, programs you added and AIs whose model cannot be told never get the list, and get nothing while the form has folder names that another AI wrote.
+- Say in your own words what a new agent should do, typed or spoken, and Codex, Claude or an AI you added writes the name, job and instructions into the form. You check them, ask for changes and press **Save**.
+- If you let that AI see your folder names, it can suggest folders. Each one waits for your press. Another AI gets the ones it wrote into the form only at a second press, as far as Crosscheck finds them.
+- Perplexity, programs you added and AIs you added whose model cannot be told cannot write drafts. The page says so, and never chooses another AI for you.
 - Drafts have been tested only with a stand-in for the AI.
 
 ## 0.3.0 (2026-12-29)

@@ -40,8 +40,12 @@ const agents = {
 const settings = { provider: 'codex' };
 const all = [
   codex, claude, perplexity, ownAi('own-00000001', { kind: 'program', name: 'My program', file: '/opt/example/ask', args: [] }), ownAi('own-00000002', { kind: 'server', name: 'My server', url: 'http://localhost:1234/v1' }),
-  ownAi('own-00000003', { kind: 'online', name: 'Search', url: 'https://api.perplexity.ai', key: { env: 'KEY' } }),
+  ownAi('own-00000003', { kind: 'online', name: 'Search', url: 'https://api.perplexity.ai', key: { env: 'KEY' } }), ownAi('own-00000004', { kind: 'online', name: 'Router', url: 'https://openrouter.ai/api/v1', key: { env: 'KEY' } }),
 ];
+/** The model of each added AI. Without one here, it is one that may write drafts. */
+const models: Record<string, string> = {};
+/** The same AI at another address, as after a change in the settings. The page hears of it only by `tell`. */
+const move = (id: `own-${string}`, url: string) => { all[all.findIndex(p => p.id === id)] = ownAi(id, { kind: 'online', name: 'Router', url, key: { env: 'KEY' } }); };
 const providers = all.map(p => ({ ...p, state: 'signed-in', message: '', signInCommand: 'sign in', modelUse: p.model, model: '', file: '' }));
 const store = { get: () => ({ providers, settings }), subscribe, checkProvider: async () => {}, models: async () => [] };
 
@@ -49,7 +53,7 @@ const store = { get: () => ({ providers, settings }), subscribe, checkProvider: 
 const asked: { provider: string; prompt: string; memory?: boolean; signal?: AbortSignal }[] = [];
 const ai = { next: undefined as string | undefined, cloud: false, broken: '', answer: (_: string) => {} };
 const drafter = new AgentDrafter({
-  ai: id => { const provider = all.find(p => p.id === id); return provider && { provider, model: provider.model === 'needed' ? 'example' : '' }; },
+  ai: id => { const provider = all.find(p => p.id === id); return provider && { provider, model: provider.model === 'needed' ? models[id] ?? 'example' : '' }; },
   ask: input => new Promise((resolve, reject) => {
     asked.push({ provider: input.provider.id, prompt: input.prompt, memory: input.memory });
     if (ai.broken) reject(new Error(ai.broken));
@@ -94,4 +98,4 @@ function bare(key = 'new:') {
   return Object.assign(window, { bare: Object.assign(it, { talk, close() { talk.unload(); pane.parentElement!.parentElement!.remove(); } }) }) && undefined;
 }
 const close = (i: number) => { views[i]!.unload(); views[i]!.containerEl.parentElement!.remove(); };
-Object.assign(window, { t: { bare, drafts, state, calls, asked, ai, voice, agents, notices, picker, providers, views, open, close, tell, settings } });
+Object.assign(window, { t: { bare, drafts, state, calls, asked, ai, voice, agents, notices, picker, providers, views, open, close, tell, settings, models, move } });

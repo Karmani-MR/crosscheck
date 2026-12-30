@@ -1,5 +1,5 @@
 import { Component, Notice } from 'obsidian';
-import { NO_NAME, PARTS, namedFolders, namesIn, namesOf, namesSent, withoutNames, writtenNames, type Access, type DraftAnswer, type DraftPart, type DraftWords, type Exchange, type FolderIdea } from '../../app/agent-draft';
+import { PARTS, namedFolders, namesIn, namesOf, namesSent, writtenNames, type Access, type DraftAnswer, type DraftPart, type DraftWords, type Exchange, type FolderIdea } from '../../app/agent-draft';
 import { DRAFT_SECONDS, type DraftPlan } from '../../app/agent-drafter';
 import type { AgentDraft } from '../../app/agents-contract';
 import { button, fill, inFront, inUse, list, named, plural } from '../dom';
@@ -92,10 +92,9 @@ export class Describe extends Component {
   private ai: HTMLSelectElement;
   private fix: HTMLElement;
   private names: HTMLInputElement;
-  private aboutNames: HTMLElement;
+  /** Which AIs are not offered, and why. */
+  private others: HTMLElement;
   private sent: HTMLElement;
-  /** The press that takes folder names out of the form, and the one that brings them back. */
-  private swap: HTMLElement;
   private showText: HTMLElement;
   private exact: HTMLElement;
   private unseen: HTMLElement;
@@ -107,6 +106,8 @@ export class Describe extends Component {
   /** The very plan on screen, or why there is none. */
   private plan?: DraftPlan;
   private problem = '';
+  /** Why no AI is chosen, or empty. */
+  private missing = '';
   private control?: AbortController;
   private closed = false;
   private pending?: Entry;
@@ -114,6 +115,8 @@ export class Describe extends Component {
   private open: Entry[] = [];
   /** The AI that was asked first. The one for chats may change meanwhile, and that must not send this conversation elsewhere. */
   private asking = '';
+  /** The one that was chosen because none is used in chats yet. */
+  private start = '';
   /** An answer that is here, but not in the form. */
   private held?: Entry;
   /** The last answer that went into the form. Only this one can be undone. */
@@ -125,7 +128,6 @@ export class Describe extends Component {
   private seen: Map<string, Set<string>>;
   /** The AI and the names he was shown, before they go to one that has not seen them. */
   private shown = '';
-  private swapped?: Partial<Record<DraftPart, { was: string; now: string }>>;
   /** Suggested folders. Never part of the draft: each becomes a right only when the user presses it. */
   private ideas: Offer[] = [];
   private dropped = 0;
@@ -171,19 +173,17 @@ export class Describe extends Component {
     who.createSpan({ text: 'AI that writes the draft' });
     this.ai = who.createEl('select', { cls: 'dropdown', attr: { 'data-field': 'draft-ai' } });
     this.ai.addEventListener('change', () => { wish.provider = this.ai.value; this.wrong(''); this.draw(); });
+    this.others = el.createDiv({ cls: 'crosscheck-faint', attr: { 'data-others': '' } });
     this.fix = el.createDiv();
     const tick = el.createEl('label', { cls: 'crosscheck-tick' });
     // Off in every new tab. It is a choice about this one conversation, not a setting.
     this.names = tick.createEl('input', { type: 'checkbox', attr: { 'data-field': 'folder-names' } });
     this.names.addEventListener('change', () => { this.look(); this.wrong(''); this.draw(); });
-    // Like Ask, it only looks turned off, so that it keeps the focus and a screen reader can reach the reason.
-    this.names.addEventListener('click', event => { if (this.names.getAttribute('aria-disabled') === 'true') event.preventDefault(); });
     const about = tick.createDiv();
     about.createDiv({ text: 'Let the AI see folder names' });
-    this.aboutNames = about.createDiv({ cls: 'crosscheck-faint' });
+    about.createDiv({ cls: 'crosscheck-faint', text: 'It sees where each one is in this vault, such as Bookings/Archive, and can suggest some. You add each one yourself.' });
 
     this.sent = el.createDiv({ cls: 'crosscheck-describe-sent' });
-    this.swap = el.createDiv({ cls: 'crosscheck-actions' });
     this.showText = button(el, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-draft-text', run: () => {
       this.openText(this.showText.getAttribute('aria-expanded') !== 'true');
       this.draw();
@@ -282,10 +282,26 @@ export class Describe extends Component {
   }
 
   private chosen() {
-    const { providers, settings } = this.help.store.get(), own = this.wish.provider || this.asking, wanted = own || settings.provider;
-    // One that is gone is not replaced by another: the user chooses.
-    if (own) return providers.find(p => p.id === own);
-    return providers.find(p => p.id === wanted) ?? providers.find(p => ['answered', 'signed-in'].includes(p.state)) ?? providers[0];
+    // One that is gone, or cannot write drafts, is not replaced by another: the user chooses.
+    const wanted = this.wanted();
+    return this.offered().find(p => p.id === wanted);
+  }
+  private wanted() {
+    const own = this.wish.provider || this.asking || this.help.store.get().settings.provider || this.start, offered = this.offered();
+    if (own) return own;
+    // Nobody was asked anything yet. One that is ready is chosen once, and then stays.
+    const ready = offered.find(p => ['answered', 'signed-in'].includes(p.state));
+    if (ready) this.start = ready.id;
+    return (ready ?? offered[0])?.id;
+  }
+  private offered() { return this.help.store.get().providers.filter(p => !this.help.drafter.noDrafts(p.id)); }
+
+  /** Why no AI is chosen. The line under the list says why some cannot be. */
+  private whyNone() {
+    if (!this.offered().length) return 'None of your AIs can write drafts. You can still fill in the form yourself and save it.';
+    const { providers, settings } = this.help.store.get(), wanted = this.wanted(), locked = providers.find(p => p.id === wanted), here = this.wish.provider || this.asking;
+    if (!locked) return `The AI ${here ? 'of this conversation' : 'you use in chats'} is no longer set up. Choose another one.`;
+    return `${here ? `This conversation was with ${locked.name}, but it` : settings.provider ? `You use ${locked.name} in chats, but it` : locked.name} cannot write drafts. Choose another AI for this. Your words stay here.`;
   }
 
   /** Of these folder names, the ones in the words are not the user's own, unless he wrote them in `his`. */
@@ -299,26 +315,16 @@ export class Describe extends Component {
   /** Those in the form that this AI has not been sent before. */
   private news(plan: DraftPlan) { const seen = this.seen.get(this.receiver(plan)); return this.foreign().filter(name => !seen?.has(name)); }
 
+  /** Words of an AI that saw other names than this one did are in the form, or may be. */
+  private mayMiss(plan: DraftPlan) {
+    const words = this.words(), to = this.receiver(plan), seen = this.seen.get(to);
+    return PARTS.some(p => words[p].trim()) && (this.news(plan).length > 0 || [...this.seen].some(([ai, names]) => ai !== to && [...names].some(name => !seen?.has(name))));
+  }
+
   private look() { this.folders = this.names.checked ? this.desk.agents.folders() : undefined; }
   /** A note written with the folder names in view may repeat some, so it stays here once he turns them off. */
   private earlier() { const { last } = this; return last && (!last.sawFolders || this.folders) ? last : undefined; }
-  private prepare() { return this.help.drafter.prepare({ provider: this.chosen()?.id ?? '', wish: this.text.value, now: this.words(), notHis: [...this.notHis], folders: this.folders, last: this.earlier() }); }
-
-  /** Some AIs may never see the folder names. Off then stays off, also when he goes back to one that may. */
-  private bar(filled: boolean, chosen?: { id: string; name: string }) {
-    const why = this.help.drafter.noFolders(chosen?.id ?? '');
-    this.names.setAttr('aria-disabled', String(!!why));
-    const still = filled ? ' What is in the form is still sent, with folder names you typed yourself. Those an AI wrote have to be replaced first.' : '';
-    this.aboutNames.setText(why ? why + still : 'It sees where each one is in this vault, such as Bookings/Archive, and can suggest some. You add each one yourself.');
-    if (!why || !this.names.checked) return;
-    this.names.checked = false;
-    this.folders = undefined;
-    // What goes out is not what he saw, so it is opened before it can be sent.
-    this.openText(true);
-    this.hold(this.ask);
-    const blocked = this.foreign().length > 0;
-    this.desk.say(`${chosen!.name} does not get the list of folder names.${still}${blocked ? '' : ' The exact text is open.'}`);
-  }
+  private prepare() { return this.help.drafter.prepare({ provider: this.chosen()?.id ?? '', wish: this.text.value, now: this.words(), folders: this.folders, last: this.earlier() }); }
 
   private openText(open: boolean) {
     this.showText.setAttr('aria-expanded', String(open));
@@ -329,7 +335,10 @@ export class Describe extends Component {
   private draw() {
     const { providers } = this.help.store.get(), chosen = this.chosen();
     const words = this.words(), filled = PARTS.some(p => words[p].trim());
-    this.bar(filled, chosen);
+    const offered = this.offered(), missing = chosen ? '' : this.whyNone(), others = providers.map(p => this.help.drafter.noDrafts(p.id)).filter(Boolean).join(' ');
+    // The button below moves.
+    if (missing !== this.missing) { this.hold(this.ask); if (missing) this.desk.say(missing); }
+    this.missing = missing;
     const { text, folders } = this, last = this.earlier();
     // Messages without an answer in the form come back to the box if the tab closes.
     this.wish.text = [...this.open.map(e => e.said), text.value].filter(Boolean).join('\n');
@@ -337,10 +346,16 @@ export class Describe extends Component {
     this.asked.setText(filled ? 'What should change?' : 'What should this agent do?');
     text.placeholder = filled ? 'Make it shorter. It should also check the dates.' : 'Say it in your own words: what it should do with your notes, how the result should look, and what it must leave alone.';
     this.examples.toggle(!filled && blank && !this.log.hasChildNodes());
-    fill(this.ai, providers.map(p => [p.id, label(p)]), () => { for (const p of providers) this.ai.createEl('option', { value: p.id, text: label(p) }); });
+    fill(this.ai, [!chosen, offered.map(p => [p.id, label(p)])], () => {
+      if (!chosen) this.ai.createEl('option', { value: '', text: offered.length ? 'Choose an AI' : 'No AI can write drafts' });
+      for (const p of offered) this.ai.createEl('option', { value: p.id, text: label(p) });
+    });
+    this.others.setText(others);
+    this.others.toggle(!!others);
+    if (missing || others) this.ai.setAttr('aria-description', [missing, others].filter(Boolean).join(' ')); else this.ai.removeAttribute('aria-description');
     this.ai.value = chosen?.id ?? '';
-    fill(this.fix, chosen ? !usable(chosen) && [chosen.id, chosen.state, chosen.message] : providers.length, () => {
-      if (!chosen && providers.length) this.fix.createDiv({ cls: 'crosscheck-notice', text: 'The AI of this conversation is no longer set up. Choose another one.' });
+    fill(this.fix, chosen ? !usable(chosen) && [chosen.id, chosen.state, chosen.message] : missing, () => {
+      if (missing) this.fix.createDiv({ cls: 'crosscheck-notice', text: missing });
       if (chosen && !usable(chosen)) remedy(this.fix.createDiv({ cls: 'crosscheck-notice' }), chosen, this.help.store);
     });
 
@@ -349,18 +364,17 @@ export class Describe extends Component {
     fill(this.unseen, unseen, () => { for (const [part, found] of unseen) this.unseen.createDiv({ text: `In the form, ${part} ${part.endsWith('s') ? 'have' : 'has'} characters that do not show: ${found}.` }); });
 
     const made = this.prepare(), plan = this.plan = made.ok ? made.value : undefined, problem = this.problem = made.ok ? '' : made.message, hidden = hiddenIn(plan?.text ?? '');
-    const names = this.foreign(), stuck = !plan && !!names.length && !!this.help.drafter.noFolders(chosen?.id ?? '');
-    fill(this.sent, [stuck, plan && { ...plan, text: '' }, problem, filled, blank, folders?.length, !!last, hidden], () => {
-      if (stuck) { mark(this.sent.createDiv(), problem); return; }
+    const names = this.foreign(), notAll = !!plan && this.mayMiss(plan);
+    fill(this.sent, [missing, notAll, plan && { ...plan, text: '' }, problem, filled, blank, folders?.length, !!last, hidden], () => {
+      if (missing) return;
       if (!plan) { this.sent.createDiv({ cls: blank ? 'crosscheck-faint' : '', text: blank ? 'What is sent, and to whom, shows here once you write something.' : problem }); return; }
       const parts = ['what you wrote here', filled && 'the name, job and instructions now in the form', last && 'your last message with the note it got', folders && `the ${plural(folders.length, 'folder name')} in this vault that an agent may use`, 'fixed directions from Crosscheck'];
       this.sent.createDiv({ text: `${plan.name} gets ${list(parts.filter(p => typeof p === 'string'))}.` });
       this.sent.createDiv({ cls: 'crosscheck-faint', text: `Not sent: ${list(['your notes', ...folders ? [] : ['the list of your folders'], 'older messages', 'other agents'])}.` });
       if (hidden.length) this.sent.createDiv({ text: `The text has ${plural(hidden.length, 'character')} that ${hidden.length === 1 ? 'does' : 'do'} not show: ${codes(hidden)}. The exact text marks ${hidden.length === 1 ? 'it' : 'them'}.` });
       this.sent.createDiv({ cls: 'crosscheck-faint', text: `${plan.adds} ${plan.where}.${plan.limits && ` ${plan.limits}`}${plan.model && ` Model: ${plan.model}.`}`.trim() });
-      if (plan.disk) this.sent.createDiv({ cls: 'crosscheck-faint', text: plan.disk });
+      if (notAll) this.sent.createDiv({ text: `An AI that saw your folder names may have written some into the form. Crosscheck asks before ${plan.name} gets one, but it misses other spellings, very short names, and names written only in part. Check the exact text.` });
     });
-    this.drawSwap(stuck);
     this.showText.toggle(!!plan);
     const open = !!plan && this.showText.getAttribute('aria-expanded') === 'true';
     this.exact.toggle(open);
@@ -379,43 +393,6 @@ export class Describe extends Component {
     this.drawAsk();
     this.drawChoice();
     this.drawOffers();
-  }
-
-  private drawSwap(stuck: boolean) {
-    const words = this.words(), { swapped } = this, back = !stuck && !!swapped && PARTS.some(p => swapped[p] && words[p] === swapped[p].now);
-    this.swap.toggle(stuck || back);
-    fill(this.swap, [stuck, back], () => {
-      if (stuck) this.hold(button(this.swap, { text: `Replace each with ${NO_NAME}`, action: 'replace-names', run: () => {
-        const names = [...this.notHis], now = this.words(), change: NonNullable<Describe['swapped']> = {};
-        for (const part of PARTS) { const text = withoutNames(now[part], names); if (text !== now[part]) change[part] = { was: now[part], now: text }; }
-        this.swapped = change;
-        this.exchange(change, 'now', `The folder names in the form are now ${NO_NAME}.`);
-      } }));
-      if (back) this.hold(button(this.swap, { text: 'Undo: put the folder names back', action: 'restore-names', run: () => {
-        const change = this.swapped ?? {};
-        this.swapped = undefined;
-        this.exchange(change, 'was', 'The folder names are back in the form.');
-      } }));
-    });
-  }
-
-  /** Only a field that is still as the other press left it. Undo of the answer goes on working. */
-  private exchange(change: NonNullable<Describe['swapped']>, to: 'was' | 'now', message: string) {
-    const now = this.words(), from = to === 'was' ? 'now' : 'was', words: Partial<DraftWords> = {}, wrote = this.placed?.wrote;
-    for (const part of PARTS) {
-      const it = change[part];
-      if (!it || now[part] !== it[from]) continue;
-      words[part] = it[to];
-      if (wrote?.[part]?.now === it[from]) wrote[part].now = it[to];
-    }
-    this.keepBox(() => {
-      this.wrong('');
-      this.form.fill(words);
-      this.draw();
-      this.hold(this.ask);
-      this.text.focus();
-    });
-    this.desk.say(message);
   }
 
   private drawAsk() {
@@ -437,6 +414,7 @@ export class Describe extends Component {
     this.look();
     this.draw();
     const { plan, text } = this, chosen = this.chosen();
+    if (this.missing) { this.desk.say(this.missing); return; }
     if (!plan) { this.wrong(this.problem); if (!text.value.trim()) text.focus(); return; }
     if (JSON.stringify(plan) !== shown) { this.wrong('What is sent changed just now. Check it, then ask again.'); this.hold(this.ask); return; }
     if (chosen && !usable(chosen)) { this.wrong(chosen.message); return; }
@@ -445,7 +423,7 @@ export class Describe extends Component {
       this.shown = key;
       this.openText(true);
       this.draw();
-      this.wrong(`Nothing was sent yet. The form has folder names that an AI may have written and that ${plan.name} has not seen: ${writtenNames(this.words(), news).join(', ')}. They are marked in the exact text. Press again to send them.`);
+      this.wrong(`Nothing was sent yet. The form has folder names that an AI may have written and that ${plan.name} has not seen: ${writtenNames(this.words(), news).join(', ')}. They are marked in the exact text. Other spellings are not marked. Press again to send them.`);
       this.exact.find('mark')?.scrollIntoView({ block: 'nearest' });
       this.hold(this.ask);
       return;
@@ -548,7 +526,6 @@ export class Describe extends Component {
     this.blame(change, new Set([...this.seen.values()].flatMap(names => [...names])), [...Object.values(now), ...PARTS.map(p => entry.before[p]), entry.said]);
     // What it wrote itself is nothing new to it.
     this.seen.set(entry.to, new Set([...this.seen.get(entry.to) ?? [], ...PARTS.flatMap(p => namesIn(reply[p], this.notHis))]));
-    this.swapped = undefined;
     // Both are about to go or move, which would leave the focus nowhere.
     const { activeElement } = this.el.doc, undo = this.placed?.answer.find('[data-action="undo-draft"]'), idea = this.offers.contains(activeElement) && activeElement!.closest('[data-idea]')?.getAttribute('data-idea');
     const lost = !!activeElement && (activeElement === undo || !!idea), near = lost && this.inSight(activeElement);

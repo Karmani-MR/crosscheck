@@ -45,15 +45,20 @@ assert.ok(running.every(pid => !alive(pid)));
 assert.deepEqual(readdirSync(box).filter(name => name.startsWith('crosscheck-')), []);
 await o.close();
 
-// 4. The same while an added program writes a draft of an agent. Its answer is in a file by then.
+// 4. The same while an added program answers. Its answer is in a file by then. For a draft of an agent it is not even started.
 const runs = () => readdirSync(box).filter(name => name.startsWith('crosscheck-run-')), slow = path.join(root, 'test/fixtures/fake-program.mjs');
 o = await open({ env: { TMPDIR: box, XDG_STATE_HOME: path.join(box, 'state') } });
-await o.page.evaluate(async ([id, file]) => {
+const [mine, answer] = await o.page.evaluate(async ([id, file]) => {
   const { store } = window.app.plugins.plugins[id], value = r => { if (!r.ok) throw new Error(r.message); return r.value; };
   value(store.agents.turnOn(true));
   const provider = value(await store.saveOwn({ kind: 'program', name: 'Mine', file, args: ['slow'] }, ''));
-  void store.drafter.write(value(store.drafter.prepare({ provider, wish: 'Tidy my notes', now: { name: '', job: '', instructions: '' }, notHis: [] })), new AbortController());
+  return [provider, store.drafter.prepare({ provider, wish: 'Tidy my notes', now: { name: '', job: '', instructions: '' } })];
 }, [manifest.id, slow]);
+assert.equal(answer.ok, false);
+assert.match(answer.message, /cannot write drafts/);
+assert.deepEqual(runs(), []);
+s = await o.openSettings();
+await row(s, mine).getByRole('button', { name: 'Send test question' }).click();
 const draft = () => path.join(box, runs()[0], 'answer');
 for (let i = 0; i < 100 && !(runs().length && existsSync(draft()) && readFileSync(draft(), 'utf8')); i++) await wait(100);
 assert.equal(readFileSync(draft(), 'utf8'), 'Half of an\n');
@@ -64,6 +69,6 @@ o = await open({ vault: o.vault, env: { TMPDIR: box, XDG_STATE_HOME: path.join(b
 for (let i = 0; i < 50 && runs().length; i++) await wait(100);
 assert.deepEqual(runs(), [], 'the next start in this vault deletes it');
 await o.close();
-console.log('a draft by an added program: its folder is gone after a crash and a restart');
+console.log('an answer of an added program: its folder is gone after a crash and a restart');
 rmSync(box, { recursive: true, force: true });
 console.log('ok');

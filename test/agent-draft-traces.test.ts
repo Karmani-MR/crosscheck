@@ -53,7 +53,7 @@ const all = []; process.stdin.on('data', c => all.push(c)).on('end', () => {
   const begun = async () => { for (let i = 0; i < 1000; i++) { try { return JSON.parse(readFileSync(record, 'utf8')) as { bytes: string; files: Record<string, string>; args: string[] }; } catch { await new Promise(r => setTimeout(r, 10)); } } throw new Error('Never asked'); };
   const saved = () => readFileSync(join(home, 'agents.json'), 'utf8');
   const now = { name: '', job: MARKER, instructions: `- One\u200b\n- ${MARKER}` };
-  const plan = value(drafter.prepare({ provider: 'codex', wish: `Tidy ${MARKER} \u202e`, now, notHis: [], folders: ['Trips', 'Zwölf\u034f'], last: { user: MARKER, note: `${MARKER}\u200d` } }));
+  const plan = value(drafter.prepare({ provider: 'codex', wish: `Tidy ${MARKER} \u202e`, now, folders: ['Trips', 'Zwölf\u034f'], last: { user: MARKER, note: `${MARKER}\u200d` } }));
   return { agents, drafter, plan, begun, saved };
 }
 

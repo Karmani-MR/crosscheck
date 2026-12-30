@@ -299,66 +299,6 @@ try {
     assert.doesNotMatch(await t(() => window.t.asked[1].prompt), /Bookings|Trips|said just before/);
   });
 
-  for (const [id, name, why] of [
-    ['perplexity', 'Perplexity', /Not available for Perplexity, because Crosscheck cannot turn off all of its tools\./],
-    ['own-00000001', 'My program', /Not available for My program \(added\), because Crosscheck cannot limit what this program does\./],
-    ['own-00000003', 'An added Perplexity', /Not available for Search \(added\), because Crosscheck cannot turn off all of its tools\./],
-  ]) await check(`${name} never gets folder names, there and back`, async () => {
-    const box = field('folder-names');
-    await make();
-    await page.clock.pauseAt(Date.now() + 60_000);
-    // With an empty form there is nothing of it to send, and nothing says so.
-    await field('draft-ai').selectOption(id);
-    await has(why);
-    assert.doesNotMatch(await text(), /What is in the form is still sent/);
-    await field('draft-ai').selectOption('codex');
-    await box.check();
-    await ask('Sort it', JSON.stringify({ ...JSON.parse(suggest(['Notes', 'read'])), note: 'Bookings may fit too.', instructions: '- Look in Bookings/Archive.' }));
-    await has(/Bookings may fit too/);
-    await field('wish').fill('Look in the folder Trips too');
-    assert.equal(await at('.crosscheck-exact-text').count(), 0, 'closed');
-    await rest();
-    await field('draft-ai').selectOption(id);
-    await has(why);
-    await has(/ What is in the form is still sent, with folder names you typed yourself\. Those an AI wrote have to be replaced first\./);
-    assert.match(await page.locator('.crosscheck-live').textContent(), /does not get the list of folder names\. What is in the form is still sent, with folder names you typed yourself\. Those an AI wrote have to be replaced first\.$/);
-    assert.deepEqual([await box.isChecked(), await box.getAttribute('aria-disabled')], [false, 'true']);
-    // "notes" counts too, because there is a folder with that name.
-    await has(/never gets folder names, and the form has some that an AI may have written: notes, Bookings\/Archive\. Nothing can be sent/);
-    await blocked();
-    await press('replace-names');
-    assert.deepEqual([await field('name').inputValue(), await instructions().inputValue()], ['Trip [folder]', '- Look in [folder].']);
-    await rest();
-    await press('restore-names');
-    assert.deepEqual([await field('name').inputValue(), await instructions().inputValue()], ['Trip notes', '- Look in Bookings/Archive.']);
-    await blocked();
-    await press('replace-names');
-    const exact = await exactText();
-    assert.doesNotMatch(exact, /Bookings|[Nn]otes"|said just before/);
-    assert.match(exact, /Look in the folder Trips too$/, 'his own words stay');
-    await at('[data-action="ask-draft"]').click();
-    assert.equal(await t(() => window.t.asked.length), 1, 'not in the same moment');
-    // Neither the mouse nor the keyboard turns it on.
-    await box.click({ force: true });
-    await box.focus();
-    await page.keyboard.press('Space');
-    assert.deepEqual([await box.isChecked(), await focused()], [false, 'folder-names']);
-    assert.equal(await exactText(), exact);
-    await next(say({ name: 'Second' }));
-    await press('ask-draft');
-    await has(/Changed the name/);
-    assert.deepEqual(await t(() => [window.t.asked[1].provider, window.t.asked[1].prompt]), [id, exact]);
-    assert.deepEqual(await ideas(), [['Trips', 'You named it: read only', 'Add']]);
-    await field('draft-ai').selectOption('codex');
-    await field('wish').fill('Again');
-    assert.deepEqual([await box.isChecked(), await box.getAttribute('aria-disabled')], [false, 'false']);
-    await has(/It sees where each one is in this vault/);
-    assert.doesNotMatch(await exactText(), /"Bookings/);
-    await box.click();
-    assert.match(await exactText(), /"Bookings\/Archive"/);
-    await quiet();
-  });
-
   const reopenAll = async i => { await page.evaluate(i => window.t.close(i), i); await t(() => window.t.open()); await page.evaluate(i => window.t.views[i].go({ kind: 'new', id: '' }), i + 1); };
   const archive = say({ name: 'Trip helper', job: 'Sort things.', instructions: '- Read Bookings/Archive first.' });
   const withList = async () => {
@@ -368,80 +308,241 @@ try {
     await has(/Filled in/);
   };
   const askedOf = () => t(() => window.t.asked.map(a => a.provider));
+  const chats = id => page.evaluate(id => { window.t.settings.provider = id; window.t.tell(); }, id);
+  const openForm = () => at('.crosscheck-agent-form details').evaluate(e => { e.open = true; });
+  const offered = () => field('draft-ai').locator('option').evaluateAll(all => all.map(o => o.value));
+  const spoken = () => page.locator('.crosscheck-live').last().textContent();
 
-  await check('Folder names an AI wrote stay his to replace after a closed tab, and in the Undo of the answer', async () => {
-    await withList();
-    await reopenAll(0);
-    const view = 0;
-    await field('draft-ai', view).selectOption('perplexity');
-    await field('wish', view).fill('Shorter');
-    await has(/may have written: Bookings\/Archive\./);
-    await blocked();
-    assert.deepEqual(await askedOf(), ['codex']);
-    await press('replace-names');
-    await reopenAll(1);
-    await at('.crosscheck-agent-form details').evaluate(e => { e.open = true; });
-    await instructions().fill('- Read bookings/archive again.');
-    await has(/may have written: bookings\/archive\./);
-    await blocked();
-    assert.deepEqual(await askedOf(), ['codex'], 'also after a second closed tab, and put back by hand');
+  const TOOLS = 'turn off all of its tools', MODEL = 'tell which model gets the text';
+  /** Every kind of AI that may not write a draft: its ID, its model, and why. Another kind is one more line. */
+  const LOCKED = [
+    ['perplexity', '', TOOLS], ['own-00000001', '', 'limit what this program does'], ['own-00000003', 'example', TOOLS], ['own-00000002', 'Sonar', TOOLS], ['own-00000004', 'perplexity/sonar-pro', TOOLS], ['own-00000004', 'r1-1776', TOOLS],
+    ...['', 'openrouter/auto', '@preset/x', 'openai/gpt-5:online', 'auto', 'auto:free', 'x/auto', 'openrouter:auto', 'switchpoint/router', 'router', 'router:free', 'x:router'].map(model => ['own-00000004', model, MODEL]),
+  ];
+  for (const ticked of [false, true]) await check(`An AI that may not write drafts is not offered and gets nothing, with the folder names ${ticked ? 'on' : 'off'}`, async () => {
+    await t(() => { window.t.state.folders = ['Acme Merger', 'Trips']; });
+    await make();
+    const words = async () => [await field('name').inputValue(), await field('job').inputValue(), await instructions().inputValue(), await field('wish').inputValue()];
+    if (ticked) await field('folder-names').check();
+    for (const filled of [false, true]) {
+      if (filled) {
+        await field('name').fill('#acme-merger');
+        await field('job').fill('Sort #acme-merger.');
+        await openForm();
+        await instructions().fill('- Look in #acme-merger first.');
+        await field('wish').fill('Shorter, for #acme-merger');
+      }
+      const before = await words();
+      for (const [id, model, why] of LOCKED) {
+        await page.evaluate(([id, model]) => { if (id.startsWith('own-')) window.t.models[id] = model; window.t.settings.provider = id; window.t.tell(); }, [id, model]);
+        assert.equal((await offered()).includes(id), false, `${id} ${model}`);
+        assert.equal(await field('draft-ai').inputValue(), '', 'and no other in its place');
+        assert.ok((await at('[data-others]').innerText()).includes(`cannot write drafts, because Crosscheck cannot ${why}.`), `${id} ${model}`);
+        await has(/You use .+ in chats, but it cannot write drafts\. Choose another AI for this\. Your words stay here\./);
+        assert.equal(await at('[data-action="show-draft-text"]').count(), 0);
+        await blocked();
+        assert.deepEqual(await words(), before);
+        await t(() => { for (const id of Object.keys(window.t.models)) delete window.t.models[id]; });
+      }
+    }
+    assert.deepEqual(await askedOf(), []);
+    await quiet();
   });
 
-  await check('Replaced names leave the Undo of the answer working, and that brings no name past the check', async () => {
-    await withList();
-    await ask('Again', say({ name: 'Trip helper', job: 'Sort things.', instructions: '- Read the ARCHIVE last.' }), undefined);
-    await has(/did not answer in the form|Changed the instructions/);
-    await field('folder-names').uncheck();
-    await ask('Again', say({ name: 'Trip helper', job: 'Sort things.', instructions: '- Read the ARCHIVE last.' }));
-    await has(/Changed the instructions/);
-    await field('draft-ai').selectOption('perplexity');
-    await has(/may have written: ARCHIVE\./);
-    await rest();
-    await press('replace-names');
-    assert.equal(await instructions().inputValue(), '- Read the [folder] last.');
-    await press('undo-draft');
-    assert.equal(await instructions().inputValue(), '- Read Bookings/Archive first.');
-    await field('wish').fill('Shorter');
-    await has(/may have written: Bookings\/Archive\./);
-    await blocked();
-    assert.deepEqual(await askedOf(), ['codex', 'codex', 'codex']);
+  await check('Codex, Claude and added AIs that may write drafts are offered and work', async () => {
+    await page.evaluate(() => { window.t.models['own-00000004'] = 'autopilot-1'; });
+    await make();
+    assert.deepEqual(await offered(), ['codex', 'claude', 'own-00000002', 'own-00000004']);
+    for (const id of await offered()) {
+      await field('draft-ai').selectOption(id);
+      await ask('Sort it', say({ name: `By ${id}` }));
+      await has(/(Filled in|Changed) the name/);
+      await page.waitForFunction(() => !document.querySelector('.crosscheck-describe-run'));
+    }
+    assert.deepEqual(await askedOf(), ['codex', 'claude', 'own-00000002', 'own-00000004']);
+    await page.evaluate(() => { window.t.models['own-00000004'] = 'gpt-5'; window.t.tell(); });
+    assert.equal(await field('draft-ai').inputValue(), 'own-00000004');
   });
 
-  await check('Folder names he typed himself go to any AI, and those of an AI in the same field do not', async () => {
-    await withList();
-    await field('draft-ai').selectOption('own-00000001');
-    await field('wish').fill('Shorter');
-    await instructions().fill('- Read Trips.\n- Read Bookings/Archive first.');
-    await has(/may have written: Bookings\/Archive\./);
-    await instructions().fill('- Read Trips.');
+  await check('When his chat AI may not write drafts, he chooses another himself, by keyboard too', async () => {
+    await chats('perplexity');
+    await make();
+    await field('wish').fill('Sort it');
+    await has(/You use Perplexity in chats, but it cannot write drafts/);
+    assert.match(await field('draft-ai').getAttribute('aria-description'), /You use Perplexity in chats, .+ Perplexity cannot write drafts, because Crosscheck cannot turn off all of its tools\./);
+    assert.equal(await field('draft-ai').locator('option').first().innerText(), 'Choose an AI');
+    await has(/The agent itself runs on Codex, whichever AI writes the draft/);
+    await at('[data-action="ask-draft"]').focus();
+    await page.keyboard.press('Enter');
+    assert.match(await spoken(), /cannot write drafts\. Choose another AI/);
+    await field('draft-ai').focus();
+    await page.keyboard.type('Cl');
+    await page.keyboard.press('Enter');
+    assert.equal(await field('draft-ai').inputValue(), 'claude');
+    assert.equal(await focused(), 'draft-ai');
+    assert.doesNotMatch(await text(), /in chats, but it cannot/);
+    assert.deepEqual(await askedOf(), [], 'choosing sends nothing');
+    assert.equal(await field('wish').inputValue(), 'Sort it');
     await next(say());
     await press('ask-draft');
-    await has(/Changed the name/);
-    assert.match(await t(() => window.t.asked[1].prompt), /Read Trips\./);
+    await has(/Filled in/);
+    assert.deepEqual(await askedOf(), ['claude']);
   });
 
-  await check('What he typed before, in the form or to the AI, stays his when the AI repeats it', async () => {
+  await check('Before any chat, one that is ready is chosen once, and no other takes its place', async () => {
+    await page.evaluate(() => { const { t } = window; t.settings.provider = ''; for (const p of t.providers) p.state = 'checking'; });
+    await make();
+    assert.equal(await field('draft-ai').inputValue(), 'codex');
+    assert.doesNotMatch(await text(), /no longer set up|cannot write drafts\. Choose/);
+    // Perplexity is ready first, but may not.
+    await page.evaluate(() => { const { t } = window; for (const p of t.providers) if (['perplexity', 'own-00000004'].includes(p.id)) p.state = 'signed-in'; else p.state = 'signed-out'; t.tell(); });
+    assert.equal(await field('draft-ai').inputValue(), 'own-00000004');
+    await page.evaluate(() => { const { t } = window; for (const p of t.providers) p.state = 'signed-in'; t.tell(); });
+    assert.equal(await field('draft-ai').inputValue(), 'own-00000004', 'it stays');
+    await field('wish').fill('Sort it');
+    await page.evaluate(() => { window.t.models['own-00000004'] = 'auto'; window.t.tell(); });
+    await has(/Router \(added\) cannot write drafts\. Choose another AI for this\./);
+    assert.equal(await field('draft-ai').inputValue(), '');
+    await blocked();
+    assert.deepEqual(await askedOf(), []);
+  });
+
+  await check('The AI of the chats is gone: he chooses', async () => {
+    await chats('own-00000009');
+    await make();
+    await has(/The AI you use in chats is no longer set up\. Choose another one\./);
+    assert.equal(await field('draft-ai').inputValue(), '');
+  });
+
+  await check('A draft from a closed tab whose AI may not write drafts any more goes to nobody until he chooses', async () => {
+    await make();
+    await field('draft-ai').selectOption('own-00000004');
+    await field('folder-names').check();
+    await ask('Sort it', JSON.stringify({ ...JSON.parse(archive), suggestedFolders: [] }));
+    await has(/Filled in/);
+    await field('wish').fill('Shorter');
+    await page.evaluate(() => { window.t.models['own-00000004'] = 'openrouter/auto'; });
+    await reopenAll(0);
+    await has(/This conversation was with Router \(added\), but it cannot write drafts\. Choose another AI/);
+    assert.deepEqual([await field('draft-ai').inputValue(), await field('wish').inputValue()], ['', 'Shorter']);
+    await blocked();
+    await reopenAll(1);
+    assert.deepEqual([await field('draft-ai').inputValue(), await field('wish').inputValue()], ['', 'Shorter'], 'also the second time');
+    await blocked();
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+    await field('draft-ai').selectOption('codex');
+    await press('ask-draft');
+    await has(/Codex has not seen: Bookings\/Archive\./);
+    await next(say());
+    await press('ask-draft');
+    await has(/Changed the/);
+    assert.deepEqual(await askedOf(), ['own-00000004', 'codex']);
+  });
+
+  for (const [what, change] of [
+    ['its model', () => { window.t.models['own-00000004'] = 'openrouter/auto'; }], ['its address', () => window.t.move('own-00000004', 'https://api.perplexity.ai')], ['the AI', () => { window.t.settings.provider = 'perplexity'; }],
+  ]) await check(`Nothing goes when ${what} changes between the look and the press, or while he types`, async () => {
+    for (const told of [false, true]) {
+      await fresh();
+      await chats('own-00000004');
+      await make();
+      await field('job').fill('Sort #acme-merger.');
+      const box = field('wish');
+      await box.fill('Shorter please');
+      await box.evaluate(e => e.setSelectionRange(3, 5));
+      await has(/Router \(added\) gets/);
+      await rest();
+      await page.evaluate(change);
+      if (told) {
+        await t(() => window.t.tell());
+        assert.deepEqual([await focused(), await box.evaluate(e => [e.selectionStart, e.selectionEnd])], ['wish', [3, 5]], 'the cursor stays');
+        assert.match(await spoken(), /cannot write drafts\. Choose another AI/);
+        await blocked();
+      } else await at('[data-action="ask-draft"]').click();
+      await has(/cannot write drafts\. Choose another AI/);
+      assert.deepEqual([await field('draft-ai').inputValue(), await box.inputValue(), await field('job').inputValue()], ['', 'Shorter please', 'Sort #acme-merger.']);
+      assert.deepEqual(await askedOf(), []);
+    }
+  });
+
+  await check('With no AI that may write drafts, the page says so, and the form still saves', async () => {
+    await t(() => { window.t.providers.splice(0, 2); window.t.providers.splice(2, 1); window.t.models['own-00000004'] = 'auto'; window.t.settings.provider = 'perplexity'; });
+    await make();
+    await has(/None of your AIs can write drafts\. You can still fill in the form yourself and save it\./);
+    await field('wish').fill('Sort it');
+    await blocked();
+    await field('name').fill('Mine');
+    await field('job').fill('Sort.');
+    await openForm();
+    await instructions().fill('- Sort.');
+    await press('add-folder');
+    await press('save');
+    assert.deepEqual(await t(() => window.t.calls), ['saveAgent']);
+    assert.deepEqual(await askedOf(), []);
+  });
+
+  await check('Folder names an AI wrote are still asked about after a closed tab, and by Undo or put back by hand', async () => {
+    await withList();
+    await field('folder-names').uncheck();
+    await ask('Again', say({ name: 'Trip helper', job: 'Sort things.', instructions: '- Sort.' }));
+    await has(/Changed the instructions/);
+    await press('undo-draft');
+    assert.equal(await instructions().inputValue(), '- Read Bookings/Archive first.');
+    await reopenAll(0);
+    await field('draft-ai').selectOption('claude');
+    await field('wish').fill('Shorter');
+    await press('ask-draft');
+    await has(/Claude has not seen: Bookings\/Archive\./);
+    await reopenAll(1);
+    await openForm();
+    await instructions().fill('- Read bookings/archive again.');
+    await press('ask-draft');
+    await has(/Claude has not seen: bookings\/archive\./);
+    assert.deepEqual(await askedOf(), ['codex', 'codex']);
+  });
+
+  await check('Folder names he typed himself go at the first press, also when the AI repeats them', async () => {
     await make();
     await field('job').fill('Sort Trips.');
     await field('folder-names').check();
     await ask('Look in Bookings/Archive', JSON.stringify({ ...JSON.parse(archive), job: 'Sort TRIPS well.', suggestedFolders: [] }));
-    await has(/Changed the name, the job/);
-    await field('draft-ai').selectOption('perplexity');
+    await has(/Changed the name, the job|Filled in/);
+    await field('folder-names').uncheck();
+    await field('draft-ai').selectOption('claude');
     await ask('Shorter', say());
     await has(/Changed the/);
-    assert.deepEqual(await askedOf(), ['codex', 'perplexity']);
+    assert.deepEqual(await askedOf(), ['codex', 'claude']);
   });
 
   await check('Words from anywhere else count as those of an AI', async () => {
     await page.evaluate(() => window.t.drafts.forms.set('new:', [{ version: 0, fields: { name: 'Mine', job: 'Read Trips.', instructions: '', model: '', folders: [], enabled: true } }]));
     await make();
-    await field('draft-ai').selectOption('perplexity');
     await field('wish').fill('Shorter');
-    await blocked();
-    await has(/may have written: Trips\./);
+    await press('ask-draft');
+    await has(/Codex has not seen: Trips\./);
     assert.deepEqual(await askedOf(), []);
     await reopenAll(0);
-    await has(/may have written: Trips\./);
+    await press('ask-draft');
+    await has(/Codex has not seen: Trips\./);
+    assert.deepEqual(await askedOf(), []);
+  });
+
+  await check('The page says that the check of folder names misses some, before they go', async () => {
+    await withList();
+    await field('folder-names').uncheck();
+    await field('wish').fill('Shorter');
+    const limit = /it misses other spellings, very short names, and names written only in part\. Check the exact text\./;
+    assert.doesNotMatch(await text(), limit, 'Codex saw them all');
+    await field('draft-ai').selectOption('claude');
+    await has(limit);
+    // One it misses goes at the first press.
+    await openForm();
+    await instructions().fill('- Read bookings-archive_old.');
+    await has(limit);
+    await field('name').fill('');
+    await field('job').fill('');
+    await instructions().fill('');
+    assert.doesNotMatch(await text(), limit, 'nothing in the form');
   });
 
   await check('Another AI that may see folder names gets those in the form only at the second press', async () => {
@@ -462,38 +563,10 @@ try {
       await press('ask-draft');
       await has(/Archive is good/);
       assert.equal(await t(() => window.t.asked[1].prompt), exact);
-      // It has seen them now. Its note may repeat them, so that goes to nobody who may not.
-      await field('draft-ai').selectOption('perplexity');
-      await field('wish').fill('Shorter');
-      await rest();
-      await press('replace-names');
-      assert.doesNotMatch(await exactText(), /Archive/);
-      await field('draft-ai').selectOption('claude');
-      await rest();
-      await press('restore-names');
-      await press('ask-draft');
+      // It has seen them now.
+      await ask('Again', say());
+      await has(/Changed the|Nothing was changed/);
       assert.deepEqual(await askedOf(), ['codex', 'claude', 'claude']);
-    }
-  });
-
-  await check('Another AI for chats takes the folder names out as well, and shows it before anything is sent', async () => {
-    await make();
-    await field('folder-names').check();
-    await field('wish').fill('Sort it');
-    await page.evaluate(() => { window.t.settings.provider = 'perplexity'; });
-    await press('ask-draft');
-    await has(/What is sent changed just now/);
-    assert.equal(await t(() => window.t.asked.length), 0);
-    assert.doesNotMatch(await exactText(), /Bookings/);
-    assert.equal(await field('folder-names').isChecked(), false);
-  });
-
-  await check('Only for an added program, the page says before the first request where its answer is', async () => {
-    await make();
-    await field('wish').fill(wish);
-    for (const id of ['codex', 'claude', 'perplexity', 'own-00000002', 'own-00000001']) {
-      await field('draft-ai').selectOption(id);
-      assert.equal(/While it runs, its answer is in a private temporary folder\. Crosscheck deletes the folder when the run ends\. After a crash on macOS or Linux, it tries again the next time it starts in this vault\./.test(await at('.crosscheck-describe-sent').innerText()), id === 'own-00000001', id);
     }
   });
 
@@ -868,7 +941,6 @@ try {
     assert.equal(await field('draft-ai').inputValue(), '');
     await rest();
     await at('[data-action="ask-draft"]').dispatchEvent('click');
-    await has(/Choose an AI first/);
     assert.equal(await t(() => window.t.asked.length), 1, 'nothing was sent');
     await field('draft-ai').selectOption('claude');
     await next(say({ name: 'Other' }));
@@ -1222,25 +1294,25 @@ try {
     await make();
     await field('folder-names').check();
     await field('wish').fill(wish);
-    await field('draft-ai').selectOption('own-00000001');
-    await fits('8-added-program');
+    await chats('perplexity');
+    await fits('8-chat-ai-cannot-draft');
+    await field('draft-ai').selectOption('claude');
+    await fits('9-another-ai-chosen');
+    await chats('codex');
     await press('cancel');
     await make();
     await field('folder-names').check();
     await ask('Sort it', JSON.stringify({ ...JSON.parse(suggest()), name: 'Trip helper', job: 'Sort new bookings.', instructions: '- Read Bookings/Archive first.\n- Never change a price.' }));
     await has(/Filled in/);
     await field('wish').fill('Make it shorter');
-    await field('draft-ai').selectOption('perplexity');
-    await fits('9-names-stop-it');
-    await rest();
-    await press('replace-names');
-    await fits('10-names-replaced');
-    await rest();
-    await press('restore-names');
     await field('draft-ai').selectOption('claude');
     await press('ask-draft');
     await has(/Press again to send them/);
-    await fits('11-names-marked');
+    await fits('10-names-marked');
+    await press('cancel');
+    await t(() => { window.t.gone = window.t.providers.splice(0, 2); window.t.models['own-00000002'] = window.t.models['own-00000004'] = 'auto'; window.t.tell(); });
+    await make();
+    await fits('11-no-ai-can-draft');
     done++;
   }
   assert.deepEqual([failed, errors], [[], []]);
