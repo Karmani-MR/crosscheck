@@ -656,10 +656,21 @@ test('what he is told to exclude instead never frees what is still covered', asy
   // Many notes in one folder are that folder. At the top of the vault there is none.
   for (const [count, to, now] of [[10, 'Open/', 11], [11, 'Open/', 2], [11, '', 12]] as const) {
     const many = await start(Object.fromEntries(Array.from({ length: count }, (_, i) => [`P/n${i}.md`, SECRET])), ['P']);
-    for (let i = 0; i < count; i++) send(many.finder, many.move(`P/n${i}.md`, `${to}n${i}.md`));
+    for (let i = 0; i < count; i++) {
+      send(many.finder, many.move(`P/n${i}.md`, `${to}n${i}.md`));
+      if (!i) assert.deepEqual([many.kept.open, many.kept.times], [['P'], 1], 'first write is immediate');
+    }
     const { questions } = await many.state();
-    assert.deepEqual([questions![0]!.now.length, questions![0]!.now.includes('Open'), many.kept.times], [now, now === 2, 1]);
+    assert.deepEqual([questions![0]!.now.length, questions![0]!.now.includes('Open'), many.kept.times], [now, now === 2, 2]);
   }
+});
+
+test('three thousand descendants moved together do not cause three thousand saves', async () => {
+  const many = await start(Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`P/n${i}.md`, SECRET])), ['P']);
+  send(many.finder, many.move('P', 'Open'));
+  assert.deepEqual([many.kept.open, many.kept.times], [['P'], 1]);
+  await many.finder.ready();
+  assert.ok(many.kept.times <= 2);
 });
 
 /** A vault on the disk, listed as Obsidian does: these two spaces as an ordinary one, accents in one piece. The list is from the last `sync`. */

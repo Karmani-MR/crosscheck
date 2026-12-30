@@ -16,7 +16,7 @@ type Storage = Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>;
 
 /**
  * What is in a file. `asked`: for each exclusion that this computer ever opened a question about itself, once for each form, a random mark. It is new with each such question and stays after the answer,
- * so that a computer that was off meanwhile still asks. A question that came from another file, or only because one could not be read, has none, or the computers would ask each other in turn without end.
+ * so that a computer that was off meanwhile still asks. A local move or loss renews the mark, even while open. Taking over a question never does.
  * `seen`: for each other file the marks that were taken over from it.
  */
 interface Lists extends Saved { asked: Map<string, string>; seen: Map<string, string[]> }
@@ -46,7 +46,7 @@ function overlap(one: string, other: string) { const [a, b] = [entryOf(one), ent
 function flushNames(file: string) { try { const at = openSync(path.dirname(file), 'r'); try { fsyncSync(at); } finally { closeSync(at); } } catch { /* The file itself is safe. */ } }
 
 /** Whole or not at all, and on the disk when it returns. Nothing is awaited: a window that closes, or a crash right after, loses nothing. */
-function writeLists(file: string, lists: Lists) {
+function writeLists(file: string, lists: Lists, installed: () => void) {
   const next = `${file}.new`, text = textOf(lists);
   // One that a crash left behind.
   rmSync(next, { force: true });
@@ -54,6 +54,7 @@ function writeLists(file: string, lists: Lists) {
     const at = openSync(next, 'wx', 0o600);
     try { writeFileSync(at, text); fsyncSync(at); } finally { closeSync(at); }
     renameSync(next, file);
+    installed();
   } catch (error) {
     try { rmSync(next, { force: true }); } catch { /* The next save tries again. */ }
     throw error;
@@ -77,11 +78,11 @@ function emptyLists(file: string) {
  * For a save that failed. The old file gets a new name, because it can hold a question about an exclusion that his list has no more. Gives that name.
  * An empty one takes its place, or a computer without a file of its own would take the renamed one for all there is. This works on a full disk too, and without it this ID has no file, which asks about every exclusion as well.
  */
-function setAside(file: string): string | undefined {
+function setAside(file: string, readable: boolean): string | undefined {
   // Not there, emptied by a save before this one, or a link, and what a link leads to is not touched.
   try { const there = lstatSync(file); if (!there.isFile() || !there.size) return; } catch { return; }
   const to = path.join(path.dirname(file), nameOf(randomUUID()));
-  try { renameSync(file, to); } catch { emptyLists(file); return; }
+  try { renameSync(file, to); } catch { if (readable) emptyLists(file); return; }
   try { closeSync(openSync(file, 'wx', 0o600)); } catch { /* Then there is none. */ }
   flushNames(file);
   return to;
@@ -111,6 +112,8 @@ export function noteLists(storage: Storage, folder: string) {
   let id = stored(), unlisted = false, unread = false, begun = false;
   /** `now` is what the file holds. `wanted` could not be written yet. */
   let now: Lists | undefined, wanted: Lists | undefined;
+  let preserve = false;
+  const counts = new Map<string, number>();
 
   /** What the files say at the first use, with what is not written here yet in `wanted`. Fails if the folder cannot be read, because a file nobody saw could hold a question. */
   const load = (excluded: string[]) => {
@@ -122,6 +125,27 @@ export function noteLists(storage: Storage, folder: string) {
     const known = new Set([...all.asked.values(), ...[...all.seen.values()].flat()]), seen = new Map<string, string[]>();
     // Lists that were there once, and nobody knows what was in them. After a look that failed he is asked about everything too.
     if (unlisted || (!own && id)) for (const entry of excluded) open.add(entry);
+    if (!own && id) {
+      preserve = files.includes(nameOf(id));
+      const forms = new Set<string>();
+      for (const entry of excluded) {
+        const form = formOf(entry);
+        if (!forms.has(form)) all.asked.set(entry, randomUUID());
+        forms.add(form);
+      }
+    }
+    // Keep the spelling from the open question, plus every different form here that it touches.
+    const foreign = new Set<string>();
+    const take = (there: string[], here: string[]) => {
+      for (const entry of there) {
+        const form = formOf(entry);
+        if (foreign.has(form)) continue;
+        foreign.add(form);
+        for (const one of open) if (one !== entry && formOf(one) === form) open.delete(one);
+        open.add(entry);
+      }
+      for (const entry of here) if (![...open].some(one => formOf(one) === formOf(entry))) open.add(entry);
+    };
     let whole = true;
     for (const name of files) {
       if (name === nameOf(id)) continue;
@@ -131,36 +155,45 @@ export function noteLists(storage: Storage, folder: string) {
         whole = false;
         const mark = markOf(file);
         if (mark) marks.push(mark);
-        if (!mark || !known.has(mark)) for (const entry of excluded) open.add(entry);
+        if (!mark || !known.has(mark)) take([], excluded);
         continue;
       }
       // Without lists of its own nothing tells whose questions these were, so all count.
-      if (!own) for (const entry of other.open) open.add(entry);
+      if (!own) take(other.open, excluded.filter(entry => other.open.some(asked => overlap(entry, asked))));
       for (const [asked, mark] of other.asked) {
         // As it is written there, also if the list of now spells it otherwise or has it no more. After the answer it is about what the list here has.
-        const there = other.open.filter(entry => formOf(entry) === formOf(asked)), here = there.length ? there : excluded.filter(entry => overlap(entry, asked));
-        if (!known.has(mark)) for (const entry of here) open.add(entry);
+        const there = other.open.filter(entry => formOf(entry) === formOf(asked)), here = excluded.filter(entry => overlap(entry, asked));
+        if (!known.has(mark)) take(there, here);
         // One that has to do with nothing here is asked once it has.
-        if (known.has(mark) || here.length) marks.push(mark);
+        if (known.has(mark) || there.length || here.length) marks.push(mark);
       }
     }
     // A file that cannot be read may still have what another one lacks.
     if (!whole) for (const [name, marks] of all.seen) seen.set(name, [...new Set([...marks, ...seen.get(name) ?? []])]);
-    const more = open.size > all.open.length;
+    const more = open.size !== all.open.length || all.open.some(entry => !open.has(entry)) || (!own && !!id);
     now = { ...all, open: [...open], seen };
     // In one write, so that nothing counts as seen before its question is saved.
     if (more) wanted = now;
     begun = true;
   };
 
-  const write = (next: Lists) => {
+  const write = (next: Lists, installed: () => void) => {
     if (!id) {
       const made = randomUUID();
       try { storage.saveLocalStorage(KEY, made); } catch { /* It keeps none. */ }
       id = stored() === made ? made : spare;
       if (!id) throw new Error(NOT_SAVED);
     }
-    writeLists(fileOf(id), next);
+    if (preserve) {
+      // It may be the only copy of a question. Don't replace it unless the original bytes have a safe name.
+      const name = nameOf(randomUUID()), saved = path.join(folder, name);
+      renameSync(fileOf(id), saved);
+      preserve = false;
+      flushNames(saved);
+      const mark = markOf(saved);
+      if (mark) next.seen.set(name, [mark]);
+    }
+    writeLists(fileOf(id), next, installed);
     now = next;
     wanted = undefined;
     const forms = new Set([...next.asked.keys()].map(formOf));
@@ -172,20 +205,32 @@ export function noteLists(storage: Storage, folder: string) {
   };
   /** Tries it, and otherwise leaves nothing behind that says too little at the next start. */
   const tryTo = (next: Lists, failed: Lists) => {
-    try { write(next); return true; } catch {
+    let installed = false;
+    try { write(next, () => { installed = true; }); return true; } catch {
       wanted = failed;
-      if (id) {
+      if (id && !preserve) {
+        // A failed check after rename must not leave a supposedly unsaved answer on disk.
+        if (installed) {
+          let restored = false;
+          try { writeLists(fileOf(id), failed, () => { restored = true; }); } catch { /* Verification can fail again. */ }
+          if (restored) return false;
+        }
         const file = fileOf(id), there = readLists(file), { open, missing } = failed;
         // After an answer that failed, the old file still says all of that.
-        if (!there || open.some(one => !there.open.includes(one)) || there.missing.some(one => !missing.includes(one))) { const to = setAside(file); if (to) aside.add(to); }
+        if (!there || open.some(one => !there.open.includes(one)) || there.missing.some(one => !missing.includes(one)) || [...failed.asked].some(([entry, mark]) => there.asked.get(entry) !== mark)) {
+          const to = setAside(file, !!there);
+          if (to) aside.add(to);
+        }
       }
       return false;
     }
   };
-  const save = ({ open, missing }: Saved) => {
-    const before = wanted ?? now ?? none(), news = open.filter(entry => !before.open.includes(entry)), forms = new Set(news.map(formOf));
+  const save = ({ open, missing, revisions }: Saved) => {
+    const before = wanted ?? now ?? none(), news = open.filter(entry => !before.open.includes(entry) || (revisions?.get(entry) ?? 0) !== (counts.get(entry) ?? 0)), forms = new Set(news.map(formOf));
+    // After failure the mark is in wanted. A retry with the same count must not make another one.
+    if (revisions) for (const [entry, count] of revisions) counts.set(entry, count);
     const asked = new Map([...before.asked].filter(([entry]) => !forms.has(formOf(entry))));
-    for (const entry of news) asked.set(entry, randomUUID());
+    for (const entry of news) if (forms.delete(formOf(entry))) asked.set(entry, randomUUID());
     // If it was his answer that failed, it does not count. So every question of before stays, and a new one is added, with the mark that it has now.
     const failed = { ...before, asked, open: [...new Set([...before.open, ...open])], missing: missing.filter(one => before.missing.includes(one)) };
     if (!tryTo({ ...before, asked, open: [...open], missing: [...missing] }, failed)) throw new Error(NOT_SAVED); // The real error could hold a path.

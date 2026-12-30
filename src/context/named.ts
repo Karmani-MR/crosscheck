@@ -84,7 +84,12 @@ interface Known extends Named {
 const known = (now: Named): Known => ({ ...now, things: new Map([...now.folders, ...now.notes, ...now.inside].map(path => [path, ''])), away: new Set() });
 
 /** What has to survive a restart: the questions that are open, and the exclusions he confirmed while they named nothing. */
-export interface Saved { open: string[]; missing: string[] }
+export interface Saved {
+  open: string[];
+  missing: string[];
+  /** Local changes while a question is open. Passed straight to save, never copied into settings or onto disk. */
+  readonly revisions?: ReadonlyMap<string, number>;
+}
 
 /** Only paths, only in memory, and gone when the finder closes. It outlives a change of the settings, so that such a change answers no question. */
 export class Memory {
@@ -107,7 +112,7 @@ export class Memory {
     this.set = entries;
     this.entries = new Map(entries.map(entry => [entry.raw, entry]));
     const open = this.fresh ? saved.open : [...this.known].filter(([, one]) => one.open).map(([raw]) => raw);
-    const held = open.map(entryOf).filter(entry => entry.key && !this.entries.has(entry.raw)), forms = new Set(held.map(entry => formOf(entry.raw)));
+    const held = open.map(entryOf).filter(entry => !this.entries.has(entry.raw)), forms = new Set(held.map(entry => formOf(entry.raw)));
     // One question is enough for what is only written in another way, but one that has its own keeps it.
     for (const { raw } of entries) if (!open.includes(raw) && forms.has(formOf(raw))) this.entries.delete(raw);
     for (const entry of held) this.entries.set(entry.raw, entry);
@@ -165,7 +170,13 @@ export class Memory {
   }
 
   /** `away` are the paths that the disk no longer has. */
-  gone(raw: string, away: string[] = []) { const one = this.known.get(raw); this.forgive(raw); if (one) { one.open ??= new Moves(); for (const path of away) one.away.add(path); } }
+  gone(raw: string, away: string[] = []) {
+    const one = this.known.get(raw);
+    this.forgive(raw);
+    if (!one) return;
+    one.open ??= new Moves();
+    for (const path of away) if (!one.away.has(path)) { one.away.add(path); one.open.times++; }
+  }
 
   /** Whether some of what it covered is gone, and nobody said where. */
   unknown(raw: string) { const one = this.known.get(raw); return !!one?.open && (!!one.unknown || !!one.away.size); }
@@ -179,7 +190,7 @@ export class Memory {
   /** Where the things went. */
   moved(raw: string) { return this.known.get(raw)?.open?.places() ?? []; }
   /** So that a question that changed while it was open, or one from before a restart, is not the same again. Once answered, it counts from the start. */
-  count(raw: string) { return [this.id, this.known.get(raw)?.open?.times ?? 0]; }
+  count(raw: string) { return [this.id, this.known.get(raw)?.open?.times ?? 0] as const; }
   /** Changes with everything that he should have seen before he answers. */
   print(raw: string, now: Named) { const one = this.known.get(raw); return [now.folders, now.notes, now.inside, [...one?.away ?? []]].map(list => [...list].sort()).concat([one?.open?.print() ?? []]); }
 

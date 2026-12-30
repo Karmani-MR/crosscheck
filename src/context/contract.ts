@@ -118,8 +118,10 @@ export interface Connector extends Policy {
    * if it could not be written until Obsidian was closed, and either the older lists on the disk could not be renamed or emptied (no permission; a full disk is no problem) or his list has that exclusion no more by then,
    * or if another program deletes that file together with the ID in Obsidian's storage, or puts an older one back. If the older lists could only be emptied, a question in them about an exclusion that his list has no more is lost too. Then a folder that was renamed and replaced by another of the same name is not noticed.
    * A storage that keeps no ID loses none: the file is then found by the computer's name and the plugin's folder.
-   * A question of another computer is asked here once Obsidian starts with its file here, so not if the sync program leaves that file out, and at the next start if it comes later. Not again if the same folder moves there while a question about it is already open,
-   * so not at all if that question was only open there because a file could not be read. And not if it could not be saved there until Obsidian was closed, unless Obsidian starts here before that computer has saved again.
+   * At startup, each unseen question from another computer is asked here for every overlapping exclusion, plus the original entry if still open. Equivalent spellings count once. Taking over a question does not send it back.
+   * A new local move or loss renews the question even while it is open. Moves in one turn can share the last save. Losing this computer's file asks about every exclusion here and notifies other computers too.
+   * An unreadable original must be renamed before replacement. If that fails, nothing is overwritten. An answer that fails verification is restored; if all disk operations then fail through shutdown, that restoration can be lost.
+   * Other computers see only files that reached them by startup. A later copy waits for another start; missing, stale or overwritten copies can hide a change.
    * What stays unnoticed is a change in the moment between this last look and the send, or one the file system does not show in size, times or file number.
    */
   watch(who: Who): (checked: Watched) => string | undefined;

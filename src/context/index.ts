@@ -149,6 +149,9 @@ export class Finder {
   private saved?: string;
   /** The two lists from before an answer that is being saved. */
   private held?: string;
+  /** Coalesce further moves in this turn only after the first question is already saved. */
+  private burst?: string;
+  private pending = false;
   /** The answer before the next one. */
   private answering?: Promise<void>;
 
@@ -184,19 +187,38 @@ export class Finder {
     this.last = this.gate;
     const forms = new Set([...this.gate.names].map(formOf));
     for (const list of [this.lost, this.accepted]) for (const form of list.keys()) if (!forms.has(form)) list.delete(form);
-    if (fresh) this.saved = JSON.stringify({ open: bounds!.open ?? [], missing: bounds!.missing });
+    if (fresh) this.saved = this.state({ open: bounds!.open ?? [], missing: bounds!.missing });
     this.tell();
     // A search tries again, and says so if it still fails.
     try { this.check(); } catch { /* broken is set */ }
   }
 
-  close() { this.use(); this.last = undefined; this.memory = new Memory(); this.behind.clear(); this.lost.clear(); this.accepted.clear(); }
+  close() { this.tell(true); this.use(); this.last = undefined; this.memory = new Memory(); this.burst = undefined; this.pending = false; this.behind.clear(); this.lost.clear(); this.accepted.clear(); }
+
+  /** Count only changes in this run. Restoring a question starts it at zero, not a new local move. */
+  private state(lists: Saved) {
+    const revisions = new Map(lists.open.map(raw => [raw, this.memory.count(raw)[1]]));
+    // The lists themselves stay plain when copied or serialized.
+    Object.defineProperty(lists, 'revisions', { value: revisions });
+    return JSON.stringify([lists, [...revisions.values()]]);
+  }
 
   /** The two lists, if they are not what was saved last. */
-  private tell() {
-    const lists = this.memory.lists(), text = JSON.stringify(lists);
+  private tell(flush = false) {
+    const lists = this.memory.lists(), text = this.state(lists);
     // While an answer is being saved it waits for that, unless something else is different.
     if (this.memory.fresh || text === this.saved || text === this.held) return;
+    const shape = JSON.stringify(lists);
+    if (!flush && !this.answering && this.saved && this.burst === shape) { this.pending = true; return; }
+    if (!flush && this.burst === undefined) {
+      const { memory } = this;
+      queueMicrotask(() => {
+        if (memory !== this.memory) return;
+        this.burst = undefined;
+        if (this.pending) { this.pending = false; this.tell(true); }
+      });
+    }
+    if (!flush) this.burst = shape;
     void this.hand(lists, text).catch(() => { /* Tried again later. */ });
   }
 
@@ -240,9 +262,10 @@ export class Finder {
       await before;
       for (named = same(); named && !done;) {
         // As they are in this round, or `tell` would save them over the answer again and again.
-        this.held = JSON.stringify(memory.lists());
+        this.tell(true);
+        this.held = this.state(memory.lists());
         const { open, missing } = memory.lists(), without = memory.without(entry, named);
-        const lists = { open: open.filter(raw => raw !== entry), missing: [...missing, ...without] }, text = JSON.stringify(lists);
+        const lists = { open: open.filter(raw => raw !== entry), missing: [...missing, ...without] }, text = this.state(lists);
         await this.hand(lists, text);
         named = same();
         // If something else was saved in between, this has to be saved again.

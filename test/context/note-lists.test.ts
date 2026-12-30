@@ -467,10 +467,10 @@ test('questions of other computers are taken over exactly as written, whatever t
   const put = (n: number, open: string[]) => fs.writeFileSync(path.join(dir, `note-questions-0000000${n}-0000-4000-8000-000000000000.json`), JSON.stringify({ open, missing: ['Private'] }));
   put(1, ['Private/', ' private', 'Old diary']);
   put(2, ['Old diary', 'Pr\u0131vate']);
-  const read = () => { const { open, missing } = noteLists(computer(dir), dir).read(['Private']); return { open: sorted(open), missing }; };
-  assert.deepEqual(read(), { open: sorted(['Private/', ' private', 'Old diary', 'Pr\u0131vate']), missing: [] });
+  const read = () => { const { open, missing } = noteLists(computer(dir), dir).read(['Private', 'Letters']); return { open: sorted(open), missing }; };
+  assert.deepEqual(read(), { open: sorted(['Private/', ' private', 'Old diary']), missing: [] }, 'the same form once, with the first foreign spelling');
   fs.writeFileSync(path.join(dir, 'note-questions-00000003-0000-4000-8000-000000000000.json'), 'x');
-  assert.deepEqual(read(), { open: sorted(['Private', 'Private/', ' private', 'Old diary', 'Pr\u0131vate']), missing: [] }, 'and every exclusion, if one file cannot be read');
+  assert.deepEqual(read(), { open: sorted(['Letters', 'Private/', ' private', 'Old diary']), missing: [] }, 'and every exclusion, if one file cannot be read');
 });
 
 test('an answer here does not close a question that is open on another computer', async () => {
@@ -533,11 +533,12 @@ test('a full disk keeps the question about an exclusion that his list has no mor
   const { it, others, read } = await old(full, async it => { for (let i = 0; i < 5; i++) { it.notes.mayRead('Shop/Rain.md', CODEX); await assert.rejects(answer(it), { message: NOT_SAVED }); } });
   // However often it failed, there is one.
   assert.deepEqual(others().map(name => (JSON.parse(read(name)) as Saved).open), [['Old']]);
+  const original = read(others()[0]!);
   assert.equal(read(path.basename(it.app.file())), '');
   await closed(it.again(), ['Private', 'Old']);
   assert.deepEqual(sorted(it.app.lists().open), ['Old', 'Private']);
-  // It took the renamed one over as from another computer, so it stays.
-  assert.equal(others().length, 1);
+  // It took the renamed one over as from another computer. Both that one and the empty original stay.
+  assert.deepEqual(others().map(read).sort(), ['', original]);
   // It is not read again, so an answer ends the question for good.
   const last = it.again();
   await closed(last, ['Private', 'Old']);
@@ -798,6 +799,119 @@ test('computers that start in turn do not ask each other without end', () => {
   }
 });
 
+test('an open question travels as written with every distinct overlap here, without starting a second round', () => {
+  for (const [there, here, extra] of [
+    ['Private', ['private', 'Letters'], []], ['Private', ['private/'], ['private/']], ['Work', ['Work/Private', 'Work/Other'], ['Work/Private', 'Work/Other']],
+    ['Work/Private', ['Work'], ['Work']], ['Health', ['Health.md'], ['Health.md']], ['Health.md', ['Health'], ['Health']],
+    ['../x', ['Letters', 'Private'], ['Letters', 'Private']], ['Private', ['../x'], ['../x']],
+  ] as [string, string[], string[]][]) {
+    const [a, b] = shared([there], here) as Two;
+    a.ask(there);
+    assert.deepEqual(b.start(), sorted([there, ...extra]));
+    assert.deepEqual(whole(b.app.file()).asked, []);
+    for (const e of b.open()) b.answer(e);
+    assert.deepEqual([b.start(), a.start()], [[], [there]]);
+    a.answer(there);
+    assert.deepEqual([a.start(), b.start()], [[], []]);
+  }
+});
+
+test('a real move or disappearance while already open gets a new mark, even after takeover or restart', async () => {
+  for (const taken of [false, true]) for (const rename of [false, true]) {
+    const [a, b] = shared(['Private'], ['Private']) as Two;
+    if (taken) { b.ask('Private'); a.start(); b.answer('Private'); }
+    else { a.ask('Private'); b.start(); b.answer('Private'); }
+    const before = whole(a.app.file()).asked;
+    const it = start(a.app, { ...SWAPPED });
+    await it.finder.ready();
+    assert.deepEqual(whole(a.app.file()).asked, before, 'no change on restart');
+    delete it.files['Private/New.md'];
+    if (rename) { it.files['Away/New.md'] = 'x'; it.notes.renamed('Private', 'Away'); }
+    else it.notes.changed('Private/New.md');
+    await it.finder.ready();
+    assert.deepEqual(it.asks(), ['Private']);
+    const after = whole(a.app.file()).asked;
+    assert.equal(after.length, 1);
+    assert.notDeepEqual(after, before);
+    assert.equal(await answer(it), true);
+    assert.deepEqual(b.start(), ['Private']);
+    b.answer('Private');
+    assert.deepEqual([b.start(), a.start(), b.start()], [[], [], []]);
+  }
+});
+
+test('an unreadable open foreign entry with no local overlap to stand for it still blocks until dropped', async () => {
+  const [a, b] = shared(['../x'], []) as Two;
+  a.ask('../x');
+  const it = start(b.app, { ...SWAPPED }, undefined, []);
+  await closed(it, ['../x']);
+  const shown = it.finder.doubts()[0]!.print;
+  assert.equal(await it.notes.confirm('../x', shown), false);
+  assert.equal(await it.notes.drop('../x', shown), true);
+  assert.deepEqual(b.start(), []);
+});
+
+test('one failed mark-only save keeps that move through retry and close', async () => {
+  const [a, b] = shared(['Private'], ['Private']) as Two;
+  a.ask('Private'); b.start(); b.answer('Private');
+  const old = whole(a.app.file()).asked;
+  const it = start(a.app, { ...SWAPPED });
+  await it.finder.ready();
+  const undo = full();
+  try {
+    delete it.files['Private/New.md']; it.files['Away/New.md'] = 'x';
+    it.notes.renamed('Private', 'Away');
+    await it.finder.ready();
+  } finally { undo(); }
+  it.finder.close();
+  assert.notDeepEqual(whole(a.app.file()).asked, old);
+  assert.deepEqual(b.start(), ['Private']);
+});
+
+test('a lost or damaged own file issues fresh marks, while a failed preservation leaves every byte intact', () => {
+  for (const damage of [false, true]) {
+    const [a, b] = shared(['Private', 'Work'], ['Private', 'Work']) as Two;
+    const file = a.app.file(), broken = '{"open":["Old"';
+    if (damage) fs.writeFileSync(file, broken); else fs.rmSync(file);
+    const lists = noteLists(a.app, a.app.folder);
+    if (damage) {
+      const undo = failing('renameSync', refuse);
+      try {
+        assert.deepEqual(lists.read(a.excluded).open, a.excluded);
+        assert.throws(() => lists.save(NONE), { message: NOT_SAVED });
+        assert.equal(fs.readFileSync(file, 'utf8'), broken);
+      } finally { undo(); }
+    }
+    assert.deepEqual(lists.read(a.excluded).open, a.excluded);
+    if (damage) assert.ok(a.app.names().some(name => fs.readFileSync(path.join(a.app.folder, name), 'utf8') === broken));
+    assert.deepEqual(whole(file).asked.map(([e]) => e), a.excluded);
+    lists.save(NONE);
+    assert.deepEqual(b.start(), b.excluded);
+    for (const e of b.open()) b.answer(e);
+    assert.deepEqual([a.start(), b.start(), a.start()], [[], [], []]);
+  }
+});
+
+test('a failed readback after replacing an answer restores the pending question before restart', () => {
+  const app = computer(), lists = noteLists(app, app.folder), pending = { open: ['Private'], missing: [] };
+  lists.save(pending);
+  let failed = false;
+  const undo = failing('readFileSync', real => (...args) => {
+    if (!failed && String(args[0]) === app.file() && String(real(...args)).includes('"open":[]')) { failed = true; throw new Error('EIO'); }
+    return real(...args);
+  });
+  try { assert.throws(() => lists.save(NONE), { message: NOT_SAVED }); } finally { undo(); }
+  assert.ok(failed);
+  assert.deepEqual(noteLists(app, app.folder).read(['Private']), pending);
+});
+
+test('confirm rechecks the current settings even when the caller skipped refresh', async () => {
+  const excluded = ['Private'], it = start(undefined, { ...GONE }, undefined, excluded), shown = it.finder.doubts()[0]!.print;
+  excluded.pop();
+  assert.equal(await it.notes.confirm('Private', shown), false);
+  assert.deepEqual(it.app.lists().open, ['Private']);
+});
+
 test('the file of another computer that comes late, is damaged or has a copy of a sync program', () => {
   const [a, b] = shared(['Private', 'Letters'], ['Private', 'Letters']) as Two, file = a.app.file(), before = fs.readFileSync(file);
   const reply = () => { for (const one of b.open()) b.answer(one); };
@@ -849,12 +963,12 @@ test('the file of another computer that comes late, is damaged or has a copy of 
   assert.deepEqual(whole(b.app.file()).seen.map(([name]) => name), [path.basename(file)]);
 });
 
-test('a question without a mark, because a file was damaged, is asked again if the ID is lost too', () => {
+test('a damaged own file makes a fresh mark that survives loss of the ID', () => {
   const app = computer(), read = () => noteLists(app, app.folder).read(['Private']).open;
   noteLists(app, app.folder).save(NONE);
   fs.writeFileSync(app.file(), 'x');
   assert.deepEqual(read(), ['Private']);
-  assert.deepEqual(whole(app.file()).asked, []);
+  assert.deepEqual(whole(app.file()).asked.map(([entry]) => entry), ['Private']);
   app.kept.clear();
   assert.deepEqual(read(), ['Private']);
 });
@@ -865,6 +979,7 @@ test('nothing counts as seen before its question is saved', () => {
   a.ask('Private'); a.answer('Private');
   const undo = failing('writeFileSync', () => () => { throw new Error('ENOSPC'); });
   try { for (let i = 0; i < 3; i++) assert.deepEqual(b.open(), []); assert.deepEqual(b.start(), ['Private']); assert.deepEqual(b.open(), ['Private']); } finally { undo(); }
+  assert.deepEqual(b.open(), ['Private'], 'retry before restart, so the empty placeholder is not mistaken for a new loss');
   assert.deepEqual(b.start(), ['Private']);
   assert.equal(whole(b.app.file()).seen.flat(2).includes(whole(a.app.file()).asked[0]![1]), true);
   assert.deepEqual(whole(b.app.file()).asked, [], 'no mark of its own');
