@@ -69,9 +69,11 @@ async function realConnectorPair(initialNotes: Record<string, string>) {
     noteSet.add(rel);
   }
   const a = storage(), b = storage();
-  const source = noteLists(a, dir), lists = noteLists(b, dir);
+  const source = noteLists(a, dir);
   const none = { open: [], missing: [] };
-  source.save(none); lists.save(none);
+  source.save(none);
+  const lists = noteLists(b, dir);
+  lists.save(none);
   const shelf = withRaw({
     notes: () => [...noteSet],
     folders: () => ['Private', 'Away'],

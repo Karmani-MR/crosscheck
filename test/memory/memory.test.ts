@@ -1,6 +1,6 @@
 // Shared local memory: made-up notes only, never a real vault.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
@@ -152,7 +152,7 @@ test('memory folder follows the configured chat folder and is protected', () => 
   assert.deepEqual(memoryProtectedPaths('Chats/'), ['Chats/Memory']);
 });
 
-const box = mkdtempSync(path.join(tmpdir(), 'memory-gate-')); after(() => rmSync(box, { recursive: true, force: true }));
+const box = realpathSync(mkdtempSync(path.join(tmpdir(), 'memory-gate-'))); after(() => rmSync(box, { recursive: true, force: true }));
 test('an agent given the whole chat folder can neither read nor write a memory', () => {
   mkdirSync(path.join(box, 'Crosscheck/Memory'), { recursive: true });
   writeFileSync(path.join(box, 'Crosscheck/Memory/Memory x.md'), 'Fact');

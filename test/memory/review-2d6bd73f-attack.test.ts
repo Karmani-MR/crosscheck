@@ -69,8 +69,10 @@ async function realPair(initialNotes: Record<string, string>, extraFolders: stri
     noteSet.add(rel);
   }
   const a = storage(), b = storage();
-  const source = noteLists(a, dir), lists = noteLists(b, dir);
-  source.save({ open: [], missing: [] }); lists.save({ open: [], missing: [] });
+  const source = noteLists(a, dir);
+  source.save({ open: [], missing: [] });
+  const lists = noteLists(b, dir);
+  lists.save({ open: [], missing: [] });
   const realGone = diskLook(root);
   const shelf = withRaw({
     notes: () => [...noteSet],

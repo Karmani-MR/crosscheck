@@ -31,8 +31,10 @@ async function pair() {
   for (const sub of ['Private', 'Away', '.cfg']) fs.mkdirSync(path.join(root, sub));
   fs.writeFileSync(path.join(root, moved), text);
   fs.writeFileSync(path.join(root, 'Private/New.md'), 'replacement');
-  const source = noteLists(a, dir), lists = noteLists(b, dir);
-  source.save(none); lists.save(none);
+  const source = noteLists(a, dir);
+  source.save(none);
+  const lists = noteLists(b, dir);
+  lists.save(none);
   const own = path.join(dir, b.name()), foreign = path.join(dir, a.name());
   const shelf = withRaw({ notes: () => [moved, 'Private/New.md'], folders: () => ['Private', 'Away'], links: () => ({}),
     gone: diskLook(root), read: diskReader(root), stamp: diskStamp(root), version: () => 0 });

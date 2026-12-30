@@ -542,17 +542,30 @@ test('Y4 [ATTACK]: concurrent forget() during keepAfterSourceChanged() / keepAft
   });
   try {
     const m = makeMemoryEnv();
-    const b = await MemoryBook.open({ vault: m.vault, priv: m.io, vaultPath: env.root, chatFolder: 'Crosscheck' });
+    // Holds Keep's confirming save (the first one with nothing left pending), so Forget lands there every time.
+    let armed = false, held = false, reached = () => {}, release = () => {};
+    const atCommit = new Promise<void>(r => { reached = r; }), released = new Promise<void>(r => { release = r; });
+    const io = { ...m.io, write: async (n: string, t: string) => {
+      if (armed && n === 'memory-records.json' && !(JSON.parse(t).memories as { pending?: boolean }[]).some(x => x.pending)) {
+        armed = false; held = true; reached(); await released;
+      }
+      await m.io.write(n, t);
+    } };
+    const b = await MemoryBook.open({ vault: m.vault, priv: io, vaultPath: env.root, chatFolder: 'Crosscheck' });
     const d = b.draft('Original fact delta.', { kind: 'note', path: 'Notes/KeepRace.md', origin: 'marc' }, env.ctx, 'Original fact delta.');
     assert.equal((await b.approve(d.id, env.ctx)).ok, true);
 
-    // Edit source so anchor is gone -> full scan in keepAfterSourceChanged takes ~600ms
+    // Edit source so the anchored words are gone
     env.writeDisk('Notes/KeepRace.md', pad + '\nChanged words.\n');
     env.finder.changed('Notes/KeepRace.md');
 
+    armed = true;
     const keepPromise = b.keepAfterSourceChanged(d.id, env.ctx);
-    await new Promise(r => setTimeout(r, 20));
-    const forgot = await b.forget(d.id, 'local');
+    await Promise.race([atCommit, keepPromise]);
+    assert.ok(held, 'Keep is at its confirming save');
+    const forgetting = b.forget(d.id, 'local');
+    release();
+    const forgot = await forgetting;
     const kept = await keepPromise;
     console.log('[Y4] concurrent forget() during keepAfterSourceChanged():', { forgot: !!forgot, kept, mems: b.records.file.memories.length });
     // Changed by the build lead's rule 1: every record operation runs in one queue, so an operation started during another runs after it, never inside it.
