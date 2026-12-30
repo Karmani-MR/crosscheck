@@ -63,6 +63,38 @@ test('a late question blocks wider access before saving, not local revocations',
   nothing(rules);
 });
 
+test('late questions leave the recovery lock, damaged files and chat exclusions intact', t => {
+  let stale = false;
+  const { start, world } = setup(t), rules = start(() => { if (stale) throw new Error('restart'); });
+  rules.choose({scope:'whole'});
+  rules.setRemoved('Chat.md',['One.md']);
+  stale = true;
+  rules.setRemoved('Chat.md',['One.md','Two.md']); // taking another note out is safe
+  const bytes = readFileSync(world.file);
+  for (const run of [
+    () => rules.setRemoved('Chat.md',['One.md']),
+    () => rules.renamed('One.md','New.md'),
+    () => rules.renamed('Chat.md','Other.md'),
+  ]) {
+    assert.throws(run,/restart/);
+    assert.deepEqual(readFileSync(world.file),bytes);
+    assert.deepEqual(rules.removed('Chat.md'),['One.md','Two.md']);
+  }
+  writeFileSync(world.file,'{bad');
+  assert.throws(() => rules.retryLoad(),/restart/);
+  assert.equal(rules.choice.scope,'whole');
+  const damaged = start(() => { throw new Error('restart'); });
+  assert.throws(() => damaged.startAgain(),/restart/);
+  assert.equal(readFileSync(world.file,'utf8'),'{bad');
+  assert.deepEqual(readdirSync(world.folder),['notes.json']);
+  fs.renameSync(world.file,world.file+'.aside');
+  const missing = start(() => { throw new Error('restart'); });
+  assert.equal(missing.cleared,MISSING);
+  assert.throws(() => missing.acknowledgeNone(),/restart/);
+  assert.equal(missing.cleared,MISSING);
+  assert.equal(existsSync(world.file),false);
+});
+
 test('nothing is open until a scope is chosen and an AI is allowed', t => {
   const { start, world } = setup(t), rules = start();
   nothing(rules);

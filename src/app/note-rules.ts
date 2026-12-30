@@ -101,10 +101,16 @@ export class NoteRules {
     this.touch();
   }
 
+  /** Unlike initial startup, recovery must not replace the current choices after a sync. */
+  retryLoad() {
+    this.host.checkQuestions?.();
+    this.load();
+  }
+
   /** Only for choices that cannot be read. The damaged file stays, under another name. */
   startAgain() {
     // It may be readable by now, and then nothing is cleared.
-    this.load();
+    this.retryLoad();
     if (this.problem !== UNREADABLE) return;
     let folder: string;
     try { folder = this.host.folder(false); } catch { throw new Error(INACCESSIBLE); }
@@ -202,6 +208,8 @@ export class NoteRules {
   removed(chat: string) { const { removed } = this.shown; return Object.hasOwn(removed, chat) ? [...removed[chat]!] : []; }
   setRemoved(chat: string, paths: string[]) {
     const removed = { ...this.shown.removed };
+    const before = this.removed(chat);
+    if (before.length === paths.length && before.every((path, i) => path === paths[i])) return;
     if (paths.length) removed[chat] = [...new Set(paths)]; else delete removed[chat];
     this.save({ removed });
   }
@@ -232,7 +240,13 @@ const UNCOUNTED = ['always', 'removed', 'leftOut'];
 const closed = (saved: Saved): Saved => ({ ...saved, scope: 'off', folders: [], chats: false, ais: {} });
 
 function widens(saved: Saved, change: Partial<Saved>) {
-  return (change.scope === 'whole' && saved.scope !== 'whole')
+  // Clearing the recovery lock enables a grant. A rename can lose a chat's
+  // previous exclusions too. Adding more notes to leave out is a revocation.
+  const { removed } = change;
+  return Object.hasOwn(change, 'cleared')
+    || (removed && Object.entries(saved.removed).some(([chat, paths]) =>
+      !Object.hasOwn(removed, chat) || paths.some(path => !removed[chat]!.includes(path))))
+    || (change.scope === 'whole' && saved.scope !== 'whole')
     || (change.scope === 'folders' && (!saved.scope || saved.scope === 'off'))
     || change.folders?.some(folder => !saved.folders.includes(folder))
     || (change.chats && !saved.chats) || (change.leftOut === false && saved.leftOut)

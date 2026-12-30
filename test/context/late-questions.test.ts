@@ -22,6 +22,91 @@ function storage() {
     name: () => `note-questions-${(saved as { id: string }).id}.json` };
 }
 
+test('off at startup: first grant checks only question metadata, even before the first load', () => {
+  for (const change of ['none', 'new', 'changed', 'removed', 'load first']) {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'questions-off-')), file = path.join(dir, 'note-questions-late.json');
+    roots.push(dir);
+    if (change === 'changed' || change === 'removed') fs.writeFileSync(file, JSON.stringify(none));
+    const original = fs.readFileSync;
+    let reads = 0, writes = 0;
+    const shelf = withRaw({ notes: () => [], folders: () => [], links: () => ({}), gone: () => [],
+      read: async () => { reads++; return null; }, stamp: () => undefined, version: () => 0 });
+    fs.readFileSync = ((...args: Parameters<typeof original>) => { reads++; return original(...args); }) as typeof original;
+    syncBuiltinESMExports();
+    try {
+      const lists = noteLists({ loadLocalStorage: () => null, saveLocalStorage: () => { writes++; } }, dir);
+      const finder = new Finder(shelf, { save: next => lists.save(next) });
+      const notes = new NotesConnector(finder, shelf, { bounds: () => undefined, current: lists.current,
+        version: () => 0, about: () => ({}), allowed: () => false, always: () => [] });
+      notes.refresh();
+      assert.equal(fs.readdirSync(dir).length, change === 'changed' || change === 'removed' ? 1 : 0);
+      if (change === 'removed') fs.renameSync(file, file + '.old');
+      else if (change !== 'none') fs.writeFileSync(file, JSON.stringify({ open: ['Private'], missing: [] }));
+      const before = fs.readdirSync(dir);
+      if (change === 'load first') assert.throws(() => lists.read([]));
+      assert.equal(notes.needsRestart(), false);
+      assert.equal(notes.ensureQuestionsCurrent(), change === 'none', change);
+      assert.equal(notes.needsRestart(), change !== 'none', change);
+      assert.equal(lists.current(), change === 'none');
+      if (change === 'none') assert.deepEqual(lists.read([]), none);
+      else assert.throws(() => lists.read([]));
+      finder.close();
+      assert.deepEqual([reads, writes, fs.readdirSync(dir)], [0, 0, before]);
+    } finally { fs.readFileSync = original; syncBuiltinESMExports(); }
+  }
+});
+
+test('an unknown startup baseline cannot be replaced by a later load; only a clean restart recovers', () => {
+  for (const when of ['grant first', 'load first', 'failed load then load', 'load first, empty']) {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'questions-unknown-')), file = path.join(dir, 'note-questions-late.json');
+    roots.push(dir);
+    const original = fs.readdirSync, app = storage();
+    let lists: ReturnType<typeof noteLists>;
+    try {
+      fs.readdirSync = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+      syncBuiltinESMExports();
+      lists = noteLists(app, dir);
+      if (when === 'failed load then load') assert.throws(() => lists.read(['Private']));
+    } finally { fs.readdirSync = original; syncBuiltinESMExports(); }
+    const late = when !== 'load first, empty', bytes = JSON.stringify({ open: ['Other', 'Private'], missing: [] });
+    if (late) fs.writeFileSync(file, bytes);
+    const shelf = withRaw({ notes: () => [], folders: () => [], links: () => ({}), gone: () => [],
+      read: async () => null, stamp: () => undefined, version: () => 0 });
+    const finder = new Finder(shelf, { save: lists.save });
+    const notes = new NotesConnector(finder, shelf, { bounds: () => undefined, current: lists.current,
+      version: () => 0, about: () => ({}), allowed: () => false, always: () => [] });
+    if (when !== 'grant first') assert.throws(() => lists.read(['Private']));
+    assert.equal(notes.ensureQuestionsCurrent(), false, when);
+    assert.equal(notes.needsRestart(), true);
+    assert.throws(() => lists.read(['Private']));
+    assert.throws(() => lists.save(none), { message: NOT_SAVED });
+    finder.close();
+    assert.equal(app.loadLocalStorage(), undefined);
+    assert.deepEqual(fs.readdirSync(dir), late ? [path.basename(file)] : []);
+    if (late) assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+    const fresh = noteLists(app, dir);
+    assert.equal(fresh.current(), true);
+    assert.deepEqual(fresh.read(['Private']).open.sort(), late ? ['Other', 'Private'] : []);
+    assert.equal(fresh.current(), true);
+  }
+});
+
+test('a missing plugin directory must become readable and still have no late questions', () => {
+  for (const late of [false, true]) {
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'questions-missing-')), dir = path.join(root, 'plugin');
+    roots.push(root);
+    const lists = noteLists(storage(), dir);
+    assert.equal(lists.current(), false);
+    assert.equal(fs.existsSync(dir), false);
+    fs.mkdirSync(dir);
+    if (late) fs.writeFileSync(path.join(dir, 'note-questions-late.json'), JSON.stringify(none));
+    assert.equal(lists.current(), !late);
+    if (late) assert.throws(() => lists.read([]));
+    else assert.deepEqual(lists.read([]), none);
+    assert.deepEqual(fs.readdirSync(dir), late ? ['note-questions-late.json'] : []);
+  }
+});
+
 /** The replacement is already there at startup. Only a late question tells B what happened. */
 async function pair(pending = false, excluded = ['Private']) {
   const root = fs.mkdtempSync(path.join(tmpdir(), 'question-sync-')), dir = path.join(root, '.cfg'), a = storage(), b = storage();
@@ -29,8 +114,10 @@ async function pair(pending = false, excluded = ['Private']) {
   for (const sub of ['Private', 'Away', '.cfg']) fs.mkdirSync(path.join(root, sub));
   fs.writeFileSync(path.join(root, moved), text);
   fs.writeFileSync(path.join(root, 'Private/New.md'), 'replacement');
-  const source = noteLists(a, dir), lists = noteLists(b, dir);
-  source.save(none); lists.save(pending ? { open: [...excluded], missing: [] } : none);
+  const source = noteLists(a, dir);
+  source.save(none);
+  const lists = noteLists(b, dir);
+  lists.save(pending ? { open: [...excluded], missing: [] } : none);
   const own = path.join(dir, b.name()), foreign = path.join(dir, a.name());
   const shelf = withRaw({ notes: () => [moved, 'Private/New.md'], folders: () => ['Private', 'Away'], links: () => ({}),
     gone: diskLook(root), read: diskReader(root), stamp: diskStamp(root), version: () => 0 });

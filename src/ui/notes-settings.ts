@@ -223,7 +223,7 @@ export class NotesSettings {
       // Another window has the focus now: he is still in the field.
       if (this.field.doc.activeElement === this.field) return;
       this.left = true;
-      const { win, doc } = this.field, soon = () => win.setTimeout(() => { if (this.open) this.finish(); }, 0);
+      const { win, doc } = this.field, soon = () => win.setTimeout(() => { if (this.open && this.left) this.finish(); }, 0);
       // A press ends in what it was for. If that closes the settings, he has not finished here.
       if (this.pressed) doc.addEventListener('pointerup', soon, { once: true }); else soon();
     });
@@ -247,10 +247,15 @@ export class NotesSettings {
     if (!text) return;
     const tree = this.notes.tree(), path = !tree.folders.includes(text) && tree.notes.includes(`${text}.md`) ? `${text}.md` : text;
     if (!readable(path, tree)) { this.fieldError.setText(`${quoted(text)} doesn't clearly name a folder or note, so it would protect nothing. Type the name as Obsidian shows it.`); return; }
+    this.leaving = '';
     if (this.exclude(path)) this.draft.exclude = this.field.value = '';
     this.typed();
   }
-  private exclude(path: string) { this.say(this.notes.choose({ excluded: [...new Set([...this.notes.get().choice.excluded, path])] })); this.draw(); return this.notes.get().choice.excluded.includes(path); }
+  private exclude(path: string) {
+    const done = this.say(this.notes.choose({ excluded: [...new Set([...this.notes.get().choice.excluded, path])] }));
+    this.draw();
+    return done && this.notes.get().choice.excluded.includes(path);
+  }
 
   private excluded(entries: string[], guarded: string[], asked: Question[], cleared: string) {
     const { excluded: el } = this.parts;
@@ -276,7 +281,12 @@ export class NotesSettings {
     const folder = this.notes.get().choice.excluded.find(it => sameForm(it, entry + '/') && !sameForm(it, entry));
     const moved = folder ? ` "${folder}" still protects the folder, but AIs may now use notes moved out of it.` : '';
     setting.descEl.createDiv({ cls: replaced ? '' : 'crosscheck-error', text: text + moved, attr: { 'data-cc': 'notes-warning' } });
-    setting.addButton(b => b.setButtonText('Remove').setWarning().setDisabled(this.busy).onClick(() => { if (Date.now() - from < LOOK) return; this.leaving = ''; run(); }));
+    setting.addButton(b => b.setButtonText('Remove').setWarning().setDisabled(this.busy).onClick(() => {
+      if (Date.now() - from < LOOK || !b.buttonEl.isConnected) return;
+      this.leaving = '';
+      // A valid draft redraws this warning. Its old press cannot remove anything too.
+      if (this.finish() && b.buttonEl.isConnected) run(); else this.draw();
+    }));
     setting.addButton(b => b.setButtonText('Keep').setDisabled(this.busy).onClick(() => this.leave('')));
   }
 
@@ -316,7 +326,7 @@ export class NotesSettings {
       for (const path of places.slice(0, FEW)) el.createEl('li', { text: /\.md$/i.test(path) ? shown(path) + (why === 'note' ? ' (note)' : '') : `The whole folder "${path}"` });
       if (places.length > FEW) el.createEl('li', { text: `and ${places.length - FEW} more` });
     }
-    if (this.leaving === entry) { this.warn(setting, entry, () => { if (this.finish()) void this.answer(notes.giveUp(question)); else this.draw(); }, over && !!excluded.length); return; }
+    if (this.leaving === entry) { this.warn(setting, entry, () => void this.answer(notes.giveUp(question)), over && !!excluded.length); return; }
     const confirm = why !== 'unreadable' && why !== 'note' && !over;
     if (places.length) line(adds ? `Correct also excludes ${places.length > 1 ? 'these places' : 'this place'}${unknown ? ', but you still have to answer' : ''}.` : `Correct excludes ${places.length > 1 ? 'these places' : 'this place'} instead${now.includes(entry) ? `, and keeps ${name}` : ''}.`);
     if (confirm && (unknown || places.length)) line(unknown ? 'Confirm only if the AIs you allowed may use what is gone.' : `If you confirm, the AIs you allowed can use notes in ${places.length > 1 ? 'these places' : quoted(places[0]!)}.`);

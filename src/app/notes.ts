@@ -117,7 +117,7 @@ export class VaultNotes implements Notes {
   subscribe(changed: () => void) { this.listeners.add(changed); return () => { this.listeners.delete(changed); }; }
   choose(change: Parameters<Notes['choose']>[0]) { return attempt(() => this.rules.choose(change)); }
   startAgain() { return attempt(() => this.rules.startAgain()); }
-  retryLoad() { return attempt(() => this.rules.load()); }
+  retryLoad() { return attempt(() => this.rules.retryLoad()); }
   saveAgain() { return attempt(() => this.rules.saveAgain()); }
   acknowledgeNone() { return attempt(() => this.rules.acknowledgeNone()); }
 

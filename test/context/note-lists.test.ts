@@ -114,8 +114,10 @@ test('a write that fails at any step leaves the question open, says no path, and
   }
   // The lists themselves: what failed does not count in memory either, whatever was there before.
   for (const [what, fail] of steps) for (const before of [undefined, { open: ['Private'], missing: ['Letters'] }]) {
-    const app = computer(), lists = noteLists(app, app.folder), excluded = ['Private', 'Letters'];
-    if (before) lists.save(before); else { fs.writeFileSync(path.join(app.folder, 'note-questions-00000000-0000-4000-8000-000000000000.json'), 'x'); lists.read(excluded); }
+    const app = computer(), excluded = ['Private', 'Letters'];
+    if (!before) fs.writeFileSync(path.join(app.folder, 'note-questions-00000000-0000-4000-8000-000000000000.json'), 'x');
+    const lists = noteLists(app, app.folder);
+    if (before) lists.save(before); else lists.read(excluded);
     const undo = fail(app);
     try { assert.throws(() => lists.save({ open: [], missing: ['Private'] }), (error: Error) => error.message === NOT_SAVED && error.cause === undefined && !/[\\/]|EACCES/.test(String(error.stack).split('\n')[0]!), what); } finally { undo(); }
     // The question is as before, and no confirmation counts that the new lists had no more. Without a file of its own he was asked about everything.
@@ -168,21 +170,23 @@ test('a damaged or unreadable file asks about every exclusion and gives out noth
     assert.deepEqual(app.lists(), { open: ['Letters'], missing: [] });
     await closed(start(app, { ...files }, undefined, excluded), ['Letters']);
   }
-  // A folder that cannot be listed: nothing may be used, and nothing is written over a file nobody read. Once it can be, he is asked about everything.
+  // If the startup listing failed, even recovery cannot establish what was there before.
   const app = start().app, text = '{"open":["Old/Diary "],"missing":["Private"]}', undo = failing('readdirSync', refuse);
   fs.writeFileSync(app.file(), text);
   let it;
   try {
     it = start(app, { ...files }, undefined, excluded);
-    // The screen can tell this from a question and from nothing found.
+    assert.equal(it.lists.current(), false);
+    // This legacy fixture has no current hook. It must still report the unreadable folder.
     await closed(it, [], undefined, 'plugin-folder');
+    assert.deepEqual((await it.notes.find(CODEX, asking)).notes, []);
     assert.equal(fs.readFileSync(app.file(), 'utf8'), text);
   } finally { undo(); }
-  // Any look tries again, also a search.
-  await it.notes.find(CODEX, asking);
-  assert.deepEqual(app.lists().open.filter(one => excluded.includes(one)), excluded);
-  await closed(it, it.asks());
-  for (const one of excluded) assert.ok(it.asks().includes(one));
+  assert.deepEqual((await it.notes.find(CODEX, asking)).notes, []);
+  assert.equal(it.lists.current(), false);
+  await closed(it, [], undefined, 'plugin-folder');
+  assert.equal(fs.readFileSync(app.file(), 'utf8'), text);
+  await closed(start(app, { ...files }, undefined, excluded), ['Old/Diary ']);
 });
 
 test('without an ID and without any file it is the first day, which asks about an exclusion that names nothing', async () => {
@@ -782,6 +786,7 @@ function shared(...lists: string[][]) {
     return { app, excluded, save, start: () => { on = noteLists(app, folder); return sorted(open()); }, open, ask: (entry: string) => { save([...open(), entry]); }, answer: (entry: string) => { save(open().filter(one => one !== entry)); } };
   });
   for (const one of all) one.save([]);
+  for (const one of all) one.start(); // Everyone starts with all the initial files already present.
   return all;
 }
 
