@@ -18,6 +18,13 @@ export class Records {
   async stop(id: string) {
     this.file.memories = this.file.memories.filter(m => m.id !== id);
     this.stopped.add(id);
+    // Another window may have written the list too: what is on disk is kept. A list that can't be read is never written over.
+    const raw = await this.io.read(STOPPED);
+    if (raw !== null) {
+      const a: unknown = JSON.parse(raw);
+      if (!Array.isArray(a) || !a.every(x => typeof x === 'string')) throw new Error('stopped-unreadable');
+      for (const x of a) this.stopped.add(x);
+    }
     await this.io.write(STOPPED, JSON.stringify([...this.stopped]));
   }
   static async open(io: PrivateIO, vaultPath: string, folder: string) {

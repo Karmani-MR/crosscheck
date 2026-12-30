@@ -90,3 +90,28 @@ test('Approve whose commit (second save) never answers: pending now and after a 
 
 // sourceRemoved with a never-answering records file, and its restart case, are covered with real sources in
 // review-3a1162c0-attack (Y5) and review-96f1ee85-attack (P3).
+
+test('sourceRemoved pauses the moment it is reported, before it waits its turn, and even if the records file never answers', async () => {
+  const f = fakes(); f.files.set('N.md', 'From N.');
+  const nctx = { ...ctx, standing: (p: string) => f.files.has(p) ? 'yes' : 'missing', openForUser: (p: string) => f.files.has(p) ? { text: f.files.get(p)!, print: 'p1' } : undefined, stillForUser: (p: string, pr: string) => f.files.has(p) && pr === 'p1' ? undefined : 'changed' };
+  const b = await open(f);
+  const d = b.draft('From N.', { kind: 'note', path: 'N.md', origin: 'marc' }, nctx as never, 'From N.');
+  const r = await b.approve(d.id, nctx as never);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const u = await b.usable(nctx as never); assert.equal(u.memories.length, 1);
+  f.hang.add(RECORDS);
+  const p = b.sourceRemoved('N.md');
+  assert.equal(b.stillUsable(u.memories, nctx as never, u.prints).memories.length, 0, 'stopped before the queue gets to it');
+  assert.deepEqual(await p, [d.id]);
+  assert.equal(b.records.file.memories[0]!.paused, true);
+});
+
+test('Forget stops at once, before it waits its turn; a card for that id can no longer be approved', async () => {
+  const f = fakes(); const { b, d, u } = await oneMemory(f);
+  f.hang.add('trash');
+  const p = b.forget(d.id, 'local');
+  assert.equal(b.stillUsable(u.memories, ctx, u.prints).memories.length, 0, 'stopped before the queue gets to it');
+  await p;
+  const again = await b.approve(d.id, ctx);
+  assert.equal(again.ok, false);
+});

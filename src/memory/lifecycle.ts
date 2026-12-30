@@ -105,8 +105,17 @@ export class MemoryBook {
     this.approving.add(draftId);
     return this.serial(() => this._approve(draftId, ctx)).finally(() => this.approving.delete(draftId));
   }
-  forget(id: string, deleted: DeletedFiles) { return this.serial(() => this._forget(id, deleted)); }
-  sourceRemoved(path: string) { return this.serial(() => this._sourceRemoved(path)); }
+  /** Forgotten in this session: stopped the moment Forget is pressed, before it waits its turn. Never cleared. */
+  private halted = new Set<string>();
+  /** Memories whose source was just removed: paused the moment it's reported, until the pause is recorded. */
+  private pausing = new Map<string, number>();
+  private stoppedNow(id: string) { return this.halted.has(id) || this.pausing.has(id); }
+  forget(id: string, deleted: DeletedFiles) { this.halted.add(id); this.drafts.delete(id); return this.serial(() => this._forget(id, deleted)); }
+  sourceRemoved(path: string) {
+    const ids = path ? this.records.file.memories.filter(m => m.source.kind !== 'typed' && m.source.path === path).map(m => m.id) : [];
+    for (const id of ids) this.pausing.set(id, (this.pausing.get(id) ?? 0) + 1);
+    return this.serial(() => this._sourceRemoved(path)).finally(() => { for (const id of ids) { const n = this.pausing.get(id)! - 1; if (n) this.pausing.set(id, n); else this.pausing.delete(id); } });
+  }
   keepAfterSourceRemoved(id: string, ctx: GateCtx) { return this.serial(() => this._keepAfterSourceRemoved(id, ctx)); }
   keepAfterSourceChanged(id: string, ctx: GateCtx) { return this.serial(() => this._keepAfterSourceChanged(id, ctx)); }
   reapprovalCard(id: string, ctx: Context) { return this.serial(() => this._reapprovalCard(id, ctx)); }
@@ -188,6 +197,7 @@ export class MemoryBook {
   private async _approve(draftId: string, ctx?: Context): Promise<Approved> {
     const d = this.drafts.get(draftId);
     if (!d) return { ok: false, why: 'already-settled' };
+    if (this.halted.has(d.id) || (d.replaces && this.halted.has(d.replaces))) { this.drafts.delete(draftId); return { ok: false, why: 'memory-gone' }; }
     if (this.records.broken) return { ok: false, why: 'records-unreadable' };
     if (ctx) this.checks(d, ctx);
     if (d.refused) return { ok: false, why: d.refused };
@@ -226,7 +236,10 @@ export class MemoryBook {
     this.records.put(rec);
     try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved, keep)); }
     catch (e) { this.records.restore(rec.id, before); this.drafts.set(d.id, d); throw e instanceof Error && e.message === IN_FLIGHT ? e : new Error('write-failed'); }
-    try { await this.records.change(rec.id, before); } catch (e) { this.drafts.set(d.id, d); throw e instanceof Error && (e.message === 'unconfirmed' || e.message === IN_FLIGHT) ? e : new Error('write-failed'); }
+    // Forget pressed while this waited: it is not committed.
+    let done: 'saved' | 'undone';
+    try { done = await this.records.change(rec.id, before, () => !this.halted.has(rec.id)); } catch (e) { this.drafts.set(d.id, d); throw e instanceof Error && (e.message === 'unconfirmed' || e.message === IN_FLIGHT) ? e : new Error('write-failed'); }
+    if (done === 'undone') return { ok: false, why: 'memory-gone' };
     return { ok: true, memory: { id: rec.id, path: rec.path, text: normalize(d.text), record: rec }, remains: old ? WHAT_REMAINS : [] };
   }
 
@@ -283,7 +296,7 @@ export class MemoryBook {
   /** Marc's answer "keep it". A left-out source can't be kept; a source that's back just unpauses; a gone one is kept without it. */
   private async _keepAfterSourceRemoved(id: string, ctx: GateCtx): Promise<'kept' | 'source-back' | 'excluded' | 'missing'> {
     const m = this.records.file.memories.find(r => r.id === id);
-    if (!m || m.source.kind === 'typed' || m.pending) return 'missing';
+    if (!m || m.source.kind === 'typed' || m.pending || this.halted.has(m.id)) return 'missing';
     // He is answering 'keep it without the source', so a gone source counts here. Its words must still be there if it is back.
     const g = await this.gate(m.source, ctx, { keptWithoutSource: true, anchor: m.anchor, id: m.id });
     // Right before the change, nothing awaited after: a source that's back must still be what was opened; a gone one must still be gone, with no late question.
@@ -291,15 +304,15 @@ export class MemoryBook {
     const back = !g.gone;
     const before = this.records.one(m.id);
     delete m.paused; if (!back) m.keptWithoutSource = true; else delete m.keptWithoutSource;
-    await this.records.change(m.id, before); return back ? 'source-back' : 'kept';
+    if (await this.records.change(m.id, before, () => !this.stoppedNow(m.id)) === 'undone') return 'missing'; return back ? 'source-back' : 'kept';
   }
   /** Marc keeps a memory whose source words changed: it stops watching those words. */
   private async _keepAfterSourceChanged(id: string, ctx: GateCtx) {
-    const m = this.records.file.memories.find(r => r.id === id); if (!m || m.pending) return false;
+    const m = this.records.file.memories.find(r => r.id === id); if (!m || m.pending || this.halted.has(m.id)) return false;
     // The source must still be usable now; only the watched words are let go.
     const g = await this.gate(m.source, ctx, { keptWithoutSource: m.keptWithoutSource, anchor: m.anchor, id: m.id, changedOk: true });
     if (!g.ok || !g.final()) return false;
-    const before = this.records.one(m.id); delete m.anchor; await this.records.change(m.id, before); return true;
+    const before = this.records.one(m.id); delete m.anchor; if (!g.gone) delete m.keptWithoutSource; await this.records.change(m.id, before, () => !this.stoppedNow(m.id)); return true;
   }
   /** Whether a paused memory's source is back, for the row's wording. */
   private async _sourceIsBack(id: string, ctx: Pick<Context, 'standing'>) { const m = this.records.file.memories.find(r => r.id === id); return !!m && m.source.kind !== 'typed' && (await limit(Promise.resolve(ctx.standing(m.source.path)), this.fileMs, 'standing').catch(() => 'no')) === 'yes'; }
@@ -321,6 +334,7 @@ export class MemoryBook {
   }
   /** One press confirms one memory, only if the note still says exactly what Marc was shown and passes the checks. */
   private async _reapprove(id: string, shownText: string, ctx: Context): Promise<{ ok: boolean; why?: string }> {
+    if (this.halted.has(id)) return { ok: false, why: 'missing' };
     const card = await this._reapprovalCard(id, ctx);
     if (!card) return { ok: false, why: 'missing' };
     if (normalize(card.text) !== normalize(shownText)) return { ok: false, why: 'changed-since-shown' };
@@ -340,7 +354,7 @@ export class MemoryBook {
       try { await this.vault.write(m.path, renderNote(card.text, card.sourceLabel, m.approved, foreignProperties(note))); }
       catch (e) { this.records.restore(m.id, before); throw e instanceof Error && e.message === IN_FLIGHT ? e : new Error('write-failed'); }
     }
-    await this.records.change(m.id, before); return { ok: true };
+    if (await this.records.change(m.id, before, () => !this.halted.has(m.id)) === 'undone') return { ok: false, why: 'missing' }; return { ok: true };
   }
 
   /** Memories that may be used now, and those that need Marc first. A note without a matching record is never used. */
@@ -397,7 +411,8 @@ export class MemoryBook {
     }
     out = last();
     for (const m of [...out.memories]) if (failed.has(m.id)) { out.memories.splice(out.memories.indexOf(m), 1); out.paused.push({ id: m.id, path: m.path, why: 'source-excluded' }); }
-    return { memories: out.memories, needsApproval: [...needsApproval, ...out.paused], prints };
+    // A memory Marc forgot while this ran is not listed as needing him.
+    return { memories: out.memories, needsApproval: [...needsApproval, ...out.paused].filter(n => !n.id || !this.halted.has(n.id)), prints };
   }
   /**
    * Answers at once and reads nothing: keeps only memories whose source may still be used and is what was opened,
@@ -408,7 +423,7 @@ export class MemoryBook {
     for (const m of memories) {
       // Still a memory now: not forgotten, paused, re-worded or moved since usable(), and the records are readable.
       const rec = this.records.file.memories.find(r => r.id === m.id);
-      const current = !this.records.broken && !!rec && !rec.pending && (!rec.paused || unpausing.has(rec.id)) && rec.hash === m.record.hash && rec.hash === this.records.hash(m.text)
+      const current = !this.records.broken && !!rec && !rec.pending && !this.stoppedNow(m.id) && (!rec.paused || unpausing.has(rec.id)) && rec.hash === m.record.hash && rec.hash === this.records.hash(m.text)
         && (rec.confirmedIn ? rec.confirmedIn === this.here : !this.records.moved(this.vaultPath, this.folder)) && rec.path === m.path;
       const s = m.record.source, print = prints.get(m.id);
       const ok = current && (s.kind === 'typed' || (!ctx.excluded(s.path) && (print !== undefined ? ctx.stillForUser(s.path, print) === undefined : rec!.keptWithoutSource === true && ctx.stillMissing(s.path))));
