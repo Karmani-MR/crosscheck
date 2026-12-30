@@ -5,7 +5,8 @@ import { MEMORY_SUBFOLDER, memoryFolder } from './paths';
 import { judge, opening } from '../context/gate';
 import { mayRemember, plain } from './context-adapter';
 /** The selected lines, as plain text, for keyed hashes that notice when the source's words change. */
-export const anchorLines = (t: string) => t.split(/\r?\n|\r/).map(plain).filter(x => x.length > 0);
+/** The selected words as plain text; only a keyed hash and their length are stored. */
+export const anchorText = (t: string) => plain(t.replace(/\r\n?|\n/g, ' ')).toLowerCase();
 import { foreignProperties, hasOptOut, isMemoryNote, noteBody, noteName, renderNote } from './note';
 import { Records, normalize, type PrivateIO } from './records';
 import type { Memory, MemoryRecord, Source } from './types';
@@ -137,7 +138,7 @@ export class MemoryBook {
     const approved = this.now().toISOString();
     const rec: MemoryRecord = old
       ? { ...old, path: this.currentPath(old), hash: this.records.hash(d.text), approved, confirmedIn: this.here }
-      : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here, anchor: d.selection ? anchorLines(d.selection).map(x => this.records.hash(x)) : undefined };
+      : { id: d.id, path: `${this.folder}/${noteName(d.id)}`, hash: this.records.hash(d.text), source: d.source, scope: null, approved, confirmedIn: this.here, anchor: d.selection && anchorText(d.selection) ? { hash: this.records.hash(anchorText(d.selection)), length: anchorText(d.selection).length } : undefined };
     try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved, keep)); }
     catch { this.drafts.set(d.id, d); throw new Error('write-failed'); }
     this.records.file.memories = [...this.records.file.memories.filter(m => m.id !== rec.id), rec];
@@ -235,11 +236,12 @@ export class MemoryBook {
           if (s === 'yes') {
             const o = await ctx.openForUser(rec.source.path); out = !o || sourceOptedOut(o.text, ctx.parseYaml);
             // The words it came from must still be in the source; an edit elsewhere changes nothing.
-            if (!out && o && rec.anchor?.length) {
-              const have = new Set(anchorLines(o.text).map(x => this.records.hash(x)));
-              const lines = o.text.split(/\r?\n|\r/).map(plain);
-              const joined = this.records.hash(lines.join(' '));
-              if (!rec.anchor.every(h => have.has(h)) && !have.has(joined)) { needsApproval.push({ id: rec.id, path: rec.path, why: 'source-changed' }); continue; }
+            if (!out && o && rec.anchor) {
+              // Still there if any stretch of the source's plain text, of the same length, has the same keyed hash.
+              const src = anchorText(o.text), n = rec.anchor.length, want = rec.anchor.hash;
+              let found = false;
+              for (let k = 0; k + n <= src.length && !found; k++) found = this.records.hash(src.slice(k, k + n)) === want;
+              if (!found) { needsApproval.push({ id: rec.id, path: rec.path, why: 'source-changed' }); continue; }
             }
           }
         }

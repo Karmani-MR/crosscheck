@@ -19,7 +19,7 @@ export interface MemoryRecord {
   /** Marc chose to keep it after its source was deleted. */
   keptWithoutSource?: boolean;
   /** Keyed hashes of the source lines it came from, so an edit to those words pauses it. */
-  anchor?: string[];
+  anchor?: { hash: string; length: number };
 }
 export interface ForgottenRecord { sourceHash: string; forgotten: string }
 export interface RecordFile { version: 1; vaultPath: string; folder: string; memories: MemoryRecord[]; forgotten: ForgottenRecord[] }

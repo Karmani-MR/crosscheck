@@ -459,7 +459,7 @@ test('with the connector\'s standing(), memory reads no source note itself', asy
   const { b, f } = await book(); f.files.set('N.md', 'n');
   const m = await remember(b, 'From N.', { kind: 'note', path: 'N.md', origin: 'marc' });
   const reads: string[] = []; const read = f.vault.read; f.vault.read = async p => { reads.push(p); return read(p); };
-  assert.equal((await b.usable({ ...ctx, standing: () => 'yes', openForUser: () => ({ text: 'n' }) })).memories.length, 1);
+  assert.equal((await b.usable({ ...ctx, standing: () => 'yes', openForUser: () => ({ text: 'From N.' }) })).memories.length, 1);
   assert.ok(!reads.includes('N.md'));
   assert.deepEqual((await b.usable({ ...ctx, standing: () => 'excluded' })).needsApproval.map(n => n.why), ['source-excluded']);
   assert.deepEqual((await b.usable({ ...ctx, standing: () => 'missing' })).needsApproval.map(n => n.why), ['paused']);
@@ -534,4 +534,12 @@ test('two approvals at once on a correction write once', async () => {
 test('full-width letters and .. still count as the memory folder', () => {
   assert.equal(isMemoryPath('\uFF23rosscheck/Memory/x.md', 'Crosscheck'), true);
   assert.equal(isMemoryPath('A/../Crosscheck/Memory/x.md', 'Crosscheck'), true);
+});
+test('part of a line can be remembered; it pauses only when those words change', async () => {
+  const { b, f } = await book(); f.files.set('P.md', 'Meeting notes: Marc prefers **morning** meetings, usually.');
+  await remember(b, 'Marc prefers morning meetings', { kind: 'note', path: 'P.md', origin: 'marc' });
+  f.files.set('P.md', 'Edited notes: Marc prefers morning meetings, always.');
+  assert.equal((await b.usable(ctx)).memories.length, 1);
+  f.files.set('P.md', 'Edited notes: Marc prefers evening meetings.');
+  assert.deepEqual((await b.usable(ctx)).needsApproval.map(n => n.why), ['source-changed']);
 });

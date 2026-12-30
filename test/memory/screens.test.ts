@@ -126,7 +126,7 @@ test('a source that comes back is used again; a gone one needs Keep', async () =
   assert.equal((await b.usable(ctx)).memories.length, 1, 'allowed again: used');
   f.files.delete('N.md');
   const rows = await reapprovalList(b, ctx); assert.equal(rows[0]!.why, 'Its source note was deleted. Choose whether to keep it.');
-  f.files.set('N.md', 'n'); assert.equal((await b.usable(ctx)).memories.length, 1, 'restored: used');
+  f.files.set('N.md', 'Fact from N.'); assert.equal((await b.usable(ctx)).memories.length, 1, 'restored: used');
 });
 
 // From the Privacy Reviewer's check of 7c07162.
