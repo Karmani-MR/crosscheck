@@ -41,7 +41,8 @@ export function guard(g: Guarded) {
 }
 
 /** What the button looked like when the press began. */
-export type Look = 'stop' | 'talk';
+/** 'off' is a Talk button shown disabled, for example while the words are still being written. */
+export type Look = 'stop' | 'talk' | 'off';
 export type PressAction = 'finish' | 'start' | 'redraw' | 'ignore';
 
 /** Which input began a press. */
@@ -51,32 +52,37 @@ export type Input = 'pointer' | 'key';
  * Decides a press on one rule.
  * 1. If this chat's recording is live, any press that began on Stop, or lands on Stop, stops it at once.
  * 2. A new recording starts only from a gesture whose own pointerdown or keydown came while the button showed Talk,
- *    after it last became Talk. A click with no matching down (assistive) starts only if the button shows Talk and has for `settle` ms.
- * Downs are kept per pointer id and per key, and dropped when that gesture completes. Nothing expires into a start.
+ *    after it last became Talk (the same draw epoch). A click with no matching down (assistive) starts only on Talk, and not within
+ *    `settle` ms of a Stop press. Downs are kept per pointer id and per key, and dropped when that gesture completes. Nothing expires into a start.
  */
-export function pressGate(settle = 300) {
-  type Down = { look: Look; at: number };
+export function pressGate(settle = 300, clock: () => number = () => performance.timeOrigin + performance.now()) {
+  // Validity of a down is a draw epoch, not a time, so windows with different clocks can't disagree.
+  type Down = { look: Look; epoch: number };
   const downs = new Map<string, Down>();
   const name = (input: Input, id: number) => `${input}:${id}`;
-  let talkSince = -Infinity, showsTalk = true;
+  let epoch = 0, showsTalk = true, stopPress = -Infinity;
   return {
-    /** The button's look after each draw. Turning into Talk starts a new period. */
-    drawn(look: Look, now: number) { if (look === 'talk' && !showsTalk) talkSince = now; showsTalk = look === 'talk'; },
-    down(input: Input, look: Look, id: number, now: number) { downs.set(name(input, id), { look, at: now }); },
+    /** The button's look after each draw. Turning into Talk starts a new epoch. */
+    drawn(look: Look) { if (look === 'talk' && !showsTalk) epoch++; showsTalk = look === 'talk'; },
+    down(input: Input, look: Look, id: number) { downs.set(name(input, id), { look, epoch }); },
     /** That gesture is over, with no click from it. */
     abandon(input: Input, id: number) { downs.delete(name(input, id)); },
     has(input: Input, id: number) { return downs.has(name(input, id)); },
-    decide(now: number, shown: Look, listening: boolean, clicks: number, by?: Input, id?: number): PressAction {
+    decide(shown: Look, listening: boolean, clicks: number, by?: Input, id?: number): PressAction {
       const key = by && id !== undefined ? name(by, id) : undefined;
       const own = key ? downs.get(key) : undefined;
       if (key) downs.delete(key);
-      if (listening) return shown === 'stop' || own?.look === 'stop' ? 'finish' : 'redraw';
-      if (shown === 'stop' || own?.look === 'stop') return 'redraw';
+      const stop = shown === 'stop' || own?.look === 'stop';
+      if (stop) stopPress = clock();
+      if (listening) return stop ? 'finish' : 'redraw';
+      if (stop) return 'redraw';
       if (clicks > 1) return 'ignore';
-      if (own) return own.look === 'talk' && own.at >= talkSince ? 'start' : 'ignore';
+      // Only a down on an enabled Talk, in this Talk epoch, may start. A press that began disabled never starts.
+      if (own) return own.look === 'talk' && own.epoch === epoch ? 'start' : 'ignore';
       // A pointer click with no down of its own never starts.
       if (by === 'pointer') return 'ignore';
-      return showsTalk && now - talkSince >= settle ? 'start' : 'ignore';
+      // A click with no down (assistive) starts on Talk, unless it follows a Stop press within `settle` ms on one shared clock.
+      return showsTalk && clock() - stopPress >= settle ? 'start' : 'ignore';
     },
   };
 }
