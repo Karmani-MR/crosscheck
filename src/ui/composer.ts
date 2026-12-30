@@ -407,8 +407,7 @@ export class Composer extends Component {
   }
 
   /** Only after a press: whoever types is not moved. */
-  private bringIntoSight() {
-    const top = [this.notice, this.packetNote].find(el => el.isShown());
+  private bringIntoSight(top = [this.notice, this.packetNote].find(el => el.isShown())) {
     if (top) this.el.scrollTop += top.getBoundingClientRect().top - this.el.getBoundingClientRect().top - 10;
   }
 
@@ -527,6 +526,7 @@ export class Composer extends Component {
   private async deliver(asEdited: boolean, again = false): Promise<void> {
     const { draft } = this, { store } = this.host, ask = this.ask(), { seen, edit, spoken } = draft;
     const shown = this.previewOpen ? this.packetText.value : undefined, unseen = this.looked === draft.unseen ? undefined : draft.unseen;
+    const to = () => store.get().providers.find(p => p.id === ask.provider), before = to(), pressedFor = recipient(before);
     let built: Result<Packet>;
     // Again if the page got a new name meanwhile.
     do { ask.path = this.path; built = await store.preview(ask); } while (ask.path !== this.path);
@@ -535,7 +535,7 @@ export class Composer extends Component {
 
     const packet = built.value, text = edit?.text ?? packet.text, stale = !!edit && edit.from !== packet.text;
     // Nothing is waited for from here until the store has the text.
-    const state = hiddenState(packet, ask, store.get().providers.find(p => p.id === ask.provider), edit?.text);
+    const state = hiddenState(packet, ask, to(), edit?.text);
     const holds = state && !(this.onScreen && this.confirmed === state) ? hiddenIn(packet, edit?.text) || 'The text holds characters that do not show.' : '';
     const other = edit && !same(shown, text) ? 'This is the text as you edited it. Check it, then send.'
       : !edit && !same(shown ?? seen?.text ?? text, text) ? changedSince(whatChanged(seen, { ...ask, text }))
@@ -554,6 +554,8 @@ export class Composer extends Component {
       else if (at === this && !again && same(this.packetText.value, text)) { this.looked = draft.unseen; this.confirmed = state; }
       return;
     }
+    // The text was built for whoever was set at the press. From here on the store keeps to that.
+    if (recipient(to()) !== pressedFor) { this.refuse(`The settings of ${before?.name} changed after you pressed Send, so your question was not sent.`); return; }
     const result = await store.send({ ...ask, packet: text, seen: !!edit || shown !== undefined || !!seen });
     if (!result.ok) { this.refuse(result.message); return; }
     // Anything typed while the question was being saved stays.
@@ -579,6 +581,7 @@ export class Composer extends Component {
     const at = this.nowAt();
     if (!at) { this.tellAway(message); return; }
     at.warn(message);
+    at.bringIntoSight(at.error);
   }
 
   /** Opens the text and says why it was not sent yet. */
@@ -638,6 +641,9 @@ function hiddenState(packet: Packet, ask: Ask, to: ProviderView | undefined, edi
   if (!lines.length) return '';
   return JSON.stringify([ask.provider, ask.model, to?.file, to?.where, to?.own, edited ?? [rest({ text, question: ask.question }), packet.invisible, lines]]);
 }
+
+/** Everything in the settings that decides who gets a question and how. */
+const recipient = (to: ProviderView | undefined) => JSON.stringify([to?.id, to?.file, to?.model, to?.memory?.used, to?.where, to?.own]);
 
 const changedSince = (what: 'AI' | 'chat' | 'question') => `The ${what} changed, so the text did too. Check it, then send.`;
 /** A long name loses its middle, so that its ending, such as "(added)", stays in sight. */

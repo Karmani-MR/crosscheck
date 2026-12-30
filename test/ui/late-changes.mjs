@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { fakeServer } from '../fixtures/fake-server.mjs';
 import { manifest, open, root, wait } from '../obsidian/harness.mjs';
 
 const box = mkdtempSync(path.join(tmpdir(), 'late-test-')), script = path.join(box, 'script.json'), log = path.join(box, 'log');
@@ -18,10 +20,11 @@ const given = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slic
 const cc = name => page.locator(`.workspace-leaf.mod-active [data-cc="${name}"]:visible`).first();
 /** Longer than the moment in which Send is ignored because the text has just changed. */
 const read = () => wait(1100);
-const inSight = name => cc(name).evaluate(el => {
+const visible = at => at.evaluate(el => {
   const a = el.getBoundingClientRect(), b = el.closest('.crosscheck-composer').getBoundingClientRect();
   return a.height > 0 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1;
 });
+const inSight = name => visible(cc(name));
 
 const tags = [...'abcdef'.repeat(6)].map(c => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('');
 const joined = '👨🏾‍💻 🏳️‍🌈 4️⃣ می\u200cنویسم क्\u200dष';
@@ -66,7 +69,7 @@ async function attempt(name, run) {
     console.log('ok  ', name);
   } catch (error) {
     failed.push(name);
-    console.log('FAIL', name, '\n     ', String(error.message).split('\n').filter(Boolean).slice(0, 3).join(' '));
+    console.log('FAIL', name, '\n     ', String(error.message).split('\n').filter(Boolean).slice(0, 12).join(' '));
   } finally { await page.evaluate(() => window.release?.()); }
 }
 const nothingSent = async (before, what) => { await read(); assert.equal(given().length, before, `${what} sent something`); };
@@ -264,6 +267,108 @@ try {
     await page.keyboard.press('Enter');
     await sentOnce(sent, text, file);
   });
+  // Between the press and the run, somebody changes who would get it.
+  const tool = path.join(root, 'test/fixtures/fake-tool.mjs'), second = path.join(box, 'second.mjs');
+  writeFileSync(second, `#!/usr/bin/env node\nprocess.env.FAKE_TOOL_LOG += '.second';\nawait import(${JSON.stringify(pathToFileURL(tool).href)});\n`, { mode: 0o755 });
+  const servers = [await fakeServer(), await fakeServer()];
+  /** How many questions each of them was given so far. */
+  const lines = file => existsSync(file) ? readFileSync(file, 'utf8').split('\n').length - 1 : 0;
+  const reached = () => ({ 'first tool': lines(log), 'second tool': lines(`${log}.second`), 'first server': servers[0].asked.length, 'second server': servers[1].asked.length });
+  const since = then => Object.entries(reached()).flatMap(([who, count]) => Array(count - then[who]).fill(who));
+  const inStore = (act, arg) => page.evaluate(([id, act, arg]) => (0, eval)(`(${act})`)(window.app.plugins.plugins[id].store, arg), [manifest.id, String(act), arg]);
+  /** Holds what a press starts, at one of its waits. */
+  const HOLD = {
+    'while the text is built': store => {
+      const { preview } = store;
+      window.saving = false;
+      store.preview = async ask => { store.preview = preview; const done = await preview.call(store, ask); window.saving = true; await new Promise(go => { window.resume = go; }); return done; };
+    },
+    'before the note is read': store => {
+      const { edit } = store;
+      window.saving = false;
+      store.edit = async (...args) => { store.edit = edit; window.saving = true; await new Promise(done => { window.resume = done; }); return edit.apply(store, args); };
+    },
+    'after the note is written': store => {
+      const { edit } = store;
+      window.saving = false;
+      store.edit = async (...args) => { store.edit = edit; const done = await edit.apply(store, args); window.saving = true; await new Promise(go => { window.resume = go; }); return done; };
+    },
+    'while the chat gets its name': store => {
+      const { nameChat } = store;
+      window.saving = false;
+      store.nameChat = async (...args) => { store.nameChat = nameChat; await nameChat.apply(store, args); window.saving = true; await new Promise(done => { window.resume = done; }); };
+    },
+  };
+  const WHY = /^The settings of .+ changed after you pressed Send, so your question was not sent\.$/;
+  const turns = file => inStore((store, file) => new Promise(done => { const off = store.watch(file, view => { if (view.status !== 'ready') return; done(view.page.turns); setTimeout(() => off()); }); }), file);
+  const own = (name, server = servers[0]) => good('saveOwn', { kind: 'server', name, url: server.url }, 'stand-in:small');
+  const start = async (file, when, provider = 'codex') => {
+    await show(file);
+    if (provider !== 'codex') await cc('provider').selectOption(provider);
+    await read();
+    await inStore(HOLD[when]);
+    await press('click');
+    await until('the save is held', () => page.evaluate(() => window.saving));
+  };
+  const back = async () => { await call('setProvider', 'codex', { file: tool, model: '', memory: false }); await call('setSettings', { provider: 'codex' }); await read(); };
+  for (const [what, when, change, by] of [
+    ['its program', 'while the text is built', () => call('setProvider', 'codex', { file: second })],
+    ['its model', 'while the text is built', () => call('setProvider', 'codex', { model: 'stand-in-large' })],
+    ['its memory', 'while the text is built', () => call('setProvider', 'codex', { memory: true })],
+    ['its program', 'before the note is read', () => call('setProvider', 'codex', { file: second })],
+    ['its program', 'after the note is written', () => call('setProvider', 'codex', { file: second })],
+    ['its program', 'while the chat gets its name', () => call('setProvider', 'codex', { file: second })],
+    ['its model', 'before the note is read', () => call('setProvider', 'codex', { model: 'stand-in-large' })],
+    ['its memory', 'before the note is read', () => call('setProvider', 'codex', { memory: true })],
+    ['its memory', 'after the note is written', () => call('setProvider', 'codex', { memory: true })],
+    // The store refuses both of these during a run. That must not be all that keeps the text back.
+    ['its address', 'before the note is read', async id => {
+      const refused = await call('saveOwn', { kind: 'server', name: 'Address', url: servers[1].url }, 'stand-in:small', id);
+      assert.match(refused.message, /still answering/);
+      await inStore((store, [id, url]) => { store.own = store.own.map(ai => ai.id === id ? { ...ai, url, setup: { ...ai.setup, url } } : ai); }, [id, servers[1].url]);
+    }, 'Address'],
+    ['an added AI is removed', 'after the note is written', async id => {
+      assert.match((await call('removeOwn', id)).message, /still answering/);
+      await inStore((store, id) => { store.own = store.own.filter(ai => ai.id !== id); }, id);
+    }, 'Removed'],
+  ]) await attempt(`slow, ${when}: ${what}${by === 'Removed' ? '' : ' changes'}`, async made => {
+    const file = when.includes('name') ? await good('newChat') : made, id = by && await own(by), asked = reached();
+    try {
+      await start(file, when, id);
+      await change(id);
+      await page.evaluate(() => window.resume());
+      await read();
+      assert.deepEqual(since(asked), [], 'nobody is asked');
+      const error = page.locator('.workspace-leaf.mod-active .crosscheck-error:visible');
+      assert.match(await error.innerText(), WHY);
+      assert.equal(await visible(error), true, 'the sentence is in sight');
+      assert.equal(await cc('question').inputValue(), question, 'the question is kept');
+      const shown = await page.evaluate(() => window.app.workspace.activeLeaf.view.getState().path);
+      // Only a question that was in the note already leaves a turn there, and that one says why nobody got it.
+      const kept = ['after the note is written', 'while the chat gets its name'].includes(when) ? ['failed'] : [];
+      assert.deepEqual((await turns(shown)).map(t => t.state), kept);
+      if (kept.length) assert.match((await turns(shown))[0].message, WHY);
+      if (what === 'its program' && when.startsWith('after')) await o.shot('late-recipient');
+      if (by) return;
+      // Asked again, it goes where the settings point now. The first press may show the text once more.
+      await press('click');
+      await read();
+      if (!since(asked).length) await press('click');
+      await until('it is asked', () => since(asked).length > 0);
+      await until('the answer is there', () => /· answered ·/.test(o.read(shown)));
+      assert.deepEqual((await turns(shown)).map(t => [t.state, t.question]), [...kept, 'answered'].map(state => [state, question]), 'one new turn');
+      assert.equal(await cc('question').inputValue(), '');
+      assert.deepEqual(since(asked), [what === 'its program' ? 'second tool' : 'first tool']);
+    } finally { await page.evaluate(() => window.resume?.()); await back(); }
+  });
+  await attempt('slow, before the note is read: a check of the same AI and its answers elsewhere change nothing', async file => {
+    const sent = before(), text = await build(file);
+    await start(file, 'before the note is read');
+    await inStore(store => store.savePrefs(store.provider('codex'), { answeredAt: Date.now(), typed: ['other'], listed: ['other'] }));
+    await page.evaluate(() => window.resume());
+    await sentOnce(sent, text, file);
+  });
+  await Promise.all(servers.map(server => server.close()));
   assert.deepEqual(o.errors, []);
   assert.deepEqual(failed, []);
   console.log('What changed out of sight is shown before it is sent.');
