@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { check, fold, MAX_NOTE } from './guard';
 import type { Host, Replacement } from './contract';
 import { markedText } from '../hidden';
-import { addresses, bodyChanges, invisible, plain } from './markdown';
+import { newAddresses, bodyChanges, invisible, plain } from './markdown';
 
 function bounded(text: string) {
   check(typeof text === 'string' && Buffer.byteLength(text) <= MAX_NOTE &&
@@ -182,8 +182,7 @@ export function prepare(before: string | null, action: 'append' | 'replace' | 'c
   }
   bodyChanges(old.body, body, reasons, replacements, resolve);
   // One click on an address can send what is in it, whatever its label says. Only what this very note already holds needs no look.
-  const known = addresses(before ?? '');
-  for (const address of addresses(text)) if (!known.has(address)) {
+  for (const address of newAddresses(before ?? '', text)) {
     // A mail address has an @ and no scheme or path before it.
     reasons.add((/^[^:]+@[^/:?#@]*$/.test(address) ? 'Check the e-mail address: ' : 'Check the web address: ') + markedText(address));
   }

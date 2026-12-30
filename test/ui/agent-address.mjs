@@ -20,7 +20,7 @@ try {
     store.agents.turnOn(true);
     return store.agents.saveAgent({ name: 'Editor', job: 'Edit', instructions: '', enabled: true, model: '', folders: [{ path: 'Trips', edit: true, create: true }] }).value;
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs'), NOTE, BEFORE]);
-  writeFileSync(script, JSON.stringify({ operations: [{ kind: 'append', file: NOTE, text: ADDED }] }));
+  writeFileSync(script, JSON.stringify({ operations: [{ kind: 'append', file: path.basename(NOTE), text: ADDED }] }));
   const started = await page.evaluate(([agent, id, note]) => {
     const agents = window.app.plugins.plugins[id].store.agents, prepared = agents.prepare({ agent, task: 'Edit the note', notes: [note] });
     return prepared.ok ? agents.run(prepared.value) : prepared;
@@ -30,14 +30,14 @@ try {
   for (let i = 0; i < 300; i++) {
     run = await page.evaluate(([id, value]) => {
       const found = window.app.plugins.plugins[id].store.agents.get().runs.find(r => r.id === value);
-      return { state: found.state, changes: found.changes.map(c => ({ state: c.state, reasons: c.reasons })) };
+      return { state: found.state, message: found.message, changes: found.changes.map(c => ({ state: c.state, reasons: c.reasons })) };
     }, [manifest.id, started.value]);
     if (!['working', 'changing'].includes(run.state)) break;
     await wait(100);
   }
   assert.equal(run.state, 'needs-you', JSON.stringify(run));
   assert.equal(run.changes.length, 1);
-  assert.ok(run.changes[0].reasons.some(reason => reason.startsWith('Check the web address: www.far.example/')), JSON.stringify(run));
+  assert.ok(run.changes[0].reasons.some(reason => reason.startsWith('Check the web address: ') && reason.includes('www.far.example/')), JSON.stringify(run));
   assert.equal(o.read(NOTE), BEFORE);
   assert.deepEqual(o.errors, []);
   console.log('- the change waits and the note is unchanged');
