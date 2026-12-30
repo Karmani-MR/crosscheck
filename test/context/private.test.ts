@@ -168,7 +168,7 @@ test('an exclusion either protects its folder or stops everything, however its n
   // One that is really gone can be confirmed.
   assert.deepEqual([said('Private', ['Open'], []).list, said('Private', ['Open'], ['Private']).list, said('Private', ['Private 2'], ['Private']).list, said('Anna\'s notes (old) & more/2026_a-b+c', ['Open'], ['Anna\'s notes (old) & more/2026_a-b+c']).list], [['Private'], [], [], []]);
   // Without its ending the note is protected too. If only the note is there he has to write its ending or remove it, because it is no proof that no folder was renamed.
-  for (const raw of ['Private/x', 'private/X']) { const first = said(raw, ['Private', 'Private/x.md'], []), then = said(raw, ['Private', 'Private/x.md'], [raw]); assert.deepEqual([first.list, first.unreadable, first.gate.questions[0], then.list, then.gate.allows('Private/x.md')], [[raw], true, { entry: raw, why: 'note', now: ['Private/x.md'] }, [raw], false]); }
+  for (const raw of ['Private/x', 'private/X']) { const first = said(raw, ['Private', 'Private/x.md'], []), then = said(raw, ['Private', 'Private/x.md'], [raw]); assert.deepEqual([first.list, first.unreadable, first.gate.questions[0], then.list, then.gate.allows('Private/x.md')], [[raw], true, { entry: raw, why: 'note', now: ['Private/x.md'], print: first.gate.questions[0]!.print }, [raw], false]); }
   // Known limit: these are names of other folders, so they can be confirmed.
   for (const raw of ['\u0420rivate', 'Priv\u00e1te', 'Vault/Private']) assert.deepEqual(said(raw, ['Private', 'Private/x.md'], []).gate.unreadable.size, 0, raw);
 

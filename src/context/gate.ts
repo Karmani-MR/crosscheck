@@ -1,4 +1,4 @@
-import { fold, reserved } from '../agent-files/guard';
+import { digest, fold, reserved } from '../agent-files/guard';
 import { invisible, UNSEEN } from '../agent-files/markdown';
 import { covers, entryOf, keyOf, Memory, type Entry, type Named } from './named';
 
@@ -32,8 +32,13 @@ export interface Question {
   entry: string;
   /** It cannot be read or is not plain, it or something in it has a new path, only the note "X.md" is there for "X", something else has its name or only a part of it is left, or it names nothing. */
   why: 'unreadable' | 'moved' | 'note' | 'other' | 'gone';
-  /** What to exclude instead: the new paths, if they are known (not after a restart), and the note "X.md" if only that is there for "X". With the exclusion itself, if things only left it: then it stays, and he confirms it too. */
+  /**
+   * What to exclude instead: the new paths, if they are known (not after a restart), and the exclusion itself as long as it still covers anything, or
+   * the note "X.md" if only that is there for "X". With more than ten notes in one folder it is that folder. Empty if there is nothing to correct it to: that would be the same as to remove it.
+   */
   now: string[];
+  /** Another one as soon as anything about the question changes, also if it is the same again later, and after a restart. `confirm` needs that of the question he saw. */
+  print: string;
 }
 
 /** Decides by its path alone whether a note may be used. Nothing of a note is read before this. */
@@ -65,17 +70,17 @@ export class Gate {
 
   /** The exclusions he has to answer for: those that cannot be read, and those that no longer name what they did. A renamed folder would lose its protection without a word. */
   unsure(folders: Iterable<string>, notes: Iterable<string>) {
-    const paths = new Set(folders), found = new Map<Entry, Named>(this.entries.map(entry => [entry, { folders: [], notes: [], under: new Set() }]));
-    for (const path of paths) for (const entry of this.fold(path).hits) if (this.fold(path).key === entry.key) found.get(entry)!.folders.push(path);
+    const paths = new Set(folders), found = new Map<Entry, Named>(this.entries.map(entry => [entry, { folders: [], notes: [], under: new Set(), inside: [] }]));
+    for (const path of paths) for (const entry of this.fold(path).hits) found.get(entry)![this.fold(path).key === entry.key ? 'folders' : 'inside'].push(path);
     for (const path of notes) {
       const { key, hits } = this.fold(path);
-      for (const entry of hits) { const now = found.get(entry)!; if (key.startsWith(`${entry.key}/`)) now.under.add(key); else if (!entry.folder) now.notes.push(path); }
+      for (const entry of hits) { const now = found.get(entry)!; if (key.startsWith(`${entry.key}/`)) { now.under.add(key); now.inside.push(path); } else if (!entry.folder) now.notes.push(path); }
     }
     let shapes: Set<string | undefined> | undefined;
     const alike = (raw: string) => { const shape = shapeOf(raw); return !!shape && (shapes ??= new Set([...paths, ...notes].map(path => this.fold(path).shape ??= shapeOf(path)))).has(shape); };
-    const bad = new Set(this.closed.filter(entry => !entry.key).map(entry => entry.raw)), questions: Question[] = [...bad].map(entry => ({ entry, why: 'unreadable', now: [] }));
-    for (const [entry, now] of found) {
-      const { raw, key } = entry;
+    const bad = new Set(this.closed.filter(entry => !entry.key).map(entry => entry.raw)), questions: Question[] = [], ask = (entry: string, why: Question['why'], now: string[], more: string[][] = []) => questions.push({ entry, why, now, print: digest(JSON.stringify([entry, why, now, more, this.memory.count(entry)])) });
+    for (const raw of bad) ask(raw, 'unreadable', []);
+    for (const [{ raw, key }, now] of found) {
       if (!key) continue;
       const waits = this.memory.waits(raw, now), named = now.folders.length + now.notes.length;
       if (named) this.memory.missing.delete(raw);
@@ -84,8 +89,8 @@ export class Gate {
       const note = !!named && !now.folders.length && !now.notes.some(path => this.fold(path).key === key);
       if (!waits && (odd || note || (!named && !this.memory.missing.has(raw)))) this.memory.ask(raw, now);
       else if (!waits) { this.memory.keep(raw, now); continue; }
-      const moved = this.memory.moved(entry);
-      questions.push({ entry: raw, why: odd ? 'unreadable' : moved.length ? 'moved' : note ? 'note' : named ? 'other' : 'gone', now: note ? [...new Set([...moved, ...now.notes])] : moved });
+      const moved = this.memory.moved(raw);
+      ask(raw, odd ? 'unreadable' : moved.length ? 'moved' : note ? 'note' : named ? 'other' : 'gone', [...new Set([...note ? now.notes : [], ...now.under.size || (named && !note) ? [raw] : [], ...moved])].sort(), this.memory.print(raw, now));
       if (odd || note) bad.add(raw);
     }
     this.unreadable = bad;

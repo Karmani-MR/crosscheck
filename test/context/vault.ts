@@ -1,4 +1,4 @@
-import type { Shelf } from '../../src/context/index';
+import type { Finder, Shelf } from '../../src/context/index';
 import { opening } from '../../src/context/gate';
 import { NOTES } from './notes';
 
@@ -6,6 +6,9 @@ import { NOTES } from './notes';
 export function chance(seed: number) {
   return () => { seed = seed + 0x6d2b79f5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 }
+
+/** He sees the question as it is now and says yes to it. */
+export const yes = (finder: Finder, entry: string) => finder.confirm(entry, finder.doubts().find(one => one.entry === entry)?.print ?? '');
 
 const SUBJECTS: [string, string][] = [
   ['Reading', 'novel chapter author character plot essay library critic reader poem style narrator theme memory letter history myth translation edition margin'],

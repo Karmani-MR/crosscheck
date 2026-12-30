@@ -44,26 +44,31 @@ export function diskReader(root: string) {
 /**
  * Says which of these folders and notes of one vault are not there now by exactly this name. A disk that takes "private" for "Private" would say
  * that both are, so each folder on the way is asked for the names in it, once. It answers without waiting, because it has to hold until a send begins.
+ * Names are compared as Obsidian lists them. If two on the disk are the same for it, nobody can tell which one is there, so neither counts.
  */
 export function diskLook(root: string) {
+  const listed = (name: string) => /[^ -~]/.test(name) ? name.replace(/[\u00a0\u202f]/g, ' ').normalize('NFC') : name;
   return (paths: string[]): string[] => {
-    const known = new Map<string, Map<string, string>>();
+    const known = new Map<string, Map<string, string | undefined>>();
     const inside = (folder: string) => {
       let names = known.get(folder);
       if (names) return names;
-      try { names = new Map(readdirSync(folder).map(name => [name.normalize('NFC'), name])); }
+      names = new Map();
+      try { for (const name of readdirSync(folder)) { const as = listed(name); names.set(as, names.has(as) ? undefined : name); } }
       catch (error) {
         // Without the vault itself nothing can be told.
         if (folder === root || !['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new Error('This folder cannot be read.');
-        names = new Map<string, string>();
       }
       known.set(folder, names);
       return names;
     };
-    return paths.filter(path => {
-      let folder = root;
-      for (const part of path.split('/')) { const name = inside(folder).get(part.normalize('NFC')); if (name === undefined) return true; folder = join(folder, name); }
-      return false;
-    });
+    const real = new Map<string, string | undefined>();
+    /** Where a folder really is. Each one on the way is looked for once. */
+    const above = (path: string): string | undefined => {
+      if (!real.has(path)) { const [folder, name] = find(path); real.set(path, name && `${folder}/${name}`); }
+      return real.get(path);
+    };
+    const find = (path: string) => { const at = path.lastIndexOf('/'), folder = at < 0 ? root : above(path.slice(0, at)); return [folder, folder && inside(folder).get(listed(path.slice(at + 1)))] as const; };
+    return paths.filter(path => find(path)[1] === undefined);
   };
 }

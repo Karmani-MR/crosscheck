@@ -7,7 +7,7 @@ import { asBlock, diskReader, Finder, LIMITS, type Bounds } from '../../src/cont
 import { EXCLUDED, KEYS, MARKERS, NOTES } from './notes';
 import { ABOUT_ME, OTHER_WORDS, QUESTIONS } from './questions';
 import { asking, rate, WHOLE } from './rate';
-import { bigVault, shelfOf } from './vault';
+import { bigVault, shelfOf, yes } from './vault';
 
 async function finderOf(files: Record<string, string>, bounds: Partial<Bounds> = {}) {
   const shelf = shelfOf({ ...files }), finder = new Finder(shelf);
@@ -77,7 +77,7 @@ test('a renamed or missing exclusion stops everything until it is confirmed', as
   assert.deepEqual([stopped.state, stopped.missing, stopped.notes], ['confirm', ['Private'], []]);
   assert.ok(!shelf.asked.includes('Private 2/x.md'));
   finder.use({ ...WHOLE, excluded: ['Private', 'Private 2'] });
-  assert.equal(await finder.confirm('Private'), true);
+  assert.equal(await yes(finder, 'Private'), true);
   await finder.ready();
   assert.deepEqual(await paths(finder, 'heron'), ['Open/y.md']);
   finder.use({ ...WHOLE, excluded: ['../x'] });
@@ -296,7 +296,7 @@ test('an exclusion written as "./X", "X/" or "/X" is read as X, also when it was
   // One that names nothing can be confirmed, and the screen can tell it from one that cannot be read.
   const { finder } = await finderOf({ 'Q/b.md': 'heron' }, { excluded: ['./Gone', '../x'] }), { missing, unreadable } = await finder.find(asking('heron'));
   assert.deepEqual([missing, unreadable], [['../x', './Gone'], ['../x']]);
-  assert.deepEqual([await finder.confirm('../x'), await finder.confirm('./Gone')], [false, true]);
+  assert.deepEqual([await yes(finder, '../x'), await yes(finder, './Gone')], [false, true]);
   finder.use({ ...WHOLE, excluded: ['./Gone'] });
   await finder.ready();
   assert.deepEqual(await paths(finder, 'heron'), ['Q/b.md']);
@@ -395,7 +395,7 @@ test('9: right notes stay after saving, after a read that failed, and after an e
   shelf.files['Private/x.md'] = kept;
   delete shelf.files['Old/x.md'];
   finder.renamed('Old', 'Private');
-  assert.equal(await finder.confirm('Private'), true);
+  assert.equal(await yes(finder, 'Private'), true);
   // A note is saved first, so not all of them are known yet, and the finder says so.
   finder.changed('B.md');
   const early = await finder.find(asking('otter'));
@@ -516,4 +516,38 @@ test('1: a folder he really has stays usable, unless it looks like an excluded o
   assert.deepEqual((await paths(finder, 'heron')).sort(), ['1️⃣ Inbox/A.md', 'Di\u200bary/C.md', '👩‍💻 Work/B.md'].sort());
   // Handed in, but not in the vault's own list.
   for (const path of ['Private\u200b/D.md', 'Private\u200b/E.md', '1️⃣ In\u200bbox/A.md', '1️⃣ Inbox\\A.md']) assert.equal(await finder.open(path), undefined, JSON.stringify(path));
+});
+
+test('a note that the disk never answers for stops nothing, and an answer that comes late counts for nothing', async () => {
+  const start = (stuck: (time: number) => boolean) => {
+    const shelf = shelfOf({ 'A.md': 'heron one', 'B.md': 'heron two', 'C.md': 'heron three' }), read = shelf.read.bind(shelf), asked: string[] = [], said: boolean[] = [], held: (() => Promise<void>)[] = [];
+    shelf.read = (path, may) => {
+      asked.push(path);
+      if (path !== 'A.md' || !stuck(asked.filter(one => one === path).length)) return read(path, may);
+      return new Promise((done, fail) => held.push(async () => { try { done(await read(path, properties => { const yes = may(properties); said.push(yes); return yes; })); } catch (error) { fail(error as Error); } }));
+    };
+    const finder = new Finder(shelf, { limit: 30 });
+    finder.use({ ...WHOLE, excluded: [] });
+    return { shelf, finder, asked, said, held };
+  };
+  // Once: it comes in on the second try, after the others.
+  const once = start(time => time === 1);
+  await once.finder.ready();
+  assert.deepEqual([[...once.asked], (await paths(once.finder, 'heron')).sort()], [['A.md', 'B.md', 'C.md', 'A.md'], ['A.md', 'B.md', 'C.md']]);
+  // Always: the others are there, and it is not tried without end.
+  const { finder, asked, said, held } = start(() => true);
+  await finder.ready();
+  assert.deepEqual([[...asked], (await paths(finder, 'heron')).sort()], [['A.md', 'B.md', 'C.md', 'A.md'], ['B.md', 'C.md']]);
+  assert.equal(await finder.open('A.md'), undefined);
+  assert.deepEqual((await finder.find(asking('heron', { added: [{ path: 'A.md' }] }))).notes.map(note => [note.path, note.state, note.why]).slice(0, 1), [['A.md', 'left-out', 'unreadable']]);
+  // The late answers get no yes for the rest of the note, and bring nothing in.
+  for (const answer of held) await answer();
+  await finder.ready();
+  assert.deepEqual([said, (await paths(finder, 'heron')).sort(), finder.safe()], [held.map(() => false), ['B.md', 'C.md'], true]);
+  // Excluded while it hangs.
+  const later = start(() => true);
+  later.finder.use({ ...WHOLE, excluded: ['A.md'] });
+  await later.finder.ready();
+  assert.ok(later.asked.filter(path => path === 'A.md').length <= 1);
+  assert.deepEqual((await paths(later.finder, 'heron')).sort(), ['B.md', 'C.md']);
 });
