@@ -33,11 +33,17 @@ shared memory: library only, not wired, team PASS, Privacy pending
 
 Merged from 3a29cfdd0c0bc959de662180513c111d472de1bd (full history). It only adds `src/memory/`, `src/ui/memory/` and `test/memory/`. The older 0881057e, which was blocked, is in that history; only the reviewed head counts.
 
+## Provider lock
+
+provider lock: team PASS, Privacy pending
+
+01a5d3a90442e489ad17b8a999b2ed4518bfa4f7, cherry-picked as 6067b9784b2e597ffa7005c588ada50aaaaa0822. It replaces f8ab5df: it checks routed model names and decodes addresses before matching, so `https://api.%70erplexity.ai` is now locked. Called directly, the check still does not decode model names; the review says such names are refused earlier by the model-name check.
+
 ## What is not in it
 
 - Shared memory in the app: the library is in the source but nothing uses it (see below).
 - Settings commits e24df1e and 24a67c9c.
-- The later lock commit f8ab5df and its address decoding. Open notes say to add them before any release.
+- The original lock commit f8ab5df itself. 01a5d3a9 replaces it (see below).
 - Live text.
 - The older Talk line (50cf6efc and 1d9e7b06 and their ancestors, "read answers aloud"). Only what be3d504c holds is here.
 
@@ -45,7 +51,7 @@ Merged from 3a29cfdd0c0bc959de662180513c111d472de1bd (full history). It only add
 
 `tsc` and the build pass. One unit test really fails: `test/agent-draft-traces.test.ts`, "stopped, as Stop and a closed tab do". It expects a draft question never to be in a file. The runner from e4360b9 keeps the question in a private temporary file while the program runs, and that runner was kept as required. Because the test stops half way, two tests after it in the same file fail too; each passes when run alone. The test is unchanged.
 
-After the shared memory merge and the test-only commit 0dd13f4b (unreviewed), `npm test` has 1637 tests: 1632 pass, 3 fail, 1 skipped, 1 todo. The 3 failures are the ones above. 0dd13f4b changes how some shared memory tests set up, not what they assert: the setup order in four files, the real temporary folder path in one, and in `Y4` a held save in place of a 20 ms timer. `Y4` now presses Forget during Keep's confirming save; it no longer covers Forget pressed earlier in Keep.
+With the shared memory merge, the provider lock and the test-only commits (27cbb09c is unreviewed), `npm test` has 1659 tests: 1654 pass, 3 fail, 1 skipped, 1 todo. The 3 failures are the ones above. 0dd13f4b (team PASS) changes how some shared memory tests set up, not what they assert: the setup order in four files, the real temporary folder path in one, and in `Y4` a held save in place of a 20 ms timer. `Y4` now presses Forget during Keep's confirming save; it no longer covers Forget pressed earlier in Keep; `earlier-in-keep-bdf766da-proof.test.ts` covers that.
 
 ## Choices made while merging (unreviewed)
 
