@@ -87,11 +87,13 @@ export function forgetQuestion(book: MemoryBook, id: string, name: string, delet
   // Forget is bound to what this question says: it is passed on, and Forget does no more than it.
   const shown: ForgetShown | undefined = typeof shownAs === 'string' ? (shownAs === 'approved' ? undefined : { state: shownAs }) : shownAs;
   const state = shown?.state ?? 'approved';
+  // The whole wording and the file, so two memories that start alike can't be mistaken for each other.
+  const inFile = shown?.file ? ` (file: ${shown.file})` : '';
   const p = book.forgetPreview(deleted);
   const text = state === 'changed'
-    ? `The file of "${name}" was changed or replaced since you approved it, so it stays where it is and is not moved to the trash. Crosscheck stops using this memory and removes it from its records.`
-    : state === 'missing' ? `No note was found for "${name}", so nothing is moved. Crosscheck stops using this memory and removes it from its records.`
-    : `"${name}" moves to ${p.where}. Crosscheck stops using it and removes it from its records.`;
+    ? `The file of "${name}"${inFile} was changed or replaced since you approved it, so it stays where it is and is not moved to the trash. Crosscheck stops using this memory and removes it from its records.`
+    : state === 'missing' ? `No note was found for "${name}"${inFile}, so nothing is moved. Crosscheck stops using this memory and removes it from its records.`
+    : `"${name}"${inFile} moves to ${p.where}. Crosscheck stops using it and removes it from its records.`;
   return {
     title: 'Forget this memory?', text,
     items: state === 'approved' ? p.remains : p.remains.filter(r => !r.startsWith('The note itself')), more: 'Crosscheck can\'t remove these. If an AI or note suggests it again, you\'ll be told you forgot it.', action: 'Forget',

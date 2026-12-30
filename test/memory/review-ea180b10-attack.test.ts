@@ -401,3 +401,22 @@ test('the question said the file stays: Forget reads no file, so a read error ca
   assert.equal(reads, 0); assert.deepEqual(trashed, []);
   assert.ok(/left where it is/.test(said) && !/couldn't move/.test(said), said);
 });
+
+// Privacy review of e56510f4: two memories that start alike, or differ only on a later line, must be told apart in the list and the question.
+test('memories that share a long start or differ only on a later line: the list and the question show every word and the file', async () => {
+  const { forgetQuestion } = await import('../../src/memory/screens');
+  const { book } = await setup();
+  const pre = 'Sam likes made-up sencha tea from the fictional bakery near the old town square every Sunday. ';
+  const ids: string[] = [];
+  for (const t of [`${pre}Red balloon.`, `${pre}Blue balloon.`, 'Sam has a made-up list.\nFirst: kites.', 'Sam has a made-up list.\nFirst: boats.']) { const d = book.draft(t, typed, ctx); assert.equal((await book.approve(d.id, ctx)).ok, true); ids.push(d.id); }
+  const list = await book.forgetList();
+  for (const want of ['Red balloon.', 'Blue balloon.', 'First: kites.', 'First: boats.']) assert.equal(list.filter(i => i.text.includes(want)).length, 1, want);
+  assert.equal(new Set(list.map(i => i.file)).size, list.length, 'each row names its own file');
+  for (const id of ids) {
+    const f = (await book.forgetState(id))!;
+    const q = forgetQuestion(book, id, f.words, 'local', undefined, f);
+    assert.ok(q.text.includes(f.words) && q.text.includes(f.file!), q.text);
+  }
+  const src = readFileSync('src/ui/memory/forget.ts', 'utf8');
+  assert.ok(!/slice\(0, 80\)/.test(src) && /m\.file/.test(src) && /this\.m\.text, this\.deleted/.test(src), 'the picker shows the whole wording and the file');
+});

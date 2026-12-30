@@ -26,7 +26,7 @@ export interface VaultIO {
 }
 /** A trash or write refused because the file is no longer the copy Marc approved. */
 /** What Forget's question told Marc; Forget does no more than that. */
-export interface ForgetShown { state: 'approved' | 'changed' | 'missing'; hash?: string }
+export interface ForgetShown { state: 'approved' | 'changed' | 'missing'; hash?: string; /** The file the question names, as a vault path. */ file?: string }
 export const NOT_MINE = 'not-the-approved-copy';
 export type DeletedFiles = 'system' | 'local' | 'none';
 export interface Context { excluded: (path: string) => boolean; ownerNames: string[]; /** Obsidian's parseYaml, for vault context's property check. */ parseYaml?: (text: string) => unknown;
@@ -135,27 +135,27 @@ export class MemoryBook {
   async forgetState(id: string): Promise<ForgetShown & { name: string; words: string } | null> {
     const rec = this.records.file.memories.find(m => m.id === id); if (!rec) return null;
     const mine = this.forgetMine(rec);
-    let state: 'approved' | 'changed' | 'missing' = 'missing', name = '', words = '';
+    let state: 'approved' | 'changed' | 'missing' = 'missing', name = '', words = '', file = '';
     for (const p of this.forgetPaths(rec)) {
       let note: string | null = null;
       // A file that can't be read is not "missing": Forget would try it again, so the question can't promise nothing moves. It counts as changed.
       let unreadable = false;
       try { note = await this.vault.read(p); } catch { note = null; unreadable = true; }
-      if (unreadable) { if (state === 'missing') { state = 'changed'; name = p.slice(p.lastIndexOf('/') + 1); } continue; }
+      if (unreadable) { if (state === 'missing') { state = 'changed'; name = p.slice(p.lastIndexOf('/') + 1); file = p; } continue; }
       if (note === null) continue;
       const here = p.slice(p.lastIndexOf('/') + 1);
-      if (mine(note)) return { state: 'approved', hash: this.records.hash(noteBody(note)), name: here, words: noteBody(note) };
-      if (state === 'missing') { state = 'changed'; name = here; words = noteBody(note).split('\n')[0]!.slice(0, 80); }
+      if (mine(note)) return { state: 'approved', hash: this.records.hash(noteBody(note)), name: here, words: noteBody(note), file: p };
+      if (state === 'missing') { state = 'changed'; name = here; file = p; words = noteBody(note).split('\n')[0]!.slice(0, 80); }
     }
-    if (state === 'missing') { const at = this.currentPath(rec); name = at.slice(at.lastIndexOf('/') + 1); }
-    return { state, name, words };
+    if (state === 'missing') { const at = this.currentPath(rec); name = at.slice(at.lastIndexOf('/') + 1); file = at; }
+    return { state, name, words, file };
   }
-  async forgetList(): Promise<{ id: string; text: string; state: 'approved' | 'changed' | 'missing' }[]> {
-    const out: { id: string; text: string; state: 'approved' | 'changed' | 'missing' }[] = [];
+  async forgetList(): Promise<{ id: string; text: string; state: 'approved' | 'changed' | 'missing'; file?: string }[]> {
+    const out: { id: string; text: string; state: 'approved' | 'changed' | 'missing'; file?: string }[] = [];
     for (const rec of this.records.file.memories) {
       const f = await this.forgetState(rec.id); if (!f) continue;
       // A changed file is found by its file name and by the words it holds now; the old words are not kept anywhere.
-      out.push({ id: rec.id, state: f.state,
+      out.push({ id: rec.id, state: f.state, file: f.file,
         text: f.state === 'approved' ? f.words : f.state === 'missing' ? `(note not found) ${f.name}` : `(changed since you approved it) ${f.name}${f.words ? `: ${f.words}` : ''}` });
     }
     return out;

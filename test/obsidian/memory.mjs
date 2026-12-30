@@ -326,6 +326,55 @@ await check('review list: the row shows changed words; the original comes back b
   } finally { await unwatchTrash(); for (let i = 0; i < 3; i++) await page.keyboard.press('Escape'); }
 });
 
+await check('Forget picker: two memories with the same long start are told apart; the question shows every word and the file, and that file is the one that moves', async () => {
+  const pre = 'Sam likes made-up hojicha from the fictional bakery near the old town square every Sunday. ';
+  await writeMemory(`${pre}Red balloon.`); await writeMemory(`${pre}Blue balloon.`);
+  await until('notes written', () => !!findNote('Red balloon.') && !!findNote('Blue balloon.'));
+  const red = path.relative(vault, findNote('Red balloon.')).split(path.sep).join('/');
+  await watchTrash();
+  try {
+    await command('memory-forget');
+    await page.locator('.prompt-input').fill('hojicha');
+    const rows = page.locator('.suggestion-item', { hasText: 'hojicha' });
+    await rows.first().waitFor();
+    assert.equal(await rows.count(), 2);
+    const texts = await rows.allInnerTexts();
+    assert.ok(texts.some(t => t.includes('Red balloon.')) && texts.some(t => t.includes('Blue balloon.')), texts.join(' | '));
+    await page.locator('.suggestion-item', { hasText: 'Red balloon.' }).click();
+    const confirm = page.locator('.modal', { hasText: 'Forget this memory?' }).last();
+    await confirm.waitFor();
+    const said = await confirm.innerText();
+    assert.ok(said.includes('Red balloon.') && !said.includes('Blue balloon.') && said.includes(red), said);
+    await confirm.locator('button', { hasText: 'Forget' }).last().click();
+    await wait(1500);
+    const paths = await page.evaluate(() => window.__trashed);
+    assert.ok(paths.length >= 1 && paths.every(p => p === red), JSON.stringify(paths));
+  } finally { await unwatchTrash(); for (let i = 0; i < 3; i++) await page.keyboard.press('Escape'); }
+});
+
+await check('Forget picker: same short first line, different second line: both rows and the question show the second line', async () => {
+  const writeTwoLines = async text => { await command('memory-write'); await page.locator('.modal textarea').fill(text); await page.locator('.modal button.mod-cta', { hasText: 'Approve' }).click(); await page.locator('.modal textarea').waitFor({ state: 'detached' }); };
+  await writeTwoLines('Sam has a made-up kite list.\nColour: green.'); await writeTwoLines('Sam has a made-up kite list.\nColour: violet.');
+  await until('notes written', () => !!findNote('Colour: green.') && !!findNote('Colour: violet.'));
+  const violet = path.relative(vault, findNote('Colour: violet.')).split(path.sep).join('/');
+  await watchTrash();
+  try {
+    await command('memory-forget');
+    await page.locator('.prompt-input').fill('kite list');
+    await page.locator('.suggestion-item', { hasText: 'Colour: violet.' }).waitFor();
+    assert.equal(await page.locator('.suggestion-item', { hasText: 'Colour: green.' }).count(), 1);
+    await page.locator('.suggestion-item', { hasText: 'Colour: violet.' }).click();
+    const confirm = page.locator('.modal', { hasText: 'Forget this memory?' }).last();
+    await confirm.waitFor();
+    const said = await confirm.innerText();
+    assert.ok(said.includes('Colour: violet.') && !said.includes('Colour: green.') && said.includes(violet), said);
+    await confirm.locator('button', { hasText: 'Forget' }).last().click();
+    await wait(1500);
+    const paths = await page.evaluate(() => window.__trashed);
+    assert.ok(paths.length >= 1 && paths.every(p => p === violet), JSON.stringify(paths));
+  } finally { await unwatchTrash(); for (let i = 0; i < 3; i++) await page.keyboard.press('Escape'); }
+});
+
 assert.deepEqual(o.errors, [], 'no errors in the window');
 await o.close?.();
 rmSync(box, { recursive: true, force: true });
