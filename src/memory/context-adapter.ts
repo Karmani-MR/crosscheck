@@ -39,9 +39,21 @@ export const plain = (t: string) => t
  * Remember this on a note. The caller first opens the note through the connector (openForUser), which
  * gives undefined for a note that may not be used, and its text with keys hidden. Memory never asks mayUse itself.
  */
-export function mayRemember(opened: { text: string } | undefined, note: string, selection: string, parseYaml?: (t: string) => unknown): { ok: true } | { ok: false; why: 'excluded-source' | 'secret' | 'not-in-note' } {
+/** What openForUser() gives: the text with keys hidden, and where it may hold passwords (positions in that same text). */
+export interface Opened { text: string; passwordLines?: { from: number; to: number }[]; passwordPlace?: true }
+export function mayRemember(opened: Opened | undefined, note: string, selection: string, parseYaml?: (t: string) => unknown): { ok: true } | { ok: false; why: 'excluded-source' | 'secret' | 'not-in-note' } {
   if (!opened || sourceOptedOut(note, parseYaml)) return { ok: false, why: 'excluded-source' };
   if (looksLikeSecret(selection)) return { ok: false, why: 'secret' };
+  // The connector's password warning: refuse outright, and no click overrides it.
+  if (opened.passwordPlace) return { ok: false, why: 'secret' };
+  const lines = opened.passwordLines ?? [];
+  if (lines.length) {
+    const at = opened.text.indexOf(selection.trim());
+    // A selection that can't be placed exactly in the text can't be shown to miss every flagged line.
+    if (at < 0) return { ok: false, why: 'secret' };
+    const end = at + selection.trim().length;
+    if (lines.some(r => at <= r.to && end >= r.from)) return { ok: false, why: 'secret' };
+  }
   const sel = plain(selection);
   if (plain(opened.text).includes(sel)) return { ok: true };
   // Not in the connector's text: if the connector hid a key there, treat it as one.

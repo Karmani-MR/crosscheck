@@ -229,3 +229,14 @@ test('Forget trashes the note in both the old and the new folder', async () => {
   await forgetQuestion(r, id, 'Fact.', 'system').run();
   assert.deepEqual(trashed.sort(), [old.replace('Crosscheck/', 'Chats/'), old].sort());
 });
+
+test('lines the connector flags as maybe holding a password can never be remembered', () => {
+  const text = 'Likes tea.\nwifi thing sommerhaus\nOwns a kayak.';
+  const from = text.indexOf('wifi'), to = text.indexOf('\nOwns');
+  const o = { text, passwordLines: [{ from, to }] };
+  assert.deepEqual(mayRemember(o, text, 'Likes tea.'), { ok: true });
+  assert.deepEqual(mayRemember(o, text, 'sommerhaus'), { ok: false, why: 'secret' });
+  assert.deepEqual(mayRemember(o, text, 'tea.\nwifi'), { ok: false, why: 'secret' }, 'touching the range is enough');
+  assert.deepEqual(mayRemember(o, text, 'Owns a **kayak**.'), { ok: false, why: 'secret' }, 'not placeable exactly: refused');
+  assert.deepEqual(mayRemember({ text, passwordPlace: true }, text, 'Likes tea.'), { ok: false, why: 'secret' });
+});
