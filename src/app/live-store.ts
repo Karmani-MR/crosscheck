@@ -292,6 +292,13 @@ export class LiveStore implements Store {
     if (problem) return no(problem);
     if (this.closed) return no('Crosscheck is closing.');
     if (this.runOn(file)) return no('This chat is already waiting for an answer.');
+    // Who gets the text is settled at the press. Nothing below may read it again to send, only to see that it is still so.
+    const to = this.recipient(provider);
+    const moved = () => {
+      const now = this.recipient(provider);
+      return this.provider(provider.id) === provider && now.file === to.file && now.model === to.model && now.memory === to.memory ? ''
+        : `The settings of ${provider.name} changed after you pressed Send, so your question was not sent.`;
+    };
 
     const control = new AbortController();
     const live: LiveRun = { turn: 't0', provider: provider.id, model: ask.model, startedAt: Date.now(), timeoutSeconds: RUN_SECONDS, activity: '', stopping: false };
@@ -303,7 +310,8 @@ export class LiveStore implements Store {
     const model = this.modelLists.get(provider.id)?.ready?.find(m => m.id === ask.model)?.called ?? ask.model;
     const turn: NewTurn = { by: provider.name, model: model || undefined, at: minute(), question: ask.question.trim() };
     const begun = await this.edit(ask.path, (text, records) => {
-      const parsed = engine.parse(text, records);
+      const why = moved(), parsed = engine.parse(text, records);
+      if (why) return { ok: false, why };
       if (!parsed.ok) return parsed;
       const built = buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure });
       if (built.mustShow && !ask.seen) return { ok: false, why: 'The last message was edited or its turn cannot be read. Look at the text of this one first.' };
@@ -320,11 +328,17 @@ export class LiveStore implements Store {
     live.turn = begun.value;
     this.automatic.delete(file);
     this.changed(file);
-    this.savePrefs(provider, { model: ask.model });
-    void this.setSettings({ provider: provider.id });
-    // The title goes out with every later message, so it must not bring back what the user took out of this one.
-    if (active.fresh && ask.packet.includes(ask.question.trim())) await this.nameChat(file, ask.question);
-    void this.finishRun(active, provider, turn, ask);
+    let why = moved();
+    if (!why) {
+      this.savePrefs(provider, { model: to.model = ask.model });
+      void this.setSettings({ provider: provider.id });
+      // The title goes out with every later message, so it must not bring back what the user took out of this one.
+      if (active.fresh && ask.packet.includes(ask.question.trim())) await this.nameChat(file, ask.question);
+      why = moved();
+    }
+    // The question is in the note by now, so the note says that it was not sent.
+    if (why) { await this.finishRun(active, provider, to, turn, ask, why); return no(why); }
+    void this.finishRun(active, provider, to, turn, ask);
     return begun;
   }
 
@@ -343,13 +357,13 @@ export class LiveStore implements Store {
     } catch (error) { console.warn('Crosscheck could not rename a chat.', error); }
   }
 
-  private async finishRun(active: Active, provider: AnyAi, turn: NewTurn, ask: Ask & { packet: string }) {
+  /** `unsent`: why nobody is asked after all. */
+  private async finishRun(active: Active, provider: AnyAi, { file: tool, memory }: Prefs, turn: NewTurn, ask: Ask & { packet: string }, unsent = '') {
     if (this.closed) return;
     const { live, mark, control } = active;
-    const { file: tool, memory } = this.prefs(provider);
     // A tool can name what it is doing thousands of times a second.
     let due = 0;
-    const outcome = await this.ask({
+    const outcome: Outcome = unsent ? { status: 'failed', message: unsent, partial: '', mayStillBeRunning: false } : await this.ask({
       provider, prompt: ask.packet, schema: REPLY_SCHEMA, model: ask.model || undefined, memory, file: tool,
       timeoutSeconds: RUN_SECONDS, signal: control.signal,
       onEvent: event => {
@@ -373,7 +387,7 @@ export class LiveStore implements Store {
     if (saved.ok) this.ended.set(active.waiting, { file: active.file, put });
     else await this.rescue(active, saved.message, turn, provider, outcome);
     this.runs.delete(active);
-    this.learn(provider, tool, outcome, active.page);
+    if (!unsent) this.learn(provider, tool, outcome, active.page);
     this.emit();
     const now = this.file(path);
     if (now) await this.read(now); else this.changed(active.file);
@@ -638,6 +652,8 @@ export class LiveStore implements Store {
 
   /** Program paths differ per computer, so they stay out of data.json, which may sync. */
   private prefs(provider: AnyAi) { return this.local<Prefs>(`provider-${provider.id}`) ?? {}; }
+  /** Everything set here that decides who gets a question and how. An added AI holds the rest itself, and is replaced as a whole when it is changed. */
+  private recipient(provider: AnyAi) { const { file = '', model = '', memory = false } = this.prefs(provider); return { file, model, memory }; }
   private savePrefs(provider: AnyAi, change: Prefs) { this.saveLocal(`provider-${provider.id}`, { ...this.prefs(provider), ...change }); }
   private local<T>(key: string) { return this.app.loadLocalStorage(`${this.plugin.manifest.id}-${key}`) as T | null; }
   private saveLocal(key: string, value: unknown) { this.app.saveLocalStorage(`${this.plugin.manifest.id}-${key}`, value); }

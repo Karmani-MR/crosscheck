@@ -34,8 +34,9 @@ test('counts are per place and kind', () => {
 
 test('a long text of them stays quick', () => {
   for (const text of ['\u200b'.repeat(300000), 'ا\u200c'.repeat(150000), '👩\u200d'.repeat(75000)]) {
-    const before = performance.now();
+    // Processor time, because other work on the computer is not its fault.
+    const before = process.cpuUsage();
     hiddenCharacters(text);
-    assert.ok(performance.now() - before < 1500);
+    assert.ok(process.cpuUsage(before).user < 1_500_000);
   }
 });

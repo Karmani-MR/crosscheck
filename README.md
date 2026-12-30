@@ -20,7 +20,7 @@ You need Obsidian 1.10.6 or newer on a desktop computer and at least one AI: [Co
 
 1. [Install the plugin](#install-by-hand) and enable it.
 2. Open **Settings → Crosscheck** and check that your tool is found. **Send test question** asks it one tiny question, which counts against your plan.
-3. Run **Crosscheck: New chat** and ask a question. The chat is named after your first question. There is nothing to fill in first, and you can add a goal in the note later.
+3. Run **Crosscheck: New chat** and ask a question. The chat is named after your first question, if the text you send still contains it. There is nothing to fill in first, and you can add a goal in the note later.
 4. **Show the text** shows the text of the message, and you can edit it. The tool may add its own instructions. Then press the send button, which names the AI, such as **Send to Codex**.
 5. When the answer arrives, accept, edit or reject each proposed change. An answer proposes at most two, and often none. Anything beyond that, or about something that isn't open any more, stays in the answer as text.
 6. Pick another AI, or another model of the same one, and ask it to check what you decided.
@@ -31,7 +31,7 @@ Other ways in and out:
 - **Crosscheck: Start a chat from this note** copies the open note's text into the goal of a new chat, which links to the original. That copy goes with every question in the chat, to whichever AI you pick, along with the note's name and the link, which can include folder names. The note's properties are not copied. Of a long note only the first 20,000 characters are copied, and the goal says that the rest was left out. The result stays in the chat: nothing is written back to the note you started from. A new chat never takes the name of a note you already have, so a chat started from "Price list" is called "Price list 2".
 - If you keep task notes in one folder, enter it as **Task folder** in the settings. Notes there with `to: codex`, `to: claude` or `to: perplexity` and `status: pending` in their properties appear under Needs you, and clicking one starts a chat from the note in the same way, so its text goes with every question there too. The answer is not written back to the task note, and its status is not changed.
 - **Crosscheck: Copy chat for any AI** copies the chat for an AI that has no command line, and **Crosscheck: Paste a chat** brings that conversation back into it.
-- **Crosscheck: New chat** opens the chat you left empty, if there is one, instead of making another. The name comes from the words of your first question or of the chat you pasted first, on your computer, without asking an AI. A chat that you titled or whose note you renamed keeps your name, and so does the note of a chat that another note links to. If you go on working while it is being saved, it does not open over your work, and a notice has a button that opens it.
+- **Crosscheck: New chat** opens the chat you left empty, if there is one, instead of making another. The name comes from the words of your first question or of the chat you pasted first, on your computer, without asking an AI. If you take your first question out of the text before you send, or change it there, the chat is not named from it. The question as you typed it is still kept on your computer, in the chat's answer files. A chat that you titled or whose note you renamed keeps your name, and so does the note of a chat that another note links to. If you go on working while it is being saved, it does not open over your work, and a notice has a button that opens it.
 - **Crosscheck: Show my chats** lists every chat under Needs you, Running or Quiet.
 
 ## Talk to a chat
@@ -40,7 +40,7 @@ Other ways in and out:
 
 Press the microphone (**Talk**), talk, and press it again to stop. Your words appear only after the recording stops, not while you speak. They are in the question field, where you can change them. Then you send it as usual. Nothing is ever sent or accepted by voice.
 
-The answer to a question you spoke is read aloud if you can see the chat, reading aloud is on, your computer has a voice for it and the microphone is not in use again. **Stop** ends the reading, and **Voice options** in the panel can turn it off. Other answers have a **Read aloud** button.
+The answer to a question you spoke is read aloud if you can see the chat, reading aloud is on, your computer has a voice for it and the microphone is not in use again. **Stop** ends the reading, and **Voice options** in the panel can turn it off. Other answers have a **Read aloud** button. Reading aloud reads the text of the answer as it stands on your screen, including short code inside a sentence. It leaves out blocks of code, and says only "a link to" and the site for a web address. If the text contains a key or a password, that is read aloud too, also one written before the site in an address, as in `https://name:password@example.org`.
 
 Talking needs a Mac with macOS 26 or later, permission for Obsidian to use the microphone, and [yap](https://github.com/finnvoor/yap), a free tool that uses the speech recognition built into macOS: `brew install yap`. It needs no key. Before yap gets a recording, its `yap --help` has to say that it transcribes. Everything else works without it.
 
@@ -159,7 +159,7 @@ Codex gets a fixed reply format with it, and adds its own instructions, your glo
 - Adding text at the end of a picked note, or changing lines and simple properties in it, if you allowed editing in that folder.
 - Making a new note, if you allowed that in that folder.
 
-A change that adds a web address is not one of these: it waits.
+A change that adds a web or e-mail address is not one of these: it waits. So does any change to a property if its new text holds one.
 
 Changes like these can still be wrong. A changed line can have another amount, name or meaning. The run shows the text before and after each change.
 
@@ -167,7 +167,8 @@ Changes like these can still be wrong. A changed line can have another amount, n
 
 - Moving or deleting a note, or writing over one. Moving a note does not update links to it.
 - Removing lines, emptying a note, reordering lines, or rewriting a line so much that it no longer matches the old one.
-- Adding a web address that is not already in that note, with or without a label, also in a new note. The reason shows the full address. A plain e-mail address does not wait, and neither does a bare site name such as `kayak.example`, with no `https://`, `www.` or path. Letters that look like others in a site name are not pointed out.
+- Adding a web or e-mail address that is not already in that note, with or without a label, also in a new note. The reason shows the new words in full. The check goes by signs: it holds a new word, from one space or line end to the next, with `www.` or `//` in it, an `@` inside it or with a full stop after it, a colon before anything but a digit or closing marks, a number after a word and a colon, such as `skype:4200`, or a site name with a path, `?` or `#`. New Markdown links, HTML tags and codes such as `:tada:` wait as well, and so does ordinary text such as `Status:done`. A word is known only if the note already holds exactly the same one. A bare site name such as `kayak.example`, with no `https://`, `www.` or path, does not wait. Letters that look like others in a site name are not pointed out.
+- Any change to a property if its new text holds such a word, for example a new item in a list of links. In a property, a word that ends in a colon counts too, so a title such as "Notes:" waits.
 - Anything that could run, load, hide, share or publish something, as far as the check can tell. This includes some Markdown and properties.
 - Removing a property or its value, changing what type it is, or adding or changing one that the check does not know. For some, you can tick **Always allow this property**.
 - Long or complex Markdown.
@@ -178,7 +179,7 @@ Approving works only while the note has the text you were shown, and is closed i
 
 ### What is never changed
 
-Chats and answer files, hidden folders, your template folders, files that instruct agents such as `AGENTS.md` and `CLAUDE.md`, files that are not Markdown, links to files elsewhere, and anything outside the folders you chose. A note with unusual characters in its name is refused. A few characters that do not show still get through, so an agent can make a note whose name looks the same as another one. A note that is open in an Obsidian editor or canvas is not changed. Crosscheck cannot see that a note is open in another app or in another plugin's own editor.
+Chats and answer files, hidden folders, your template folders, files that instruct agents such as `AGENTS.md` and `CLAUDE.md`, files that are not Markdown, links to files elsewhere, and anything outside the folders you chose. Template folders are the ones named in the settings of Obsidian's Templates plugin and of Templater. If the name there does not match a folder in your vault, Crosscheck cannot protect it and does not tell you. A note with unusual characters in its name is refused. A few characters that do not show still get through, so an agent can make a note whose name looks the same as another one. A note that is open in an Obsidian editor or canvas is not changed. Crosscheck cannot see that a note is open in another app or in another plugin's own editor.
 
 ### Stop and undo
 
@@ -212,6 +213,8 @@ The text of a message in a chat contains:
 - your question
 
 Nothing from any other note is sent. Codex adds your global `AGENTS.md`, if you have one. A goal started from a note or a task note holds a copy of its text, so that goes with every question in the chat. A turn that is damaged or not on this device is left out, and a chat that cannot be read is not sent. **Show the text** shows the text of the message before it goes. The tool may add its own instructions, and Codex also gets a fixed reply format, which holds field names and nothing from your notes.
+
+If the text that would be sent changed after you last saw it, pressing **Send** sends nothing and shows it to you again. Characters that do not show, or that turn text around, are counted in a line below **Send**, which says what kind they are and where. The first press then names them and shows the text, and the next one sends it. It asks again after each answer, and when you choose another AI, model or address. Ordinary emoji and scripts that need such characters, like Persian and Hindi, do not count. If you change an AI's settings in the moment after you press **Send**, nothing is sent and your question stays in the box.
 
 Codex also adds the path of the empty folder it runs in, your shell, the date, the time zone and its own IDs, both in chats and for agents. We saw this with Codex 0.170.0 on Linux and a stand-in model. No path of the vault was in it.
 
@@ -315,6 +318,9 @@ The plugin keeps the folder names, the last-used provider and whether answers ar
 - Writing down what you said can be slow. If there is no answer after 1.5 seconds plus a tenth of the recording's length, another yap is started beside the first, three at most. The first answer counts and the others are stopped. All are stopped after 10 minutes.
 - If the same chat is open in two tabs with different questions you have not sent, closing the tab you did not type in last loses its text.
 - One run at a time in each chat, with a ten-minute limit.
+- In a very small pane, if you keep typing while a question is being saved and it is then not sent, the message about that can push the question field out of view. Scroll back to it: your words are still there.
+- If you edited the text of a question and it was then not sent, the chat says that it was not sent, but also "(The text was edited before it was sent.)". It was not sent.
+- If Obsidian closes just after you press **Send**, the chat can be unclear about whether that question was sent. It is never sent again on its own.
 - Answers appear when they are finished. While you wait you see the elapsed time and whatever the tool reports.
 - No boards, schedules or automatic runs. No built-in tool edits your files itself. With agents on, Crosscheck makes the changes that Codex proposes.
 - A challenge is one model's opinion. It can be wrong, and so can the decision it leaves standing.
@@ -331,7 +337,7 @@ The plugin keeps the folder names, the last-used provider and whether answers ar
 - If the answers folder can't be written to when an answer arrives, that answer is lost. A notice says so.
 - An answer is cut at half a million characters and then counts as failed. What arrived up to there is kept. A question of more than 1 MB is refused before it is sent, so that every answer fits next to its question.
 - When a tool sends text and then fails without saying that it was done, the chat says there was no answer, and then shows the text it kept.
-- Invisible characters in a note you use as a goal are sent to the AI along with the rest, and nothing on screen shows them.
+- Characters that do not show are sent to the AI as they are, for example from a note you used as a goal. Crosscheck says that they are there while you write your question and when you press **Send**, but the chat's note does not mark them, and **Copy chat for any AI** gives no warning.
 - If a note's name has signs that could run code, such as `$`, `<` or `&`, a chat started from it gives the name without a link. If it is a task note, it also stays in the list after you start it.
 - Changes to chats are tested with Dataview 0.5.68 and Templater 2.16.4. A command that turns wide signs back into normal ones, such as the width conversion in Hangul Manuscript, undoes the protection in a note you run it on.
 - Some formatters put a space into an ID, as in `^d 1`. Crosscheck names the line and the repair in the chat, and does not give the line a new ID.
