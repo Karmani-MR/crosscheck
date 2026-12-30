@@ -45,13 +45,7 @@ Merged from 3a29cfdd0c0bc959de662180513c111d472de1bd (full history). It only add
 
 `tsc` and the build pass. One unit test really fails: `test/agent-draft-traces.test.ts`, "stopped, as Stop and a closed tab do". It expects a draft question never to be in a file. The runner from e4360b9 keeps the question in a private temporary file while the program runs, and that runner was kept as required. Because the test stops half way, two tests after it in the same file fail too; each passes when run alone. The test is unchanged.
 
-After the shared memory merge, `npm test` has 1637 tests: 1610 pass, 25 fail, 1 skipped, 1 todo. 3 of the failures are the ones above. The other 22 are in `test/memory/` on this Mac, and no test was changed:
-
-- 20: four test files set up the second computer before the first one's question file exists. Staging's note settings treat a file that appears after startup as a change and stop until a restart, which is stricter. `test/context/late-questions.test.ts` already has the newer setup order.
-- 1 (`Y4`): depends on timing. Keep reports that it did not save when Forget arrives while it is still running.
-- 1 (agent and chat folder): the Mac's temporary folder path goes through a link, which the guard refuses.
-
-In a throwaway copy with the newer setup order, the real temporary folder path and the `Y4` line skipped, all 235 memory tests passed.
+After the shared memory merge and the test-only commit 0dd13f4b (unreviewed), `npm test` has 1637 tests: 1632 pass, 3 fail, 1 skipped, 1 todo. The 3 failures are the ones above. 0dd13f4b changes how some shared memory tests set up, not what they assert: the setup order in four files, the real temporary folder path in one, and in `Y4` a held save in place of a 20 ms timer. `Y4` now presses Forget during Keep's confirming save; it no longer covers Forget pressed earlier in Keep.
 
 ## Choices made while merging (unreviewed)
 
