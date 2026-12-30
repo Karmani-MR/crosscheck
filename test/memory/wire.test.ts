@@ -5,7 +5,7 @@ import { MemoryBook, type VaultIO, type PrivateIO, type Source } from '../../src
 import { checkSent, leadWith, MemoryWire, MEMORY_CHANGED, MEMORY_UNSEEN, withMemory } from '../../src/memory/wire';
 import { MEMORIES_ONLY, NOTES_ONLY, WITH_BOTH, WITH_NOTES, WITHOUT_BOTH, WITHOUT_BOTH_LOCKED, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from '../../src/context/sentences';
 import { agentText } from '../../src/app/agent-packet';
-import { WITH_MEMORIES } from '../../src/memory/block';
+import { MEMORIES_ONLY_NOTES_LOCKED, WITH_MEMORIES } from '../../src/memory/block';
 
 const typed: Source = { kind: 'typed', path: '', origin: 'marc' };
 const ctx = { excluded: () => false, ownerNames: ['Sam'], standing: () => 'yes', openForUser: () => undefined, stillForUser: () => undefined, stillMissing: () => false };
@@ -27,7 +27,9 @@ test('the leads: memory swaps each notes lead for the one that also speaks of me
   assert.equal(leadWith(WITHOUT_NOTES, true), MEMORIES_ONLY);
   assert.equal(leadWith(WITHOUT_NOTES, false), WITHOUT_BOTH);
   assert.equal(leadWith(undefined, true), MEMORIES_ONLY);
-  assert.equal(leadWith(WITHOUT_NOTES_LOCKED, true), WITHOUT_BOTH_LOCKED, 'never memories for a locked AI');
+  // Changed by the Perplexity-memory opt-in rule (Marc, Dec 30): `true` only comes with a real block for an AI allowed memories but locked for notes.
+  assert.equal(leadWith(WITHOUT_NOTES_LOCKED, true), MEMORIES_ONLY_NOTES_LOCKED, 'memories allowed, notes still locked');
+  assert.equal(leadWith(WITHOUT_NOTES_LOCKED, false), WITHOUT_BOTH_LOCKED, 'no block: still says no notes or memories');
 });
 
 test('Codex and Claude get the same memories with their sources for "tell me everything you know about me"', async () => {

@@ -31,6 +31,8 @@ export interface PickInput {
   question: string; memories: Memory[]; ai: AiId; aiInfo?: AiInfo;
   /** Each AI's own memory switch. Permission for notes doesn't count. */
   memoryOn: (ai: AiId) => boolean;
+  /** The memory lock. Default: the old lock, which never lets Perplexity through. Agents always use the old lock. */
+  locked?: (ai: AiId, info?: AiInfo) => boolean;
   /** Ids Marc removed or added above Send. */
   removed?: Set<string>; added?: Set<string>;
 }
@@ -38,7 +40,7 @@ export interface PickResult { picked: Picked[]; leftOut: LeftOut[]; used: number
 
 export function pick(i: PickInput): PickResult {
   const none = { picked: [], leftOut: [], used: 0 };
-  if (isLockedOff(i.ai, i.aiInfo) || i.memoryOn(i.ai) !== true) return none;
+  if ((i.locked ?? isLockedOff)(i.ai, i.aiInfo) !== false || i.memoryOn(i.ai) !== true) return none;
   const broad = isBroadAboutMe(i.question), q = words(i.question);
   const seen = new Set<string>();
   const candidates = i.memories
@@ -59,7 +61,8 @@ export function pick(i: PickInput): PickResult {
   return { picked, leftOut, used: picked.length ? used : 0 };
 }
 
-/** Agents get only the memories Marc picked for that agent or run, never by folder access or matching. */
+/** Agents get only the memories Marc picked for that agent or run, never by folder access or matching.
+ * Always the old lock: no grant lets Perplexity memory into an agent. */
 export function pickForAgent(i: { memories: Memory[]; chosen: Set<string>; ai: AiId; aiInfo?: AiInfo; memoryOn: (ai: AiId) => boolean }): PickResult {
   if (isLockedOff(i.ai, i.aiInfo) || i.memoryOn(i.ai) !== true) return { picked: [], leftOut: [], used: 0 };
   return pick({ question: '', memories: i.memories.filter(m => i.chosen.has(m.id)), ai: i.ai, aiInfo: i.aiInfo, memoryOn: () => true, added: i.chosen });

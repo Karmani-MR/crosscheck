@@ -1,7 +1,7 @@
 // The one memory function chats and agents both call. It decides nothing new: picker, block and the book's last check do.
 // It answers at once and waits for nothing, so it can be asked again right before the text leaves. It fails closed.
 import { MEMORIES_ONLY, NOTES_ONLY, WITH_BOTH, WITH_NOTES, WITHOUT_BOTH, WITHOUT_BOTH_LOCKED, WITHOUT_NOTES, WITHOUT_NOTES_LOCKED } from '../context/sentences';
-import { memoryBlock, WITH_MEMORIES } from './block';
+import { MEMORIES_ONLY_NOTES_LOCKED, memoryBlock, WITH_MEMORIES } from './block';
 import type { Context, MemoryBook } from './lifecycle';
 import { isLockedOff, pick, type AiInfo } from './picker';
 import type { Memory, Picked } from './types';
@@ -34,9 +34,9 @@ export interface MemoryHook {
 
 const NONE: Prepared = { block: '', picked: [], lead: l => l, still: () => '' };
 
-/** Same words, now also about memories. The locked ones never get memories. */
+/** Same words, now also about memories. `withMemories` only when a block really goes, which only an allowed AI gets. */
 export function leadWith(notes: string | undefined, withMemories: boolean): string | undefined {
-  if (notes === WITHOUT_NOTES_LOCKED) return WITHOUT_BOTH_LOCKED;
+  if (notes === WITHOUT_NOTES_LOCKED) return withMemories ? MEMORIES_ONLY_NOTES_LOCKED : WITHOUT_BOTH_LOCKED;
   if (notes === WITH_NOTES) return withMemories ? WITH_BOTH : NOTES_ONLY;
   if (notes === WITHOUT_NOTES || notes === undefined) return withMemories ? MEMORIES_ONLY : notes === undefined ? undefined : WITHOUT_BOTH;
   // A lead this doesn't know: kept, and memories get their own sentence beside the block.
@@ -80,7 +80,7 @@ export function checkSent(packet: string, built: string, now: Prepared, seen: bo
   const [pb, pa] = split(packet), [bb, ba] = split(built);
   if (pb !== bb || pa !== ba) return MEMORY_CHANGED;
   // The lead that speaks of memories, exactly the one built has, as often, and before the block.
-  const lead = [WITH_BOTH, MEMORIES_ONLY, WITH_MEMORIES].find(l => count(built, l) > 0);
+  const lead = [WITH_BOTH, MEMORIES_ONLY, MEMORIES_ONLY_NOTES_LOCKED, WITH_MEMORIES].find(l => count(built, l) > 0);
   if (!lead || count(packet, lead) !== count(built, lead) || packet.indexOf(lead) > packet.indexOf(now.block)) return MEMORY_CHANGED;
   return seen ? '' : MEMORY_UNSEEN;
 }
@@ -92,8 +92,10 @@ export class MemoryWire implements MemoryHook {
   private again?: Promise<void>;
   /** Called after a refresh that changed what is usable, so screens make their text again. */
   changed?: () => void;
-  /** `ready`: the shared connector is there and no exclusions question is open. Asked on every call; no memory, typed ones too, while it says no. */
-  constructor(private book: MemoryBook, private ctx: Context, private memoryOn: (ai: string) => boolean, private ready: () => boolean = () => true, private infoNow: (ai: string) => AiInfo | undefined = () => undefined, private readSync?: (path: string) => string | null) {}
+  /** `locked`: the memory lock (memoryLocked with the saved settings); default the old lock. Asked at preview and again at the last check.
+   * `identity`: the recipient as saved now (program, saved model, the Perplexity yes), read fresh; if it differs at the last check from preview, nothing is sent.
+   * `ready`: the shared connector is there and no exclusions question is open. Asked on every call; no memory, typed ones too, while it says no. */
+  constructor(private book: MemoryBook, private ctx: Context, private memoryOn: (ai: string) => boolean, private ready: () => boolean = () => true, private infoNow: (ai: string) => AiInfo | undefined = () => undefined, private readSync?: (path: string) => string | null, private locked: (ai: string, info?: AiInfo) => boolean = isLockedOff, private identity: (ai: string) => string = () => '') {}
   /** Each memory's own note, read from disk now, waiting for nothing: there, and holding exactly the approved words. No reader: as last read. */
   private onDisk(m: Memory) {
     if (!this.readSync) return true;
@@ -102,7 +104,7 @@ export class MemoryWire implements MemoryHook {
   private isReady() { try { return this.ready() === true; } catch { return false; } }
   /** Switch and lock as they are now, with fresh information about the AI. */
   private allowedNow(ai: string, model?: string) {
-    try { const info = { ...this.infoNow(ai), ...(model !== undefined && { model }) }; return this.memoryOn(ai) === true && !isLockedOff(ai, info); } catch { return false; }
+    try { const info = { ...this.infoNow(ai), ...(model !== undefined && { model }) }; return this.memoryOn(ai) === true && this.locked(ai, info) === false; } catch { return false; }
   }
 
   /** The memories as last read, for Marc's own lists. Not for sending: prepare() checks again. */
@@ -119,7 +121,8 @@ export class MemoryWire implements MemoryHook {
       // What is known about the AI now, with what the caller says on top: the same as the last check uses.
       let known: AiInfo | undefined; try { known = this.infoNow(ai); } catch { return NONE; }
       const info: AiInfo = { ...known, ...given };
-      if (!this.read || !this.isReady() || !this.memoryOn(ai) || isLockedOff(ai, info)) return NONE;
+      if (!this.read || !this.isReady() || this.memoryOn(ai) !== true || this.locked(ai, info) !== false) return NONE;
+      let seenAs: string; try { seenAs = this.identity(ai); } catch { return NONE; }
       // The book's own last check first: forgotten, paused or changed memories drop out here, also between showing and sending.
       const live = this.book.stillUsable(this.memories, this.ctx, this.prints).memories;
       // What was read may be out of date (a note's print moved on): read again, and tell the screens once that is done.
@@ -128,7 +131,7 @@ export class MemoryWire implements MemoryHook {
         // Only a refresh that changed something is told, so a memory that stays out can't start a loop.
         this.again = this.refresh().finally(() => { this.again = undefined; if (state() !== before) this.changed?.(); });
       }
-      const r = pick({ question, memories: live.filter(m => this.onDisk(m)), ai, aiInfo: info, memoryOn: this.memoryOn });
+      const r = pick({ question, memories: live.filter(m => this.onDisk(m)), ai, aiInfo: info, memoryOn: this.memoryOn, locked: this.locked });
       if (!r.picked.length) return NONE;
       const block = memoryBlock(r.picked), ids = r.picked.map(p => p.id);
       const book = this.book, ctx = this.ctx, prints = this.prints, all = this.memories, model = info?.model;
@@ -137,7 +140,7 @@ export class MemoryWire implements MemoryHook {
         still: () => {
           try {
             // Everything again, waiting for nothing: connector ready, his switch, the lock with fresh information, then the records.
-            if (!this.isReady() || !this.allowedNow(ai, model)) return MEMORY_CHANGED;
+            if (!this.isReady() || !this.allowedNow(ai, model) || this.identity(ai) !== seenAs) return MEMORY_CHANGED;
             const ok = new Set(book.stillUsable(all, ctx, prints).memories.filter(m => this.onDisk(m)).map(m => m.id));
             return ids.every(id => ok.has(id)) ? '' : MEMORY_CHANGED;
           } catch { return MEMORY_CHANGED; }

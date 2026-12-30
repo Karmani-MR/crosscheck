@@ -9,6 +9,7 @@ import { memoryContext } from '../../memory/context-adapter';
 import { DEFAULT_MEMORY_SETTINGS, memorySwitch, normalSettings, switchSaver, type MemorySettings } from '../../memory/settings';
 import { rememberSelection, writeMemory, type Card } from '../../memory/screens';
 import { MemoryWire } from '../../memory/wire';
+import { memoryLocked, sameTarget, targetFrom, type RecipientLike } from '../../memory/perplexity';
 import { MemoryCardModal, ReapproveModal } from './cards';
 
 const SETTINGS = 'memory-settings.json';
@@ -81,13 +82,18 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       let settings: MemorySettings = DEFAULT_MEMORY_SETTINGS;
       try { const raw = await priv.read(SETTINGS); if (raw) settings = normalSettings(JSON.parse(raw)); } catch { settings = DEFAULT_MEMORY_SETTINGS; }
       const book = await MemoryBook.open({ vault: vaultFiles(app, readSync), priv, vaultPath: (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.() ?? '', chatFolder: store.get().settings.folder, parseYaml });
-      const saver = switchSaver(text => priv.write(SETTINGS, text), settings);
-      const on = (ai: string) => memorySwitch(saver.get(), ai2 => { try { return store.noteChoices?.about(ai2); } catch { return { program: true }; } })(ai);
+      const saver = switchSaver(text => priv.write(SETTINGS, text), settings, () => priv.read(SETTINGS));
+      // The recipient as saved now, read fresh from this computer's preferences on every call, never kept from when this window opened.
+      const recipientNow = (ai: string) => { try { return store.recipient({ provider: ai, model: '' }) as RecipientLike | undefined; } catch { return undefined; } };
+      const current = (ai: string) => targetFrom(ai, recipientNow(ai));
+      const on = (ai: string) => memorySwitch(saver.get(), ai2 => { try { return store.noteChoices?.about(ai2); } catch { return { program: true }; } }, undefined, current)(ai);
       const about = (ai: string) => { try { return store.noteChoices?.about(ai); } catch { return { program: true }; } };
       const live = () => { const n = sharedNotes(app); return !!n && n.ensureQuestionsCurrent() === true; };
       // Memory notes are read from disk at the last check, like vault context reads notes (no symbolic or hard links), so an edit or a deletion that Obsidian hasn't reported yet still counts.
       if (gone) return;
-      const wire = new MemoryWire(book, ctx, on, live, about, readSync);
+      // The memory lock with what is saved now, so a yes or a switch takes effect at the next preview and last check.
+      const identity = (ai: string) => { const r = recipientNow(ai) as (RecipientLike & { set?: unknown }) | undefined; return JSON.stringify([r?.provider, r?.file, r?.resolvedFile, r?.moved, r?.set, about(ai), saver.get().perplexityMemoryAccepted?.nonce]); };
+      const wire = new MemoryWire(book, ctx, on, live, about, readSync, (ai, info) => memoryLocked(ai, info, saver.get(), undefined, current), identity);
       store.memory = wire; store.agents.memory = wire;
       wire.changed = () => store.agents.memoryChanged();
       // Unloaded: nobody keeps asking an old book.
@@ -113,7 +119,7 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       } });
       plugin.addCommand({ id: 'memory-ai-switches', name: 'Memory: choose which AIs may get memories', callback: async () => {
         const { MemorySwitchesModal } = await import('./switches');
-        new MemorySwitchesModal(app, store, saver.get, (ai: string, value: boolean) => saver.set(ai, value).then(() => wire.refresh())).open();
+        new MemorySwitchesModal(app, store, saver.get, (ai: string, value: boolean) => saver.set(ai, value).then(() => wire.refresh()), t => saver.accept(t, () => sameTarget(t, current(t.provider))).then(() => wire.refresh()), current).open();
       } });
       // A deleted or renamed source pauses its memories at once.
       plugin.registerEvent(app.vault.on('delete', f => { void book.sourceRemoved(f.path).then(() => wire.refresh()); }));
