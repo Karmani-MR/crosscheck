@@ -47,11 +47,12 @@ export class ItemView extends View {
 export const notices: string[] = [];
 export class Notice { constructor(text: string) { notices.push(text); } }
 export const setIcon = (el: HTMLElement, name: string) => { el.innerHTML = '<svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><circle cx="12" cy="12" r="7"/></svg>'; el.dataset.icon = name; };
+export const picker = { wait: false, choose() {} };
 export class Modal {}
 export class TFile {}
 export class FuzzySuggestModal<T> {
   constructor(public app: unknown) {}
   setPlaceholder() {} getItems(): T[] { return []; } onChooseItem(_: T) {}
-  /** Takes the first one, as Enter would. */
-  open() { this.onChooseItem(this.getItems()[0]!); }
+  /** Takes the first one, as Enter would: at once, or when the test says so. */
+  open() { const choose = () => this.onChooseItem(this.getItems()[0]!); if (picker.wait) picker.choose = choose; else choose(); }
 }

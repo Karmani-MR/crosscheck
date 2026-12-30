@@ -42,6 +42,8 @@ let page;
 async function fresh(width = 900, look = 'light', height = 900, alone = false) {
   await page?.close();
   page = await browser.newPage({ viewport: { width, height } });
+  // Its clock can be moved on, so no check waits, and none depends on how busy the computer is.
+  await page.clock.install();
   await page.route('**', route => route.abort());
   page.on('pageerror', e => errors.push(e.message));
   await page.setContent(`<!doctype html><html lang="en"><body class="theme-${look} mod-macos"></body></html>`);
@@ -51,7 +53,9 @@ async function fresh(width = 900, look = 'light', height = 900, alone = false) {
 }
 const at = (selector, view = 0) => page.locator('.workspace-leaf').nth(view).locator(`.crosscheck-pane:visible ${selector}`).locator('visible=true');
 const exactText = () => at('.crosscheck-exact-text').evaluate(e => e.textContent);
-const press = (action, view) => at(`[data-action="${action}"]`, view).last().click();
+/** Past the moment in which a button that just came ignores a press. */
+const rest = () => page.clock.fastForward(750);
+const press = async (action, view) => { if (['ask-draft', 'undo-draft'].includes(action)) await rest(); await at(`[data-action="${action}"]`, view).last().click(); };
 const field = (name, view = 0) => page.locator('.workspace-leaf').nth(view).locator(`.crosscheck-pane:visible [data-field="${name}"]`);
 const instructions = view => page.locator('.workspace-leaf').nth(view ?? 0).locator('.crosscheck-agent-form textarea');
 const make = view => page.evaluate(i => window.t.views[i].go({ kind: 'new', id: '' }), view ?? 0);
@@ -68,6 +72,7 @@ const saved = () => t(() => window.t.state.agents.map(a => [a.name, a.folders, a
 const folders = () => at('[data-folder]').evaluateAll(all => all.map(e => [e.dataset.folder, e.querySelector('select').value]));
 const ideas = () => at('[data-idea]').evaluateAll(all => all.map(e => [e.dataset.idea, e.querySelector('.crosscheck-faint').textContent, e.querySelector('button').textContent]));
 const idea = path => at(`[data-idea="${path}"] button`);
+const decide = async path => { await rest(); await idea(path).click(); };
 const shot = async name => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`), fullPage: true }); };
 const wish = 'Tidy up my rough notes from the folder Trips. Never change a price.';
 const ask = async (words, reply, view) => { await field('wish', view).fill(words); if (reply !== undefined) await next(reply); await press('ask-draft', view); };
@@ -87,11 +92,11 @@ try {
     await has(/Filled in the name, the job and the instructions\. Check the form/);
     assert.deepEqual(await b(() => window.bare.fills.map(Object.keys)), [['name', 'job', 'instructions']]);
     assert.deepEqual(await b(() => [window.bare.draft.model, window.bare.draft.folders, window.bare.draft.enabled]), ['kept', [], true]);
-    await idea('Trips').click();
+    await decide('Trips');
     assert.deepEqual(await b(() => window.bare.fills.at(-1)), { folders: [{ path: 'Trips', edit: false, create: false }] });
     assert.deepEqual(await ideas(), [['Trips', 'Added: read only', 'Remove']]);
     assert.equal(await focused(), 'idea', 'the focus stays on that folder');
-    await idea('Trips').click();
+    await decide('Trips');
     assert.deepEqual(await b(() => window.bare.fills.at(-1)), { folders: [] });
     await press('undo-draft');
     assert.deepEqual(await b(() => window.bare.fills.at(-1)), { name: '', job: '', instructions: '' });
@@ -148,7 +153,7 @@ try {
     assert.equal(await instructions().isVisible(), true, 'the part with the instructions was opened');
     assert.deepEqual([await focused(), await field('wish').inputValue()], ['wish', ''], 'ready for the next change');
     assert.deepEqual(await folders(), [], 'a named folder waits for a press');
-    await idea('Trips').click();
+    await decide('Trips');
     assert.deepEqual(await folders(), [['Trips', 'read']]);
     assert.equal(await instructions().isVisible(), true);
     await quiet();
@@ -227,16 +232,16 @@ try {
     assert.deepEqual(await ideas(), [['Trips', 'Suggested: read and edit', 'Add'], ['Bookings', 'Suggested: from read only to read, edit and make new notes', 'Change'], ['Notes', 'Suggested: read only', 'Add']]);
     assert.deepEqual(await folders(), [['Bookings', 'read']], 'nothing was added or widened');
     assert.doesNotMatch(await text(), /Secret|Outside/);
-    await idea('Trips').click();
+    await decide('Trips');
     assert.deepEqual(await folders(), [['Bookings', 'read'], ['Trips', 'edit']]);
     await at('[data-folder="Bookings"] select').selectOption('edit');
     assert.deepEqual((await ideas())[1], ['Bookings', 'Suggested: from read and edit to read, edit and make new notes', 'Change'], 'it follows a right changed by hand');
-    await idea('Bookings').click();
+    await decide('Bookings');
     assert.deepEqual(await folders(), [['Bookings', 'create'], ['Trips', 'edit']]);
-    await idea('Trips').click();
+    await decide('Trips');
     assert.deepEqual(await folders(), [['Bookings', 'create']], 'and Remove takes it out again');
     await t(() => { window.t.state.folders = ['Bookings', 'Trips']; });
-    await idea('Notes').click();
+    await decide('Notes');
     assert.deepEqual(await folders(), [['Bookings', 'create']], 'it was gone before the press');
     assert.match(await t(() => window.t.notices.join()), /Notes is no longer a folder/);
     await quiet();
@@ -342,7 +347,7 @@ try {
       await has(/Filled in/);
       const now = () => t(() => { const { folders, enabled } = window.t.views[0].panes.get('new:').draft; return [folders.length, enabled]; });
       assert.deepEqual(await now(), [0, enabled]);
-      await idea('Trips').click();
+      await decide('Trips');
       assert.deepEqual(await now(), [1, enabled]);
       await press('undo-draft');
       assert.deepEqual(await now(), [1, enabled]);
@@ -462,7 +467,7 @@ try {
     await ask('Look in Trips', say());
     await has(/Filled in/);
     await at('.crosscheck-agent-form summary').click();
-    await idea('Trips').click();
+    await decide('Trips');
     assert.equal(await instructions().isVisible(), false);
   });
 
@@ -474,7 +479,7 @@ try {
     await field('wish').click();
     await ask(wish, say());
     await has(/Filled in/);
-    await idea('Trips').click();
+    await decide('Trips');
     await press('save');
     assert.deepEqual((await saved())[0].slice(2), ['my-model', true]);
   });
@@ -597,6 +602,178 @@ try {
     assert.equal(await field('wish').inputValue(), 'Tidy up my  trip notes and the dates');
   });
 
+  await check('Every message without an answer comes back in the next tab, oldest first, and only once', async () => {
+    const reopen = async i => { await page.evaluate(i => window.t.close(i), i); await t(() => window.t.open()); await page.evaluate(i => window.t.views[i].go({ kind: 'new', id: '' }), i + 1); };
+    await make();
+    await ask('FIRST');
+    await field('wish').fill('SECOND');
+    await answer('no');
+    await has(/did not answer in the form/);
+    await press('ask-draft');
+    await field('wish').fill('NEXT');
+    await press('stop-draft');
+    await has(/You stopped it/);
+    await reopen(0);
+    assert.equal(await field('wish').inputValue(), 'FIRST\nSECOND\nNEXT');
+    // Put back by hand, it is in the box and nowhere else.
+    await field('wish').fill('FIRST');
+    await press('ask-draft');
+    await field('wish').fill('NEXT');
+    await answer('no');
+    await press('use-again');
+    assert.equal(await field('wish').inputValue(), 'FIRST\nNEXT');
+    await reopen(1);
+    assert.equal(await field('wish').inputValue(), 'FIRST\nNEXT');
+  });
+
+  await check('The AI that was asked stays, also when another is used in chats or it is gone', async () => {
+    const chats = id => page.evaluate(id => { window.t.settings.provider = id; window.t.tell(); }, id);
+    await make();
+    await chats('claude');
+    await has(/Ask Claude for a draft/);
+    await chats('codex');
+    await ask(wish, say());
+    await has(/Filled in/);
+    await chats('claude');
+    await field('wish').fill('Shorter');
+    await has(/Codex gets what you wrote here/);
+    assert.equal(await field('draft-ai').inputValue(), 'codex');
+    await t(() => { window.t.providers.splice(0, 1); window.t.tell(); });
+    await has(/The AI of this conversation is no longer set up\. Choose another one/);
+    assert.equal(await field('draft-ai').inputValue(), '');
+    await rest();
+    await at('[data-action="ask-draft"]').dispatchEvent('click');
+    await has(/Choose an AI first/);
+    assert.equal(await t(() => window.t.asked.length), 1, 'nothing was sent');
+    await field('draft-ai').selectOption('claude');
+    await next(say({ name: 'Other' }));
+    await press('ask-draft');
+    await has(/Changed the name/);
+    assert.deepEqual(await t(() => window.t.asked.map(a => a.provider)), ['codex', 'claude']);
+    assert.doesNotMatch(await text(), /no longer set up/);
+  });
+
+  await check('A newer answer keeps the focus: on the same folder, or in the box, and never from elsewhere', async () => {
+    for (const [on, answered, then] of [
+      [() => idea('Notes'), suggest(['Trips', 'read'], ['Notes', 'edit']), 'Notes'], [() => idea('Notes'), suggest(['Trips', 'read']), 'wish'],
+      [() => at('[data-action="undo-draft"]'), suggest(['Notes', 'read']), 'wish'], [() => at('[data-action="show-draft-text"]'), suggest(['Notes', 'read']), 'show-draft-text'],
+      [() => field('draft-ai'), suggest(['Notes', 'read']), 'draft-ai'],
+    ]) {
+      await make();
+      await field('folder-names').check();
+      await ask('Sort it', suggest(['Notes', 'read']));
+      await has(/Filled in/);
+      await ask('Again');
+      await field('wish').fill('Next');
+      await on().focus();
+      await answer(JSON.stringify({ ...JSON.parse(answered), name: 'Second' }));
+      await has(/Changed the name/);
+      assert.equal(await page.evaluate(() => { const e = document.activeElement; return e.closest('[data-idea]')?.dataset.idea ?? e.dataset.field ?? e.dataset.action; }), then);
+      await press('cancel');
+    }
+  });
+
+  await check('A folder picked while an answer came is in the form and is saved', async () => {
+    await make();
+    await ask(wish);
+    await t(() => { window.t.picker.wait = true; });
+    await press('add-folder');
+    await field('wish').focus();
+    await answer(say());
+    await has(/Filled in/);
+    await t(() => window.t.picker.choose());
+    assert.deepEqual(await folders(), [['Bookings', 'read']]);
+    await press('save');
+    assert.deepEqual(await saved(), [['Trip notes', [{ path: 'Bookings', edit: false, create: false }], '', true]]);
+  });
+
+  for (const width of [900, 300]) {
+    const middle = async button => { await button.scrollIntoViewIfNeeded(); const { x, y, width: w, height: h } = await button.boundingBox(); return [x + w / 2, y + h / 2]; };
+    /** A real double click at one place, whatever the first click puts there. */
+    const twice = async button => { await page.mouse.dblclick(...await middle(button)); };
+    const button = action => at(`[data-action="${action}"]`).last();
+    const start = async () => { await fresh(width); await make(); await page.clock.pauseAt(Date.now() + 60_000); };
+    const asked = () => t(() => window.t.asked.length);
+    /** By mouse and by keyboard. Nothing shows it, and the mouse does not take the focus. */
+    const ignores = async (buttons, same) => {
+      const was = await same(), focus = await focused();
+      for (const b of buttons) { await page.mouse.click(...await middle(b)); assert.equal(await focused(), focus, 'the focus stays'); }
+      for (const b of buttons) for (const key of ['Enter', 'Space']) { await b.focus(); await page.keyboard.press(key); }
+      assert.deepEqual(await same(), was);
+      for (const b of buttons) assert.deepEqual([await b.isEnabled(), await b.getAttribute('aria-disabled') !== 'true'], [true, true], 'it does not look turned off');
+    };
+
+    await check(`Double click at ${width}: what is sent changed, and it is not sent before he can read it`, async () => {
+      await start();
+      await field('wish').fill('Sort it');
+      await field('folder-names').check();
+      await t(() => { window.t.state.folders = ['Notes', 'Private plans', 'Trips']; });
+      await twice(button('ask-draft'));
+      await has(/What is sent changed just now/);
+      assert.equal(await asked(), 0);
+      await ignores([button('ask-draft')], asked);
+      await page.clock.runFor(690);
+      await button('ask-draft').click();
+      assert.equal(await asked(), 0);
+      await page.clock.runFor(20);
+      await button('ask-draft').click();
+      assert.equal(await asked(), 1, 'then it is sent');
+    });
+
+    for (const action of ['place-draft', 'keep-mine', 'use-whole']) await check(`Double click at ${width}: ${action} presses nothing that comes in its place`, async () => {
+      await start();
+      await field('folder-names').check();
+      await ask(wish);
+      await field('wish').fill('The next words');
+      if (action === 'place-draft') await field('name').click(); else await field('job').fill('My own job');
+      await answer(suggest(['Trips', 'edit'], ['Notes', 'read']));
+      await button(action).waitFor();
+      await twice(button(action));
+      const now = async () => [await field('name').inputValue(), await folders(), await asked(), await at('[data-action="undo-draft"]').count()];
+      assert.deepEqual(await now(), ['Trip notes', [], 1, 1]);
+      await ignores([button('undo-draft'), idea('Trips'), idea('Notes'), button('ask-draft')], now);
+      await page.clock.runFor(710);
+      await idea('Trips').click();
+      await button('undo-draft').click();
+      assert.deepEqual(await now(), ['', [['Trips', 'edit']], 1, 0]);
+      await quiet();
+    });
+
+    await check(`Double click at ${width}: a folder is added and stays, and the next one can be added at once`, async () => {
+      await start();
+      await field('folder-names').check();
+      await ask('Sort it', suggest(['Trips', 'edit'], ['Notes', 'read']));
+      await idea('Trips').waitFor();
+      await page.clock.runFor(710);
+      await twice(idea('Trips'));
+      assert.deepEqual(await folders(), [['Trips', 'edit']]);
+      await idea('Notes').click();
+      assert.deepEqual(await folders(), [['Trips', 'edit'], ['Notes', 'read']]);
+      await ignores([idea('Trips'), idea('Notes')], folders);
+      await page.clock.runFor(710);
+      await twice(idea('Trips'));
+      assert.deepEqual(await folders(), [['Notes', 'read']], 'removed once, and not added again');
+    });
+
+    await check(`Double click at ${width}: Undo and Stop send nothing`, async () => {
+      await start();
+      await ask(wish, say());
+      await button('undo-draft').waitFor();
+      await field('wish').fill('The next words');
+      await page.clock.runFor(710);
+      await twice(button('undo-draft'));
+      await has(/This was undone/);
+      await ignores([button('ask-draft')], asked);
+      assert.equal(await asked(), 1);
+      await t(() => { window.t.ai.next = undefined; });
+      await ask('Again');
+      await twice(button('stop-draft'));
+      await has(/You stopped it/);
+      await ignores([button('ask-draft')], asked);
+      assert.equal(await asked(), 2);
+    });
+  }
+
   await check('Keyboard and names for a screen reader', async () => {
     await make();
     await at('[data-action="example"]').first().focus();
@@ -631,7 +808,7 @@ try {
     await fits('3-writing');
     await answer(suggest(['Trips', 'create'], ['Bookings/Archive', 'read'], ['Elsewhere', 'read']));
     await has(/Filled in/);
-    await idea('Trips').click();
+    await decide('Trips');
     await fits('4-draft');
     await ask('Make it shorter');
     await field('job').fill('Tidy trip notes, never prices.');

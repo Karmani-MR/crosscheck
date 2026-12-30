@@ -97,3 +97,52 @@ test('Folders are found only in what the user wrote', () => {
   assert.deepEqual(named(''), []);
   assert.equal(namedFolders('A B C D E F G', ['A', 'B', 'C', 'D', 'E', 'F', 'G']).length, 5);
 });
+
+/** As it was before the plain search came in front: a pattern for every folder. */
+function slowly(words: string, folders: readonly string[]) {
+  let rest = words;
+  const found: string[] = [], whole = (text: string) => `(?<![\\p{L}\\p{N}_/])${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_/])`;
+  const take = (pattern: string, flags: string, paths: string[]) => { const now = rest.replace(new RegExp(pattern, flags), ' \0 '); if (now !== rest) { rest = now; found.push(...paths); } };
+  const byLength = (a: string, b: string) => b.length - a.length || a.localeCompare(b);
+  for (const path of folders.filter(f => f.includes('/')).sort(byLength)) take(whole(path), 'giu', [path]);
+  const own = new Map<string, string[]>();
+  for (const path of folders) { const name = path.split('/').pop()!; own.set(name, [...own.get(name) ?? [], path]); }
+  for (const [name, paths] of [...own].sort(([a], [b]) => byLength(a, b))) {
+    take(whole(name), 'gu', paths);
+    take(`${whole(name)}(?=["'”’]?\\s+folder)|(?<=folder\\s+["'“‘]?)${whole(name)}`, 'giu', paths);
+  }
+  return [...new Set(found)].sort().slice(0, 5);
+}
+
+test('The quick search finds the same folders as a pattern for each', () => {
+  // Every letter with more than one form, against every other: what a pattern takes for the same, the quick search must too.
+  const letters: string[] = [];
+  for (let code = 0; code <= 0x10ffff; code++) { const c = String.fromCodePoint(code); if (/[\p{Changes_When_Casemapped}\p{Changes_When_Casefolded}]/u.test(c)) letters.push(c); }
+  const all = letters.join('');
+  let pairs = 0;
+  for (const a of letters) for (const b of all.match(new RegExp(a, 'giu'))!) {
+    if (a === b) continue;
+    pairs++;
+    assert.deepEqual(namedFolders(`folder x/${b}y`, [`x/${a}y`]), [`x/${a}y`], `${a} ${b}`);
+  }
+  assert.ok(pairs > 2000);
+
+  const names = ['Trips', 'trips', 'Café', 'Cafe\u0301', 'ΟΔΟΣ', 'οδος', 'Straße', 'STRASSE', 'STRAẞE', '\u212Aayak', 'kayak', 'İzmir', 'izmir', 'ﬁles', 'C++ (shop)', 'a', '(', 'x ', '日本', 'Old/Guide', 'old/guide/Trips', 'Trips/Café', 'ΟΔΟΣ/οδος', 'Straße/K', 'STRAẞE/\u212A'];
+  let seed = 7;
+  const any = <T>(from: readonly T[]) => from[(seed = seed * 48271 % 2147483647) % from.length]!;
+  let hits = 0;
+  for (let i = 0; i < 4000; i++) {
+    const words = Array.from({ length: 6 }, () => any([...names, ...names.map(n => n.toLowerCase()), ...names.map(n => n.toUpperCase()), 'folder', 'folder', 'my', '"', '/'])).join(any([' ', ' ', '']));
+    const folders = [...new Set(Array.from({ length: 8 }, () => any(names)))], was = slowly(words, folders);
+    hits += was.length;
+    assert.deepEqual(namedFolders(words, folders), was, JSON.stringify([words, folders]));
+  }
+  assert.ok(hits > 1000);
+});
+
+test('Thousands of folders do not hold up an answer', () => {
+  const folders = Array.from({ length: 5000 }, (_, i) => `Area ${i % 50}/A rather long name of a folder ${i}`), words = `Sort Area 7/A rather long name of a folder 4207. ${'More words about it. '.repeat(190)}`, began = performance.now();
+  assert.deepEqual(namedFolders(words, folders), ['Area 7/A rather long name of a folder 4207']);
+  // It took seconds. The limit is wide, because the computer may be busy.
+  assert.ok(performance.now() - began < 2000);
+});

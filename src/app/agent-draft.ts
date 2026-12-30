@@ -105,6 +105,8 @@ function readIdeas(value: unknown): FolderIdea[] | undefined {
 }
 
 const MOST_FOLDERS = 5;
+/** Both cases in turn, so that all letters a pattern without case takes for the same one come out the same: also the two small sigmas, and the Kelvin sign and k. */
+const caseless = (text: string) => text.toLowerCase().toUpperCase();
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
@@ -112,20 +114,24 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * A folder's own name counts when it is written the same way, or in any case beside the word "folder", so that "my notes" does not mean "Notes".
  */
 export function namedFolders(words: string, folders: readonly string[]): string[] {
-  let rest = words;
+  let rest = words, plain = caseless(rest);
   const found: string[] = [], whole = (text: string) => `(?<![\\p{L}\\p{N}_/])${escaped(text)}(?![\\p{L}\\p{N}_/])`;
   const take = (pattern: string, flags: string, paths: string[]) => {
     const now = rest.replace(new RegExp(pattern, flags), ' \0 ');
     if (now === rest) return;
     // Taken out, so that "Trips/Sunset" does not also name "Trips".
     rest = now;
+    plain = caseless(rest);
     found.push(...paths);
   };
+  // A pattern takes long to build, and a vault can have thousands of folders. Most are not in the text at all.
+  const there = (text: string) => plain.includes(caseless(text));
   const byLength = (a: string, b: string) => b.length - a.length || a.localeCompare(b);
-  for (const path of folders.filter(f => f.includes('/')).sort(byLength)) take(whole(path), 'giu', [path]);
+  for (const path of folders.filter(f => f.includes('/')).sort(byLength)) if (there(path)) take(whole(path), 'giu', [path]);
   const own = new Map<string, string[]>();
   for (const path of folders) { const name = path.split('/').pop()!; own.set(name, [...own.get(name) ?? [], path]); }
   for (const [name, paths] of [...own].sort(([a], [b]) => byLength(a, b))) {
+    if (!there(name)) continue;
     take(whole(name), 'gu', paths);
     take(`${whole(name)}(?=["'”’]?\\s+folder)|(?<=folder\\s+["'“‘]?)${whole(name)}`, 'giu', paths);
   }

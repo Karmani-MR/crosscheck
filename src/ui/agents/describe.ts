@@ -49,6 +49,9 @@ const codes = (all: string[]) => [...new Set(all)].join(', ');
 const REST = { folders: 'the folders', model: 'the model', enabled: 'the on/off switch' };
 const restOf = ({ folders, model, enabled }: Readonly<AgentDraft>) => ({ folders: JSON.stringify(folders.map(f => [f.path, f.edit, f.create])), model, enabled });
 
+/** How long a button that just came, or moved, ignores a press: the second click of a double click was not meant for it. */
+const SETTLE = 700;
+
 /** One message of the user, and what came of it. */
 interface Entry {
   said: string;
@@ -96,6 +99,10 @@ export class Describe extends Component {
   private control?: AbortController;
   private closed = false;
   private pending?: Entry;
+  /** Failed or stopped, with their words still above the box, oldest first. */
+  private unanswered: Entry[] = [];
+  /** The AI that was asked first. The one for chats may change meanwhile, and that must not send this conversation elsewhere. */
+  private asking = '';
   /** An answer that is here, but not in the form. */
   private held?: Entry;
   /** The last answer that went into the form. Only this one can be undone. */
@@ -106,6 +113,8 @@ export class Describe extends Component {
   private dropped = 0;
   /** Kept, because the engine looks at every folder on the disk. Undefined while the AI may not see them. */
   private folders?: string[];
+  /** Since when each button is where it is. */
+  private since = new WeakMap<Element, number>();
 
   constructor(private desk: Desk, private help: NonNullable<Desk['help']>, private form: DraftForm) {
     super();
@@ -113,6 +122,12 @@ export class Describe extends Component {
     this.waiting = wishes.get(form.key) ?? [];
     wishes.set(form.key, this.waiting);
     const wish = this.wish = this.waiting.pop() ?? { text: '', provider: '' };
+
+    // Before the button hears of it. Enter and Space come as a click too. Without the mousedown, the focus stays where it is.
+    for (const type of ['mousedown', 'click'] as const) el.addEventListener(type, event => {
+      const pressed = (event.target as Element).closest('button'), since = pressed && this.since.get(pressed);
+      if (typeof since === 'number' && performance.now() - since < SETTLE) { event.preventDefault(); event.stopPropagation(); }
+    }, true);
 
     this.log = el.createDiv({ cls: 'crosscheck-describe-log' });
     this.unseen = el.createDiv({ cls: 'crosscheck-notice', attr: { role: 'status', 'data-unseen': '' } });
@@ -138,7 +153,7 @@ export class Describe extends Component {
     this.names.addEventListener('change', () => { this.look(); this.wrong(''); this.draw(); });
     const about = tick.createDiv();
     about.createDiv({ text: 'Let the AI see folder names' });
-    about.createDiv({ cls: 'crosscheck-faint', text: 'It can then suggest folders. You add each one yourself.' });
+    about.createDiv({ cls: 'crosscheck-faint', text: 'It sees where each one is in this vault, such as Bookings/Archive, and can suggest some. You add each one yourself.' });
 
     this.sent = el.createDiv({ cls: 'crosscheck-describe-sent' });
     this.showText = button(el, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-draft-text', run: () => {
@@ -189,6 +204,10 @@ export class Describe extends Component {
     this.draw();
   }
 
+  private hold(...buttons: Element[]) { for (const b of buttons) this.since.set(b, performance.now()); }
+  /** After the log changed: any of these may now be where another button was. */
+  private settle() { this.hold(this.ask, ...this.log.findAll('[data-action="undo-draft"], [data-action="idea"]')); }
+
   /** Spoken words go after what is there by now. */
   private said(words: string) {
     const add = (text: string) => [text.trimEnd(), words].filter(Boolean).join(' '), { text } = this, was = text.value;
@@ -213,7 +232,9 @@ export class Describe extends Component {
   }
 
   private chosen() {
-    const { providers, settings } = this.help.store.get(), wanted = this.wish.provider || settings.provider;
+    const { providers, settings } = this.help.store.get(), own = this.wish.provider || this.asking, wanted = own || settings.provider;
+    // One that is gone is not replaced by another: the user chooses.
+    if (own) return providers.find(p => p.id === own);
     return providers.find(p => p.id === wanted) ?? providers.find(p => ['answered', 'signed-in'].includes(p.state)) ?? providers[0];
   }
 
@@ -225,15 +246,18 @@ export class Describe extends Component {
   /** Runs at every key, so the text on screen is always the one that would go out. */
   private draw() {
     const { providers } = this.help.store.get(), chosen = this.chosen(), { text, folders } = this, last = this.earlier();
-    // A message under way comes back to the box if the tab closes before its answer.
-    this.wish.text = [this.pending?.said, text.value].filter(Boolean).join('\n');
+    // Messages without an answer come back to the box if the tab closes.
+    this.wish.text = [...this.unanswered.map(e => e.said), this.pending?.said, text.value].filter(Boolean).join('\n');
     const words = this.words(), filled = PARTS.some(p => words[p].trim()), blank = !text.value.trim();
     this.asked.setText(filled ? 'What should change?' : 'What should this agent do?');
     text.placeholder = filled ? 'Make it shorter. It should also check the dates.' : 'Say it in your own words: what it should do with your notes, how the result should look, and what it must leave alone.';
     this.examples.toggle(!filled && blank && !this.log.hasChildNodes());
     fill(this.ai, providers.map(p => [p.id, label(p)]), () => { for (const p of providers) this.ai.createEl('option', { value: p.id, text: label(p) }); });
-    if (chosen) this.ai.value = chosen.id;
-    fill(this.fix, chosen && !usable(chosen) && [chosen.id, chosen.state, chosen.message], () => { if (chosen && !usable(chosen)) remedy(this.fix.createDiv({ cls: 'crosscheck-notice' }), chosen, this.help.store); });
+    this.ai.value = chosen?.id ?? '';
+    fill(this.fix, chosen ? !usable(chosen) && [chosen.id, chosen.state, chosen.message] : providers.length, () => {
+      if (!chosen && providers.length) this.fix.createDiv({ cls: 'crosscheck-notice', text: 'The AI of this conversation is no longer set up. Choose another one.' });
+      if (chosen && !usable(chosen)) remedy(this.fix.createDiv({ cls: 'crosscheck-notice' }), chosen, this.help.store);
+    });
 
     const unseen = PARTS.map(part => [WORDS[part], codes(hiddenIn(words[part]))] as const).filter(([, found]) => found);
     this.unseen.toggle(!!unseen.length);
@@ -277,13 +301,14 @@ export class Describe extends Component {
     this.draw();
     const { plan, text } = this, chosen = this.chosen();
     if (!plan) { this.wrong(this.problem); if (!text.value.trim()) text.focus(); return; }
-    if (JSON.stringify(plan) !== shown) { this.wrong('What is sent changed just now. Check it, then ask again.'); return; }
+    if (JSON.stringify(plan) !== shown) { this.wrong('What is sent changed just now. Check it, then ask again.'); this.hold(this.ask); return; }
     if (chosen && !usable(chosen)) { this.wrong(chosen.message); return; }
 
     if (this.held) {
       this.say(this.held, 'This answer was not used.');
       this.held = undefined;
     }
+    this.asking = chosen!.id;
     const control = this.control = new AbortController(), entry = this.pending = this.entry(plan.name, text.value), { win } = this.el;
     const row = entry.answer.createDiv({ cls: 'crosscheck-describe-run' });
     row.createSpan({ cls: 'crosscheck-ring', attr: { 'aria-hidden': 'true' } });
@@ -320,6 +345,7 @@ export class Describe extends Component {
       // Its button is gone, and the focus would be nowhere.
       if (onStop && inUse(this.el)) text.focus();
     });
+    this.settle();
   }
 
   private entry(ai: string, said: string): Entry {
@@ -344,10 +370,13 @@ export class Describe extends Component {
       this.wrong(message);
       return;
     }
+    this.unanswered.push(entry);
     this.say(entry, message);
     button(entry.answer, { text: 'Put my words back in the box', cls: 'crosscheck-text', action: 'use-again', run: () => {
+      this.unanswered = this.unanswered.filter(e => e !== entry);
       this.write([entry.said, this.text.value].filter(Boolean).join('\n'));
       entry.answer.parentElement!.remove();
+      this.settle();
       this.text.focus();
     } });
     this.desk.say(message);
@@ -367,12 +396,15 @@ export class Describe extends Component {
       if (touched.includes(part)) { kept.push(part); continue; }
       entry.wrote[part] = { was: now[part], now: change[part] = reply[part] };
     }
+    // Both are about to go or move, which would leave the focus nowhere.
+    const { activeElement } = this.el.doc, undo = this.placed?.answer.find('[data-action="undo-draft"]'), idea = this.offers.contains(activeElement) && activeElement!.closest('[data-idea]')?.getAttribute('data-idea');
+    const lost = !!activeElement && (activeElement === undo || !!idea), near = lost && this.inSight(activeElement);
     const real = this.desk.agents.folders(), suggested = ideas.filter(i => real.includes(i.path));
     this.dropped = ideas.length - suggested.length;
     // Only the user's own words are searched, never the answer.
     this.ideas = [...suggested, ...namedFolders(entry.said, real).filter(path => !suggested.some(i => i.path === path)).map(path => ({ path, access: 'read' as const, named: true }))];
     this.held = undefined;
-    this.placed?.answer.find('[data-action="undo-draft"]')?.remove();
+    undo?.remove();
     this.placed = entry;
     this.last = { user: entry.said, note: reply.note, sawFolders: entry.sawFolders };
 
@@ -392,6 +424,12 @@ export class Describe extends Component {
     if (changed.length) button(entry.answer.createDiv({ cls: 'crosscheck-actions' }), { text: 'Undo', action: 'undo-draft', label: 'Undo what this answer changed', run: () => this.undo(entry) });
     if (changed.length) this.form.fill(change);
     this.draw();
+    this.settle();
+    if (lost && inUse(this.el)) {
+      const to = this.offers.findAll('[data-idea]').find(row => row.dataset.idea === idea)?.find('button') ?? this.text;
+      to.focus({ preventScroll: true });
+      if (near && !this.inSight(to)) to.scrollIntoView({ block: 'nearest' });
+    }
     this.desk.say(changed.length ? 'The draft is in the form. Check it before you save.' : 'The answer changed nothing in the form.');
   }
 
@@ -418,6 +456,7 @@ export class Describe extends Component {
     const rows = ideas.map(idea => { const old = has.find(f => f.path === idea.path); return { ...idea, was: old && rightOf(old) }; });
     offers.toggle(!!this.placed);
     const { activeElement } = offers.doc, held = offers.contains(activeElement) && activeElement!.closest('[data-idea]')?.getAttribute('data-idea');
+    const old = new Map(offers.findAll('[data-idea]').map(row => [row.dataset.idea, row.find('button')]));
     fill(offers, [rows, dropped, !has.length], () => {
       if (rows.length) offers.createDiv({ text: 'A folder counts only once you add it, and then save:' });
       for (const { path, access, named: own, was } of rows) {
@@ -426,7 +465,9 @@ export class Describe extends Component {
         mark(info.createDiv(), path);
         info.createDiv({ cls: 'crosscheck-faint', text: `${was === access ? 'Added: ' : own ? 'You named it: ' : 'Suggested: '}${right}` });
         const text = was === access ? 'Remove' : was ? 'Change' : 'Add';
-        button(row, { text, action: 'idea', label: `${text} ${path}, ${right}`, run: () => this.decide(path, access, was) });
+        const made = button(row, { text, action: 'idea', label: `${text} ${path}, ${right}`, run: () => this.decide(path, access, was) }), before = old.get(path);
+        // The other rows are drawn again as well, but they did not move, and the next folder can be pressed at once.
+        if (before && old.size === rows.length && before.textContent === text) this.since.set(made, this.since.get(before) ?? -SETTLE); else this.hold(made);
       }
       if (dropped) offers.createDiv({ text: `${plural(dropped, 'suggested folder')} left out, because an agent cannot use ${dropped === 1 ? 'it or it does' : 'them or they do'} not exist.` });
       if (!rows.length && !has.length) offers.createDiv({ text: 'It still needs a folder. You choose that in the form.' });
@@ -469,16 +510,18 @@ export class Describe extends Component {
       this.say(entry, entry.reply!.reply.note, ...told);
       if (Object.keys(change).length) this.form.fill(change);
       this.draw();
+      this.settle();
       this.text.focus();
     });
     this.desk.say(told.join(' '));
   }
 
+  private inSight(el: Element) { const { top, bottom } = el.getBoundingClientRect(); return top >= 0 && bottom <= this.el.win.innerHeight; }
+
   /** The log grows above the box. Someone who is writing in it must not lose sight of it, and someone who reads elsewhere is not moved. */
   private keepBox(work: () => void) {
-    const { text } = this, { doc, win } = text, seen = () => { const { top, bottom } = text.getBoundingClientRect(); return top >= 0 && bottom <= win.innerHeight; };
-    const before = this.el.contains(doc.activeElement) && seen();
+    const { text } = this, { doc } = text, before = this.el.contains(doc.activeElement) && this.inSight(text);
     work();
-    if (before && doc.activeElement === text && !seen()) text.scrollIntoView({ block: 'nearest' });
+    if (before && doc.activeElement === text && !this.inSight(text)) text.scrollIntoView({ block: 'nearest' });
   }
 }

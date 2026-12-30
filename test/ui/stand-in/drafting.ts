@@ -1,5 +1,5 @@
 // The real agents page and the real drafter, with a stand-in for the AI, the microphone and the store. Shown in a headless browser by drafting.mjs.
-import { notices } from './obsidian';
+import { notices, picker } from './obsidian';
 import { AgentDrafter } from '../../../src/app/agent-drafter';
 import type { AgentDraft, Agents, AgentsView, AgentView } from '../../../src/app/agents-contract';
 import { codex } from '../../../src/providers/codex';
@@ -86,4 +86,4 @@ function bare(key = 'new:') {
   return Object.assign(window, { bare: Object.assign(it, { talk, close() { talk.unload(); pane.parentElement!.parentElement!.remove(); } }) }) && undefined;
 }
 const close = (i: number) => { views[i]!.unload(); views[i]!.containerEl.parentElement!.remove(); };
-Object.assign(window, { t: { bare, drafts, state, calls, asked, ai, voice, agents, notices, views, open, close, tell, settings } });
+Object.assign(window, { t: { bare, drafts, state, calls, asked, ai, voice, agents, notices, picker, providers, views, open, close, tell, settings } });

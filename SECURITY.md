@@ -29,6 +29,7 @@ A way around any of these is a security problem:
 - A tool's own memory is off unless you turn it on, for the three built-in tools.
 - It sends nothing by itself, and never repeats a run on its own.
 - The microphone is turned on only by your press. Voice never sends a question or accepts a change.
+- While a program you added runs, its answer is in a file in a temporary folder, for a chat and for a draft of an agent. The folder is deleted when the program ends. After a crash of Obsidian it can stay, and only on macOS and Linux does Crosscheck try to delete it at its next start.
 - A recording is kept in a temporary file that only your user account can read, until it is written down or thrown away. Crosscheck hands it only to the program `yap` on your computer. After a crash, the file can stay until Crosscheck next starts.
 - It stops what it started, or says that cloud work may still be running. The exception is a known limit: on Windows, a tool left running by a crash of Obsidian is not cleaned up.
 
