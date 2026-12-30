@@ -35,8 +35,44 @@ test('a key cannot be saved from the check by characters that do not show, or by
   assert.equal(hideKeys('Pass\u00adword: otter77').text, 'Pass\u00adword: [hidden]');
 });
 
+test('a password is hidden however it is written down', () => {
+  for (const [text, ...secrets] of [
+    ['pw: hunter22', 'hunter'], ['pass: hunter2', 'hunter'], ['Password hunter2', 'hunter'], ['login ada, password hunter2.', 'hunter'], ['pin 4821', '4821'], ['my pin is 4821', '4821'], ['pin: 48 21', '48 21'],
+    ['pin for the shed 4821', '4821'], ['door code: 4821#', '4821'], ['export PGPASSWORD=hunter2', 'hunter'], ['DB_PASS=hunter2', 'hunter'], ['DB_PASSWORD_PROD=hunter2', 'hunter'], ['dbPassword: "hunter2"', 'hunter'],
+    ['tool --password hunter2 --all', 'hunter'], ['tool --password=hunter2', 'hunter'], ['tool --db-pass "river otter"', 'river'], ['tool --token hunter', 'hunter'], ['curl -u name:hunter2 https://example.org', 'hunter'], ['curl -s --user name:hunter https://example.org', 'hunter'],
+    ['sshpass -p hunter2 ssh box', 'hunter'], ['mysql -u root -phunter2', 'hunter'], ['<password>hunter2</password>', 'hunter'], ['{"password": "hunter2"}', 'hunter'],
+    [`https://hooks.slack.com/${'services'}/T00000000/B00000000/abcdefghijkl`, 'T00000000', 'abcdefghijkl'], [`https://discord.com/api/${'webhooks'}/123/abcdefghijkl`, 'abcdefghijkl'],
+    ['Password for the router: hunter', 'hunter'], ["The router password's hunter2", 'hunter'], ['The password is not hunter2 any more', 'hunter'], ['The password is not set, the new password: hunter', 'hunter'],
+    ['Token: none, api key: hunter2', 'hunter'], ['postgres://shop:hun/ter@2@db.example.org/x', 'hun', 'ter@2'], ['redis://:hunter@box', 'hunter'], ['password: hun|ter', 'ter'], ['Pass:\nhunter2', 'hunter'],
+    ['Mnemonic: river otter heron maple stone cloud amber field north plain light grass', 'river', 'grass'], ['Mnemonic\nriver otter heron maple stone cloud amber field north plain light grass', 'river', 'grass'],
+    ['PW hunter22 for the shop', 'hunter'], ['The password was hunter2.', 'hunter'], ['pass hunter2', 'hunter'], ['pin blue42', 'blue'], ['pin: blue42', 'blue'], ['cvv 123', '123'], ['curl -u "name:my hunter" x', 'my', 'hunter'], ['https://example.org/x?token=abc123&y=1', 'abc123'],
+    ['| Site | User | Pass |\n| --- | --- | --- |\n| Shop | ada | hunter |', 'hunter'], ['Password:\r\nhunter2\r\n', 'hunter'], ['ab12-cd34\r\nef56-gh78\r\nij90-kl12\r\n', 'ab12', 'ef56', 'ij90'],
+    ['password\u00a0hunter2', 'hunter'], ['password:\u3000hunter', 'hunter'], ['Password:\rhunter', 'hunter'], ['**Password** hunter2', 'hunter'], ['The password I use is hunter2', 'hunter'], [`aws key ${'aB3/'.repeat(10)}`, 'aB3/'],
+    // What shared memory hides.
+    ['passwd is hunter', 'hunter'], ['api key hunter-2', 'hunter'], ['token hunter_2', 'hunter'], ['token: ab12', 'ab12'], ['contraseña: hunter', 'hunter'], ['mot de passe = hunter', 'hunter'], ['network key: hunter', 'hunter'], ['wlan key is hunter', 'hunter'],
+    ['secret key: hunter', 'hunter'], ['access key = hunter', 'hunter'], ['backup code: hunter', 'hunter'], ['mnemonic is hunter_2', 'hunter'], ['STRIPE_KEY_LIVE: hunter2', 'hunter'], ['password river-otter', 'river'],
+    [`bearer ${'abcdefghijkl'}`, 'abcdefghijkl'], [`x ${'a1b2c3d4e5'.repeat(4)}zq== y`, 'a1b2'], [`x ${'g7h8_i9+k0'.repeat(4)} y`, 'g7h8'],
+  ] as const) gone(text!, ...secrets);
+  assert.equal(gone('Password hunter2. Then restart.', 'hunter'), 'Password [hidden]. Then restart.');
+});
+
+test('a note written to slow the check down does not', () => {
+  const size = 200_000, parts = ['a', 'A', '-', '_', '=', ' ', '\t', '"', '1', 'a1', 'aB3', '.', '. ', 'token:', 'token: ', 'token: x, ', 'tokens ', 'password ', 'password is in ', 'password for a ', 'password:', 'pass: x y ', 'pass ', 'pin ', 'pin for a ', 'pin: 1 ',
+    'api_', 'key_', 'KEY', 'secret-', '-eyJ', 'eyJ.', '--pass', '--a', '-u a', '-u a:', 'curl ', 'curl -u ', 'mysql ', 'mysql -p ', '://', 'a://', 'a://b:', 'a://b:c', 'basic ', 'basic a', 'Bearer ', '<token>', '?sig=', '-----BEGIN PRIVATE KEY', '-----BEGIN PRIVATE KEY-----', '-----END ',
+    'seed ', 'mnemonic: ', 'seed: river ', 'recovery', 'recovery codes ', '| password ', '|', '\n', 'password\n', 'password\r\n', 'a_', '1 mg ', 'a_1.', 'key\n', 'ab12-', 'ab12 cd34\n', 'hooks.slack.com/', '12345678:', 'mot de passe ', '\u200b', '\uff50', "pass's ", 'key('];
+  for (const part of parts) {
+    const text = part.repeat(Math.ceil(size / part.length)), start = performance.now();
+    hideKeys(text);
+    const time = performance.now() - start;
+    assert.ok(time < 1500, `${JSON.stringify(part)} took ${time.toFixed(0)} ms`);
+  }
+});
+
 test('ordinary text is not taken for a key', () => {
   for (const text of ['The password is stored in the manager.', 'Key ideas: rest and sleep.', 'The key is to start early.', 'Token: a small coin for the ferry', 'Secret of the soup: more fennel',
+    'Please pass the salt.', 'Pin the poster from 2026 on the wall.', 'We pass 1,200 boats a year.', 'Linseed: 20 g', 'Tests pass. Then deploy.', 'The key is under the mat.', 'The password reset page is slow.', 'pin 3 notes to the board', 'Pin 2026 goals to the top', 'Passwords are hard. Password manager, password policy.', 'The mountain pass: closed in winter', 'We pass 2 bridges.',
+    'Mnemonic is ROYGBIV for colours', 'Mnemonic: every good boy does fine', 'Seeds: tomato, basil and mint', 'Turkey: Istanbul', 'Hockey: Tuesday', 'Compass: bring it', 'A key-value-database is enough.', 'Basic understanding of boats', 'max_tokens: 128000', 'The password is required.', 'docker run -u 1000:1000 box',
+    '| Test | Pass | Fail |\n| --- | --- | --- |\n| Pump | 12 | 0 |', 'a_long_title_about_boats_on_the_river_in_2026_md', 'The token economy grew.', 'The first pass is done.',
     'https://example.org/2026/A-Long-Title-About-Boats-2026', 'Tandem-Kayak-Seats-And-Straps-2026.md', '2026-10-02\n2026-10-03\n2026-10-04']) assert.equal(hideKeys(text).keys, 0, `${text} -> ${hideKeys(text).text}`);
 });
 

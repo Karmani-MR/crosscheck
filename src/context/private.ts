@@ -9,37 +9,69 @@ type Range = [number, number];
 export const HIDDEN = '[hidden]';
 
 const KNOWN = [
-  /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|MESSAGE)[A-Z ]*-----(?:(?!-----END)[^])*(?:-----END [A-Z0-9 ]*-----)?/g,
-  /\b(?:sk|pk|rk|pplx|xai|gsk|key|tok|whsec)[-_][A-Za-z0-9_-]{12,}/g,
-  /\b(?:gh[pousr]_|github_pat_|glpat-|npm_|hf_|xox[a-z]-|ya29\.|SG\.|AGE-SECRET-KEY-|dop_v1_|shpat_)[A-Za-z0-9._-]{10,}/g,
+  /-----BEGIN [A-Z0-9 ]{0,40}(?:PRIVATE KEY|MESSAGE)[A-Z ]{0,40}-----(?:(?!-----END)[^])*(?:-----END [A-Z0-9 ]{0,60}-----)?/g,
+  /\b(?:sk|pk|rk|pplx|xai|gsk|whsec)[-_][A-Za-z0-9_-]{12,}/g,
+  /\b(?:gh[pousr]_|github_pat_|glpat-|npm_|hf_|xox[a-z]-|xapp-|ya29\.|SG\.|AGE-SECRET-KEY-|dop_v1_|shpat_)[A-Za-z0-9._-]{10,}/g,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bAIza[A-Za-z0-9_-]{30,}/g,
-  /\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){1,4}/g,
+  /\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){0,4}/g,
   /\botpauth:\/\/\S+/gi,
   /\b[a-f0-9]{32,}\b/gi,
+  // Whoever has one of these addresses can write to the channel, or to the bot behind it.
+  /\bhooks\.slack(?:-gov)?\.com\/\S+/gi, /\bdiscord(?:app)?\.com\/api\/webhooks\/\S+/gi, /\b\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
 ];
-const VALUE_AFTER = [/\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{12,})/gi, /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s/:@]{0,200}:([^\s/@]{1,300})@/gi];
-// Whatever stands after these is a secret, also several words.
-const PASS = '(?:pass(?:word|code|phrase)s?|pwd|passw(?:o|ö)rt(?:er)?|kennw(?:o|ö)rt(?:er)?|(?:wi-?fi|wlan)[ -]?(?:key|schl(?:ü|ue)ssel)|(?:recovery|backup|wiederherstellungs|rescue)[ -]?(?:codes?|keys?|phrases?|schl(?:ü|ue)ssel)|seed(?: phrase)?s?|mnemonic|private[ _-]?key)';
-// These words have other meanings, so what follows has to look like a secret too.
+const VALUE_AFTER = [
+  /\bbearer\s{1,9}([A-Za-z0-9._~+/=-]{12,})/gi, /\bbasic\s{1,9}(?=[A-Za-z+/]{0,99}[\d=+/]|[A-Za-z]{0,99}[a-z][A-Z])([A-Za-z0-9._~+/=-]{12,})/g, /\bBasic\s{1,9}(?=[A-Za-z+/]{0,99}[\d=+/]|[A-Za-z]{0,99}[a-z][A-Z])([A-Za-z0-9._~+/=-]{12,})/g,
+  /\b(?:key|secret)[ \t]{1,9}(?=[A-Za-z+/_-]{0,99}\d)(?=[a-z\d+/_-]{0,99}[A-Z])(?=[A-Z\d+/_-]{0,99}[a-z])([A-Za-z0-9+/_=-]{16,})/g,
+  /\b(?:key|tok)[-_](?=[A-Za-z_-]{0,99}\d)([A-Za-z0-9_-]{12,})/g,
+  /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s/:@]{0,200}:(\S{1,300})(?=@)/gi,
+  /[?&](?:sig|signature|x-amz-signature|x-goog-signature)=([^\s&#]{8,})/gi,
+  // On a command line.
+  /(?<![\w-])--?[a-z-]{0,20}(?:password|passwd|passphrase|pass|pwd|token|secret|api-?key|access-?key|private-?key)(?:=|[ \t]{1,9})(?!-)("[^"\n]{1,300}"?|'[^'\n]{1,300}'?|\S+)/gi,
+  /\bcurl\b[^\n]{0,300}?[ \t](?:-u|-U|--user|--proxy-user)[ \t=]{0,3}["']?[^\s:"']{0,100}:([^\s"']+)/g, /(?<!\S)(?:-u|-U|--user|--proxy-user)[ \t=]{0,3}(?:"[^"\n:]{0,100}:([^"\n]{1,300})|'[^'\n:]{0,100}:([^'\n]{1,300}))/g,
+  /(?<!\S)(?:-u|--user|--proxy-user)[ \t=]{0,3}["']?(?!\d{1,6}:\d{1,6}(?!\S))[^\s:"'/]{1,100}:([^\s"']+)/g,
+  /\bsshpass[ \t]{1,3}-p[ \t]{0,3}(\S+)/g, /\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,200}?[ \t]-p([^\s-]\S*)/g,
+  /<(?:password|passwd|passphrase|pwd|secret|token|api-?key)>\s{0,9}([^<\s][^<\n]{0,300})/gi,
+];
+// Whatever stands after these is a secret, also several words. A name may be part of a longer one, such as PGPASSWORD.
+const PASS = '(?:pass(?:word|code|phrase)s?|passwd|pwd|(?<!\\p{L})pw|passw(?:o|ö)rt(?:er)?|kennw(?:o|ö)rt(?:er)?|contrase(?:ñ|n)as?|mots? de passe|(?<!\\p{L})(?:(?:wi-?fi|wlan|network|secret|access|api)[ _-]?(?:key|schl(?:ü|ue)ssel)|(?:recovery|backup|wiederherstellungs|rescue)[ _-]?(?:codes?|keys?|phrases?|schl(?:ü|ue)ssel)|seed[ _-]?phrases?|private[ _-]?key))';
+// These have other meanings, so what follows has to look like a secret too.
 const TOKEN = '(?:(?:access|auth|refresh|bot|api|client|app|license|licence|secret|encryption|signing)?[ _-]?(?:token|secret|key|schl(?:ü|ue)ssel)s?|zugangscode)';
-const labelled = (label: string) => new RegExp(`(?<![\\p{L}])${label}(?![\\p{L}])[*_\`"')\\]]{0,4}[ \\t]{0,9}(?:\\([^)\\n]{0,60}\\)[ \\t]{0,9})?(?::|=|->|→|\\||\\bis\\b|\\bist\\b|\\blautet\\b)[ \\t]{0,9}[*_\`"']{0,4}[ \\t]{0,9}([^\\n|]+)`, 'giu');
-const PASS_VALUE = labelled(PASS), TOKEN_VALUE = labelled(`[\\p{L}_-]{0,40}${TOKEN}`);
+const PHRASE = '(?<!\\p{L})(?:mnemonic|seed)s?';
+const AFTER = '(?:_[\\p{L}\\d_]{1,30}|\\d{1,3})?(?:[\'’]s(?=\\s))?(?![\\p{L}])';
+const labelled = (label: string) => new RegExp(`${label}${AFTER}[*_\`"')\\]]{0,4}[ \\t]{0,9}(?:\\([^)\\n]{0,60}\\)[ \\t]{0,9}|(?:for|of|to|on|at|für|fuer|zum|zur|vom|i|we|you|that)[ \\t][^\\n:=|]{1,40}?)?(?::|=|->|→|\\||\\b(?:is|ist|was|war|lautet)\\b)[ \\t]{0,9}[*_\`"']{0,4}[ \\t]{0,9}`, 'giu');
+const PASS_LABEL = labelled(PASS), TOKEN_LABEL = labelled(TOKEN), PHRASE_LABEL = labelled(PHRASE), SHORT_LABEL = labelled('(?<![\\p{L}])(?:pass|pin)');
+// Without a mark between them, the next word has to look like a password: "Password hunter2", but not "password reset page".
+const NEXT = new RegExp(`(?:${PASS}|(?<![\\p{L}])(?:pass|pin|token))${AFTER}[*_\`"')\\]]{0,4}[ \\t]{1,9}(?:[-–—][ \\t]{1,9})?[*_\`"']{0,4}(?=[^\\s|])`, 'giu');
 const PIN = /(?<![\p{L}])(?:PIN|PUK|CVV|CVC|TAN)(?![\p{L}])[^\n\d]{0,15}(\d{3,10})(?!\d)/gu;
-const PROSE = /^(?:in|on|at|the|a|an|not|no|never|only|stored|saved|kept|written|required|needed|wrong|reset|changed|shared|too|very|under|with|to|of|im|in der|nicht|gespeichert)\s/i;
-const LABEL_LINE = new RegExp(`^[ \\t]*(?:#{1,6}[ \\t]|[-*+][ \\t]|\\*\\*)?[^\\n:|]{0,40}(?<![\\p{L}])(?:${PASS}|api[ _-]?keys?|tokens?)(?![\\p{L}])[^\\n:|]{0,30}:?\\**[ \\t]*$`, 'iu');
-const KEY_COLUMN = new RegExp(`^[\\s*]*(?:${PASS}|${TOKEN}|PIN)[\\s*]*$`, 'iu');
+const CODE = '(?:(?:pin|puk|cvv|cvc)(?:[ -]?(?:code|number|no\\.?|nummer))?|(?:door|gate|alarm|entry|unlock|security|verification|access|sms|login|one-time|t(?:ü|ue)r)[ -]?code)';
+const PINS = [
+  new RegExp(`(?<![\\p{L}])${CODE}(?:['’]s)?[*_\`"']{0,4}[ \\t]{0,5}(?:(?::|=|->|→|\\||\\b(?:is|ist|was|war|lautet)\\b)[ \\t]{0,5}(?:now[ \\t]|jetzt[ \\t])?)[*_\`"']{0,4}(\\d(?:[ -]?\\d){2,9})(?!\\d)`, 'giu'),
+  // "pin 2026 goals" is about a year.
+  new RegExp(`(?<![\\p{L}])${CODE}[ \\t]{1,5}[*_\`"']{0,4}(?!(?:19|20)\\d\\d[ \\t]+\\p{L})(\\d{4,10})(?!\\d)`, 'giu'),
+  /(?<!\p{L})(?:cvv|cvc)[ \t]{1,5}(\d{3,4})(?!\d)/giu,
+  new RegExp(`(?<![\\p{L}])${CODE}[ \\t](?:for|of|to|on|für|zum|zur)[ \\t][^\\n\\d]{1,30}[ \\t:=](\\d{4,10})(?!\\d)`, 'giu'),
+];
+const PROSE = /^(?:in|on|at|the|a|an|not|no|never|only|stored|saved|kept|written|required|needed|wrong|reset|changed|shared|expired|incorrect|invalid|managed|sent|set|missing|lost|forgotten|too|very|under|with|to|of|im|in der|nicht|gespeichert)(?=[\s.,;!?]|$)/i;
+const LABEL_LINE = new RegExp(`^[ \\t]*(?:#{1,6}[ \\t]|[-*+][ \\t]|\\*\\*)?(?:[^\\n:|]{0,40}(?:${PASS}|(?<![\\p{L}])(?:api[ _-]?keys?|tokens?))(?![\\p{L}])[^\\n:|]{0,30}|(?:pass|pin|puk)):?\\**[ \\t]*$`, 'iu');
+const PHRASE_LINE = /^[ \t]*(?:#{1,6}[ \t]|[-*+][ \t]|\*\*)?[^\n:|]{0,40}\b(?:mnemonic|seed)s?\b[^\n:|]{0,30}:?\**[ \t]*$/i;
+const KEY_COLUMN = new RegExp(`^[\\s*]*(?:${PASS}|${TOKEN}|PIN|pass)[\\s*]*$`, 'iu');
 const CODE_LINE = /^[ \t]*(?:[-*+]|\d+[.)])?[ \t]*(?:\[[ x]\])?[ \t]*[`"']?([A-Za-z0-9]{3,8}(?:[- ][A-Za-z0-9]{3,8}){1,7})[`"']?[ \t]*$/;
 const mixed = (s: string) => /\d/.test(s) && /\p{L}/u.test(s);
 
+/** The words of a wallet: twelve or more, all short and in small letters. */
+const phrase = (text: string) => { const all = text.replace(/\b\d{1,2}[.)]\s?|,/g, ' ').trim().split(/\s+/); return [12, 15, 18, 21, 24].includes(all.length) && all.every(w => /^[a-z]{3,8}$/.test(w)); };
+
 /** Readable parts, as in a file name or a web address, are not a key. */
 function random(run: string) {
-  if (!/\d/.test(run) || !/[a-z]/.test(run) || !/[A-Z]/.test(run)) return false;
+  if (!/\d/.test(run) || !/[A-Za-z]/.test(run) || (run.length < 40 && (!/[a-z]/.test(run) || !/[A-Z]/.test(run)))) return false;
   const pieces = run.split(/[-_+=]+/).filter(Boolean), plain = pieces.filter(piece => /^(?:[A-Z]?[a-z]+|[A-Z]+|\d{1,4})$/.test(piece)).join('').length;
   return plain < run.length / 2;
 }
 
 /** A key with a zero-width space in it, or in full-width letters, is still a key. */
-function plainly(text: string): { text: string; at(i: number): number } {
+function plainly(original: string): { text: string; at(i: number): number } {
+  // Other spaces and line ends work the same, and keep their place.
+  const text = original.replace(/[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, ' ').replace(/[\u2028\u2029\u0085\v\f]|\r(?!\n)/g, '\n');
   if (!/[\p{Default_Ignorable_Code_Point}\p{Cf}\uff01-\uff5e]/u.test(text)) return { text, at: i => i };
   const map: number[] = [];
   let out = '', i = 0;
@@ -54,38 +86,77 @@ function plainly(text: string): { text: string; at(i: number): number } {
   return { text: out, at: n => n < map.length ? map[n]! : text.length };
 }
 
+type Add = (start: number, value: string) => void;
+/**
+ * Looks at what stands after a label. `size` says how much of it is a secret, and sees only the start of a long line.
+ * What was found is not looked at again, so many labels in one line cost no more than one.
+ */
+function after(text: string, label: RegExp, add: Add, size: (value: string, is: boolean, label: string, before: string) => number) {
+  let covered = 0, line = -1, table = false;
+  for (const m of text.matchAll(label)) {
+    const start = m.index + m[0].length;
+    if (start < covered || start >= text.length) continue;
+    if (start > line) { line = text.indexOf('\n', start); if (line < 0) line = text.length; table = /^\s*\|/.test(text.slice(text.lastIndexOf('\n', start - 1) + 1, start).slice(0, 200)); }
+    const view = text.slice(start, Math.min(line, start + 400)), bar = view.search(table ? /\|/ : /\s\|/), value = bar < 0 ? view : view.slice(0, bar);
+    if (!/^\S/.test(value)) continue;
+    const got = size(value, /\b(?:is|ist|was|war|lautet)[ \t]*[*_`"']*[ \t]*$/i.test(m[0]), m[0], text[m.index - 1] ?? '');
+    if (!got) continue;
+    let end = got < value.length ? start + got : bar < 0 ? line : start + bar;
+    // A long word was only seen in part.
+    if (got === 400) while (end < line && /\S/.test(text[end]!)) end++;
+    add(start, text.slice(start, end));
+    covered = end;
+  }
+}
+
 function keyRanges(text: string) {
   const found: Range[] = [];
   const add = (start: number, value: string) => { const size = value.trimEnd().length; if (size) found.push([start, start + size]); };
   for (const shape of KNOWN) for (const m of text.matchAll(shape)) add(m.index, m[0]);
-  for (const shape of VALUE_AFTER) for (const m of text.matchAll(shape)) add(m.index + m[0].lastIndexOf(m[1]!), m[1]!);
-  for (const m of text.matchAll(PASS_VALUE)) {
-    const value = m[1]!, is = /\b(?:is|ist)[ \t]*[*_`"']*[ \t]*$/i.test(m[0].slice(0, -value.length));
-    if (is && PROSE.test(value)) continue;
-    add(m.index + m[0].length - value.length, is ? value.replace(/[.!?](?:\s[^]*)?$/, '') : value);
-  }
-  for (const m of text.matchAll(TOKEN_VALUE)) {
-    const rest = m[1]!, first = /^\S+/.exec(rest)?.[0] ?? '', secret = first.length >= 6 && (/\d/.test(first) || /[a-z][A-Z]|[^\p{L}\d.,;:!?)]/u.test(first) || rest.trim() === first);
-    if (secret) add(m.index + m[0].length - rest.length, first);
-  }
-  for (const m of text.matchAll(PIN)) add(m.index + m[0].length - m[1]!.length, m[1]!);
+  for (const shape of VALUE_AFTER) for (const m of text.matchAll(shape)) { const value = m[1] ?? m[2]!; add(m.index + m[0].lastIndexOf(value), value); }
+  after(text, PASS_LABEL, add, (value, is) => {
+    if (is && PROSE.test(value) && !value.split(/\s+/).some(word => word.length > 4 && mixed(word))) return 0;
+    const end = is ? value.search(/[.!?](?:\s|$)/) : -1;
+    return end < 0 ? Infinity : end;
+  });
+  after(text, TOKEN_LABEL, add, (value, is, label, before) => {
+    const first = /^\S+/.exec(value)![0], size = first.length, alone = value.trim() === first;
+    // "Turkey" and "monkey" end in key, "stripeKey" does too.
+    const joined = /\p{L}/u.test(before) && !/^(?:Key|KEY|token|secret)/.test(label.trim()) && !/^(?:api|access|auth|secret|client)/i.test(label.trim());
+    if (/^\d+[.,;]?$/.test(first)) return !joined && size >= 4 && !/s\W*$/i.test(label.replace(/(?:\b(?:is|ist|was|war|lautet)\b|[:=|]).*$/i, '')) ? size : 0;
+    if (/\d/.test(first)) return size >= 4 ? size : 0;
+    return size >= 6 && !joined && (/[a-z][A-Z]|[^\p{L}\d.,;:!?)]/u.test(first) || alone) ? size : 0;
+  });
+  after(text, PHRASE_LABEL, add, value => phrase(value.replace(/[.!?"'`*]+\s*$/, '')) ? Infinity : (first => first.length > 3 && /[\d_@#$%^&*+=~]/.test(first) ? first.length : 0)(/^\S+/.exec(value)![0]));
+  // A mountain pass and a boarding pass have a colon after them too, so a plain sentence stays.
+  after(text, SHORT_LABEL, add, (value, is, label) => {
+    const first = /^\S+/.exec(value)![0], odd = first.length > 3 && /[\d_@#$%^&*+=~]/.test(first);
+    return odd || (!is && !/\|/.test(label) && !/^pin/i.test(label) && first.length > 2 && (value.trim() === first || /\d/.test(value))) ? is ? first.length : Infinity : 0;
+  });
+  after(text, NEXT, add, (value, _, label) => {
+    const first = /^\S+/.exec(value)![0].replace(/[.,;:!?)"'`*]+$/, ''), short = /^(?:pass|pin)\s/i.test(label);
+    if (/^[\d.,]+$/.test(first)) return !short && first.length >= (/^token/i.test(label) ? 5 : 4) ? first.length : 0;
+    return first.length > 4 && (short ? mixed(first) || /[_@#$%^&*+=~]/.test(first) : /[\d_@#$%^&*+=~-]|[a-z][A-Z]/.test(first)) ? /^\S+/.exec(value)![0].replace(/[.,;:]+$/, '').length : 0;
+  });
+  for (const shape of [PIN, ...PINS]) for (const m of text.matchAll(shape)) add(m.index + m[0].length - m[1]!.length, m[1]!);
   for (const m of text.matchAll(/[A-Za-z0-9_+=-]{24,}/g)) if (random(m[0])) add(m.index, m[0]);
   lines(text, add);
   return found.sort((a, b) => a[0] - b[0]);
 }
 
 /** Lists under a label, columns under a heading, and codes that stand in a group. */
-function lines(text: string, add: (start: number, value: string) => void) {
-  let at = 0, under = 0, column = -1, codes: [number, string][] = [];
+function lines(text: string, add: Add) {
+  let at = 0, under = 0, only = false, column = -1, codes: [number, string][] = [];
   const group = () => { if (codes.length >= 3) for (const [start, value] of codes) add(start, value); codes = []; };
-  for (const line of text.split('\n')) {
-    const start = at;
-    at += line.length + 1;
+  for (const row of text.split('\n')) {
+    const start = at, line = row.endsWith('\r') ? row.slice(0, -1) : row;
+    at += row.length + 1;
     const code = line.length < 120 ? CODE_LINE.exec(line) : null;
     if (code && mixed(code[1]!)) codes.push([start + line.indexOf(code[1]!), code[1]!]); else if (line.trim()) group();
     if (/^\s*\|/.test(line)) {
       const cells = line.split('|');
-      if (column < 0) column = cells.findIndex(cell => cell.length < 60 && KEY_COLUMN.test(cell));
+      // A table of test results has a column "Pass" too.
+      if (column < 0) column = cells.findIndex(cell => cell.length < 60 && KEY_COLUMN.test(cell) && !(/^\s*pass\s*$/i.test(cell) && /\bfail/i.test(line)));
       else if (cells[column]?.trim() && !/^[\s:-]+$/.test(cells[column]!)) {
         const before = cells.slice(0, column).join('|').length + 1, cell = cells[column]!;
         add(start + before + cell.length - cell.trimStart().length, cell.trim());
@@ -93,16 +164,17 @@ function lines(text: string, add: (start: number, value: string) => void) {
       continue;
     }
     column = -1;
-    if (line.length < 100 && LABEL_LINE.test(line)) { under = 30; continue; }
+    if (line.length < 100 && LABEL_LINE.test(line)) { under = 30; only = false; continue; }
+    if (line.length < 100 && !under && PHRASE_LINE.test(line)) { under = 1; only = true; continue; }
     if (!under || !line.trim() || line.length > 400 || /^\s*(?:```|~~~)/.test(line)) continue;
     const item = line.replace(/^\s*(?:[-*+]|\d+[.)])?\s*(?:\[[ x]\])?\s*/, ''), words = item.trim().split(/\s+/);
-    const secret = (words.length === 1 && words[0]!.length >= 4 && !/^[\p{L}]+[.:]$/u.test(words[0]!)) || (code && /\d/.test(code[1]!)) || ([12, 15, 18, 21, 24].includes(words.length) && words.every(w => /^[a-z]{3,8}$/.test(w)));
+    const secret = only ? phrase(item) : (words.length === 1 && words[0]!.length >= 4 && !/^[\p{L}]+[.:]$/u.test(words[0]!)) || (code && /\d/.test(code[1]!)) || phrase(item);
     if (secret) { add(start + line.length - item.length, item); under--; } else under = 0;
   }
   group();
 }
 
-/** Replaces every likely key. Nothing else in Crosscheck gets to see the text before this. */
+/** Replaces every likely key. This is the one list of keys, for shared memory too. Nothing else in Crosscheck gets to see the text before this. */
 export function hideKeys(text: string): { text: string; keys: number } {
   const plain = plainly(text);
   let out = '', from = 0, keys = 0, end = -1;
