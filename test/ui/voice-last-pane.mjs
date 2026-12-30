@@ -71,7 +71,7 @@ try{
  await wait(375);await button(p).click();await busy();
  await p.evaluate(()=>rig.leaf.detach());await quiet();await wait(600);
  const gone=await report('last pane closed, automatic end before reopen');
- assert.equal(gone.subs,0);assert.equal(gone.live,0);assert.equal(gone.words,1);
+ assert.equal(gone.subs,0);assert.equal(gone.live,0);check(gone.words===0,'last live pane must discard, not transcribe');
  assert.equal(await p.evaluate(()=>rig.open(rig.path)),true);
  await wait(480);
  await activation('click-only in reopened chat after 480 ms',1);

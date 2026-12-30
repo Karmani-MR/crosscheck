@@ -99,9 +99,9 @@ try{
    await rig.newPane('C',other);rig.fail=true;
  });
  // Decided behaviour: closing one of several panes of the same chat keeps recording; the survivor has Stop and Cancel.
- await press('A');await busy();await p.evaluate(()=>rig.a.detach());await wait(300);
+ await press('A');await busy();const before=await log('before detach');await p.evaluate(()=>rig.a.detach());await wait(300);
  const kept=await log('owner pane detached mid-recording, sibling still open');
- check(kept.subs===2&&kept.other===2&&kept.live===1&&kept.step==='listening'&&kept.transcribed===0,'survivor must stay live until an explicit Stop or Cancel');
+ check(kept.subs===2&&kept.other===2&&kept.live===1&&kept.step==='listening'&&kept.transcribed===before.transcribed,'survivor must stay live until an explicit Stop or Cancel');
  await cancel();await idle();
  const gone=await log('survivor cancelled explicitly');
  check(gone.live===0,'owner leaked');
