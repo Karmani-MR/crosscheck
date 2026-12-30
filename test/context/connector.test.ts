@@ -118,7 +118,7 @@ test('an added AI is locked off by its address, its model or for being a program
     ['Perplexity by its address', { address: 'https://api.perplexity.ai' }, model, false],
     ['Perplexity by its model', { address: 'https://openrouter.ai/api/v1' }, 'perplexity/sonar-pro', false],
     ['one of its models at another address', { address }, 'Sonar-Reasoning', false],
-    ...['r1-1776', 'R1-1776:free', 'example/r1-1776'].map(name => [`its model "${name}" at a neutral address`, { address: 'https://api.example.com/v1' }, name, false] as [string, { address: string }, string, boolean]),
+    ...['r1-1776', 'R1-1776:free', 'example/r1-1776', 'r1_1776', 'r1.1776', 'R1 1776', 'r11776'].map(name => [`its model "${name}" at a neutral address`, { address: 'https://api.example.com/v1' }, name, false] as [string, { address: string }, string, boolean]),
     ['another model with r1 in its name', { address: 'https://api.example.com/v1' }, 'example/r1-distill', true],
     ['a program', { program: true }, model, false],
     ['a program with an address', { address, program: true }, model, false],
