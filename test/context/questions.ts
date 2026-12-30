@@ -42,3 +42,17 @@ export const QUESTIONS: Asked[] = [
 ];
 
 export const ABOUT_ME = 'Tell me everything you know about me';
+
+/** Asked in other words than the notes use. Written after the first result, before the first run of these, and never tuned for. */
+export const OTHER_WORDS: Asked[] = [
+  { question: 'Which hull survives beginners who hit rocks?', right: ['Saved/Perplexity - hull materials.md'] },
+  { question: 'Do we give the money back in bad weather?', right: ['Shop/Rain policy.md'], fine: ['Saved/Claude - cancellation terms.md'] },
+  { question: 'Who works on Saturday?', right: ['Shop/Opening hours and staff plan.md', 'People/Mira.md'] },
+  { question: 'Is my data safe if a disk dies?', right: ['Projects/Home server.md'] },
+  { question: 'How should I invest?', right: ['Money/Where savings go.md'] },
+  { question: 'What present would Jonas like?', right: ['People/Gift ideas.md'], fine: ['People/Jonas.md'] },
+  { question: 'Wie verhindere ich doppelte Buchungen?', right: ['Shop/Booking site.md'] },
+  { question: 'Where are the canoes kept when it is cold?', right: ['Shop/Winter storage.md'], fine: ['Saved/Article - cold water safety.md'] },
+  { question: 'What did we pay for the trailer?', right: ['Money/Loan for the trailer.md'], fine: ['Money/Tax for the shop.md'] },
+  { question: 'How should I plan my mornings?', right: ['Learning/Notes on Deep Work.md'], fine: ['Learning/Learning Portuguese.md'] },
+];
