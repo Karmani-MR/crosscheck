@@ -359,9 +359,9 @@ test('A4b [PROBE]: steady.ts Writes — double timeout leaves timed-out failed a
   const d = b.draft('Failed approval double timeout.', { kind: 'typed', path: '', origin: 'marc' }, ctx);
   await assert.rejects(b.approve(d.id, ctx));
   // Both gen 1 (NEW) and gen 2 (OLD undo) timed out; now gen 2 lands first, then gen 1 lands second!
-  assert.equal(resolvers.length, 2);
-  resolvers[1]!(); // gen 2 (OLD) lands
-  resolvers[0]!(); // gen 1 (NEW) lands on top!
+  // Changed by the in-flight and commit-marker rules: only the first write (marked pending) is sent; no undo write races it.
+  assert.equal(resolvers.length, 1);
+  resolvers[0]!(); // the pending write lands late
   await new Promise(r => setTimeout(r, 60));
 
   const b2 = await MemoryBook.open({ vault, priv: io, vaultPath: '/v', chatFolder: 'Crosscheck', fileLimitMs: 25 });

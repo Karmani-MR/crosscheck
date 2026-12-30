@@ -9,7 +9,7 @@ import { hasPasswordFlag, mayRemember, plain } from './context-adapter';
 export const anchorText = (t: string) => plain(t.replace(/\r\n?/g, '\n')).toLowerCase();
 import { foreignProperties, hasOptOut, isMemoryNote, noteBody, noteName, renderNote } from './note';
 import { PLACE_STEP, Records, normalize, type PrivateIO } from './records';
-import { steadyPrivate, steadyVault } from './steady';
+import { FILE_LIMIT_MS, IN_FLIGHT, limit, steadyPrivate, steadyVault } from './steady';
 import type { Memory, MemoryRecord, Source } from './types';
 
 export interface VaultIO {
@@ -77,11 +77,11 @@ const sourceKey = (s: Source) => s.kind === 'typed' ? null : `${s.kind}:${s.path
 
 export class MemoryBook {
   private drafts = new Map<string, Draft>();
-  private constructor(private vault: VaultIO, public records: Records, private folder: string, private vaultPath: string, private now: () => Date) {}
+  private constructor(private vault: VaultIO, public records: Records, private folder: string, private vaultPath: string, private now: () => Date, private fileMs: number) {}
   static async open(o: { vault: VaultIO; priv: PrivateIO; vaultPath: string; chatFolder: string; now?: () => Date; fileLimitMs?: number }) {
     const folder = memoryFolder(o.chatFolder);
     // Every file call has a time limit, so one lost answer can't hang memory or hold later writes.
-    return new MemoryBook(steadyVault(o.vault, o.fileLimitMs), await Records.open(steadyPrivate(o.priv, o.fileLimitMs), o.vaultPath, folder), folder, o.vaultPath, o.now ?? (() => new Date()));
+    return new MemoryBook(steadyVault(o.vault, o.fileLimitMs), await Records.open(steadyPrivate(o.priv, o.fileLimitMs), o.vaultPath, folder), folder, o.vaultPath, o.now ?? (() => new Date()), o.fileLimitMs ?? FILE_LIMIT_MS);
   }
 
   /**
@@ -95,7 +95,14 @@ export class MemoryBook {
     this.chain = next.catch(() => {});
     return next;
   }
-  approve(draftId: string, ctx?: Context) { return this.serial(() => this._approve(draftId, ctx)); }
+  /** Cards whose approval is waiting its turn: their words are what Marc pressed approve on, so they can't be edited until it is done. */
+  private approving = new Set<string>();
+  /** A pause that could not be saved yet. */
+  private resave = false;
+  approve(draftId: string, ctx?: Context) {
+    this.approving.add(draftId);
+    return this.serial(() => this._approve(draftId, ctx)).finally(() => this.approving.delete(draftId));
+  }
   forget(id: string, deleted: DeletedFiles) { return this.serial(() => this._forget(id, deleted)); }
   sourceRemoved(path: string) { return this.serial(() => this._sourceRemoved(path)); }
   keepAfterSourceRemoved(id: string, ctx: GateCtx) { return this.serial(() => this._keepAfterSourceRemoved(id, ctx)); }
@@ -114,13 +121,14 @@ export class MemoryBook {
     if (s.kind === 'typed') return { ok: true, gone: false, final: () => true };
     const path = s.path;
     if (ctx.excluded(path)) return { ok: false, why: 'excluded-source' };
-    const st = await ctx.standing(path);
+    // The connector's answers have the same time limit as file calls; one that never comes counts as no.
+    let st: string; try { st = await limit(Promise.resolve(ctx.standing(path)), this.fileMs, 'standing'); } catch { return { ok: false, why: 'excluded-source' }; }
     if (st === 'missing') {
       if (!o.keptWithoutSource) return { ok: false, why: 'source-missing' };
       return { ok: true, gone: true, final: () => !ctx.excluded(path) && ctx.stillMissing(path) };
     }
     if (st !== 'yes') return { ok: false, why: 'excluded-source' };
-    const opened = await ctx.openForUser(path);
+    let opened: OpenedNote | undefined; try { opened = await limit(Promise.resolve(ctx.openForUser(path)), this.fileMs, 'openForUser'); } catch { return { ok: false, why: 'excluded-source' }; }
     if (!opened || opened.print === undefined || sourceOptedOut(opened.text, ctx.parseYaml)) return { ok: false, why: 'excluded-source' };
     // Note level, every time: a note with any line the connector flags for passwords is never a source. No Keep for it.
     if (hasPasswordFlag(opened)) return { ok: false, why: 'source-password' };
@@ -163,7 +171,7 @@ export class MemoryBook {
   restore(d: Draft) { this.drafts.set(d.id, d); }
   /** Change the wording on the card before approving. Checks run again. */
   edit(id: string, text: string, ctx: Context) {
-    const d = this.drafts.get(id); if (!d) return null;
+    const d = this.drafts.get(id); if (!d || this.approving.has(id)) return null;
     d.text = text; return this.checks(d, ctx);
   }
   /** A correction is a new card that replaces the old wording once approved. Same checks as a new card. */
@@ -215,8 +223,8 @@ export class MemoryBook {
     const before = this.records.one(rec.id);
     this.records.put(rec);
     try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved, keep)); }
-    catch { this.records.restore(rec.id, before); this.drafts.set(d.id, d); throw new Error('write-failed'); }
-    try { await this.records.saveOrUndoOne(rec.id, before); } catch { this.drafts.set(d.id, d); throw new Error('write-failed'); }
+    catch (e) { this.records.restore(rec.id, before); this.drafts.set(d.id, d); throw e instanceof Error && e.message === IN_FLIGHT ? e : new Error('write-failed'); }
+    try { await this.records.change(rec.id, before); } catch (e) { this.drafts.set(d.id, d); throw e instanceof Error && (e.message === 'unconfirmed' || e.message === IN_FLIGHT) ? e : new Error('write-failed'); }
     return { ok: true, memory: { id: rec.id, path: rec.path, text: normalize(d.text), record: rec }, remains: old ? WHAT_REMAINS : [] };
   }
 
@@ -254,7 +262,8 @@ export class MemoryBook {
     if (!path) return [];
     const hit = this.records.file.memories.filter(m => m.source.kind !== 'typed' && m.source.path === path);
     for (const m of hit) m.paused = true;
-    if (hit.length) await this.records.save();
+    // A pause is the safe direction: if its save fails or must wait for an earlier one, it stays paused here and is saved again on the next check.
+    if (hit.length) await this.records.save().catch(() => { this.resave = true; });
     return hit.map(m => m.id);
   }
   /** Marc's answer "keep it". A left-out source can't be kept; a source that's back just unpauses; a gone one is kept without it. */
@@ -268,7 +277,7 @@ export class MemoryBook {
     const back = !g.gone;
     const before = this.records.one(m.id);
     delete m.paused; if (!back) m.keptWithoutSource = true;
-    await this.records.saveOrUndoOne(m.id, before); return back ? 'source-back' : 'kept';
+    await this.records.change(m.id, before); return back ? 'source-back' : 'kept';
   }
   /** Marc keeps a memory whose source words changed: it stops watching those words. */
   private async _keepAfterSourceChanged(id: string, ctx: GateCtx) {
@@ -276,7 +285,7 @@ export class MemoryBook {
     // The source must still be usable now; only the watched words are let go.
     const g = await this.gate(m.source, ctx, { keptWithoutSource: m.keptWithoutSource, anchor: m.anchor, id: m.id, changedOk: true });
     if (!g.ok || !g.final()) return false;
-    const before = this.records.one(m.id); delete m.anchor; await this.records.saveOrUndoOne(m.id, before); return true;
+    const before = this.records.one(m.id); delete m.anchor; await this.records.change(m.id, before); return true;
   }
   /** Whether a paused memory's source is back, for the row's wording. */
   private async _sourceIsBack(id: string, ctx: Pick<Context, 'standing'>) { const m = this.records.file.memories.find(r => r.id === id); return !!m && m.source.kind !== 'typed' && (await ctx.standing(m.source.path)) === 'yes'; }
@@ -317,18 +326,20 @@ export class MemoryBook {
       try { await this.vault.write(m.path, renderNote(card.text, card.sourceLabel, m.approved, foreignProperties(note))); }
       catch { this.records.restore(m.id, before); throw new Error('write-failed'); }
     }
-    await this.records.saveOrUndoOne(m.id, before); return { ok: true };
+    await this.records.change(m.id, before); return { ok: true };
   }
 
   /** Memories that may be used now, and those that need Marc first. A note without a matching record is never used. */
   private async _usable(ctx: GateCtx) {
+    if (this.resave && !this.records.broken) await this.records.save().then(() => { this.resave = false; }, () => {});
     const fileMoved = this.records.moved(this.vaultPath, this.folder);
-    type Why = 'changed' | 'moved' | 'paused' | 'source-excluded' | 'source-password' | 'source-changed' | 'missing' | 'no-record' | 'records-unreadable';
+    type Why = 'unconfirmed' | 'changed' | 'moved' | 'paused' | 'source-excluded' | 'source-password' | 'source-changed' | 'missing' | 'no-record' | 'records-unreadable';
     const memories: Memory[] = [], needsApproval: { id: string | null; path: string; why: Why }[] = [];
     const known = new Set<string>(), unpause = new Set<string>();
     const prints = new Map<string, string>(), finals = new Map<string, () => boolean>();
     for (const rec of this.records.file.memories) {
       known.add(this.currentPath(rec));
+      if (rec.pending) { needsApproval.push({ id: rec.id, path: this.currentPath(rec), why: 'unconfirmed' }); continue; }
       if ((rec.confirmedIn ? rec.confirmedIn !== this.here : fileMoved) || !rec.path.startsWith(this.folder + '/')) { needsApproval.push({ id: rec.id, path: this.currentPath(rec), why: 'moved' }); continue; }
       if (rec.source.kind !== 'typed') {
         // Checked every time through the connector: a left-out, opted-out or password source always pauses; a gone one pauses until Marc keeps it.
@@ -359,12 +370,18 @@ export class MemoryBook {
     // A paused memory whose source is back is unpaused only once every last check passed, and saved before it is returned.
     let out = last();
     const back = out.memories.filter(m => unpause.has(m.id));
-    if (back.length && !this.records.broken) {
-      for (const m of back) delete this.records.file.memories.find(r => r.id === m.id)!.paused;
-      await this.records.save();
-      // That was an await: look again at every record and source, now without the pauses.
-      out = last();
-    } else for (const m of back) { out.memories.splice(out.memories.indexOf(m), 1); out.paused.push({ id: m.id, path: m.path, why: 'source-excluded' }); }
+    // Unpaused only after a save that worked, and committed only if every check still passes after that await. Any failure keeps it paused.
+    const failed = new Set<string>();
+    for (const m of back) {
+      const rec = this.records.file.memories.find(r => r.id === m.id);
+      if (!rec || this.records.broken) { failed.add(m.id); continue; }
+      const before = this.records.one(m.id);
+      delete rec.paused;
+      try { if (await this.records.change(m.id, before, () => last().memories.some(x => x.id === m.id)) === 'undone') failed.add(m.id); }
+      catch { failed.add(m.id); const r = this.records.file.memories.find(x => x.id === m.id); if (r) r.paused = true; }
+    }
+    out = last();
+    for (const m of [...out.memories]) if (failed.has(m.id)) { out.memories.splice(out.memories.indexOf(m), 1); out.paused.push({ id: m.id, path: m.path, why: 'source-excluded' }); }
     return { memories: out.memories, needsApproval: [...needsApproval, ...out.paused], prints };
   }
   /**
@@ -376,7 +393,7 @@ export class MemoryBook {
     for (const m of memories) {
       // Still a memory now: not forgotten, paused, re-worded or moved since usable(), and the records are readable.
       const rec = this.records.file.memories.find(r => r.id === m.id);
-      const current = !this.records.broken && !!rec && (!rec.paused || unpausing.has(rec.id)) && rec.hash === m.record.hash && rec.hash === this.records.hash(m.text)
+      const current = !this.records.broken && !!rec && !rec.pending && (!rec.paused || unpausing.has(rec.id)) && rec.hash === m.record.hash && rec.hash === this.records.hash(m.text)
         && (rec.confirmedIn ? rec.confirmedIn === this.here : !this.records.moved(this.vaultPath, this.folder)) && rec.path === m.path;
       const s = m.record.source, print = prints.get(m.id);
       const ok = current && (s.kind === 'typed' || (!ctx.excluded(s.path) && (print !== undefined ? ctx.stillForUser(s.path, print) === undefined : rec!.keptWithoutSource === true && ctx.stillMissing(s.path))));

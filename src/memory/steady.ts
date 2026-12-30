@@ -1,5 +1,5 @@
 // Electron can lose the answer to a file call when a window closes (electron/electron#52964), and that promise never ends.
-// Every memory file call gets a time limit. Reads try once more. Writes don't, and a late write never stays over a newer one.
+// Every memory file call gets a time limit. Reads try once more. Writes and trash don't, and one that timed out blocks the file until it settles.
 import type { VaultIO } from './lifecycle';
 import type { PrivateIO } from './records';
 
@@ -15,66 +15,40 @@ async function twice<T>(call: () => Promise<T>, ms: number, what: string): Promi
   catch (e) { if (!(e instanceof TimedOut)) throw e; return limit(call(), ms, what); }
 }
 
+/** Plain words for a file that is still being written or moved since a call to it timed out. */
+export const IN_FLIGHT = 'Crosscheck is still waiting for an earlier save to finish, so it changed nothing. Try again in a moment, or restart Obsidian.';
+export class InFlight extends Error { constructor() { super(IN_FLIGHT); } }
+
 /**
- * Writes to one name, in order of asking. Whatever order they land in, the newest text ends on top:
- * when an older write lands after the newest one has settled (landed or failed), the newest text is written again.
- * Landing is the write's own answer, not the time limit, so a gap between the two can't hide it.
+ * A write or trash whose answer timed out is still in flight: until it settles, every later write or trash of the same file is refused.
+ * So nothing late can land over a newer change or bring back a trashed note, and no rewrite tricks are needed.
  */
-class Writes {
-  private last = new Map<string, { gen: number; text: string; settled: boolean; olderLanded?: boolean }>();
-  private gen = 0;
-  /** The newest text written again after a late older write; the caller that caused it waits for it. */
-  private again = new Map<string, Promise<void>>();
-  constructor(private write: (name: string, text: string) => Promise<void>, private ms: number) {}
-  run(name: string, text: string): Promise<void> {
-    const gen = ++this.gen; this.last.set(name, { gen, text, settled: false });
-    const call = this.write(name, text);
-    call.then(() => this.landed(name, gen), () => this.failed(name, gen));
-    // Settles only once a write of the newest text that this one caused has settled too, within the same time limit.
-    // Landed or failed, it settles only after a write of the newest text that it caused, so no caller is answered while an older text is on top.
-    const after = () => { const a = this.again.get(name); return a === self ? undefined : a; };
-    // The rewrite has its own time limit, so waiting for it is bounded too.
-    const self: Promise<void> = limit(call, this.ms, `write ${name}`).then(() => after(), async e => { const a = after(); if (a) await a.catch(() => {}); throw e; });
-    return self;
-  }
-  private failed(name: string, gen: number) {
-    const l = this.last.get(name); if (l?.gen !== gen) return;
-    l.settled = true;
-    // The newest failed after an older one landed: the older text is on the disk, so try the newest once more.
-    if (l.olderLanded) { l.olderLanded = false; this.rewrite(name, l.text); }
-  }
-  private rewrite(name: string, text: string) {
-    const p = this.run(name, text);
-    this.again.set(name, p);
-    p.then(() => { if (this.again.get(name) === p) this.again.delete(name); }, () => { if (this.again.get(name) === p) this.again.delete(name); });
-  }
-  private landed(name: string, gen: number) {
-    const l = this.last.get(name);
-    if (!l) return;
-    if (l.gen === gen) {
-      l.settled = true;
-      // An older write landed while this one was under way; which reached the disk last can't be told, so write the newest once more.
-      if (l.olderLanded) { l.olderLanded = false; this.rewrite(name, l.text); }
-      return;
-    }
-    // An older write landed after the newest was asked for. If the newest is still under way it lands later and stays on top; otherwise write it again.
-    if (gen < l.gen) { if (l.settled) this.rewrite(name, l.text); else l.olderLanded = true; }
+class Changes {
+  private busy = new Set<string>();
+  constructor(private ms: number) {}
+  run(name: string, what: string, call: () => Promise<void>): Promise<void> {
+    if (this.busy.has(name)) return Promise.reject(new InFlight());
+    const p = call();
+    return limit(p, this.ms, `${what} ${name}`).catch(e => {
+      if (e instanceof TimedOut) { this.busy.add(name); const done = () => { this.busy.delete(name); }; p.then(done, done); }
+      throw e;
+    });
   }
 }
 
 export function steadyVault(v: VaultIO, ms = FILE_LIMIT_MS): VaultIO {
-  const w = new Writes((p, t) => v.write(p, t), ms);
+  const c = new Changes(ms);
   const out: VaultIO = {
     read: p => twice(() => v.read(p), ms, `read ${p}`),
-    write: (p, t) => w.run(p, t),
+    write: (p, t) => c.run(p, 'write', () => v.write(p, t)),
     // Not tried again: a lost answer may mean it was moved. Forget checks the note afterwards.
-    trash: (p, where) => limit(v.trash(p, where), ms, `trash ${p}`),
+    trash: (p, where) => c.run(p, 'trash', () => v.trash(p, where)),
     list: f => twice(() => v.list(f), ms, `list ${f}`),
   };
   if (v.exists) { const ex = v.exists.bind(v); out.exists = p => twice(() => ex(p), ms, `exists ${p}`); }
   return out;
 }
 export function steadyPrivate(io: PrivateIO, ms = FILE_LIMIT_MS): PrivateIO {
-  const w = new Writes((n, t) => io.write(n, t), ms);
-  return { read: n => twice(() => io.read(n), ms, `read ${n}`), write: (n, t) => w.run(n, t) };
+  const c = new Changes(ms);
+  return { read: n => twice(() => io.read(n), ms, `read ${n}`), write: (n, t) => c.run(n, 'write', () => io.write(n, t)) };
 }

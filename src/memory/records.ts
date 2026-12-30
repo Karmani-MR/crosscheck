@@ -53,9 +53,24 @@ export class Records {
   put(rec: RecordFile['memories'][number]) { this.file.memories = [...this.file.memories.filter(m => m.id !== rec.id), rec]; }
   /** Puts back one record only, never the whole file. */
   restore(id: string, before: string | null) { this.file.memories = this.file.memories.filter(m => m.id !== id); if (before) this.file.memories.push(JSON.parse(before)); }
-  async saveOrUndoOne(id: string, before: string | null) {
+  /**
+   * Changes one record in two saves. The first writes it marked pending, which is never usable, also after a restart; the second clears the mark and is the commit.
+   * If the first fails or times out, the record is put back in memory (and on disk, if it can be written). If `still` says no between the two, the change is undone instead of committed.
+   * If the commit fails or times out, the record stays pending here, and on disk unless that write landed: it is then a memory Marc approved, never one he was told failed.
+   */
+  async change(id: string, before: string | null, still: () => boolean = () => true): Promise<'saved' | 'undone'> {
+    const rec = this.file.memories.find(m => m.id === id);
+    if (!rec) throw new Error('memory-gone');
+    rec.pending = true;
     try { await this.save(); }
-    catch (e) { this.restore(id, before); await this.save().catch(() => {}); throw e; }
+    catch (e) { this.restore(id, before); throw e; }
+    // The check sees the record as it will be once committed; nothing is awaited while the mark is off.
+    delete rec.pending; let ok: boolean; try { ok = still(); } catch { ok = false; } rec.pending = true;
+    if (!ok) { this.restore(id, before); const r = this.file.memories.find(m => m.id === id); if (r) delete r.pending; await this.save().catch(() => {}); return 'undone'; }
+    delete rec.pending;
+    try { await this.save(); }
+    catch { rec.pending = true; throw new Error('unconfirmed'); }
+    return 'saved';
   }
   /** Saves; if that fails or times out, puts back what was there and saves that, so a memory Marc was told failed is never used, now or after a late write lands. */
   async saveOrUndo(before: string) {

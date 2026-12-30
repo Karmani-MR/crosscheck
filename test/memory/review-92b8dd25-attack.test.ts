@@ -177,37 +177,28 @@ test('S1 [ATTACK]: steady.ts failed() path — gen1 lands while gen2 (undo) is i
   assert.equal(immediateCount, 0, 'HOLE S1: approve() returned while gen1 (failed approval) was still on disk because failed() path does not await rewrite gen3!');
 });
 
-test('S2 [ATTACK]: steady.ts concurrent write during rewrite — gen4 awaits stale rewrite p3 and resolves BEFORE gen5 restores v4, leaving v2 on disk', async () => {
-  const { steadyPrivate } = await load('src/memory/steady.ts');
+// Changed by the in-flight rule (review of 08f0d329): there is no rewrite any more. A newer write while an older one is in flight is refused,
+// so a stale write can never land on top of one that was reported saved.
+test('S2 [ATTACK]: a write during an in-flight one is refused, and what is reported saved stays on disk', async () => {
+  const { steadyPrivate, IN_FLIGHT } = await load('src/memory/steady.ts');
   const disk = new Map<string, string>();
-  let call = 0;
-  let r1!: () => void, r3!: () => void, r5!: () => void;
+  let call = 0; let r1!: () => void;
   const io = {
     read: async (k: string) => disk.get(k) ?? null,
     write: (k: string, t: string) => {
       call++;
-      if (call === 1) return new Promise<void>(r => { r1 = () => { disk.set(k, t); r(); }; }); // 'v1' hangs
-      if (call === 2) { r1(); disk.set(k, t); return Promise.resolve(); } // 'v2', gen1 landed during gen2 -> triggers gen3 ('v2')
-      if (call === 3) return new Promise<void>(r => { r3 = () => { disk.set(k, t); r(); }; }); // rewrite gen3 ('v2') slow
-      if (call === 4) { disk.set(k, t); return Promise.resolve(); } // concurrent 'v4' resolves fast!
-      if (call === 5) return new Promise<void>(r => { r5 = () => { disk.set(k, t); r(); }; }); // rewrite gen5 ('v4') slow
+      if (call === 1) return new Promise<void>(r => { r1 = () => { disk.set(k, t); r(); }; });
       disk.set(k, t); return Promise.resolve();
     },
   };
   const w = steadyPrivate(io, 100);
-  await assert.rejects(w.write('r', 'v1')); // gen 1 times out
-  const p2 = w.write('r', 'v2'); // starts gen 2, resolves gen 1 -> gen 2 starts gen 3 ('v2')
-  p2.catch(() => {});
-  await Promise.resolve(); await Promise.resolve(); // let gen 3 start (sets again = p3)
-  const p4 = w.write('r', 'v4'); // gen 4 resolves fast, then awaits again (= p3!)
-  // Now let gen 3 ('v2') land (overwriting 'v4' with 'v2' and starting slow gen 5 ('v4')), then let gen 5 land 15ms later
-  r3();
-  setTimeout(() => r5?.(), 15);
-  await p4;
-  const diskOnP4Resolve = disk.get('r');
-  await p2.catch(() => {});
-  console.log('[S2]', { call, diskOnP4Resolve, diskAfterGen5: disk.get('r') });
-  assert.equal(diskOnP4Resolve, 'v4', 'HOLE S2: w.write(v4) resolved while stale v2 was on disk (before gen5 landed)!');
+  await assert.rejects(w.write('r', 'v1'));
+  await assert.rejects(w.write('r', 'v2'), (e: Error) => e.message === IN_FLIGHT);
+  await assert.rejects(w.write('r', 'v4'), (e: Error) => e.message === IN_FLIGHT);
+  assert.equal(call, 1, 'nothing raced the in-flight write');
+  r1(); await new Promise(r => setTimeout(r, 5));
+  await w.write('r', 'v4');
+  assert.equal(disk.get('r'), 'v4', 'HOLE S2: a write reported saved was not what stayed on disk');
 });
 
 // =========================================================================

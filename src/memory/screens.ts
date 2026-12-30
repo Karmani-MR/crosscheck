@@ -1,3 +1,4 @@
+import { IN_FLIGHT } from './steady';
 // What the memory screens show and do, kept apart from Obsidian so it can be tested in the cloud.
 import type { Context, DeletedFiles, Draft, MemoryBook } from './lifecycle';
 import type { Origin, Source } from './types';
@@ -13,6 +14,7 @@ export const REFUSED: Record<string, string> = {
   'source-gone': 'Its source note is gone. Keep it without the source first.',
   'source-password': "Its source note has a line that may hold a password, so Crosscheck doesn't use it for memories. Remove that line, or forget this memory.",
   'empty-selection': 'Select some words to remember first.',
+  'unconfirmed': "Crosscheck couldn't confirm this memory was saved, so it isn't used. Approve it again, or forget it.",
   'changed-while-saving': 'Your vault changed while this was being saved, so nothing was saved. Try again.',
   'memory-gone': 'The memory this corrects was forgotten, so there is nothing to correct.',
   'changed-since-shown': 'The note changed after you looked. Look again before approving.',
@@ -52,7 +54,7 @@ export class Card {
     this.settled = true;
     let r;
     try { r = await this.book.approve(this.draft.id, this.ctx); }
-    catch { this.book.restore(this.draft); this.settled = false; return { problem: 'Crosscheck could not save this as a memory. Try again.', remains: [] }; }
+    catch (e) { this.book.restore(this.draft); this.settled = false; const m = e instanceof Error ? e.message : ''; return { problem: m === IN_FLIGHT ? IN_FLIGHT : m === 'unconfirmed' ? "Crosscheck couldn't confirm this memory was saved, so it isn't used yet. Approve it again from the memory list." : 'Crosscheck could not save this as a memory. Try again.', remains: [] }; }
     if (!r.ok) { if (!['already-settled', 'memory-gone'].includes(r.why)) { this.settled = false; this.draft = this.book.edit(this.draft.id, this.draft.text, this.ctx) ?? this.draft; } return { problem: REFUSED[r.why] ?? r.why, remains: [] }; }
     return { problem: '', remains: r.remains };
   }
@@ -115,7 +117,7 @@ export async function reapprovalList(book: MemoryBook, ctx: Context) {
         forgetId: id as string | null });
       continue;
     }
-    if ((n.why !== 'moved' && n.why !== 'changed') || !n.id) { rows.push({ path: n.path, text: null as string | null, source: '', warnings: [] as string[], why: REFUSED[n.why] ?? n.why, approve: null as null | (() => Promise<string>), keep: null as null | (() => Promise<string>), forgetId: n.id }); continue; }
+    if ((n.why !== 'moved' && n.why !== 'changed' && n.why !== 'unconfirmed') || !n.id) { rows.push({ path: n.path, text: null as string | null, source: '', warnings: [] as string[], why: REFUSED[n.why] ?? n.why, approve: null as null | (() => Promise<string>), keep: null as null | (() => Promise<string>), forgetId: n.id }); continue; }
     const card = await book.reapprovalCard(n.id, ctx);
     let done = false; const id = n.id, shown = card?.text ?? '';
     rows.push({

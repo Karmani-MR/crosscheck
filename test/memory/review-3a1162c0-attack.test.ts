@@ -603,6 +603,10 @@ test('Y5 [ATTACK]: concurrent saveOrUndo rollback on failed approve() CLOBBERS c
     const r2 = await app2;
     await new Promise(r => setTimeout(r, 180));
     const pausedAfterRollback = b.records.file.memories.find((r: { id: string }) => r.id === d1.id)?.paused;
+    // Changed by the in-flight rule: the pause can't be saved while d2's write is still in flight, so it stays paused here and is saved on the next check.
+    // The source really is gone by then (otherwise the next check rightly unpauses it).
+    env.deleteDisk('Notes/One.md');
+    await b.usable(env.ctx);
     const diskRecs = JSON.parse(m.priv.get('memory-records.json')!);
     const diskPaused = diskRecs.memories.find((r: { id: string }) => r.id === d1.id)?.paused;
     console.log('[Y5] saveOrUndo rollback clobbers concurrent sourceRemoved:', {

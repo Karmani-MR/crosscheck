@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MemoryBook, type VaultIO, type PrivateIO, type Source } from '../../src/memory';
-import { limit, steadyPrivate, steadyVault, TimedOut } from '../../src/memory/steady';
+import { limit, IN_FLIGHT, steadyPrivate, steadyVault, TimedOut } from '../../src/memory/steady';
 
 const MS = 30;
 const never = <T>() => new Promise<T>(() => {});
@@ -65,30 +65,33 @@ test('a hung record save: Marc is told it failed, it is not used, and when the l
   assert.equal((await (await open(f)).usable(ctx)).memories.length, 1);
 });
 
-test('an older write that lands after a newer one is written over with the newest text', async () => {
+// Changed by the in-flight rule (build lead, review of 08f0d329): a write that timed out still counts as under way, so a newer write
+// of the same file is refused, not raced. Once the old one settles, the newer one goes through and stays on top.
+test('a newer write waits for an older one that timed out: refused until it lands, then written and kept', async () => {
   const f = fakes(); f.hang.privWrite = 1;
   const io = steadyPrivate(f.io, MS);
   await assert.rejects(io.write('r', 'old'));
-  await io.write('r', 'new');
-  assert.equal(f.priv.get('r'), 'new');
+  await assert.rejects(io.write('r', 'new'), (e: Error) => e.message === IN_FLIGHT);
+  await assert.rejects(io.write('r', 'new'), (e: Error) => e.message === IN_FLIGHT, 'still refused, not raced');
   f.late.splice(0).forEach(go => go()); await wait(MS);
+  await io.write('r', 'new');
   assert.equal(f.priv.get('r'), 'new', 'the late old write does not stay on top');
 });
 
-test('an older write that lands while the newest is under way, or before the newest fails, ends with the newest on top', async () => {
-  for (const newest of ['lands', 'fails'] as const) {
+test('a newer write of the same file is refused while an older one is still under way, whether it later lands or fails', async () => {
+  for (const older of ['lands', 'fails'] as const) {
     const disk = new Map<string, string>(); let n = 0; const held: (() => void)[] = [];
     const io: PrivateIO = { read: async k => disk.get(k) ?? null, write: (k, t) => {
       n++;
-      if (n === 1) return new Promise<void>(ok => held.push(() => { disk.set(k, t); ok(); }));
-      if (n === 2) return new Promise<void>((ok, no) => { if (newest === 'lands') disk.set(k, t); held.shift()!(); if (newest === 'lands') ok(); else no(new Error('disk')); });
+      if (n === 1) return new Promise<void>((ok, no) => held.push(() => { if (older === 'lands') { disk.set(k, t); ok(); } else no(new Error('disk')); }));
       disk.set(k, t); return Promise.resolve();
     } };
     const w = steadyPrivate(io, MS);
     await assert.rejects(w.write('r', 'old'));
-    await w.write('r', 'new').catch(() => {});
-    // When the newest write is told it landed, the newest text is already on top: no waiting (the build lead reviewer's R2).
-    if (newest === 'fails') await wait(MS);
-    assert.equal(disk.get('r'), 'new', newest);
+    await assert.rejects(w.write('r', 'new'), (e: Error) => e.message === IN_FLIGHT, older);
+    assert.equal(n, 1, 'the refused write never reached the disk');
+    held.shift()!(); await wait(5);
+    await w.write('r', 'new');
+    assert.equal(disk.get('r'), 'new', older);
   }
 });

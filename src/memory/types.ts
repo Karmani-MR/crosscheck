@@ -21,6 +21,8 @@ export interface MemoryRecord {
   /** Keyed hashes of the source lines it came from, so an edit to those words pauses it. */
   /** Keyed HMAC and length of the selected words, and their rough place in the source's plain text (in steps of PLACE_STEP characters), so they are looked for there first. Nothing else is derived from the words. */
   anchor?: { hash: string; length: number; place?: number };
+  /** Written first and cleared by the commit: a record with it is never used, also after a restart. */
+  pending?: true;
 }
 export interface ForgottenRecord { sourceHash: string; forgotten: string }
 export interface RecordFile { version: 1; vaultPath: string; folder: string; memories: MemoryRecord[]; forgotten: ForgottenRecord[] }
