@@ -244,3 +244,67 @@ test('after the chat folder moves, the Forget list names the memory\'s file wher
   const [item] = await book.forgetList();
   assert.ok(item!.text.includes(at.slice(at.lastIndexOf('/') + 1)));
 });
+
+// Review of 45766842 (build lead's reviewer): Forget's question must say what Forget really does, also after a chat-folder move.
+async function movedBook(withReplacement: boolean) {
+  const files = new Map<string, string>(), priv = new Map<string, string>(), trashed: string[] = [];
+  const vault: VaultIO = { read: async p => files.get(p) ?? null, write: async (p, t) => { files.set(p, t); }, trash: async p => { trashed.push(p); files.delete(p); }, list: async f => [...files.keys()].filter(k => k.startsWith(f + '/')) };
+  const io: PrivateIO = { read: async n => priv.get(n) ?? null, write: async (n, t) => { priv.set(n, t); } };
+  const first = await MemoryBook.open({ vault, priv: io, vaultPath: '/vaults/test', chatFolder: 'Chats' });
+  const d = first.draft('Sam likes made-up kites.', typed, ctx); assert.equal((await first.approve(d.id, ctx)).ok, true);
+  const old = first.records.file.memories[0]!.path;
+  const book = await MemoryBook.open({ vault, priv: io, vaultPath: '/vaults/test', chatFolder: 'Work' });
+  const now = (book as unknown as { currentPath(r: unknown): string }).currentPath(book.records.file.memories[0]!);
+  assert.notEqual(now, old, 'the folder really moved');
+  if (withReplacement) files.set(now, UNRELATED);
+  return { book, files, trashed, old, now, id: d.id };
+}
+for (const withReplacement of [false, true]) test(`after a chat-folder move${withReplacement ? ', with a replacement at the new place' : ''}: the question says the approved note is trashed, and it is`, async () => {
+  const { forgetQuestion } = await import('../../src/memory/screens');
+  const { book, files, trashed, old, now, id } = await movedBook(withReplacement);
+  const f = (await book.forgetState(id))!;
+  assert.equal(f.state, 'approved', 'the approved copy at the old place is found');
+  const [item] = await book.forgetList(); assert.equal(item!.state, 'approved');
+  const q = forgetQuestion(book, id, 'x', 'local', undefined, f.state);
+  assert.ok(/moves to/.test(q.text) && !/nothing is moved|stays where it is/.test(q.text));
+  await q.run();
+  assert.deepEqual(trashed, [old]);
+  if (withReplacement) assert.equal(files.get(now), UNRELATED, 'the replacement stays');
+});
+
+test('the review list\'s Forget asks the same state: a changed or missing note is not said to move to the trash', async () => {
+  const { forgetQuestion } = await import('../../src/memory/screens');
+  const { book, files, path, id } = await setup();
+  files.set(path, UNRELATED);
+  let f = (await book.forgetState(id))!; assert.equal(f.state, 'changed');
+  assert.ok(!/moves to/.test(forgetQuestion(book, id, 'x', 'local', undefined, f.state).text));
+  files.delete(path);
+  f = (await book.forgetState(id))!; assert.equal(f.state, 'missing');
+  assert.ok(/nothing is moved/.test(forgetQuestion(book, id, 'x', 'local', undefined, f.state).text));
+  const cards = (await import('node:fs')).readFileSync('src/ui/memory/cards.ts', 'utf8');
+  assert.ok(/forgetState\(id\)/.test(cards) && /f\.state\)\)/.test(cards), 'the review list words its question from forgetState');
+});
+
+test('re-approval uses the same YAML reader: no "approved" that leaves the note asked about again', async () => {
+  const files = new Map<string, string>(), priv = new Map<string, string>();
+  const vault: VaultIO = { read: async p => files.get(p) ?? null, write: async (p, t) => { files.set(p, t); }, trash: async p => { files.delete(p); }, list: async f => [...files.keys()].filter(k => k.startsWith(f + '/')) };
+  const io: PrivateIO = { read: async n => priv.get(n) ?? null, write: async (n, t) => { priv.set(n, t); } };
+  // A stand-in reader that knows multi-line quoted values: the opt-out line inside one is not a property.
+  const parse = (t: string) => { const out: Record<string, unknown> = {}; const re = /^([\w-]+):\s*("([^"]*)"|.*)$/gm; let m; const flat = t.replace(/"[^"]*"/g, q => q.replace(/\n/g, '\\n')); while ((m = re.exec(flat))) out[m[1]!] = m[2] === 'true' ? true : m[2] === 'false' ? false : m[2]; return out; };
+  const book = await MemoryBook.open({ vault, priv: io, vaultPath: '/vaults/test', chatFolder: 'Crosscheck', parseYaml: parse });
+  const d = book.draft('Sam likes made-up kites.', typed, ctx); await book.approve(d.id, ctx);
+  const path = book.records.file.memories[0]!.path;
+  files.set(path, files.get(path)!.replace('crosscheck-context: false\n', 'note: "hello\ncrosscheck-context: false\nworld"\n'));
+  assert.equal((await book.usable(ctx)).memories.length, 0);
+  const card = (await book.reapprovalCard(d.id, ctx))!;
+  const before = files.get(path);
+  const r = await book.reapprove(d.id, card.text, ctx);
+  // Its other property spans lines, which vault context's line reader can't read for certain, so a repair would not pass: Marc is told.
+  assert.deepEqual(r, { ok: false, why: 'properties-unreadable' });
+  assert.equal(files.get(path), before, 'nothing written');
+  // A plain stripped opt-out is repaired and then used.
+  files.set(path, before!.replace('note: "hello\ncrosscheck-context: false\nworld"\n', ''));
+  const card2 = (await book.reapprovalCard(d.id, ctx))!;
+  assert.equal((await book.reapprove(d.id, card2.text, ctx)).ok, true);
+  assert.equal((await book.usable(ctx)).memories.length, 1, 'repaired, so not asked again');
+});

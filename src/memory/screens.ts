@@ -23,6 +23,7 @@ export const REFUSED: Record<string, string> = {
   'source-changed': 'The words this came from changed in the source note. Keep it as it is, or forget it.',
   'not-in-note': "Crosscheck couldn't match this to the note. Select it in the editor, or type it yourself.",
   'note-changed': 'The note changed. Look again.',
+  'properties-unreadable': "Crosscheck can't read this note's other properties for certain, so it would keep asking. Remove or fix them in the note, then approve again.",
   'note-exists': 'A file with that name is already in the memory folder, so nothing was saved. Move or rename it and try again.',
   changed: 'Changed outside Crosscheck. Approve the new wording to use it.',
   moved: 'Needs approval again.',

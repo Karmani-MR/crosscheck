@@ -11,7 +11,10 @@ export class ForgetPicker extends SuggestModal<Item> {
   constructor(app: App, private book: MemoryBook, private memories: () => readonly Item[], private done: () => void, private deleted: DeletedFiles = 'system') { super(app); this.setPlaceholder('Which memory should Crosscheck forget?'); }
   getSuggestions(q: string) { const s = q.toLowerCase(); return this.memories().filter(m => m.text.toLowerCase().includes(s)); }
   renderSuggestion(m: Item, el: HTMLElement) { el.setText(firstLine(m.text)); }
-  onChooseSuggestion(m: Item) { new ForgetConfirm(this.app, this.book, m, this.done, this.deleted).open(); }
+  onChooseSuggestion(m: Item) {
+    // Judged again now, the way Forget will judge it, so the question never promises what Forget won't do.
+    void this.book.forgetState(m.id).then(f => { if (!f) { new Notice('That memory is already gone.'); return; } new ForgetConfirm(this.app, this.book, { ...m, state: f.state }, this.done, this.deleted).open(); });
+  }
 }
 
 class ForgetConfirm extends Modal {

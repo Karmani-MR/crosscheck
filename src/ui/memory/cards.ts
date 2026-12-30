@@ -1,5 +1,5 @@
 // The memory screens in Obsidian. Plain modals in the plugin's existing style; the logic is in src/memory/screens.ts.
-import { Modal, type App } from 'obsidian';
+import { Modal, Notice, type App } from 'obsidian';
 import { button } from '../dom';
 import { ConfirmModal } from '../modals';
 import { STORAGE_NOTICE, forgetQuestion, reapprovalList, type Card } from '../../memory/screens';
@@ -44,8 +44,10 @@ export class MemoryCardModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
-export function openForget(app: App, at: HTMLElement, book: MemoryBook, id: string, name: string, deleted: DeletedFiles, done?: () => void) {
-  new ConfirmModal(app, at, forgetQuestion(book, id, name, deleted, done)).open();
+/** The question is worded from what Forget will really do with the files, read right before it is shown. */
+export async function openForget(app: App, at: HTMLElement, book: MemoryBook, id: string, name: string, deleted: DeletedFiles, done?: () => void) {
+  const f = await book.forgetState(id); if (!f) { new Notice('That memory is already gone.'); return; }
+  new ConfirmModal(app, at, forgetQuestion(book, id, name, deleted, done, f.state)).open();
 }
 
 /** One screen for all memories that need approval again; one press per memory. */
@@ -63,7 +65,7 @@ export class ReapproveModal extends Modal {
         const li = used.createEl('li');
         li.createDiv({ text: m.text });
         li.createDiv({ cls: 'crosscheck-source', text: `Source: ${m.record.source.kind === 'typed' ? 'typed by you' : m.record.source.kind === 'chat' ? 'a chat' : 'a note'}` });
-        button(li, { text: 'Forget', run: () => openForget(this.app, li, this.book, m.id, m.text, this.deleted, () => { li.remove(); this.done?.(); }) });
+        button(li, { text: 'Forget', run: () => void openForget(this.app, li, this.book, m.id, m.text, this.deleted, () => { li.remove(); this.done?.(); }) });
       }
     }
     if (!rows.length) return;
@@ -76,7 +78,7 @@ export class ReapproveModal extends Modal {
       for (const w of row.warnings) li.createDiv({ cls: 'crosscheck-faint', text: w });
       const status = li.createDiv({ cls: 'crosscheck-faint', text: String(row.why ?? '') });
       if (row.keep) { const keep = row.keep; const k = button(li, { text: 'Keep it', run: () => { k.disabled = true; void keep().then(p => { status.setText(p || 'Kept'); if (p) k.disabled = false; else this.done?.(); }, () => { status.setText('Something went wrong. Nothing was changed.'); k.disabled = false; }); } }); }
-      if (row.forgetId) { const id = row.forgetId; button(li, { text: 'Forget', run: () => openForget(this.app, li, this.book, id, row.text ?? row.path, this.deleted, () => { li.remove(); this.done?.(); }) }); }
+      if (row.forgetId) { const id = row.forgetId; button(li, { text: 'Forget', run: () => void openForget(this.app, li, this.book, id, row.text ?? row.path, this.deleted, () => { li.remove(); this.done?.(); }) }); }
       if (!row.approve) continue;
       const run = row.approve;
       const b = button(li, { text: 'Approve this one', run: () => { b.disabled = true; void run().then(p => { status.setText(p || 'Approved'); if (p) b.disabled = false; else this.done?.(); }, () => { status.setText('Something went wrong. Nothing was changed.'); b.disabled = false; }); } });

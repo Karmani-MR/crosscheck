@@ -122,18 +122,36 @@ export class MemoryBook {
   private approvedWords = new Map<string, Set<string>>();
   private noteApproved(id: string, hash: string) { const s = this.approvedWords.get(id) ?? new Set<string>(); s.add(hash); this.approvedWords.set(id, s); }
   /** Every memory Marc has, for the Forget list: also paused, changed, moved or missing ones, and while notes aren't ready. Never for sending. */
+  /** The files Forget looks at for a memory: where it is now and where it was approved. Forget and its question use the same ones. */
+  private forgetPaths(rec: MemoryRecord) { return [...new Set([this.currentPath(rec), rec.path])]; }
+  private forgetWords(rec: MemoryRecord) { return new Set([rec.hash, ...this.approvedWords.get(rec.id) ?? []]); }
+  private forgetMine(rec: MemoryRecord) { const words = this.forgetWords(rec); return (note: string | null) => [...words].some(h => this.isApproved(note, h)); }
+  /**
+   * What Forget will do with the files, judged exactly as Forget judges them: 'approved' if one of them is the approved copy (it is trashed),
+   * 'changed' if files are there but none is (they stay), 'missing' if none is there. Asked again right before the question is shown.
+   */
+  async forgetState(id: string): Promise<{ state: 'approved' | 'changed' | 'missing'; name: string; words: string } | null> {
+    const rec = this.records.file.memories.find(m => m.id === id); if (!rec) return null;
+    const mine = this.forgetMine(rec);
+    let state: 'approved' | 'changed' | 'missing' = 'missing', name = '', words = '';
+    for (const p of this.forgetPaths(rec)) {
+      let note: string | null = null;
+      try { note = await this.vault.read(p); } catch { note = null; }
+      if (note === null) continue;
+      const here = p.slice(p.lastIndexOf('/') + 1);
+      if (mine(note)) return { state: 'approved', name: here, words: noteBody(note) };
+      if (state === 'missing') { state = 'changed'; name = here; words = noteBody(note).split('\n')[0]!.slice(0, 80); }
+    }
+    if (state === 'missing') { const at = this.currentPath(rec); name = at.slice(at.lastIndexOf('/') + 1); }
+    return { state, name, words };
+  }
   async forgetList(): Promise<{ id: string; text: string; state: 'approved' | 'changed' | 'missing' }[]> {
     const out: { id: string; text: string; state: 'approved' | 'changed' | 'missing' }[] = [];
     for (const rec of this.records.file.memories) {
-      let note: string | null = null;
-      try { note = await this.vault.read(this.currentPath(rec)); } catch { note = null; }
-      const body = note === null ? '' : noteBody(note);
-      const ok = note !== null && this.isApproved(note, rec.hash);
-      const at = this.currentPath(rec), name = at.slice(at.lastIndexOf('/') + 1);
+      const f = await this.forgetState(rec.id); if (!f) continue;
       // A changed file is found by its file name and by the words it holds now; the old words are not kept anywhere.
-      const nowWords = body.split('\n')[0]!.slice(0, 80);
-      out.push({ id: rec.id, state: ok ? 'approved' : note === null ? 'missing' : 'changed',
-        text: ok ? body : note === null ? `(note not found) ${name}` : `(changed since you approved it) ${name}${nowWords ? `: ${nowWords}` : ''}` });
+      out.push({ id: rec.id, state: f.state,
+        text: f.state === 'approved' ? f.words : f.state === 'missing' ? `(note not found) ${f.name}` : `(changed since you approved it) ${f.name}${f.words ? `: ${f.words}` : ''}` });
     }
     return out;
   }
@@ -296,7 +314,7 @@ export class MemoryBook {
     if (this.records.broken) throw new Error('records-unreadable');
     const preview = this.forgetPreview(deleted);
     // Stopping comes first and never waits on a file: from here on it is not used. Saving that, and trashing the note, follow.
-    const paths = new Set([this.currentPath(rec), rec.path]);
+    const paths = this.forgetPaths(rec);
     for (const [k, d] of this.drafts) if (d.replaces === id) this.drafts.delete(k);
     const key = sourceKey(rec.source);
     if (key) this.records.file.forgotten.push({ sourceHash: this.records.hash(key), forgotten: this.now().toISOString() });
@@ -305,8 +323,7 @@ export class MemoryBook {
     let moved = false, trashFailed = false, leftInPlace = false;
     const where = deleted === 'local' ? 'local' : 'system';
     // Only the exact copy Marc approved is trashed. A replaced or changed file at that path is left where it is, and he is told.
-    const words = new Set([rec.hash, ...this.approvedWords.get(id) ?? []]);
-    const isMine = (note: string | null) => [...words].some(h => this.isApproved(note, h));
+    const isMine = this.forgetMine(rec);
     const mine = async (p: string) => isMine(await this.vault.read(p));
     for (const p of paths) {
       try {
@@ -390,7 +407,7 @@ export class MemoryBook {
     // Put back the memory properties if they were stripped, so the note isn't asked about again at once.
     const note = await this.vault.read(this.currentPath(m));
     if (note === null || normalize(noteBody(note)) !== normalize(card.text)) return { ok: false, why: 'changed-since-shown' };
-    const repair = !isMemoryNote(note) || !hasOptOut(note);
+    const repair = !isMemoryNote(note) || !hasOptOut(note, this.parseYaml);
     if (!g.final()) return { ok: false, why: 'changed-while-saving' };
     const before = this.records.one(m.id);
     m.path = this.currentPath(m); m.hash = this.records.hash(card.text); m.approved = this.now().toISOString(); m.confirmedIn = this.here;
@@ -399,7 +416,10 @@ export class MemoryBook {
     if (repair) {
       // The repair writes only over the copy Marc was just shown, read again right before writing.
       const shownCopy = (now: string | null) => now === note;
-      try { await this.vault.write(m.path, renderNote(card.text, card.sourceLabel, m.approved, foreignProperties(note)), shownCopy); }
+      // A repair that still wouldn't pass the one check would ask him again at once: say so instead, and change nothing.
+      const fixed = renderNote(card.text, card.sourceLabel, m.approved, foreignProperties(note));
+      if (!this.isApproved(fixed, m.hash)) { this.records.restore(m.id, before); return { ok: false, why: 'properties-unreadable' }; }
+      try { await this.vault.write(m.path, fixed, shownCopy); }
       catch (e) { this.records.restore(m.id, before); if (e instanceof Error && e.message === NOT_MINE) return { ok: false, why: 'changed-since-shown' }; throw e instanceof Error && e.message === IN_FLIGHT ? e : new Error('write-failed'); }
     }
     if (await this.records.change(m.id, before, () => !this.halted.has(m.id)) === 'undone') return { ok: false, why: 'missing' }; return { ok: true };
