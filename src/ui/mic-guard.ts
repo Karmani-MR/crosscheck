@@ -10,7 +10,7 @@ export interface Guarded {
 }
 
 export const RECORDING_OFF = 'Crosscheck turned the microphone off because this chat could not show it. Nothing was written down.';
-export const SCREEN_FAILED = 'Crosscheck could not show the microphone. Voice is off. Try the microphone again.';
+export const SCREEN_FAILED = 'Crosscheck could not update this microphone button. Try it again.';
 const RETRY_MS = 300;
 
 export function guard(g: Guarded) {

@@ -28,3 +28,8 @@ test('Recording: a failed draw says the microphone was turned off and lets Voice
 });
 
 test('Normal drawing shows no notice', () => { const r = rig(0); r.run(); r.run(); assert.deepEqual(r.log, ['drawn', 'drawn']); });
+
+test('A chat that is not recording never claims the microphone was turned off', () => {
+  const r = rig(1, false); r.run(); r.flush();
+  assert.ok(!r.log.some(x => /off|Voice is/i.test(x)), JSON.stringify(r.log));
+});
