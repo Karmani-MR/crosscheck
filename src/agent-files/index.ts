@@ -278,6 +278,19 @@ export class FileGate {
     } catch { return false; }
   }
 
+  /**
+   * For the words on screen only. Whether this AI may be told what became of a note: it may still have the name of the note's folder,
+   * and the connector holds nothing against the note but, perhaps, that it is missing. With `gone`, that has to be what it says, and be so on disk.
+   */
+  maySayWhatBecame(grants: readonly Grant[], path: string, model?: string, gone = false): boolean {
+    try {
+      const { policy, who } = this.access(grants, model), read = policy.mayRead(path, who);
+      if (read.use === 'no' && read.why !== 'missing') return false;
+      if (policy.mayName(path.slice(0, path.lastIndexOf('/')), who).use !== 'yes') return false;
+      return !gone || read.use === 'no' && this.absent(grants, path);
+    } catch { return false; }
+  }
+
   /** Why the connector keeps this path from the agent now, or an empty text. Reads nothing. */
   refusal(grants: readonly Grant[], path: string, model?: string): string {
     try { checkRead(this.access(grants, model), path); return ''; } catch (error) { return (error as Error).message; }

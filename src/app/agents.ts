@@ -507,7 +507,12 @@ export class AgentRuns implements Agents {
       return now;
     };
     for (const note of run.notes) {
-      const problem = noteProblem(note, current(note.path), !!run.reply, this.trashed(note) ? 'was moved to the trash.' : '');
+      const now = current(note.path);
+      // A note that is not there is refused like one that is kept out. Only the words differ: the message stays out either way.
+      const gone = !!now && 'refused' in now && this.gate!.maySayWhatBecame(agent.grants, note.path, agent.model, true);
+      if (!now && !this.gate!.maySayWhatBecame(agent.grants, note.path, agent.model)) return notShared(note.path);
+      const trash = gone ? this.trashed(note, run.id) : !now && this.gate!.absent(agent.grants, note.path) && this.trashed(note);
+      const problem = noteProblem(note, gone ? undefined : now, !!run.reply, trash ? 'was moved to the trash.' : '');
       if (problem) return problem;
     }
     // Names go out too: those of folders for new notes, and of notes it made or moved, though their text never did.
@@ -524,9 +529,9 @@ export class AgentRuns implements Agents {
     return '';
   }
 
-  /** Whether a run put this very file into the trash. */
-  private trashed({ path, identity }: NoteBehind) {
-    return this.runs.some(r => this.receipts.get(r.id)?.entries.some(e => e.kind === 'delete' && e.steps.some(s =>
+  /** Whether a run put this very file into the trash: the named one, or any. */
+  private trashed({ path, identity }: NoteBehind, by?: string) {
+    return this.runs.some(r => (!by || r.id === by) && this.receipts.get(r.id)?.entries.some(e => e.kind === 'delete' && e.steps.some(s =>
       s.state === 'done' && `${s.grant.path}/${s.name}` === path && s.before?.stamp.startsWith(`${identity}:`))));
   }
 
