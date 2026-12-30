@@ -42,3 +42,51 @@ test('Off means off: switched off while the speech engine is checked, the microp
   w.checkDone(); await tick();
   assert.deepEqual(w.events, []); assert.equal(w.voice.step, 'idle');
 });
+
+test('A wanted() check that throws still turns the microphone off at once', async () => {
+  const { record } = await import('../../src/voice/recorder');
+  const w = world(); const p = record(() => {}, () => { throw new Error('view failed'); }); w.allow();
+  await assert.rejects(p, /view failed/);
+  assert.deepEqual(w.events, ['mic on', 'mic off']);
+});
+
+for (const when of ['at the press', 'after the engine check', 'after permission returns'] as const) {
+  test(`A chat whose visible() throws ${when} gets no recorder, no stuck busy state, and the mic off`, async () => {
+    const w = world(); let calls = 0;
+    const fail = { 'at the press': 0, 'after the engine check': 1, 'after permission returns': 2 }[when];
+    const speech = { about: {}, began() {}, words() {}, visible: () => { if (calls++ >= fail) throw new Error('view failed'); return true; } };
+    const started = w.voice.start(speech as any); await tick(); if (when === 'after permission returns') w.allow(); await started; await tick();
+    assert.ok(!w.events.includes('recorder start'), JSON.stringify(w.events));
+    if (w.events.includes('mic on')) assert.ok(w.events.includes('mic off'));
+    assert.equal(w.voice.step, 'idle', 'not stuck busy');
+  });
+}
+
+for (const on of ['listening', 'writing'] as const) {
+  test(`A subscriber that throws on "${on}" never keeps the microphone on`, async () => {
+    const w = world(); w.voice.subscribe(() => { if (w.voice.step === on) throw new Error('bad view'); });
+    const speech = { about: {}, began() {}, words() {}, visible: () => true };
+    const started = w.voice.start(speech as any); await tick(); w.allow(); await started; await tick();
+    assert.equal(w.voice.step, 'listening'); assert.ok(w.events.includes('recorder start'));
+    w.voice.cancel(); await tick();
+    assert.ok(w.events.includes('mic off'), JSON.stringify(w.events)); assert.equal(w.voice.step, 'idle');
+    w.voice.close();
+  });
+}
+
+test('A 200 ms visibility poll that throws drops the sound and turns the microphone off', async () => {
+  const w = world(); let fail = false;
+  const speech = { about: {}, began() {}, words() {}, visible: () => { if (fail) throw new Error('bad view'); return true; } };
+  const started = w.voice.start(speech as any); await tick(); w.allow(); await started; await tick();
+  fail = true; await new Promise(r => setTimeout(r, 260));
+  assert.ok(w.events.includes('mic off'), JSON.stringify(w.events)); assert.ok(!w.events.includes('transcribe'));
+  assert.equal(w.voice.step, 'idle'); w.voice.close();
+});
+
+test('A subscriber that throws on "writing" cannot stop finish() from turning the microphone off', async () => {
+  const w = world(); w.voice.subscribe(() => { if (w.voice.step === 'writing') throw new Error('bad view'); });
+  const speech = { about: {}, began() {}, words() {}, visible: () => true };
+  const started = w.voice.start(speech as any); await tick(); w.allow(); await started; await tick();
+  await w.voice.finish().catch(() => {}); await tick();
+  assert.ok(w.events.includes('mic off'), JSON.stringify(w.events)); w.voice.close();
+});

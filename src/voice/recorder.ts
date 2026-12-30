@@ -22,9 +22,11 @@ export async function record(ended: () => void, wanted: () => boolean = () => tr
   // The microphone is on from here. Whatever goes wrong next, it is turned off at once, without waiting for anything.
   let context: AudioContext | undefined;
   const off = () => { stream.getTracks().forEach(track => track.stop()); void context?.close(); context = undefined; };
-  // Switched off, ended or another chat while the permission question was open: no recorder ever starts.
-  if (!wanted()) { off(); throw new NotWanted(); }
-  try { return listen(stream, context = new AudioContext(), off, ended); } catch (error) { off(); throw error; }
+  try {
+    // Switched off, ended or another chat while the permission question was open: no recorder ever starts.
+    if (!wanted()) throw new NotWanted();
+    return listen(stream, context = new AudioContext(), off, ended);
+  } catch (error) { off(); throw error; }
 }
 
 function listen(stream: MediaStream, context: AudioContext, off: () => void, ended: () => void): Recording {

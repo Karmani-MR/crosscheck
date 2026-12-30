@@ -53,26 +53,30 @@ export class Voice {
 
   /** Only ever called by a press on the microphone. */
   async start(speech: Speech) {
-    if (this.step !== 'idle' || this.closed) return;
+    if (this.step !== 'idle' || this.closed || !stillWanted(speech)) return;
     // Or the microphone would hear it.
     this.speaker.stop();
     const attempt = ++this.attempt;
     this.problem = undefined;
     this.speech = speech;
-    speech.began();
+    try { speech.began(); } catch { /* a chat that fails here still gets a usable microphone state */ }
     this.go('starting');
     const problem = await this.engine.check();
     if (attempt !== this.attempt) return;
     if (problem) { this.fail(problem); return; }
-    if (!speech.visible()) { this.cancel(); return; } // switched off or left while the engine was checked
+    if (!stillWanted(speech)) { this.cancel(); return; } // switched off or left while the engine was checked
     let recording: Recording;
-    try { recording = await record(() => { if (attempt === this.attempt) void this.finish(); }, () => attempt === this.attempt && speech.visible()); }
+    try { recording = await record(() => { if (attempt === this.attempt) void this.finish(); }, () => attempt === this.attempt && stillWanted(speech)); }
     catch (error) { if (attempt === this.attempt) { if (error instanceof NotWanted) this.cancel(); else this.fail({ message: refused(error) }); } return; }
     // The question about the microphone can stay open for long.
-    if (attempt !== this.attempt || !speech.visible()) { recording.drop(); if (attempt === this.attempt) this.cancel(); return; }
+    if (attempt !== this.attempt || !stillWanted(speech)) { recording.drop(); if (attempt === this.attempt) this.cancel(); return; }
     this.recording = recording;
     this.go('listening');
-    this.timer = window.setInterval(() => { if (!speech.visible() || Date.now() - this.since > MOST_MS) void this.finish(); }, 200);
+    this.timer = window.setInterval(() => {
+      let shown: boolean;
+      try { shown = speech.visible(); } catch { this.cancel(); return; } // a chat that cannot answer: the sound is dropped, not written down
+      if (!shown || Date.now() - this.since > MOST_MS) void this.finish();
+    }, 200);
   }
 
   /** Turns the microphone off and writes down what was said. */
@@ -125,8 +129,12 @@ export class Voice {
 
   private fail(problem: Problem) { this.problem = problem; this.go('idle'); }
   private go(step: Voice['step']) { this.step = step; this.again = false; this.since = Date.now(); this.tell(); }
-  private tell() { for (const changed of [...this.listeners]) changed(); }
+  /** A listener that fails can never stop the microphone from being turned off. */
+  private tell() { for (const changed of [...this.listeners]) { try { changed(); } catch (error) { console.error('Crosscheck voice listener failed', error); } } }
 }
+
+/** Asks the chat whether it still wants the recording. A chat that cannot answer does not. */
+function stillWanted(speech: Speech) { try { return speech.visible(); } catch { return false; } }
 
 function refused(error: unknown): string {
   const name = error instanceof Error || error instanceof DOMException ? error.name : '';
