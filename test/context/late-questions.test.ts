@@ -23,14 +23,14 @@ function storage() {
 }
 
 /** The replacement is already there at startup. Only a late question tells B what happened. */
-async function pair() {
+async function pair(pending = false) {
   const root = fs.mkdtempSync(path.join(tmpdir(), 'question-sync-')), dir = path.join(root, '.cfg'), a = storage(), b = storage();
   roots.push(root);
   for (const sub of ['Private', 'Away', '.cfg']) fs.mkdirSync(path.join(root, sub));
   fs.writeFileSync(path.join(root, moved), text);
   fs.writeFileSync(path.join(root, 'Private/New.md'), 'replacement');
   const source = noteLists(a, dir), lists = noteLists(b, dir);
-  source.save(none); lists.save(none);
+  source.save(none); lists.save(pending ? { open: ['Private'], missing: [] } : none);
   const own = path.join(dir, b.name()), foreign = path.join(dir, a.name());
   const shelf = withRaw({ notes: () => [moved, 'Private/New.md'], folders: () => ['Private', 'Away'], links: () => ({}),
     gone: diskLook(root), read: diskReader(root), stamp: diskStamp(root), version: () => 0 });
@@ -132,6 +132,26 @@ test('a stale question cannot be answered or overwritten, even if an external wr
     assert.equal(await it.notes.openForUser(moved), undefined);
     for (const how of ['confirm', 'drop', 'corrected'] as const) await assert.rejects(it.notes[how]('Private', 'stale'), { message: RESTART });
     assert.equal(fs.readFileSync(it.own, 'utf8'), old);
+  }
+});
+
+test('settings can check once before changing exclusions; a later arrival still blocks the answer', async () => {
+  for (const how of ['drop', 'corrected'] as const) for (const when of ['before', 'during']) {
+    const it = await pair(true), { notes, finder, arrive, scans } = it;
+    const shown = finder.doubts()[0]!.print, before = fs.readFileSync(it.own);
+    if (when === 'before') arrive();
+    assert.equal(notes.needsRestart(), false);
+    assert.equal(scans(), 0);
+    assert.equal(notes.ensureQuestionsCurrent(), when === 'during');
+    assert.equal(scans(), 1);
+    assert.equal(notes.needsRestart(), when === 'before');
+    if (when === 'during') arrive();
+    await assert.rejects(notes[how]('Private', shown), { message: RESTART });
+    assert.equal(notes.needsRestart(), true);
+    assert.equal(notes.ensureQuestionsCurrent(), false);
+    assert.equal(scans(), when === 'before' ? 1 : 2);
+    assert.deepEqual(fs.readFileSync(it.own), before);
+    assert.equal(finder.doubts()[0]!.print, shown);
   }
 });
 

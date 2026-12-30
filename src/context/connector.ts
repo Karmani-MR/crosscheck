@@ -48,7 +48,10 @@ export class NotesConnector implements Connector {
   /** Settings can hide stale questions without another disk check. */
   needsRestart() { return this.restart; }
 
-  /** Only on a request to use notes, not when checking paths or following vault events. */
+  /** Check immediately before changing exclusions for an answer. After a settings save, settle checks again. */
+  ensureQuestionsCurrent(): boolean { return !this.stale(); }
+
+  /** Only on a request to use notes or answer a question, not when checking paths or following vault events. */
   private stale() {
     if (!this.restart && this.rules.current) this.restart = !this.guarded(() => this.rules.current!(), false);
     return this.restart;
