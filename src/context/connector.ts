@@ -274,7 +274,7 @@ export class NotesConnector implements Connector {
   private async tying<T>(work: (tie: Tie) => Promise<T>): Promise<T> {
     const readings = this.shelf.follow();
     try {
-      return await work((seen, as, path) => { const raw = readings.print(path); if (raw === undefined) seen.delete(as); else seen.set(as, raw); });
+      return await work((seen, as, path) => { const raw = readings.print(path); if (raw === undefined) seen.delete(as); else seen.set(as, raw); return raw !== undefined; });
     } finally { readings.end(); }
   }
 
@@ -342,8 +342,8 @@ export class NotesConnector implements Connector {
     return this.tying(async tie => {
       const note = await this.show(path, only(who), who);
       if (!note) return;
-      tie(this.shown, key(...of(who), path, note.print, note.text), path);
-      this.opened.add(key(path, note.print)).add(key(...of(who), path, note.print));
+      // If the note changed while it was opened, what he sees may not be what was read, so it does not count as opened.
+      if (tie(this.shown, key(...of(who), path, note.print, note.text), path)) this.opened.add(key(path, note.print)).add(key(...of(who), path, note.print));
       return note;
     });
   }
@@ -466,7 +466,8 @@ export class NotesConnector implements Connector {
   }
 }
 
-type Tie = (seen: Map<string, string>, as: string, path: string) => void;
+/** Whether it could be tied. */
+type Tie = (seen: Map<string, string>, as: string, path: string) => boolean;
 
 /** An agent that brings no folders gets nothing, instead of everything. */
 const only = ({ kind, folders }: Who) => kind === 'agent' ? folders ?? [] : folders;

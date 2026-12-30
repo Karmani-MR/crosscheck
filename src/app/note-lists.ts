@@ -1,26 +1,53 @@
-import { randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import type { App } from 'obsidian';
 import type { Saved } from '../context/index';
+import { covers, entryOf, formOf } from '../context/named';
 import { NOT_SAVED } from '../context/sentences';
 
 const KEY = 'crosscheck-this-computer', NAME = /^note-questions-([0-9a-f-]{36})\.json$/, nameOf = (id: string) => `note-questions-${id}.json`;
+/** Also what a sync program makes of two versions of one file: "... (conflict).json", "... 2.json". They are only read. */
+const ANY = /^note-questions-.*\.json$/i;
 const isList = (value: unknown): value is string[] => Array.isArray(value) && value.every(one => typeof one === 'string');
+const digest = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
 type Storage = Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>;
 
-/** Nothing if it is there but cannot be read. */
-function readLists(file: string): Saved | undefined {
+/**
+ * What is in a file. `asked`: for each exclusion that this computer ever opened a question about itself, once for each form, a random mark. It is new with each such question and stays after the answer,
+ * so that a computer that was off meanwhile still asks. A question that came from another file, or only because one could not be read, has none, or the computers would ask each other in turn without end.
+ * `seen`: for each other file the marks that were taken over from it.
+ */
+interface Lists extends Saved { asked: Map<string, string>; seen: Map<string, string[]> }
+const none = (): Lists => ({ open: [], missing: [], asked: new Map(), seen: new Map() });
+const textOf = ({ open, missing, asked, seen }: Lists) => JSON.stringify({ open, missing, asked: [...asked], seen: [...seen] });
+const isPairs = <T>(value: unknown, is: (one: unknown) => one is T): value is [string, T][] => Array.isArray(value) && value.every(one => Array.isArray(one) && one.length === 2 && typeof one[0] === 'string' && is(one[1]));
+const isText = (value: unknown): value is string => typeof value === 'string';
+
+/** Nothing if it is there but cannot be read. One from before there were marks gets them from what it says. */
+function readLists(file: string): Lists | undefined {
   try {
     if (!lstatSync(file).isFile()) return;
-    const { open, missing } = JSON.parse(readFileSync(file, 'utf8')) as Saved;
-    return isList(open) && isList(missing) ? { open, missing } : undefined;
+    const text = readFileSync(file, 'utf8'), { open, missing, asked, seen = [] } = JSON.parse(text) as Record<string, unknown>;
+    if (!isList(open) || !isList(missing) || !isPairs(seen, isList)) return;
+    const marks = asked === undefined ? open.map((entry): [string, string] => [entry, digest(path.basename(file), text, entry)]) : asked;
+    return isPairs(marks, isText) ? { open, missing, asked: new Map(marks), seen: new Map(seen) } : undefined;
   } catch { return; }
 }
 
+/** One mark for what a file that cannot be read is like now, so that he is asked once about it. An empty one always looks the same, so its time counts. Nothing if it cannot be opened, and then it asks at each start. */
+function markOf(file: string) { try { const at = lstatSync(file, { bigint: true }); return at.isFile() ? digest(readFileSync(file, 'base64') || String(at.mtimeNs)) : undefined; } catch { return; } }
+
+/** Whether one of them has something to do with the other, in either direction. Nobody can tell for one that cannot be read. */
+function overlap(one: string, other: string) { const [a, b] = [entryOf(one), entryOf(other)]; return !a.key || !b.key || covers(a, b.key) || covers(b, a.key); }
+
+/** Not every disk can do this for a folder. Without it only a power cut can still take a new name away. */
+function flushNames(file: string) { try { const at = openSync(path.dirname(file), 'r'); try { fsyncSync(at); } finally { closeSync(at); } } catch { /* The file itself is safe. */ } }
+
 /** Whole or not at all, and on the disk when it returns. Nothing is awaited: a window that closes, or a crash right after, loses nothing. */
-function writeLists(file: string, lists: Saved) {
-  const next = `${file}.new`, text = JSON.stringify(lists);
+function writeLists(file: string, lists: Lists) {
+  const next = `${file}.new`, text = textOf(lists);
   // One that a crash left behind.
   rmSync(next, { force: true });
   try {
@@ -31,8 +58,7 @@ function writeLists(file: string, lists: Saved) {
     try { rmSync(next, { force: true }); } catch { /* The next save tries again. */ }
     throw error;
   }
-  // Not every disk can do this for a folder. Without it only a power cut can still take the new name away.
-  try { const at = openSync(path.dirname(file), 'r'); try { fsyncSync(at); } finally { closeSync(at); } } catch { /* The file itself is safe. */ }
+  flushNames(file);
   let back = '';
   try { back = readFileSync(file, 'utf8'); } catch { /* Not the same. */ }
   if (back !== text) throw new Error(NOT_SAVED);
@@ -41,78 +67,137 @@ function writeLists(file: string, lists: Saved) {
 /** For a save that failed. What is in the file is not the lists of now, and an empty one makes the next start ask about every exclusion. This also works on a full disk. */
 function emptyLists(file: string) {
   try {
-    // Never through a link, and no new file: an ID without one asks about every exclusion too.
-    if (!lstatSync(file).isFile()) return;
+    // No new file: an ID without one asks about every exclusion too.
     const at = openSync(file, 'r+');
     try { ftruncateSync(at, 0); fsyncSync(at); } finally { closeSync(at); }
   } catch { /* The limit in contract.ts. */ }
 }
 
 /**
+ * For a save that failed. The old file gets a new name, because it can hold a question about an exclusion that his list has no more. Gives that name.
+ * An empty one takes its place, or a computer without a file of its own would take the renamed one for all there is. This works on a full disk too, and without it this ID has no file, which asks about every exclusion as well.
+ */
+function setAside(file: string): string | undefined {
+  // Not there, emptied by a save before this one, or a link, and what a link leads to is not touched.
+  try { const there = lstatSync(file); if (!there.isFile() || !there.size) return; } catch { return; }
+  const to = path.join(path.dirname(file), nameOf(randomUUID()));
+  try { renameSync(file, to); } catch { emptyLists(file); return; }
+  try { closeSync(openSync(file, 'wx', 0o600)); } catch { /* Then there is none. */ }
+  flushNames(file);
+  return to;
+}
+
+/**
+ * An ID for a computer whose Obsidian storage keeps none. It is the same at every start, so that there is one file and an answer in it counts.
+ * The number of the folder is in it, so that two computers with the same name and the same synced vault at the same place still have one each.
+ */
+function spareID(folder: string) {
+  try { return digest(hostname(), realpathSync.native(folder), String(statSync(folder, { bigint: true }).ino)).replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-'); } catch { return ''; }
+}
+
+/**
  * The questions about exclusions that are open, and the exclusions he confirmed as missing. Only entries of the exclusion list, never a note's text.
- * They stand in a small file in the plugin's folder. Each computer has its own, because a synced vault must not let one answer for another. Which one is
- * this computer's stands in Obsidian's local storage, and that can be lost: after a crash in the first seconds, or in another copy of the vault.
- * So whatever is not certain can only make him answer again. An ID without its file says that there were lists once, so he is asked about every exclusion.
+ * They stand in a small file in the plugin's folder. Each computer has its own, because a synced vault must not let one answer for another. At each start it reads those of the others too
+ * and asks each of their questions once: an open one always, an answered one for each exclusion of the list here that has to do with it. What he answered or confirmed there does not count here.
+ * Which file is this computer's stands in Obsidian's local storage, and that can be lost: after a crash in the first seconds, or in another copy of the vault. If it keeps no ID at all, the file has the one of `spareID`.
+ * So whatever is not certain can only make him answer again. An ID without its file says that there were lists once, so he is asked about every exclusion, and so he is about a file that cannot be read.
  * Only without an ID and without any file it is the first day: he is asked about each exclusion that names nothing, but a folder that was renamed and
  * replaced by another of the same name is not noticed then.
  */
 export function noteLists(storage: Storage, folder: string) {
   const stored = (): string => { try { const id = storage.loadLocalStorage(KEY) as unknown; return typeof id === 'string' && NAME.test(nameOf(id)) ? id : ''; } catch { return ''; } };
-  let id = stored(), unlisted = false, unread = false;
-  /** `now` is what the file holds. `wanted` could not be written yet, and `first` is what the finder got at its first use, so that a later change of his list changes nothing in it. */
-  let now: Saved | undefined, wanted: Saved | undefined, first: Saved | undefined;
+  /** `aside`: the files that this computer renamed since Obsidian started. */
+  const spare = spareID(folder), aside = new Set<string>(), fileOf = (id: string) => path.join(folder, nameOf(id));
+  let id = stored(), unlisted = false, unread = false, begun = false;
+  /** `now` is what the file holds. `wanted` could not be written yet. */
+  let now: Lists | undefined, wanted: Lists | undefined;
 
-  /** What the files say at the first use. Fails if the folder cannot be read, because a file nobody saw could hold a question. */
-  const load = () => {
+  /** What the files say at the first use, with what is not written here yet in `wanted`. Fails if the folder cannot be read, because a file nobody saw could hold a question. */
+  const load = (excluded: string[]) => {
     let files: string[];
-    try { files = readdirSync(folder).filter(name => NAME.test(name)); unread = false; } catch { unlisted = unread = true; throw new Error('The questions about exclusions could not be read.'); }
-    if (id && files.includes(nameOf(id))) {
-      const own = readLists(path.join(folder, nameOf(id)));
-      if (own && !unlisted) now = own;
-      return { all: true, asked: own?.open ?? [] };
+    try { files = readdirSync(folder).filter(name => ANY.test(name)); unread = false; } catch { unlisted = unread = true; throw new Error('The questions about exclusions could not be read.'); }
+    if (!id && files.includes(nameOf(spare))) id = spare;
+    const own = wanted ?? now ?? (files.includes(nameOf(id)) ? readLists(fileOf(id)) : undefined), all = own ? structuredClone(own) : none(), open = new Set(all.open);
+    // Its own marks can come back in a renamed file, or in a copy that a sync program made.
+    const known = new Set([...all.asked.values(), ...[...all.seen.values()].flat()]), seen = new Map<string, string[]>();
+    // Lists that were there once, and nobody knows what was in them. After a look that failed he is asked about everything too.
+    if (unlisted || (!own && id)) for (const entry of excluded) open.add(entry);
+    let whole = true;
+    for (const name of files) {
+      if (name === nameOf(id)) continue;
+      const file = path.join(folder, name), other = readLists(file), marks: string[] = [];
+      seen.set(name, marks);
+      if (!other) {
+        whole = false;
+        const mark = markOf(file);
+        if (mark) marks.push(mark);
+        if (!mark || !known.has(mark)) for (const entry of excluded) open.add(entry);
+        continue;
+      }
+      // Without lists of its own nothing tells whose questions these were, so all count.
+      if (!own) for (const entry of other.open) open.add(entry);
+      for (const [asked, mark] of other.asked) {
+        // As it is written there, also if the list of now spells it otherwise or has it no more. After the answer it is about what the list here has.
+        const there = other.open.filter(entry => formOf(entry) === formOf(asked)), here = there.length ? there : excluded.filter(entry => overlap(entry, asked));
+        if (!known.has(mark)) for (const entry of here) open.add(entry);
+        // One that has to do with nothing here is asked once it has.
+        if (known.has(mark) || here.length) marks.push(mark);
+      }
     }
-    const others = files.map(name => readLists(path.join(folder, name)));
-    // Nobody knows what was in one that cannot be read, or in the one that this ID was made for. What was confirmed on another computer does not count here.
-    return { all: !!id || unlisted || others.includes(undefined), asked: others.flatMap(one => one?.open ?? []) };
+    // A file that cannot be read may still have what another one lacks.
+    if (!whole) for (const [name, marks] of all.seen) seen.set(name, [...new Set([...marks, ...seen.get(name) ?? []])]);
+    const more = open.size > all.open.length;
+    now = { ...all, open: [...open], seen };
+    // In one write, so that nothing counts as seen before its question is saved.
+    if (more) wanted = now;
+    begun = true;
   };
 
-  const write = (next: Saved) => {
+  const write = (next: Lists) => {
     if (!id) {
       const made = randomUUID();
-      storage.saveLocalStorage(KEY, made);
-      if (stored() !== made) throw new Error(NOT_SAVED);
-      id = made;
+      try { storage.saveLocalStorage(KEY, made); } catch { /* It keeps none. */ }
+      id = stored() === made ? made : spare;
+      if (!id) throw new Error(NOT_SAVED);
     }
-    writeLists(path.join(folder, nameOf(id)), next);
+    writeLists(fileOf(id), next);
     now = next;
     wanted = undefined;
+    const forms = new Set([...next.asked.keys()].map(formOf));
+    for (const file of aside) {
+      const there = readLists(file);
+      // One that cannot be read could say anything, so it stays.
+      if (there && [...there.asked.keys()].every(entry => forms.has(formOf(entry)))) try { rmSync(file, { force: true }); aside.delete(file); } catch { /* The next save. */ }
+    }
+  };
+  /** Tries it, and otherwise leaves nothing behind that says too little at the next start. */
+  const tryTo = (next: Lists, failed: Lists) => {
+    try { write(next); return true; } catch {
+      wanted = failed;
+      if (id) {
+        const file = fileOf(id), there = readLists(file), { open, missing } = failed;
+        // After an answer that failed, the old file still says all of that.
+        if (!there || open.some(one => !there.open.includes(one)) || there.missing.some(one => !missing.includes(one))) { const to = setAside(file); if (to) aside.add(to); }
+      }
+      return false;
+    }
   };
   const save = ({ open, missing }: Saved) => {
-    const next = { open: [...open], missing: [...missing] }, before = wanted ?? now;
-    try { write(next); } catch {
-      // If it was his answer that failed, it does not count. So every question of before stays, and a new one is added.
-      wanted = { open: [...new Set([...before?.open ?? [], ...open])], missing: missing.filter(one => before?.missing.includes(one)) };
-      if (id) {
-        // After an answer that failed, the old file still says all of that. It also knows the questions about exclusions that his list has no more, so only one that says too little is emptied.
-        const file = path.join(folder, nameOf(id)), there = readLists(file), { open, missing } = wanted;
-        if (!there || open.some(one => !there.open.includes(one)) || there.missing.some(one => !missing.includes(one))) emptyLists(file);
-      }
-      throw new Error(NOT_SAVED); // The real error could hold a path.
-    }
+    const before = wanted ?? now ?? none(), news = open.filter(entry => !before.open.includes(entry)), forms = new Set(news.map(formOf));
+    const asked = new Map([...before.asked].filter(([entry]) => !forms.has(formOf(entry))));
+    for (const entry of news) asked.set(entry, randomUUID());
+    // If it was his answer that failed, it does not count. So every question of before stays, and a new one is added, with the mark that it has now.
+    const failed = { ...before, asked, open: [...new Set([...before.open, ...open])], missing: missing.filter(one => before.missing.includes(one)) };
+    if (!tryTo({ ...before, asked, open: [...open], missing: [...missing] }, failed)) throw new Error(NOT_SAVED); // The real error could hold a path.
   };
   return {
     /** `excluded`: his exclusions as they are now, because sometimes he has to be asked about each of them. Fails if the folder cannot be read, and then nothing may be used. */
     read(excluded: string[]): Saved {
-      if (!first) {
-        const { all, asked } = load();
-        // Every question of another computer as it was written there, also if the list of now spells that entry otherwise or has it no more.
-        first = now ?? { open: [...new Set([...all ? excluded : [], ...asked])], missing: [] };
-        // They are this computer's own from here on, or an answer on the other one would close them here too.
-        if (!now && first.open.length) wanted ??= first;
-      }
+      if (!begun) load(excluded);
       // Until that is saved the questions stay open, and each look tries again.
-      if (wanted) try { write(wanted); } catch { /* The next look. */ }
-      return structuredClone(now ?? first);
+      if (wanted) tryTo(wanted, wanted);
+      const { open, missing } = wanted ?? now ?? none();
+      return structuredClone({ open, missing });
     },
     /** Fails if it is not there afterwards. */
     save,

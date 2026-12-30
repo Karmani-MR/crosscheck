@@ -139,8 +139,8 @@ export class Memory {
   ask(raw: string, now: Named) { this.forgive(raw); this.known.set(raw, { ...known(now), open: new Moves(), unknown: true }); }
   /** He says that it is right as it is now. */
   answer(raw: string, now: Named) { this.keep(raw, now); for (const one of this.without(raw, now)) this.missing.add(one); }
-  /** What the list `missing` needs after that answer, so that he is not asked again at the next start. */
-  without(raw: string, now: Named) { return !now.folders.length && !now.notes.length ? [raw] : onlyNote(this.entries.get(raw) ?? entryOf(raw), now) ? [noted(raw)] : []; }
+  /** What the list `missing` needs after that answer, so that he is not asked again at the next start. Nothing for one that the settings have no more. */
+  without(raw: string, now: Named) { return !this.stands(raw) ? [] : !now.folders.length && !now.notes.length ? [raw] : onlyNote(this.entries.get(raw) ?? entryOf(raw), now) ? [noted(raw)] : []; }
   /** Whether he confirmed that it is like this. It counts no longer once it is not. */
   confirmed(raw: string, now: Named) { const [still] = this.without(raw, now); for (const one of [raw, noted(raw)]) if (one !== still) this.missing.delete(one); return still !== undefined && this.missing.has(still); }
   private forgive(raw: string) { this.missing.delete(raw); this.missing.delete(noted(raw)); }

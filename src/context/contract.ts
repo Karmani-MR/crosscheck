@@ -82,7 +82,7 @@ export interface Connector extends Policy {
    * Also false if the question is `unknown`, or if his exclusions do not have every one of those places.
    */
   corrected(entry: string, shown: string): Promise<boolean>;
-  /** He took the exclusion out of his list, was told that the notes it covered may be found then, and gives it up. Call it once that is saved. True, false and NOT_SAVED as for `confirm`. Also false while his list still has it. */
+  /** He took the exclusion out of his list, was told that the notes it covered may be found then, and gives it up. Call it once that is saved. True, false and NOT_SAVED as for `confirm`. Also false while his list still has it, also written with other capitals or "./". "X/" is another exclusion than "X", because it means only the folder. */
   drop(entry: string, shown: string): Promise<boolean>;
   /** The whole text as the user may see it, before he adds or marks it. */
   open(who: Who, path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } & Pick<Found, 'passwordLines' | 'passwordPlace'> | undefined>;
@@ -111,8 +111,11 @@ export interface Connector extends Policy {
    * Every note has to be what the finder read last, with its keys. If the finder is behind, the run is refused until it has read the note again.
    * It counts as changed from Obsidian's event on, or if its file has another size, time or number, also if the text is the same. So have the finder read each note (`openForUser`) right before `mayUse`.
    * An open question about an exclusion is in a file on this computer before anything from a note can go out. It can be lost in a power cut or a crash of the whole system in the moment of writing,
-   * if it could not be written until Obsidian was closed and the older lists on the disk could not be emptied either (no permission; a full disk is no problem), or if it is about an exclusion that his list has no more,
-   * or if another program deletes that file together with the ID in Obsidian's storage, or puts an older one back. Then a folder that was renamed and replaced by another of the same name is not noticed.
+   * if it could not be written until Obsidian was closed, and either the older lists on the disk could not be renamed or emptied (no permission; a full disk is no problem) or his list has that exclusion no more by then,
+   * or if another program deletes that file together with the ID in Obsidian's storage, or puts an older one back. If the older lists could only be emptied, a question in them about an exclusion that his list has no more is lost too. Then a folder that was renamed and replaced by another of the same name is not noticed.
+   * A storage that keeps no ID loses none: the file is then found by the computer's name and the plugin's folder.
+   * A question of another computer is asked here once Obsidian starts with its file here, so not if the sync program leaves that file out, and at the next start if it comes later. Not again if the same folder moves there while a question about it is already open,
+   * so not at all if that question was only open there because a file could not be read. And not if it could not be saved there until Obsidian was closed, unless Obsidian starts here before that computer has saved again.
    * What stays unnoticed is a change in the moment between this last look and the send, or one the file system does not show in size, times or file number.
    */
   watch(who: Who): (checked: Watched) => string | undefined;

@@ -222,8 +222,8 @@ export class Finder {
     return this.settle(entry, shown, (_, { now }) => this.memory.corrected(entry) && this.memory.covered(now) && !(this.memory.has(entry) && this.gate!.unreadable.has(entry)));
   }
 
-  /** He took the exclusion out of the settings, was told that all it covered may be found then, and gives it up. The same as `confirm` otherwise. False as well while the settings, as `use` last got them, still have it. */
-  drop(entry: string, shown: string): Promise<boolean> { return this.settle(entry, shown, () => !this.memory.has(entry)); }
+  /** He took the exclusion out of the settings, was told that all it covered may be found then, and gives it up. The same as `confirm` otherwise. False as well while the settings, as `use` last got them, still have it, in this or another spelling: then `confirm` is the answer. "X/" is no spelling of "X", because it means only the folder. */
+  drop(entry: string, shown: string): Promise<boolean> { return this.settle(entry, shown, () => !this.memory.stands(entry)); }
 
   private async settle(entry: string, shown: string, may: (now: Named, question: Question) => boolean): Promise<boolean> {
     const { memory } = this, same = () => {

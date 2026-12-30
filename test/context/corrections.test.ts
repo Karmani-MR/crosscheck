@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { opening } from '../../src/context/gate';
 import { diskLook, Finder, type Question, type Saved, type Shelf } from '../../src/context/index';
+import { formOf } from '../../src/context/named';
 import { asking, WHOLE } from './rate';
 import { chance, corrected, drop, yes } from './vault';
 
@@ -149,13 +150,20 @@ class Vault {
       for (const [path, text] of this.notes()) if (!excluded.some(one => form(one) === form(raw)) && this.owed.get(text)?.delete(form(raw))) assert.equal(this.covers(raw, path), true, `${path} had left ${raw} without a question\n${this.log.join('\n')}`);
     }
   }
-  /** He gives up the first one that is no longer in the settings. */
+  /** He gives up the first one that is no longer in the settings. While they have it in another spelling that is a no, and nothing changes. */
   async drop() {
     const one = this.finder.doubts().find(one => !this.excluded.includes(one.entry));
     if (!one) return;
+    if (this.excluded.some(raw => formOf(raw) === formOf(one.entry))) {
+      assert.equal(await this.finder.drop(one.entry, one.print), false, this.log.join('\n'));
+      assert.equal(this.finder.doubts().some(still => still.entry === one.entry), true, this.log.join('\n'));
+      return;
+    }
     this.log.push(`dropped ${one.entry}`);
     assert.equal(await this.finder.drop(one.entry, one.print), true, this.log.join('\n'));
-    this.dropped++; this.waiting.delete(one.entry); this.free(one.entry);
+    // It stands for each spelling that left the settings while it was open.
+    this.dropped++; for (const raw of [...this.waiting]) if (formOf(raw) === formOf(one.entry)) this.waiting.delete(raw);
+    this.free(one.entry);
     await this.finder.ready();
     assert.equal(this.finder.doubts().some(still => still.entry === one.entry), false, this.log.join('\n'));
   }
@@ -301,7 +309,9 @@ test('no other spelling and no other list in the settings ends a question, also 
       assert.deepEqual([await vault.finder.corrected('Private', one.print), await vault.finder.drop('Private', 'another')], [false, false], why);
       if (list.includes('Private')) assert.equal(await drop(vault.finder, 'Private'), false, why);
       if (['less', 'only the note', 'nothing', 'something else'].includes(name)) assert.equal(await yes(vault.finder, 'Private'), false, why);
-      await vault.set(list.filter(raw => raw !== 'Private')); await asks();
+      // Also a no while it is there in another spelling. Then Confirm is one way out, and taking it out first is the other one.
+      if (list.some(raw => formOf(raw) === formOf('Private'))) assert.equal(await drop(vault.finder, 'Private'), false, why);
+      await vault.set(list.filter(raw => formOf(raw) !== formOf('Private'))); await asks();
       await vault.drop();
       for (let i = 0; i < 2; i++) { await vault.look(); assert.equal(vault.finder.doubts().some(one => one.entry === 'Private'), false, why); await vault.restart(); }
       assert.ok(await vault.finder.open('Exposed/a.md') || vault.finder.doubts().length, why);
