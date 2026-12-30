@@ -82,6 +82,7 @@ export class AgentDrafter implements Drafter {
     if (why) return no(why);
     const held = around.runs.holdForDraft(control);
     if (!held.ok) return held;
+    const recipient = ai.provider.kind === 'server' ? `${plan.name} at ${ai.provider.url}` : plan.name;
     try {
       const outcome = await around.ask({
         provider: ai.provider, prompt: plan.text, schema: draftSchema(made!.folders), model: plan.model || undefined, memory: false, file: ai.file,
@@ -95,12 +96,17 @@ export class AgentDrafter implements Drafter {
       });
       if (around.closed()) return no('Crosscheck is closing.');
       // An answer can win over a Stop that came just before it. It is dropped all the same.
-      if (control.signal.aborted) return no(outcome.status !== 'answered' && outcome.mayStillBeRunning ? around.explain(outcome) : 'You stopped it. Nothing was filled in.');
+      const sent = `Your words went to ${recipient}.`;
+      if (control.signal.aborted) {
+        const stopped = outcome.status !== 'answered' && outcome.mayStillBeRunning ? around.explain(outcome) : 'You stopped it. Nothing was filled in.';
+        if (outcome.status !== 'answered' && outcome.notSent) return no(stopped);
+        return no(stopped + ' ' + (outcome.status === 'answered' ? sent : `Your words may already have gone to ${recipient}.`));
+      }
       if (outcome.status !== 'answered') return no(outcome.notSent ? outcome.message : `${around.explain(outcome).replace(/[^.!?]$/, '$&.')} Nothing was filled in.`);
       let reason = '';
       const reply = readDraft(outcome.text, made!.folders, message => { reason = message; });
-      if (reason) return no(reason);
-      return reply ? { ok: true, value: reply } : no(`${plan.name} did not answer in the form it was asked for, so nothing was filled in. What you wrote is still here. Ask again, or choose another AI.`);
+      if (reason) return no(sent + ' ' + reason);
+      return reply ? { ok: true, value: reply } : no(`${sent} ${plan.name} did not answer in the form it was asked for, so nothing was filled in. What you wrote is still here.`);
     } finally { held.value(); }
   }
 }

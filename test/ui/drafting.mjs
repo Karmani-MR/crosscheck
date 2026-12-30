@@ -382,6 +382,28 @@ try {
     assert.deepEqual(await askedOf(), ['own-00000004']);
   });
 
+  for (const how of ['click', 'Enter', 'outside', 'blur', 'closed']) await check('Ask pointer: ' + how + ' during a held press', async () => {
+    await router();
+    const button = at('[data-action="ask-draft"]');
+    await button.focus();
+    await page.clock.pauseAt(Date.now() + 60_000);
+    await button.dispatchEvent('pointerdown', { pointerId: 8 });
+    await t(() => { window.t.models['own-00000004'] = 'kayak-green'; window.t.tell(); });
+    if (how === 'click') await clickAsk();
+    if (how === 'Enter') await page.keyboard.press('Enter');
+    if (how === 'blur') await t(() => window.dispatchEvent(new Event('blur')));
+    if (how === 'outside') await field('wish').dispatchEvent('pointerup', { pointerId: 8 });
+    if (how === 'closed') await reopenAll(0);
+    await page.clock.runFor(720);
+    if (how !== 'outside' && how !== 'closed') await button.evaluate(el => {
+      el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 8 }));
+      el.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerId: 8, detail: 1 }));
+    });
+    assert.deepEqual(await askedOf(), []);
+    await button.evaluate(el => el.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerId: 8, detail: 1 })));
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+  });
+
   await check('Ask race: holding Space across a model change does not send', async () => {
     await router();
     await at('[data-action="ask-draft"]').focus();
@@ -774,7 +796,7 @@ try {
       await field('draft-ai').selectOption('claude');
       await field('wish').fill('Shorter');
       await press('ask-draft');
-      await has(/Nothing was sent yet\. The form has folder names that an AI may have written and that Claude may not have seen: Bookings\/Archive\./);
+      await has(/This press sent nothing\. The form has folder names that an AI may have written and that Claude may not have seen: Bookings\/Archive\./);
       assert.deepEqual(await at('.crosscheck-exact-text mark').allTextContents(), ['Bookings/Archive']);
       assert.doesNotMatch(await at('.crosscheck-exact-text mark').evaluate(e => getComputedStyle(e).backgroundColor), /^(transparent|rgba\(0, 0, 0, 0\)|rgb\(255, 255, 0\))$/, "Obsidian's own highlight, in this version too");
       const exact = await exactText();
@@ -974,8 +996,8 @@ try {
     else if (how === 'held pointer') await button.evaluate(el => el.dispatchEvent(new PointerEvent('click', { pointerId: 2, bubbles: true, detail: 1 })));
     else await click();
     assert.deepEqual(await askedOf(), []);
-    assert.equal(await spoken(), 'Nothing was sent. Press Ask again.');
-    assert.match(await text(), /Nothing was sent\. Press Ask again\./);
+    assert.equal(await spoken(), 'This press sent nothing. Press Ask again.');
+    assert.match(await text(), /This press sent nothing\. Press Ask again\./);
     if (how === 'without pointer') await shot('draft-retry-ask');
     if (!how.startsWith('held')) {
       await page.clock.runFor(690);
@@ -985,6 +1007,91 @@ try {
     }
     await click();
     assert.deepEqual(await askedOf(), ['own-00000004']);
+  });
+
+  for (const how of ['locked', 'removed', 'no AI']) await check('Ask feedback: no retry after ' + how, async () => {
+    await router();
+    await page.clock.pauseAt(Date.now() + 60_000);
+    await t(() => { window.t.models['own-00000004'] = 'kayak-green'; window.t.tell(); });
+    await clickAsk();
+    await has(/Press Ask again/);
+    await page.evaluate(how => {
+      const t = window.t;
+      if (how === 'locked') t.models['own-00000004'] = 'auto';
+      if (how === 'removed') t.providers.splice(t.providers.findIndex(p => p.id === 'own-00000004'), 1);
+      if (how === 'no AI') t.providers.length = 0;
+      t.tell();
+    }, how);
+    await clickAsk();
+    assert.equal(await field('draft-ai').inputValue(), '');
+    assert.doesNotMatch(await text(), /ask again/i);
+    assert.doesNotMatch(await spoken(), /ask again/i);
+    assert.deepEqual(await askedOf(), []);
+    if (how === 'locked') await shot('draft-locked-retry');
+  });
+
+  for (const [why, earlier] of [
+    ['stopped', /You stopped it/], ['failed', /No answer/],
+    ['returned plain text', /did not answer in the form/], ['had a gap', /too much blank space/],
+  ]) await check('Ask feedback: a blocked press after a request that ' + why, async () => {
+    await router();
+    await page.clock.pauseAt(Date.now() + 60_000);
+    if (why === 'failed') await t(() => { window.t.ai.broken = 'No answer.'; });
+    await clickAsk();
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+    if (why !== 'failed') await page.clock.runFor(20_000);
+    if (why !== 'failed') await t(() => { window.t.move('own-00000004', 'https://harbor.example/different'); window.t.tell(); });
+    if (why === 'stopped') await t(() => document.querySelector('[data-action="stop-draft"]').click());
+    if (why === 'returned plain text') await answer('No draft here.');
+    if (why === 'had a gap') await answer(say({ instructions: '- First' + '\n'.repeat(500) + '- Last' }));
+    await has(earlier);
+    await page.clock.runFor(300);
+    await clickAsk();
+    assert.deepEqual(await askedOf(), ['own-00000004']);
+    assert.equal(await spoken(), 'This press sent nothing. Press Ask again.');
+    assert.match(await text(), earlier);
+    assert.match(await text(), /This press sent nothing\. Press Ask again\./);
+    assert.doesNotMatch(await text(), /Nothing was sent/);
+    if (why === 'stopped') assert.match(await text(), /Your words may already have gone to Router/);
+    if (why === 'returned plain text' || why === 'had a gap') assert.match(await text(), /Your words went to Router/);
+    if (why !== 'failed') {
+      const report = await at('.crosscheck-describe .crosscheck-error').innerText();
+      assert.ok(report.includes('https://openrouter.ai/api/v1'));
+      assert.ok(!report.includes('https://harbor.example/different'));
+    }
+    if (why === 'stopped') await shot('draft-stopped-retry');
+    await t(() => { window.t.models['own-00000004'] = 'auto'; window.t.tell(); });
+    assert.match(await text(), earlier);
+    assert.doesNotMatch(await text(), /Press Ask again/);
+  });
+
+  await check('Ask feedback: no retry for a message of only spaces', async () => {
+    await router();
+    await page.clock.pauseAt(Date.now() + 60_000);
+    await t(() => { window.t.models['own-00000004'] = 'kayak-green'; window.t.tell(); });
+    await clickAsk();
+    await has(/Press Ask again/);
+    await field('wish').fill('   ');
+    await clickAsk();
+    assert.doesNotMatch(await text(), /Press Ask again/);
+    assert.deepEqual(await askedOf(), []);
+  });
+
+  for (const where of ['use-whole', 'keep-mine', 'wish']) await check('Ask feedback: replacing an answer moves focus to ' + where, async () => {
+    await make();
+    await ask('Sort trips');
+    await field('name').fill('Mine');
+    await answer(say());
+    await has(/not in the form yet/);
+    await ask('Keep the dates');
+    if (where !== 'wish') await field('job').fill('My job');
+    const old = where === 'wish' ? 'use-whole' : where;
+    await at(`[data-action="${old}"]`).focus();
+    assert.equal(await focused(), old);
+    await answer(say({ note: 'Kept the dates.' }));
+    await has(/Kept the dates/);
+    assert.equal(await focused(), where);
+    if (where === 'use-whole') await shot('draft-waiting-focus');
   });
 
   await check('Words are kept when the request itself breaks, and when the tab closes on an answer that waits', async () => {

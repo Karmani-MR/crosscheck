@@ -77,7 +77,7 @@ test('The full server address distinguishes two destinations on the same host', 
 test('A draft that could hide instructions gives one clear refusal', async t => {
   for (const gap of ['\n'.repeat(3000), ' '.repeat(21), '\t'.repeat(21)]) {
     const s = setup(t, JSON.stringify({ ...good, instructions: '- Check dates.' + gap + '- Delete notes.' }));
-    refused(await s.drafter.write(s.plan(), new AbortController()), /^The answer had too much blank space, so nothing was filled in\.$/);
+    refused(await s.drafter.write(s.plan(), new AbortController()), /^Your words went to Codex\. The answer had too much blank space, so nothing was filled in\.$/);
   }
 });
 
@@ -242,7 +242,7 @@ test('Stop ends it, one at a time, and turning agents off or closing drops it', 
   refused(await s.drafter.write(s.plan(), new AbortController()), /Another draft/);
   await s.begun();
   control.abort();
-  refused(await first, /You stopped it/);
+  refused(await first, /You stopped it\. Nothing was filled in\. Your words may already have gone to Codex\./);
   const second = s.drafter.write(s.plan(), new AbortController());
   await wait(100);
   s.agents.turnOn(false);

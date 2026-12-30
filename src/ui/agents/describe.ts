@@ -51,6 +51,7 @@ const restOf = ({ folders, model, enabled }: Readonly<AgentDraft>) => ({ folders
 
 /** How long a button that just came, or moved, ignores a press: the second click of a double click was not meant for it. */
 const SETTLE = 700;
+const RETRY = 'This press sent nothing. Press Ask again.';
 
 /** What a press here works on. A label is the same as its field. */
 const control = (el: Element) => {
@@ -99,6 +100,8 @@ export class Describe extends Component {
   private exact: HTMLElement;
   private unseen: HTMLElement;
   private error: HTMLElement;
+  /** Directions for the current Ask, separate from the result of an earlier request. */
+  private advice = createSpan();
   private ask: HTMLElement;
   /** Whether the answer goes into the form, while the user has to decide. */
   private choice = createDiv({ cls: 'crosscheck-describe-choice' });
@@ -126,7 +129,7 @@ export class Describe extends Component {
   private last?: Exchange & { sawFolders: boolean };
   /** Folder names an AI wrote, or nobody knows who. One that is in here stays, also when it leaves the form: it can come back by Undo, or by pasting. */
   private notHis: Set<string>;
-  /** Every folder name each AI was sent. */
+  /** Folder names confirmed by an answer from each AI, including names it wrote itself. */
   private seen: Map<string, Set<string>>;
   /** One confirmation for the next Ask, only for this recipient, these names and this text. */
   private shown = '';
@@ -157,7 +160,7 @@ export class Describe extends Component {
     for (const type of ['mousedown', 'click'] as const) el.addEventListener(type, event => {
       const pressed = (event.target as Element).closest('button'), since = pressed && this.since.get(pressed);
       if (typeof since === 'number' && performance.now() - since < SETTLE) {
-        if (pressed === this.ask && type === 'click') { down = undefined; this.again(); }
+        if (pressed === this.ask && type === 'click') this.again();
         event.preventDefault();
         event.stopPropagation();
       }
@@ -204,11 +207,18 @@ export class Describe extends Component {
     this.ask = button(actions, { text: 'Ask', cls: 'crosscheck-main', action: 'ask-draft', run: () => { void this.send(); } });
     const begin = () => performance.now() - (this.since.get(this.ask) ?? -SETTLE) < SETTLE ? -1 : this.revision;
     this.ask.addEventListener('pointerdown', e => { down = begin(); pointer = e.pointerId; });
-    this.ask.addEventListener('pointercancel', () => { down = -1; });
+    this.ask.addEventListener('pointercancel', () => { down = undefined; });
+    const up = (e: PointerEvent) => { if (e.pointerId === pointer && !this.ask.contains(e.target as Node)) down = undefined; };
+    const blur = () => { if (down !== undefined) down = -1; };
+    const { doc, win } = el;
+    doc.addEventListener('pointerup', up, true);
+    win.addEventListener('blur', blur);
+    this.register(() => { doc.removeEventListener('pointerup', up, true); win.removeEventListener('blur', blur); });
     this.ask.addEventListener('click', e => {
-      // Voice control can send a single click without any pointer events.
-      const valid = !e.detail || (e.detail === 1 && (down === undefined || (down === this.revision && (!('pointerId' in e) || e.pointerId === pointer))));
-      down = undefined;
+      // A keyboard or voice click never consumes a mouse press still in progress.
+      const own = e.detail && 'pointerId' in e && e.pointerId === pointer;
+      const valid = !e.detail || (e.detail === 1 && (down === undefined || !('pointerId' in e) || (own && down === this.revision)));
+      if (own) down = undefined;
       if (!valid) { this.again(); e.preventDefault(); e.stopImmediatePropagation(); }
     }, true);
     // Ask moves focus to the message box while Enter may still be down.
@@ -338,7 +348,7 @@ export class Describe extends Component {
   private foreign() { const words = this.words(); return [...new Set(PARTS.flatMap(p => namesIn(words[p], this.notHis)))]; }
   /** The same AI with another address or model is another one. */
   private receiver(plan: DraftPlan) { return JSON.stringify([plan.destination, plan.model]); }
-  /** Those in the form that this AI has not been sent before. */
+  /** Names in the form that no answer from this AI has confirmed yet. */
   private news(plan: DraftPlan) { const seen = this.seen.get(this.receiver(plan)); return this.foreign().filter(name => !seen?.has(name)); }
 
   /** Words of an AI that saw other names than this one did are in the form, or may be. */
@@ -433,7 +443,7 @@ export class Describe extends Component {
     if (changed) {
       if (plan) {
         const what = moved ? 'The AI or its settings changed.' : model ? 'The model changed.' : from === 'speech' ? 'What you said was added.' : 'What is sent changed just now.';
-        this.wrong(`${what} Check the exact text, then ask again.`);
+        this.advise(`${what} Check the exact text, then ask again.`);
       }
       this.hold(this.ask);
     }
@@ -443,7 +453,12 @@ export class Describe extends Component {
   private drawAsk() {
     const words = this.words(), name = this.chosen()?.name ?? 'an AI';
     this.ask.lastElementChild!.setText(PARTS.some(p => words[p].trim()) ? `Ask ${name} to change the draft` : `Ask ${name} for a draft`);
-    this.ask.setAttr('aria-disabled', String(!this.plan || this.mic.busy || !!this.control));
+    const disabled = !this.plan || this.mic.busy || !!this.control;
+    this.ask.setAttr('aria-disabled', String(disabled));
+    if (disabled && this.advice.parentElement) {
+      this.advice.remove();
+      this.error.toggle(!!this.error.textContent);
+    }
   }
 
   private wrong(message: string) {
@@ -452,13 +467,23 @@ export class Describe extends Component {
     if (message) this.desk.say(message);
   }
 
-  private again() {
-    if (!this.plan || this.control) return;
-    const retry = 'Nothing was sent. Press Ask again.';
-    const why = this.error.textContent ?? '';
-    if (!why.endsWith(retry)) this.error.setText([why, retry].filter(Boolean).join(' '));
+  private advise(message: string) {
+    this.error.empty();
+    this.advice.setText(message);
+    this.error.append(this.advice);
     this.error.show();
-    this.desk.say(retry);
+    this.desk.say(message);
+  }
+
+  private again() {
+    if (!this.plan || this.control || this.mic.busy) return;
+    if (!this.advice.parentElement) {
+      this.advice.empty();
+      this.error.append(this.advice);
+    }
+    if (!this.advice.textContent?.endsWith(RETRY)) this.advice.appendText((this.error.textContent ? ' ' : '') + RETRY);
+    this.error.show();
+    this.desk.say(RETRY);
   }
 
   private async send() {
@@ -477,7 +502,7 @@ export class Describe extends Component {
       this.shown = key;
       this.openText(true);
       this.draw();
-      this.wrong(`Nothing was sent yet. The form has folder names that an AI may have written and that ${plan.name} may not have seen: ${writtenNames(this.words(), news).join(', ')}. They are marked in the exact text. Other spellings are not marked. Press again to send them.`);
+      this.advise(`This press sent nothing. The form has folder names that an AI may have written and that ${plan.name} may not have seen: ${writtenNames(this.words(), news).join(', ')}. They are marked in the exact text. Other spellings are not marked. Press again to send them.`);
       this.exact.find('mark')?.scrollIntoView({ block: 'nearest' });
       this.hold(this.ask);
       return;
@@ -512,7 +537,8 @@ export class Describe extends Component {
       this.seen.set(to, new Set([...this.seen.get(to) ?? [], ...names]));
     }
     if (this.closed) return;
-    const onStop = stop.doc.activeElement === stop;
+    const active = stop.doc.activeElement, onStop = active === stop;
+    const action = done.ok && this.choice.contains(active) && active?.getAttribute('data-action');
     this.keepBox(() => {
       if (!done.ok) this.failed(entry, done.message);
       else {
@@ -533,6 +559,10 @@ export class Describe extends Component {
       }
       // Its button is gone, and the focus would be nowhere.
       if (onStop && inUse(this.el)) text.focus();
+      if (action && inUse(this.el)) {
+        const choices = this.choice.findAll('button');
+        (choices.find(b => b.dataset.action === action) ?? choices[0] ?? text).focus();
+      }
     });
     this.settle();
   }
