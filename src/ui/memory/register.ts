@@ -1,9 +1,10 @@
 // Shared memory in Obsidian: one book, one wire that chats and agents both ask, and commands. No new panel.
 // Everything goes through the one shared notes connector; until it is ready, no memory is used or stored.
-import { MarkdownView, Notice, Plugin, parseYaml, type App } from 'obsidian';
+import { MarkdownView, Notice, Plugin, TFile, parseYaml, type App } from 'obsidian';
 import { sharedFinder, sharedNotes } from '../../app/shared-notes';
 import type { LiveStore } from '../../app/live-store';
-import { MemoryBook, type Context, type PrivateIO, type VaultIO } from '../../memory';
+import { MemoryBook, NOT_MINE, type Context, type DeletedFiles, type PrivateIO, type VaultIO } from '../../memory';
+import { memoryReader } from '../../memory/disk';
 import { memoryContext } from '../../memory/context-adapter';
 import { DEFAULT_MEMORY_SETTINGS, memorySwitch, normalSettings, switchSaver, type MemorySettings } from '../../memory/settings';
 import { rememberSelection, writeMemory, type Card } from '../../memory/screens';
@@ -35,12 +36,33 @@ function privateFiles(plugin: Plugin): PrivateIO {
   };
 }
 
-function vaultFiles(app: App): VaultIO {
+/** Where Obsidian's own setting sends deleted files. */
+export function trashWhere(app: App): DeletedFiles {
+  const o = (app.vault as { getConfig?: (k: string) => unknown }).getConfig?.('trashOption');
+  return o === 'local' ? 'local' : o === 'none' ? 'none' : 'system';
+}
+
+/** `readSync`: the safe disk reader. Before a write or a trash, the file is read again with it, with no wait in between, and `mine` judges it. */
+export function vaultFiles(app: App, readSync?: (p: string) => string | null): VaultIO {
   const { vault } = app, { adapter } = vault;
+  const check = (p: string, mine?: (now: string | null) => boolean) => {
+    if (!mine) return;
+    let now: string | null;
+    try { if (!readSync) throw new Error('no disk'); now = readSync(p); } catch { throw new Error(NOT_MINE); }
+    if (!mine(now)) throw new Error(NOT_MINE);
+  };
   return {
     read: async p => (await adapter.exists(p)) ? adapter.read(p) : null,
-    write: async (p, t) => { const dir = p.slice(0, p.lastIndexOf('/')); if (dir && !(await adapter.exists(dir))) await adapter.mkdir(dir); await adapter.write(p, t); },
-    trash: async (p, where) => { const f = vault.getAbstractFileByPath(p); if (!f) throw new Error('not found'); await vault.trash(f, where === 'system'); },
+    write: async (p, t, mine) => {
+      const dir = p.slice(0, p.lastIndexOf('/')); if (dir && !(await adapter.exists(dir))) await adapter.mkdir(dir);
+      const f = vault.getAbstractFileByPath(p); if (f && !(f instanceof TFile)) throw new Error(NOT_MINE);
+      check(p, mine); await adapter.write(p, t);
+    },
+    trash: async (p, where, mine) => {
+      // Only a file, never a folder put at that name; and only the copy Marc approved, judged right before.
+      const f = vault.getAbstractFileByPath(p); if (!f) throw new Error('not found'); if (!(f instanceof TFile)) throw new Error(NOT_MINE);
+      check(p, mine); await vault.trash(f, where === 'system');
+    },
     list: async f => (await adapter.exists(f)) ? (await adapter.list(f)).files : [],
   };
 }
@@ -48,20 +70,23 @@ function vaultFiles(app: App): VaultIO {
 /** The one line in main. */
 export function registerMemory(plugin: Plugin, store: LiveStore) {
   const { app } = plugin;
+  let gone = false; plugin.register(() => { gone = true; });
   app.workspace.onLayoutReady(async () => {
     try {
+      if (gone) return;
+      const base = (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.();
+      const disk = base ? memoryReader(base) : undefined;
+      const readSync = (p: string) => { if (!disk) throw new Error('no disk'); return disk(p); };
       const priv = privateFiles(plugin), ctx = liveContext(app);
       let settings: MemorySettings = DEFAULT_MEMORY_SETTINGS;
       try { const raw = await priv.read(SETTINGS); if (raw) settings = normalSettings(JSON.parse(raw)); } catch { settings = DEFAULT_MEMORY_SETTINGS; }
-      const book = await MemoryBook.open({ vault: vaultFiles(app), priv, vaultPath: (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.() ?? '', chatFolder: store.get().settings.folder });
+      const book = await MemoryBook.open({ vault: vaultFiles(app, readSync), priv, vaultPath: (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.() ?? '', chatFolder: store.get().settings.folder });
       const saver = switchSaver(text => priv.write(SETTINGS, text), settings);
       const on = (ai: string) => memorySwitch(saver.get(), ai2 => { try { return store.noteChoices?.about(ai2); } catch { return { program: true }; } })(ai);
       const about = (ai: string) => { try { return store.noteChoices?.about(ai); } catch { return { program: true }; } };
       const live = () => { const n = sharedNotes(app); return !!n && n.ensureQuestionsCurrent() === true; };
-      // Memory notes are read from disk at the last check, as vault notes are, so an edit or a deletion that Obsidian hasn't reported yet still counts.
-      const base = (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.();
-      const fs = base ? (globalThis as { require?: (m: string) => typeof import('node:fs') }).require?.('fs') : undefined;
-      const readSync = (p: string) => { if (!base || !fs) throw new Error('no disk'); try { return fs.readFileSync(`${base}/${p}`, 'utf8'); } catch (e) { if ((e as { code?: string }).code === 'ENOENT') return null; throw e; } };
+      // Memory notes are read from disk at the last check, like vault context reads notes (no symbolic or hard links), so an edit or a deletion that Obsidian hasn't reported yet still counts.
+      if (gone) return;
       const wire = new MemoryWire(book, ctx, on, live, about, readSync);
       store.memory = wire; store.agents.memory = wire;
       wire.changed = () => store.agents.memoryChanged();
@@ -79,11 +104,12 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
         if (typeof card === 'string') new Notice(card); else show(card);
       } });
       plugin.addCommand({ id: 'memory-write', name: 'Memory: write a memory', callback: () => { if (ready()) show(writeMemory(book, ctx)); } });
-      plugin.addCommand({ id: 'memory-review', name: 'Memory: review memories', callback: async () => { if (!ready()) return; await wire.refresh(); new ReapproveModal(app, book, ctx, 'system', () => wire.list(), () => void wire.refresh()).open(); } });
+      plugin.addCommand({ id: 'memory-review', name: 'Memory: review memories', callback: async () => { if (!ready()) return; await wire.refresh(); new ReapproveModal(app, book, ctx, trashWhere(app), () => wire.list(), () => void wire.refresh()).open(); } });
       plugin.addCommand({ id: 'memory-forget', name: 'Memory: forget a memory', callback: async () => {
-        await wire.refresh();
+        // Every memory in the book, also while notes aren't ready and also paused or changed ones: forgetting is always allowed.
+        const items = await book.forgetList();
         const { ForgetPicker } = await import('./forget');
-        new ForgetPicker(app, book, () => wire.list(), () => void wire.refresh()).open();
+        new ForgetPicker(app, book, () => items, () => void wire.refresh(), trashWhere(app)).open();
       } });
       plugin.addCommand({ id: 'memory-ai-switches', name: 'Memory: choose which AIs may get memories', callback: async () => {
         const { MemorySwitchesModal } = await import('./switches');

@@ -4,7 +4,12 @@ import type { AiId } from './types';
 export interface MemorySettings { memoryOn: Record<AiId, boolean> }
 export const DEFAULT_MEMORY_SETTINGS: MemorySettings = { memoryOn: {} };
 /** Anything other than an explicit true is off. */
-export const memorySwitch = (s: MemorySettings | undefined, info: (ai: AiId) => AiInfo | undefined = () => undefined) => (ai: AiId) => !isLockedOff(ai, info(ai)) && s?.memoryOn?.[ai] === true;
+/**
+ * What a switch is about: the AI itself, as vault context's own switch judges it (notes-words: model 'any'). The model actually sent
+ * is checked again at preview and at the last check before sending, so a locked model never gets memories.
+ */
+export const itself = (info: AiInfo | undefined): AiInfo => ({ ...info, model: 'any' });
+export const memorySwitch = (s: MemorySettings | undefined, info: (ai: AiId) => AiInfo | undefined = () => undefined) => (ai: AiId) => !isLockedOff(ai, itself(info(ai))) && s?.memoryOn?.[ai] === true;
 
 /** Anything but a map of true/false is read as all off. */
 export function normalSettings(raw: unknown): MemorySettings {

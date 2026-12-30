@@ -23,6 +23,7 @@ export const REFUSED: Record<string, string> = {
   'source-changed': 'The words this came from changed in the source note. Keep it as it is, or forget it.',
   'not-in-note': "Crosscheck couldn't match this to the note. Select it in the editor, or type it yourself.",
   'note-changed': 'The note changed. Look again.',
+  'note-exists': 'A file with that name is already in the memory folder, so nothing was saved. Move or rename it and try again.',
   changed: 'Changed outside Crosscheck. Approve the new wording to use it.',
   moved: 'Needs approval again.',
   paused: 'Its source note was deleted. Choose whether to keep it.',
@@ -90,6 +91,7 @@ export function forgetQuestion(book: MemoryBook, id: string, name: string, delet
       try {
         const r = await book.forget(id, deleted); if (!r) return 'That memory is already gone.'; done?.();
         if (r.unsaved) return "Crosscheck has stopped using this memory, but couldn't save that yet. If it shows up again after a restart, press Forget again.";
+        if (r.leftInPlace) return "Crosscheck has stopped using this memory. The file at its place was changed or replaced since you approved it, so it was left where it is, not moved to the trash.";
         if (r.trashFailed) return "Crosscheck has stopped using this memory, but couldn't move its note to the trash yet. You can delete the note yourself.";
         return r.notFound ? 'No note was found, so nothing was moved. Crosscheck has stopped using this memory.' : '';
       } catch (e) { return e instanceof Error && e.message === 'records-unreadable' ? REFUSED['records-unreadable']! : 'Crosscheck could not forget this memory. Nothing was changed.'; }

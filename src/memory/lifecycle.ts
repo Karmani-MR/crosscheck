@@ -7,22 +7,25 @@ import { hasPasswordFlag, mayRemember, plain } from './context-adapter';
 /** The selected lines, as plain text, for keyed hashes that notice when the source's words change. */
 /** The selected words as plain text; only a keyed hash and their length are stored. */
 export const anchorText = (t: string) => plain(t.replace(/\r\n?/g, '\n')).toLowerCase();
-import { foreignProperties, hasOptOut, isMemoryNote, noteBody, noteName, renderNote } from './note';
+import { approvedCopy, foreignProperties, hasOptOut, isMemoryNote, noteBody, noteName, renderNote } from './note';
 import { PLACE_STEP, Records, normalize, type PrivateIO } from './records';
 import { FILE_LIMIT_MS, IN_FLIGHT, limit, steadyPrivate, steadyVault } from './steady';
 import type { Memory, MemoryRecord, Source } from './types';
 
 export interface VaultIO {
   read(path: string): Promise<string | null>;
-  write(path: string, text: string): Promise<void>;
-  /** Moves to the trash; throws if it can't, so nothing claims it was trashed. */
-  trash(path: string, where: 'system' | 'local'): Promise<void>;
+  /** `mine`: checked on the file as it is, with no wait, right before writing; if it says no, nothing is written and NOT_MINE is thrown. */
+  write(path: string, text: string, mine?: (now: string | null) => boolean): Promise<void>;
+  /** Moves to the trash; throws if it can't, so nothing claims it was trashed. `mine` as for write. */
+  trash(path: string, where: 'system' | 'local', mine?: (now: string | null) => boolean): Promise<void>;
   list(folder: string): Promise<string[]>;
   /** Cheaper than read when only existence matters. */
   exists?(path: string): Promise<boolean>;
   /** Resolves once no earlier write or trash of this file is still under way. */
   settled?(path: string): Promise<void>;
 }
+/** A trash or write refused because the file is no longer the copy Marc approved. */
+export const NOT_MINE = 'not-the-approved-copy';
 export type DeletedFiles = 'system' | 'local' | 'none';
 export interface Context { excluded: (path: string) => boolean; ownerNames: string[]; /** Obsidian's parseYaml, for vault context's property check. */ parseYaml?: (text: string) => unknown;
   /** The connector's standing(path): 'yes', or why the note may not be used now ('missing' when deleted). When given, memory reads no source note itself. */
@@ -110,6 +113,22 @@ export class MemoryBook {
   /** Memories whose source was just removed: paused the moment it's reported, until the pause is recorded. */
   private pausing = new Map<string, number>();
   private stoppedNow(id: string) { return this.halted.has(id) || this.pausing.has(id) || this.records.isStopped(id); }
+  /** Every wording Marc approved for a memory in this session, so a late write of one of them still counts as his copy. */
+  private approvedWords = new Map<string, Set<string>>();
+  private noteApproved(id: string, hash: string) { const s = this.approvedWords.get(id) ?? new Set<string>(); s.add(hash); this.approvedWords.set(id, s); }
+  /** Every memory Marc has, for the Forget list: also paused, changed, moved or missing ones, and while notes aren't ready. Never for sending. */
+  async forgetList(): Promise<{ id: string; text: string }[]> {
+    const out: { id: string; text: string }[] = [];
+    for (const rec of this.records.file.memories) {
+      let note: string | null = null;
+      try { note = await this.vault.read(this.currentPath(rec)); } catch { note = null; }
+      const body = note === null ? '' : noteBody(note);
+      const ok = note !== null && approvedCopy(note, rec.hash, t => this.records.hash(t));
+      const name = rec.path.slice(rec.path.lastIndexOf('/') + 1);
+      out.push({ id: rec.id, text: ok ? body : note === null ? `(note not found) ${name}` : `(changed since you approved it) ${name}` });
+    }
+    return out;
+  }
   forget(id: string, deleted: DeletedFiles) { this.halted.add(id); this.drafts.delete(id); return this.serial(() => this._forget(id, deleted)); }
   sourceRemoved(path: string) {
     const ids = path ? this.records.file.memories.filter(m => m.source.kind !== 'typed' && m.source.path === path).map(m => m.id) : [];
@@ -221,8 +240,8 @@ export class MemoryBook {
     let keep: string[] = [];
     if (old) {
       const now = await this.vault.read(this.currentPath(old));
-      if (now === null || this.records.hash(noteBody(now)) !== old.hash) return back('note-changed');
-      keep = foreignProperties(now);
+      if (!approvedCopy(now, old.hash, t => this.records.hash(t))) return back('note-changed');
+      keep = foreignProperties(now!);
     }
     const approved = this.now().toISOString();
     const rec: MemoryRecord = old
@@ -233,11 +252,15 @@ export class MemoryBook {
     // The last step before anything is stored: the source may still be used and is what Marc was shown. Nothing is awaited between it and the change.
     // A memory from a note or chat needs words to watch: a selection with no plain text is refused.
     if (!old && d.source.kind !== 'typed' && !rec.anchor) return back('empty-selection');
+    // A new memory never writes over a file that is already there, unless it is this same approved wording from an earlier press.
+    if (!old) { const there = await this.vault.read(rec.path); if (there !== null && !approvedCopy(there, rec.hash, t => this.records.hash(t))) return back('note-exists'); }
     if (!g.final()) return back('changed-while-saving');
     const before = this.records.one(rec.id);
-    this.records.put(rec);
-    try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved, keep)); }
-    catch (e) { this.records.restore(rec.id, before); this.drafts.set(d.id, d); throw e instanceof Error && e.message === IN_FLIGHT ? e : new Error('write-failed'); }
+    this.records.put(rec); this.noteApproved(rec.id, rec.hash);
+    const prior = old?.hash;
+    const mayWrite = (now: string | null) => prior === undefined ? now === null || approvedCopy(now, rec.hash, t => this.records.hash(t)) : approvedCopy(now, prior, t => this.records.hash(t));
+    try { await this.vault.write(rec.path, renderNote(d.text, d.sourceLabel, approved, keep), mayWrite); }
+    catch (e) { this.records.restore(rec.id, before); this.drafts.set(d.id, d); if (e instanceof Error && e.message === NOT_MINE) return back(old ? 'note-changed' : 'note-exists'); throw e instanceof Error && e.message === IN_FLIGHT ? e : new Error('write-failed'); }
     // Forget pressed while this waited: it is not committed.
     let done: 'saved' | 'undone';
     try { done = await this.records.change(rec.id, before, () => !this.halted.has(rec.id)); } catch (e) { this.drafts.set(d.id, d); throw e instanceof Error && (e.message === 'unconfirmed' || e.message === IN_FLIGHT) ? e : new Error('write-failed'); }
@@ -271,19 +294,30 @@ export class MemoryBook {
     if (key) this.records.file.forgotten.push({ sourceHash: this.records.hash(key), forgotten: this.now().toISOString() });
     const stopSaved = await this.records.stop(id).then(() => true, () => false);
     const recSaved = await this.records.save().then(() => true, () => { this.resave = true; return false; });
-    let moved = false, trashFailed = false;
+    let moved = false, trashFailed = false, leftInPlace = false;
+    const where = deleted === 'local' ? 'local' : 'system';
+    // Only the exact copy Marc approved is trashed. A replaced or changed file at that path is left where it is, and he is told.
+    const words = new Set([rec.hash, ...this.approvedWords.get(id) ?? []]);
+    const isMine = (note: string | null) => [...words].some(h => approvedCopy(note, h, t => this.records.hash(t)));
+    const mine = async (p: string) => isMine(await this.vault.read(p));
     for (const p of paths) {
-      try { if (await this.vault.read(p) !== null) { await this.vault.trash(p, deleted === 'local' ? 'local' : 'system'); moved = true; } }
-      catch {
+      try {
+        const note = await this.vault.read(p);
+        if (note === null) continue;
+        if (!isMine(note)) { leftInPlace = true; continue; }
+        await this.vault.trash(p, where, isMine); moved = true;
+      }
+      catch (e) {
+        if (e instanceof Error && e.message === NOT_MINE) { leftInPlace = true; continue; }
         trashFailed = true;
-        // A note write still under way could put the note back once it lands: trash it again then. Not awaited; best effort.
-        void this.vault.settled?.(p).then(async () => { if (!this.records.file.memories.some(m => m.id === id) && await this.vault.read(p) !== null) await this.vault.trash(p, deleted === 'local' ? 'local' : 'system'); }).catch(() => {});
+        // A note write still under way could put the note back once it lands: trash it again then, but only if it is still the approved copy. Not awaited; best effort.
+        void this.vault.settled?.(p).then(async () => { if (!this.records.file.memories.some(m => m.id === id) && await mine(p)) await this.vault.trash(p, where, isMine); }).catch(() => {});
       }
     }
     // Only if nothing at all could be written might it come back after a restart; Marc is told.
     const unsaved = !stopSaved && !recSaved && !moved;
-    const out = { ...preview, trashFailed, unsaved };
-    return moved || trashFailed ? out : { ...out, notFound: true, remains: WHAT_REMAINS };
+    const out = { ...preview, trashFailed, unsaved, leftInPlace };
+    return moved || trashFailed || leftInPlace ? out : { ...out, notFound: true, remains: WHAT_REMAINS };
   }
 
   /** A source note or chat was deleted or excluded: those memories pause until Marc decides. */
@@ -353,9 +387,12 @@ export class MemoryBook {
     const before = this.records.one(m.id);
     m.path = this.currentPath(m); m.hash = this.records.hash(card.text); m.approved = this.now().toISOString(); m.confirmedIn = this.here;
     if (!g.gone) delete m.keptWithoutSource;
+    this.noteApproved(m.id, m.hash);
     if (repair) {
-      try { await this.vault.write(m.path, renderNote(card.text, card.sourceLabel, m.approved, foreignProperties(note))); }
-      catch (e) { this.records.restore(m.id, before); throw e instanceof Error && e.message === IN_FLIGHT ? e : new Error('write-failed'); }
+      // The repair writes only over the copy Marc was just shown, read again right before writing.
+      const shownCopy = (now: string | null) => now === note;
+      try { await this.vault.write(m.path, renderNote(card.text, card.sourceLabel, m.approved, foreignProperties(note)), shownCopy); }
+      catch (e) { this.records.restore(m.id, before); if (e instanceof Error && e.message === NOT_MINE) return { ok: false, why: 'changed-since-shown' }; throw e instanceof Error && e.message === IN_FLIGHT ? e : new Error('write-failed'); }
     }
     if (await this.records.change(m.id, before, () => !this.halted.has(m.id)) === 'undone') return { ok: false, why: 'missing' }; return { ok: true };
   }
@@ -387,7 +424,7 @@ export class MemoryBook {
       const note = await this.vault.read(rec.path);
       if (note === null) { needsApproval.push({ id: rec.id, path: rec.path, why: 'missing' }); continue; }
       const text = noteBody(note);
-      if (!isMemoryNote(note) || !hasOptOut(note) || this.records.hash(text) !== rec.hash) { needsApproval.push({ id: rec.id, path: rec.path, why: 'changed' }); continue; }
+      if (!approvedCopy(note, rec.hash, t => this.records.hash(t))) { needsApproval.push({ id: rec.id, path: rec.path, why: 'changed' }); continue; }
       memories.push({ id: rec.id, path: rec.path, text, record: rec });
     }
     // Notes in the folder with no record are listed, never used. They can only become memories as new cards.

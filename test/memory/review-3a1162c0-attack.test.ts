@@ -866,7 +866,9 @@ test('Y8 [ATTACK]: concurrent forget(M2) during usable() falsely reports M2 as m
     });
     assert.equal(staleMissing.length, 0, 'usable() must not report a concurrently forgotten memory as missing');
     assert.equal(b2.records.file.memories.some((r: { id: string }) => r.id === d1.id), false);
-    assert.equal(m.notes.has(p1), false, 'reapprove() must NOT resurrect trashed vault note after forget()');
+    // Changed by the Privacy Reviewer's rule (review of ea180b10): Forget trashes only the exact copy Marc approved. Here Forget ran
+    // while the file had lost its memory properties, so it is a changed copy: it is left in place, and reapprove still must not rewrite it.
+    assert.equal(m.notes.get(p1), 'Fact slow one.\n', 'reapprove() must NOT bring the note back as a memory after forget(); the changed copy is left as it was');
   } finally { env.stop(); }
 });
 

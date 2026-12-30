@@ -1,3 +1,4 @@
+import { judge, opening } from '../context/gate';
 // A memory note: plain Markdown Marc can read in Obsidian. Properties share one prefix.
 export const PREFIX = 'crosscheck-memory';
 const FRONT = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/;
@@ -17,10 +18,22 @@ export function isMemoryNote(text: string) {
   const m = FRONT.exec(text);
   return !!m && /^\s*["']?crosscheck-memory["']?\s*:/m.test(m[1]!);
 }
-/** A memory note must keep its own opt-out, written first; without it, it isn't trusted. */
-export function hasOptOut(text: string) {
-  const m = FRONT.exec(text);
-  return !!m && /^crosscheck-context:\s*false\s*$/m.test(m[1]!);
+/**
+ * A memory note must keep its own opt-out; without it, it isn't trusted. Fails closed: exactly one line `crosscheck-context: false`,
+ * no other spelling of that property, and every other property readable (vault context's own reader, so broken YAML never passes).
+ */
+export function hasOptOut(text: string, parseYaml?: (s: string) => unknown) {
+  const properties = opening(text);
+  if (typeof properties !== 'string') return false;
+  const rows = properties.split(/\r?\n/);
+  const named = rows.filter(r => /crosscheck[\W_]*context/i.test(r.normalize('NFKC')));
+  if (named.length !== 1 || !/^crosscheck-context: false[ \t]*$/.test(named[0]!)) return false;
+  const rest = rows.filter(r => r !== named[0]).join('\n');
+  if (judge(rest, parseYaml) !== 'note' && judge(rest, parseYaml) !== 'chat') return false;
+  if (parseYaml) {
+    try { const v = parseYaml(properties) as Record<string, unknown> | null; if (!v || typeof v !== 'object' || v['crosscheck-context'] !== false) return false; } catch { return false; }
+  }
+  return true;
 }
 /** Property lines Marc or another plugin added, kept as they are when a memory is corrected. */
 export function foreignProperties(note: string) {
@@ -32,4 +45,9 @@ export function foreignProperties(note: string) {
     if (!mine) out.push(line);
   }
   return out;
+}
+
+/** The one test for "this file on disk is still the copy Marc approved": used when memories are loaded, at preview, at the last check before sending, and before any trash. */
+export function approvedCopy(note: string | null, hash: string, hashOf: (text: string) => string, parseYaml?: (s: string) => unknown): boolean {
+  return note !== null && isMemoryNote(note) && hasOptOut(note, parseYaml) && hashOf(noteBody(note)) === hash;
 }

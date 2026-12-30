@@ -5,7 +5,7 @@ import { memoryBlock, WITH_MEMORIES } from './block';
 import type { Context, MemoryBook } from './lifecycle';
 import { isLockedOff, pick, type AiInfo } from './picker';
 import type { Memory, Picked } from './types';
-import { isMemoryNote, noteBody } from './note';
+import { approvedCopy, isMemoryNote, noteBody } from './note';
 
 /** A memory block's opening line, whatever its fence. */
 const FENCE = /<<<MEMORY-[0-9a-f]{16}/;
@@ -49,19 +49,32 @@ const tokens = (text: string) => { const m = new Map<string, number>(); for (con
 /** Whether a text holds anything that looks like a memory fence. */
 export const hasMemoryText = (text: string) => new RegExp(TOKEN.source).test(text);
 
+const BLOCKS = /<<<(MEMORY-[0-9a-f]{16})\n[\s\S]*?\n\1>>>/g;
+const blocks = (text: string) => text.match(BLOCKS) ?? [];
+const QUESTION = '\n\nQuestion from the user:\n';
+
 /**
- * At Send, against `built`: the text Crosscheck would build now, today's memory block in its own slot.
- * Fails closed. Every memory fence in the outgoing text must come from what is built now (a note or the question quoting one counts
- * there as often as here), no more often; if today's block's fence is there, today's block must be there whole and exactly as often;
- * and a block that goes must have been seen. A block he took out entirely is his choice.
+ * At Send, against `built`: the text Crosscheck would build now, today's memory block in its own slot. Fails closed.
+ * - Whole blocks are compared, not fence tokens: any memory block in the outgoing text that is not today's must be in `built` as often
+ *   (a note or the question quoting one); so a quoted token can't carry a forgotten block in.
+ * - Today's block, if it goes: once, whole, in its slot right before the question, with the memory sentence as often as built has it,
+ *   and seen. A block he took out entirely is his choice.
  */
 export function checkSent(packet: string, built: string, now: Prepared, seen: boolean): string {
-  const have = tokens(packet), may = tokens(built);
-  for (const [t, n] of have) if (n > (may.get(t) ?? 0)) return MEMORY_CHANGED;
+  const have = blocks(packet), may = blocks(built);
+  const left = new Map<string, number>(); for (const b of may) if (b !== now.block) left.set(b, (left.get(b) ?? 0) + 1);
+  for (const b of have) { if (b === now.block) continue; const n = left.get(b) ?? 0; if (!n) return MEMORY_CHANGED; left.set(b, n - 1); }
+  // Bare fence tokens may only be as many as built has, so nothing half-made goes either.
+  const tok = tokens(packet), tokMay = tokens(built);
+  for (const [t, n] of tok) if (n > (tokMay.get(t) ?? 0)) return MEMORY_CHANGED;
   if (!now.block) return '';
   const fence = now.block.slice(3, now.block.indexOf('\n'));
-  if (!have.has(fence)) return '';
-  if (count(packet, now.block) !== count(built, now.block)) return MEMORY_CHANGED;
+  if (!tok.has(fence)) return '';
+  if (count(packet, now.block) !== 1 || count(built, now.block) !== 1) return MEMORY_CHANGED;
+  if (count(packet, now.block + QUESTION) !== 1) return MEMORY_CHANGED;
+  // The lead that speaks of memories, exactly the one built has, as often, and before the block.
+  const lead = [WITH_BOTH, MEMORIES_ONLY, WITH_MEMORIES].find(l => count(built, l) > 0);
+  if (!lead || count(packet, lead) !== count(built, lead) || packet.indexOf(lead) > packet.indexOf(now.block)) return MEMORY_CHANGED;
   return seen ? '' : MEMORY_UNSEEN;
 }
 
@@ -77,7 +90,7 @@ export class MemoryWire implements MemoryHook {
   /** Each memory's own note, read from disk now, waiting for nothing: there, and holding exactly the approved words. No reader: as last read. */
   private onDisk(m: Memory) {
     if (!this.readSync) return true;
-    try { const note = this.readSync(m.path); return note !== null && isMemoryNote(note) && this.book.records.hash(noteBody(note)) === m.record.hash; } catch { return false; }
+    try { return approvedCopy(this.readSync(m.path), m.record.hash, t => this.book.records.hash(t)); } catch { return false; }
   }
   private isReady() { try { return this.ready() === true; } catch { return false; } }
   /** Switch and lock as they are now, with fresh information about the AI. */

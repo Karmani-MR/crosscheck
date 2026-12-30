@@ -439,10 +439,13 @@ test('the whole block, header and fences included, fits the 6,000 share', () => 
 });
 
 // Follow-ups from the review of 0dee55d.
-test('a stray --- line inside the properties does not break the memory', async () => {
+// Changed by the fail-closed opt-out rule (build lead's reviewer, review of ea180b10): properties that vault context's reader can't read
+// for certain (here a stray `--- odd`, which YAML reads as a new document) no longer count as the approved note. It waits for approval.
+test('a stray --- line inside the properties: the memory is not used until Marc approves it again', async () => {
   const { b, f } = await book(); const m = await remember(b, 'Fact.');
   f.files.set(m.path, f.files.get(m.path)!.replace('crosscheck-memory: true', 'note: x\n--- odd\ncrosscheck-memory: true'));
-  assert.equal((await b.usable(ctx)).memories.length, 1);
+  const u = await b.usable(ctx);
+  assert.equal(u.memories.length, 0); assert.equal(u.needsApproval[0]?.why, 'changed');
 });
 test('Forget with no note leaves out the trash line; keep on an opted-out source is refused; a stale pause is cleared', async () => {
   const { b, f } = await book(); const m = await remember(b, 'Fact.'); f.files.delete(m.path);

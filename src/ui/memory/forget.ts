@@ -1,23 +1,24 @@
 // Forget from a command: pick a memory, see what Forget does, confirm. One click forgets one memory.
 import { Modal, Notice, SuggestModal, type App } from 'obsidian';
-import type { MemoryBook } from '../../memory';
+import type { DeletedFiles, MemoryBook } from '../../memory';
 import { forgetQuestion } from '../../memory/screens';
-import type { Memory } from '../../memory/types';
+type Item = { id: string; text: string };
 
 const firstLine = (t: string) => t.split('\n')[0]!.slice(0, 80);
 
-export class ForgetPicker extends SuggestModal<Memory> {
-  constructor(app: App, private book: MemoryBook, private memories: () => readonly Memory[], private done: () => void) { super(app); this.setPlaceholder('Which memory should Crosscheck forget?'); }
+export class ForgetPicker extends SuggestModal<Item> {
+  /** `memories`: every record in the book (book.forgetList), not only usable ones. */
+  constructor(app: App, private book: MemoryBook, private memories: () => readonly Item[], private done: () => void, private deleted: DeletedFiles = 'system') { super(app); this.setPlaceholder('Which memory should Crosscheck forget?'); }
   getSuggestions(q: string) { const s = q.toLowerCase(); return this.memories().filter(m => m.text.toLowerCase().includes(s)); }
-  renderSuggestion(m: Memory, el: HTMLElement) { el.setText(firstLine(m.text)); }
-  onChooseSuggestion(m: Memory) { new ForgetConfirm(this.app, this.book, m, this.done).open(); }
+  renderSuggestion(m: Item, el: HTMLElement) { el.setText(firstLine(m.text)); }
+  onChooseSuggestion(m: Item) { new ForgetConfirm(this.app, this.book, m, this.done, this.deleted).open(); }
 }
 
 class ForgetConfirm extends Modal {
   private pressed = false;
-  constructor(app: App, private book: MemoryBook, private m: Memory, private done: () => void) { super(app); }
+  constructor(app: App, private book: MemoryBook, private m: Item, private done: () => void, private deleted: DeletedFiles) { super(app); }
   onOpen() {
-    const q = forgetQuestion(this.book, this.m.id, firstLine(this.m.text), 'system', this.done);
+    const q = forgetQuestion(this.book, this.m.id, firstLine(this.m.text), this.deleted, this.done);
     this.modalEl.addClass('crosscheck-modal'); this.setTitle(q.title);
     const c = this.contentEl; c.createEl('p', { text: q.text });
     if (q.items.length) { const ul = c.createEl('ul'); for (const i of q.items) ul.createEl('li', { text: i }); c.createEl('p', { cls: 'crosscheck-faint', text: q.more }); }

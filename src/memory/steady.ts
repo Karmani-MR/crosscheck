@@ -42,9 +42,9 @@ export function steadyVault(v: VaultIO, ms = FILE_LIMIT_MS): VaultIO {
   const c = new Changes(ms);
   const out: VaultIO = {
     read: p => twice(() => v.read(p), ms, `read ${p}`),
-    write: (p, t) => c.run(p, 'write', () => v.write(p, t)),
+    write: (p, t, mine) => c.run(p, 'write', () => v.write(p, t, mine)),
     // Not tried again: a lost answer may mean it was moved. Forget checks the note afterwards.
-    trash: (p, where) => c.run(p, 'trash', () => v.trash(p, where)),
+    trash: (p, where, mine) => c.run(p, 'trash', () => v.trash(p, where, mine)),
     list: f => twice(() => v.list(f), ms, `list ${f}`),
     settled: p => c.settled(p),
   };

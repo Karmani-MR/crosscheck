@@ -111,13 +111,24 @@ for (const end of ['Success', 'Error', 'Stop', 'Closed tab', 'Turning agents off
 
 test('Hard kill: the question stays private and on record, and the next start removes it', t => lifecycle('kill', t));
 
-/** The drafter's own run in another process, which ends the hard way with the question written. */
+/**
+ * The drafter's own run in another process, which ends the hard way with the question written. Self-contained: it writes its own tool,
+ * and ends only once that tool is running and has read the question, so a live child is stopped (Unload) or left behind (Hard kill).
+ * Changed by the build lead's reviewer (review of ea180b10): before, Unload passed only after an earlier test made the tool, and both ended before any child started.
+ */
 async function lifecycle(how: 'unload' | 'kill', _: TestContext) {
   const { crashFile } = await import('../src/app/crash-file'), { Leftovers } = await import('../src/runtime/leftovers');
   const { spawnSync } = await import('node:child_process');
-  const store = crashFile('crosscheck', vault), script = join(seen, `${how}.mts`), tool = join(seen, 'tool-hang');
+  const store = crashFile('crosscheck', vault), script = join(seen, `${how}.mts`), tool = join(seen, `tool-life-${how}`), started = join(seen, `started-${how}`);
+  rmSync(started, { force: true });
+  writeFileSync(tool, `#!${process.execPath}
+const { writeFileSync } = require('node:fs');
+if (process.argv[2] === 'login') { console.log('Logged in'); process.exit(0); }
+process.stdin.on('data', () => {}).on('end', () => { writeFileSync(${JSON.stringify(started)}, String(process.pid)); setInterval(() => {}, 1000); });`);
+  chmodSync(tool, 0o755);
   const load = (name: string) => JSON.stringify(join(process.cwd(), name));
   writeFileSync(script, `
+import { existsSync } from 'node:fs';
 import { run } from ${load('src/runtime/run.ts')};
 import { stopAllNow } from ${load('src/runtime/process.ts')};
 import { crashFile } from ${load('src/app/crash-file.ts')};
@@ -126,12 +137,18 @@ import { providers } from ${load('src/providers/index.ts')};
 // The loader keeps files of its own in the temp folder it starts with. The run gets the one that is searched.
 Object.assign(process.env, { TMPDIR: ${JSON.stringify(temp)}, TMP: ${JSON.stringify(temp)}, TEMP: ${JSON.stringify(temp)} });
 const end = () => { if (${JSON.stringify(how)} === 'kill') process.kill(process.pid, 'SIGKILL'); else { stopAllNow(); process.exit(0); } };
-run({ provider: providers.find(p => p.id === 'codex')!, file: ${JSON.stringify(tool)}, prompt: ${JSON.stringify(MARKER)}, timeoutSeconds: 30,
-  leftovers: new Leftovers(crashFile('crosscheck', ${JSON.stringify(vault)})), stillAllowed: () => { end(); return 'ended'; } });
+const wait = setInterval(() => { if (existsSync(${JSON.stringify(started)})) { clearInterval(wait); end(); } }, 20);
+void run({ provider: providers.find(p => p.id === 'codex')!, file: ${JSON.stringify(tool)}, prompt: ${JSON.stringify(MARKER)}, timeoutSeconds: 30,
+  leftovers: new Leftovers(crashFile('crosscheck', ${JSON.stringify(vault)})), stillAllowed: () => undefined });
 `);
   const done = spawnSync(process.execPath, ['--import', 'tsx', script], { timeout: 30000, stdio: 'ignore', env: { ...process.env, TMPDIR: seen, TMP: seen, TEMP: seen } });
+  assert.ok(existsSync(started), 'the tool was really running with the question');
+  const pid = Number(readFileSync(started, 'utf8'));
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
   if (how === 'unload') {
     assert.equal(done.status, 0);
+    for (let i = 0; i < 100 && alive(); i++) await new Promise(r => setTimeout(r, 20));
+    assert.equal(alive(), false, 'unloading stopped the running tool');
     assert.deepEqual([traces(), readdirSync(temp)], [[], []]);
     return;
   }
@@ -139,6 +156,8 @@ run({ provider: providers.find(p => p.id === 'codex')!, file: ${JSON.stringify(t
   const left = tracked(join(temp, store.name!));
   assert.equal(readFileSync(join(left, 'question'), 'utf8'), MARKER);
   await new Leftovers(store).clean();
+  for (let i = 0; i < 100 && alive(); i++) await new Promise(r => setTimeout(r, 20));
+  if (alive()) process.kill(pid, 'SIGKILL');
   assert.deepEqual([traces(), readdirSync(temp)], [[], []]);
 }
 

@@ -49,14 +49,15 @@ test('an AI whose switch is off, or a locked-off AI, gets no memory', async () =
 test('Forget between showing and sending: nothing old goes, and the last check says so', async () => {
   const { book, wire, ids } = await setup(['Sam likes made-up chess.']);
   const shown = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
-  const packet = `lead\n\n${shown.block}\n\nQuestion from the user:\n${ABOUT_ME}`;
+  // Changed by the lead-and-slot rule (build lead's reviewer, review of ea180b10): a block goes only with its memory lead, right before the question.
+  const packet = `${MEMORIES_ONLY}\n\n${shown.block}\n\nQuestion from the user:\n${ABOUT_ME}`;
   // Changed by the slot rule (review of fcd9a068): checkSent compares with the text Crosscheck would build now.
   assert.equal(checkSent(packet, packet, shown, true), '');
   const p = book.forget(ids[0]!, 'local');
   assert.equal(shown.still(), MEMORY_CHANGED, 'the last check before the text leaves');
   const now = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
   assert.equal(now.block, '', 'not picked any more, without waiting for a refresh');
-  const builtNow = `lead\n\nQuestion from the user:\n${ABOUT_ME}`;
+  const builtNow = `${WITHOUT_NOTES}\n\nQuestion from the user:\n${ABOUT_ME}`;
   assert.equal(checkSent(packet, builtNow, now, true), MEMORY_CHANGED, 'the shown text still holds it, so nothing is sent');
   await p;
 });
@@ -65,11 +66,12 @@ test('at Send: a block must be exactly today\'s and seen; none is his choice; tw
   const { wire } = await setup(['Sam likes made-up rowing.']);
   const m = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
   // Changed by the slot rule (review of fcd9a068): each is checked against the text built now.
-  const built = `x\n${m.block}`;
+  // Changed by the lead-and-slot rule (build lead's reviewer, review of ea180b10): built texts carry the memory lead and the question slot.
+  const q = `\n\nQuestion from the user:\n${ABOUT_ME}`, built = `${MEMORIES_ONLY}\n\n${m.block}${q}`;
   assert.equal(checkSent('no memory here', built, m, false), '', 'he took the block out');
   assert.equal(checkSent(built, built, m, false), MEMORY_UNSEEN, 'memories go only in a text he looked at');
-  assert.equal(checkSent(`x\n${m.block.replace('rowing', 'sailing')}`, built, m, true), MEMORY_CHANGED, 'an edited block');
-  assert.equal(checkSent(`x\n${m.block}\n${m.block}`, built, m, true), MEMORY_CHANGED);
+  assert.equal(checkSent(`${MEMORIES_ONLY}\n\n${m.block.replace('rowing', 'sailing')}${q}`, built, m, true), MEMORY_CHANGED, 'an edited block');
+  assert.equal(checkSent(`${MEMORIES_ONLY}\n\n${m.block}\n${m.block}${q}`, built, m, true), MEMORY_CHANGED);
 });
 
 test('withMemory adds one memory part after the notes and the lead for both; nothing when no memory goes', async () => {
