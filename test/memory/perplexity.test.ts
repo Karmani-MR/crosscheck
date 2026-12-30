@@ -18,16 +18,16 @@ import {
 const AT = '2026-12-30T22:00:00.000Z';
 const X = '/opt/made-up/perplexity', Y = '/opt/other/perplexity';
 /** This computer's saved preferences, shared by every window; each read is fresh, as LiveStore.recipient reads them. */
-const saved = { file: X, moved: 0 as number | undefined };
-const recipient = (ai: string) => ({ provider: ai, name: 'Perplexity', file: saved.file, set: '', model: '', memory: false, moved: saved.moved });
+const saved = { file: X, resolvedFile: X as string | undefined, moved: 0 as number | undefined };
+const recipient = (ai: string) => ({ provider: ai, name: 'Perplexity', file: saved.file, resolvedFile: saved.resolvedFile, set: '', model: '', memory: false, moved: saved.moved });
 const current: Current = ai => targetFrom(ai, recipient(ai));
-const TX: Target = { provider: 'perplexity', file: X, moved: 0 };
+const TX: Target = { provider: 'perplexity', file: X, resolvedFile: X, moved: 0 };
 const YES = { version: ACCEPT_VERSION, at: AT, nonce: 'n-0000000001', target: TX };
 const memoryLocked = (ai: string, info: object | undefined, s: MemorySettings | undefined, lock?: ContextLock) => lockedWith(ai, info, s, lock, current);
 const perplexityMemoryAllowed = (ai: string, info: object | undefined, s: MemorySettings | undefined) => allowedWith(ai, info, s, undefined, current);
 const needsWarning = (ai: string, info: object | undefined, s: MemorySettings | undefined, lock?: ContextLock) => warnWith(ai, info, s, lock, current);
 const sw = (s: MemorySettings | undefined) => memorySwitch(s, undefined, undefined, current);
-const reset = () => { saved.file = X; saved.moved = 0; };
+const reset = () => { saved.file = X; saved.resolvedFile = X; saved.moved = 0; };
 const both: MemorySettings = { memoryOn: { perplexity: true }, perplexityMemoryAccepted: YES };
 const legacy: MemorySettings = { memoryOn: { perplexity: true } };
 const yesOnly: MemorySettings = { memoryOn: {}, perplexityMemoryAccepted: YES };
@@ -89,7 +89,7 @@ test('yes and switch on: allowed; yes without switch: no; switch without yes: no
 test('the yes counts only as this version with a real time', () => {
   reset();
   for (const a of [{ ...YES, version: 0 }, { ...YES, version: 2 }, { ...YES, version: '1' }, { version: 1, at: AT }, { ...YES, at: 'soon' }, { ...YES, at: 5 }, { ...YES, nonce: '' }, { ...YES, nonce: undefined },
-    { ...YES, target: undefined }, { ...YES, target: { ...TX, moved: -1 } }, { ...YES, target: { ...TX, moved: '0' } }, { ...YES, target: { ...TX, file: 5 } }, { ...YES, target: { ...TX, provider: 'own-x' } }, true, 'yes', [YES]]) {
+    { ...YES, target: undefined }, { ...YES, target: { ...TX, moved: -1 } }, { ...YES, target: { ...TX, moved: '0' } }, { ...YES, target: { ...TX, file: 5 } }, { ...YES, target: { ...TX, resolvedFile: undefined } }, { ...YES, target: { ...TX, file: '', resolvedFile: '' } }, { ...YES, target: { ...TX, provider: 'own-x' } }, true, 'yes', [YES]]) {
     const s = normalSettings({ memoryOn: { perplexity: true }, perplexityMemoryAccepted: a });
     assert.equal(accepted(s), false, JSON.stringify(a)); assert.equal(sw(s)('perplexity'), false);
     assert.equal(accepted({ memoryOn: { perplexity: true }, perplexityMemoryAccepted: a as never }), false, 'also when not read through normalSettings');
@@ -221,7 +221,7 @@ test('two windows, (a): B changes the Perplexity program before A presses Allow:
   reset();
   const file = { text: JSON.stringify(legacy), writes: 0 }, A = windowOn(file), B = windowOn(file);
   const shown = A.warning(); // A's warning opens for X.
-  saved.file = Y; saved.moved = 1; // B saves another program; the counter goes up.
+  saved.file = Y; saved.resolvedFile = Y; saved.moved = 1; // B saves another program; the counter goes up.
   void B;
   assert.equal(await shown.allow(), false); assert.equal(file.writes, 0); assert.equal(A.saver.get().perplexityMemoryAccepted, undefined);
   // Even straight to the saver: the target it is asked for is not the one saved now.
@@ -236,7 +236,7 @@ test('two windows, (b): B changes the program after A allowed: no memory in A or
   const wa = await wired(() => A.saver.get()), wb = await wired(() => B.saver.get());
   const m = wa.prepare({ question: ABOUT_ME, ai: 'perplexity', info: { model: 'default' } });
   assert.notEqual(m.block, ''); assert.equal(m.still(), '');
-  saved.file = Y; saved.moved = 1;
+  saved.file = Y; saved.resolvedFile = Y; saved.moved = 1;
   assert.equal(m.still(), MEMORY_CHANGED, 'pending last check');
   assert.equal(wa.prepare({ question: ABOUT_ME, ai: 'perplexity', info: { model: 'default' } }).block, '', 'A');
   assert.equal(wb.prepare({ question: ABOUT_ME, ai: 'perplexity', info: { model: 'default' } }).block, '', 'B');
@@ -257,7 +257,7 @@ test('two windows, (c): X → Y → X while A is open: the yes stays invalid unt
   assert.equal(w.prepare({ question: ABOUT_ME, ai: 'perplexity', info: { model: 'default' } }).block, '');
   // Control: allowed again for the program as it is now.
   assert.equal(await A.warning().allow(), true);
-  assert.deepEqual(A.saver.get().perplexityMemoryAccepted?.target, { provider: 'perplexity', file: X, moved: 2 });
+  assert.deepEqual(A.saver.get().perplexityMemoryAccepted?.target, { provider: 'perplexity', file: X, resolvedFile: X, moved: 2 });
   assert.equal(sw(A.saver.get())('perplexity'), true);
   assert.notEqual(w.prepare({ question: ABOUT_ME, ai: 'perplexity', info: { model: 'default' } }).block, '');
   reset();
@@ -267,11 +267,12 @@ test('a fresh recipient decides: no recipient, no counter yet, or no known progr
   reset();
   assert.deepEqual(targetFrom('perplexity', recipient('perplexity')), TX);
   assert.equal(targetFrom('perplexity', undefined), undefined, 'no recipient (malformed prefs)');
-  assert.equal(targetFrom('perplexity', { provider: 'perplexity', file: X }), undefined, 'Recipient.moved not there yet: locked');
+  assert.deepEqual(targetFrom('perplexity', { provider: 'perplexity', file: X, moved: 0 }), { ...TX, resolvedFile: '' }, 'a saved program without a resolved one');
+  assert.equal(targetFrom('perplexity', { provider: 'perplexity', file: X, resolvedFile: X }), undefined, 'Recipient.moved not there: locked');
   for (const moved of [-1, 1.5, '1', null, NaN]) assert.equal(targetFrom('perplexity', { provider: 'perplexity', file: X, moved }), undefined, String(moved));
   assert.equal(targetFrom('perplexity', { provider: 'perplexity', file: '', moved: 0 }), undefined, 'PATH, nothing resolved: locked');
-  assert.deepEqual(targetFrom('perplexity', { provider: 'perplexity', file: '', resolvedFile: X, moved: 0 }), TX, 'PATH, resolved program');
-  assert.deepEqual(targetFrom('perplexity', { provider: 'perplexity', file: ` ${X} `, moved: 0 }), TX);
+  assert.deepEqual(targetFrom('perplexity', { provider: 'perplexity', file: '', resolvedFile: X, moved: 0 }), { ...TX, file: '' }, 'PATH, resolved program');
+  assert.deepEqual(targetFrom('perplexity', { provider: 'perplexity', file: ` ${X} `, resolvedFile: X, moved: 0 }), TX);
   assert.equal(targetFrom('perplexity', { provider: 'codex', file: X, moved: 0 }), undefined);
   assert.equal(targetFrom('codex', { provider: 'codex', file: X, moved: 0 }), undefined, 'only the built-in Perplexity has one');
   saved.moved = undefined;
@@ -288,6 +289,8 @@ test('the last check reads the recipient fresh: another window\'s change to the 
   assert.equal(m.still(), '');
   const r0 = recipient('perplexity'); (r0 as { file: string }).file = Y; assert.equal(m.still(), '', 'a cached copy changing changes nothing');
   saved.file = Y; assert.equal(m.still(), MEMORY_CHANGED, 'same counter, other program: refused');
+  reset(); saved.resolvedFile = Y; assert.equal(m.still(), MEMORY_CHANGED, 'same saved program, another one found: refused');
+  reset(); saved.resolvedFile = undefined; assert.equal(m.still(), MEMORY_CHANGED, 'resolved program gone: refused');
   reset(); assert.equal(m.still(), '');
   saved.moved = 1; assert.equal(m.still(), MEMORY_CHANGED, 'counter moved');
   reset();

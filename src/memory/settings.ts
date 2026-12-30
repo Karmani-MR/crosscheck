@@ -24,8 +24,8 @@ export function normalSettings(raw: unknown): MemorySettings {
   if (on && typeof on === 'object' && !Array.isArray(on)) for (const [k, v] of Object.entries(on)) if (v === true) out[k] = true;
   const a = r?.perplexityMemoryAccepted;
   if (!validAccepted(a)) return { memoryOn: out };
-  const { provider, file, moved } = a.target;
-  return { memoryOn: out, perplexityMemoryAccepted: { version: ACCEPT_VERSION, at: a.at, nonce: a.nonce, target: { provider, file, moved } } };
+  const { provider, file, resolvedFile, moved } = a.target;
+  return { memoryOn: out, perplexityMemoryAccepted: { version: ACCEPT_VERSION, at: a.at, nonce: a.nonce, target: { provider, file, resolvedFile, moved } } };
 }
 
 /** Saves one switch at a time, each from what is saved now plus this one change, so a later click can't bring back an earlier value. */

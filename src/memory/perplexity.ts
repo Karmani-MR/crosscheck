@@ -15,8 +15,9 @@ export { PERPLEXITY_CAUTION };
 
 /** Raised when the warning's words change, so an earlier yes no longer counts. */
 export const ACCEPT_VERSION = 1;
-/** What the warning was about: the built-in provider, its program as saved on this computer, and how often that program was changed. */
-export interface Target { provider: string; file: string; moved: number }
+/** What the warning was about: the built-in provider, its program as saved on this computer ('' for PATH), the program that was
+ * actually found for it, and how often the saved program was changed. */
+export interface Target { provider: string; file: string; resolvedFile: string; moved: number }
 export interface Accepted { version: number; at: string; nonce: string; target: Target }
 /** The target as saved now, read fresh on every call, never kept from when a window opened. */
 export type Current = (ai: string) => Target | undefined;
@@ -29,17 +30,16 @@ export function targetFrom(ai: string, r: RecipientLike | undefined): Target | u
   if (ai !== 'perplexity' || !r || typeof r !== 'object' || r.provider !== ai) return undefined;
   if (typeof r.moved !== 'number' || !Number.isSafeInteger(r.moved) || r.moved < 0) return undefined;
   const set = typeof r.file === 'string' ? r.file.trim() : undefined, resolved = typeof r.resolvedFile === 'string' ? r.resolvedFile.trim() : '';
-  const file = set || resolved;
-  return set === undefined || !file ? undefined : { provider: ai, file, moved: r.moved };
+  return set === undefined || !(set || resolved) ? undefined : { provider: ai, file: set, resolvedFile: resolved, moved: r.moved };
 }
-export const sameTarget = (a: Target | undefined, b: Target | undefined) => !!a && !!b && a.provider === b.provider && a.file === b.file && a.moved === b.moved;
+export const sameTarget = (a: Target | undefined, b: Target | undefined) => !!a && !!b && a.provider === b.provider && a.file === b.file && a.resolvedFile === b.resolvedFile && a.moved === b.moved;
 
 /** The saved yes's shape: this version, a real time, a nonce and a target. */
 export function validAccepted(a: unknown): a is Accepted {
   const x = a as Partial<Accepted> | null, t = x?.target as Partial<Target> | undefined;
   return !!x && typeof x === 'object' && x.version === ACCEPT_VERSION && typeof x.at === 'string' && !Number.isNaN(Date.parse(x.at))
     && typeof x.nonce === 'string' && x.nonce.length >= 8 && !!t && typeof t === 'object' && typeof t.provider === 'string'
-    && typeof t.file === 'string' && typeof t.moved === 'number' && Number.isSafeInteger(t.moved) && t.moved >= 0;
+    && typeof t.file === 'string' && typeof t.resolvedFile === 'string' && (t.file !== '' || t.resolvedFile !== '') && typeof t.moved === 'number' && Number.isSafeInteger(t.moved) && t.moved >= 0;
 }
 /** Only a yes to this version of the warning, for exactly the target as it is saved now, counts. */
 export function accepted(s: MemorySettings | undefined, ai = 'perplexity', current: Current = NO_TARGET): boolean {
