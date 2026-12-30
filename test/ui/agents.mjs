@@ -526,7 +526,7 @@ try {
   ({ page } = o); keys = page.keyboard;
   await command('open-agents');
   await page.locator('[data-place^="run:"]').first().click();
-  assert.match(await text(), /Cut off[\s\S]*Your task may or may not have been sent\. Nothing was sent again\. This run changed no notes\./);
+  assert.match(await text(), /Cut off[\s\S]*Your task may or may not have been sent\. Nothing was sent again\. No notes were changed\./);
   assert.equal(await pane('[data-action="stop"]:visible').count(), 0);
   assert.equal(asked().length, count + 1);
   await shot('cut-off');

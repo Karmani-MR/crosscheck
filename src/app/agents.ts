@@ -114,7 +114,7 @@ export class AgentRuns implements Agents {
       const gate = this.around.gate(`${folder}/history`);
       this.receipts = new Map(gate.history().map(r => [r.id, r]));
       for (const run of runs) {
-        if (run.stage === 'working') run.message = 'This run ended before its answer was saved here, for example because Obsidian closed. Your task may or may not have been sent. Nothing was sent again. This run changed no notes.';
+        if (run.stage === 'working') run.message = 'This run ended before its answer was saved here, for example because Obsidian closed. Your task may or may not have been sent. Nothing was sent again. No notes were changed.';
         else if (run.stage === 'changing') run.message = this.receipts.has(run.id)
           ? 'Obsidian or Crosscheck closed while notes were being changed. Nothing was resumed. Look at each change below.'
           : gate.historyProblems.some(p => p.includes(run.id)) ? 'Obsidian or Crosscheck closed while notes were being changed, and the record of the changes cannot be read. Check the notes yourself.'
