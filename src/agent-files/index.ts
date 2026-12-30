@@ -110,6 +110,11 @@ export class FileGate {
     return result;
   }
 
+  /** Ask before anything is sent. The record of a run holds each changed note before and after. New text can still turn out too long for it. */
+  hasRoom({ files }: Preview): boolean {
+    return this.journal.fits(files.filter(f => f.edit).reduce((total, f) => total + 2 * Buffer.byteLength(JSON.stringify(f.text)) + 2048, 2048));
+  }
+
   private place(grants: readonly Grant[], path: string) {
     const slash = path.lastIndexOf('/');
     check(slash > 0, 'Choose a note in a granted folder.');

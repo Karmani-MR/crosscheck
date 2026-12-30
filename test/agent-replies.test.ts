@@ -534,19 +534,51 @@ test('A reply that is gone, changed or not a real file is not shown or sent. The
   assert.equal(s.last(s.reopen()).reply, 'Hello.');
 });
 
-test('When the history of changes is full, the reply is kept, no note changes, and nothing is deleted to make room', async t => {
-  const s = setup(t, () => says('Fine.')), { runId } = await s.go(), history = join(s.dir, readdirSync(s.dir).find(n => n.endsWith('-agents'))!);
-  writeFileSync(join(history, 'filler'), ''); truncateSync(join(history, 'filler'), 32 * 1024 * 1024);
-  const files = () => [readdirSync(history).sort(), readdirSync(repliesDir(s)).length], before = files();
-  const { run } = await again(s, s.last().agentId, p => says('Ana owns it now.', op('append', { file: ids(p).file, text: '- Owner: Ana.' })));
-  assert.deepEqual([run.state, run.reply, run.noteChanges], ['failed', 'Ana owns it now.', 'none']);
-  assert.match(run.message, /history is full.*No notes were changed\./);
-  // Words alone need a record as well.
-  const { run: words } = await again(s, run.agentId, () => says('Only words.'));
-  assert.deepEqual([words.state, words.reply], ['failed', 'Only words.']);
-  assert.equal(s.read(monday), text);
-  assert.deepEqual(files(), [before[0], (before[1] as number) + 2]);
-  assert.ok(s.agents.get().runs.some(r => r.id === runId));
+const historyOf = (s: Setup) => join(s.dir, readdirSync(s.dir).find(n => n.endsWith('-agents'))!);
+/** Leaves this many bytes, after what is set aside for the records already there. */
+const fill = (s: Setup, left: number) => {
+  const dir = historyOf(s), file = join(dir, 'filler');
+  writeFileSync(file, '');
+  const names = readdirSync(dir), used = names.reduce((sum, n) => sum + statSync(join(dir, n)).size, 0);
+  truncateSync(file, 32 * 1024 * 1024 - used - 16384 * names.length - left);
+};
+
+test('With no room in the history a run does not start: nothing is sent, recorded or deleted', async t => {
+  const s = setup(t, () => says('Fine.')), { id } = await s.go(), shown = planned(s, id, []), before = saved(s);
+  fill(s, 1000);
+  const files = readdirSync(historyOf(s)).sort();
+  refused(s.agents.run(shown), /no room for this run.*Nothing was sent/);
+  for (const notes of [[monday], []]) refused(s.agents.prepare({ agent: id, task: 'Next.', notes }), /no room for this run.*Nothing was sent/);
+  assert.equal(s.asked(), 1);
+  assert.deepEqual([saved(s), readdirSync(historyOf(s)).sort()], [before, files]);
+  // What was done before can still be undone or read, and with room again it goes on.
+  rmSync(join(historyOf(s), 'filler'));
+  value(s.agents.prepare({ agent: id, task: 'Next.', notes: [monday] }));
+});
+
+test('Room is asked for by what the chosen notes can need: a long one has none where a question still has', async t => {
+  const s = setup(t, () => says('Fine.')), { id } = await s.go();
+  s.write('Shop/April/Plan.md', 'Paddles.\n'.repeat(5000)); s.write(april, 'Paddles.\n'.repeat(5000));
+  fill(s, 60000);
+  refused(s.agents.prepare({ agent: id, task: 'Next.', notes: ['Shop/April/Plan.md'] }), /Pick fewer notes/);
+  // One that is only read is not kept.
+  for (const notes of [[], [monday], [april]]) value(s.agents.prepare({ agent: id, task: 'Next.', notes }));
+});
+
+test('When the history fills up during a run, the reply is kept, no note changes, and nothing is deleted to make room', async t => {
+  for (const answer of [(p: string) => says('Ana owns it now.', op('append', { file: ids(p).file, text: '- Owner: Ana.' })), () => says('Only words.')]) {
+    const s = setup(t, answer), id = s.on();
+    value(s.agents.run(planned(s, id, [])));
+    await s.begun(); fill(s, 0);
+    const files = readdirSync(historyOf(s)).sort();
+    s.release(); await s.over();
+    const run = s.last();
+    assert.deepEqual([run.state, run.noteChanges], ['failed', 'none']);
+    assert.match(run.reply, /Ana owns it now\.|Only words\./);
+    assert.match(run.message, /history is full.*No notes were changed\./);
+    assert.equal(s.read(monday), text);
+    assert.deepEqual([readdirSync(historyOf(s)).sort(), readdirSync(repliesDir(s)).length], [files, 1]);
+  }
 });
 
 test('An ID in a changed list of runs cannot lead to a file elsewhere', async t => {

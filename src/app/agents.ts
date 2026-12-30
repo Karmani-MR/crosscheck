@@ -21,6 +21,7 @@ const LATEST = 5;
 /** In every message of a run that changed nothing, and in no other. Runs of 0.3.0 have it too, so it tells them apart. */
 const UNCHANGED = 'No notes were changed';
 const CLOSED = 'Crosscheck is closing.';
+const NO_ROOM = 'The history of changes on this computer has no room for this run, so it cannot start. Nothing was sent. Pick fewer notes, or make room in the history first.';
 const OFF = 'Turn agents on in the settings first.';
 
 /** What agents need from the rest of the app. */
@@ -200,6 +201,7 @@ export class AgentRuns implements Agents {
     try {
       const preview = gate.preview(agent.grants, ask.notes);
       if (ask.notes.length && !preview.files.length) return no(`None of the chosen notes can be used. ${preview.skipped?.[0]?.message ?? ''}`.trim());
+      if (!gate.hasRoom(preview)) return no(NO_ROOM);
       const ids = [...new Set(ask.earlier)], earlier = this.earlier(agent, ids);
       if (!earlier) return no('Choose only earlier messages of this agent.');
       const text = agentText(agent, task, gate.packet(preview, this.control(agent)), earlier);
@@ -235,6 +237,7 @@ export class AgentRuns implements Agents {
       if (!earlier || agentText(agent, job.task, gate.packet(job.preview, this.control(agent)), earlier) !== job.text) {
         return no(`A note ${job.earlier.length ? 'or an earlier message ' : ''}was changed. Look at the text again.`);
       }
+      if (!gate.hasRoom(job.preview)) return no(NO_ROOM);
       from = this.origin(job.preview, earlier.from);
       notes = distinct([...earlier.behind, ...job.preview.files.map(({ path }) => ({ path, identity: gate.identify(agent.grants, path) }))]);
     } catch (error) { return no(`${why(error)} Look at the text again.`); }
