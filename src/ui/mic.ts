@@ -25,6 +25,10 @@ export class Mic extends Component {
     const look = (): Look => this.button.hasClass('is-listening') ? 'stop' : 'talk';
     this.button.addEventListener('pointerdown', () => this.gate.down(look()));
     this.button.addEventListener('pointercancel', () => this.gate.abandon());
+    // A pointer let go anywhere ends its gesture. The click, if any, comes first in the same task, so the down state is gone right after it.
+    const win = this.button.win, up = () => { win.setTimeout(() => this.gate.abandon(), 0); };
+    win.addEventListener('pointerup', up, true);
+    this.register(() => win.removeEventListener('pointerup', up, true));
     this.button.addEventListener('keydown', event => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       // A held key never presses again.

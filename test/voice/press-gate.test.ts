@@ -46,3 +46,7 @@ test('a start right after a live Stop, before it has ended, is held back', () =>
 test('a Talk press while still listening and showing Talk only redraws', () => {
   const g = pressGate(); g.down('talk'); assert.equal(g.decide(0, 'talk', true), 'redraw');
 });
+test('a click-only press on a stale Stop look never starts, even with a stale Talk down', () => {
+  const g = pressGate(); g.down('talk');
+  assert.equal(g.decide(420, 'stop', false, 0), 'redraw');
+});

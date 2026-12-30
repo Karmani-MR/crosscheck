@@ -61,7 +61,8 @@ export function pressGate(gap = 300) {
       const look = down ?? shown;
       down = undefined;
       if (listening && (look === 'stop' || shown === 'stop')) { stopped = now; return 'finish'; }
-      if (look === 'stop') { stopped = now; return 'redraw'; }
+      // A stale Stop on either the down state or the current look never starts, even under a stale Talk down.
+      if (look === 'stop' || shown === 'stop') { stopped = now; return 'redraw'; }
       if (listening) return 'redraw';
       if (clicks > 1 || now - stopped < gap) return 'ignore';
       return 'start';
