@@ -16,6 +16,8 @@ const LONGEST = { name: 60, job: 300, instructions: 20000, task: 20000 };
 const LONGEST_REPLY = 20000;
 /** In characters: for the task and the reply of one earlier message each, and for all earlier messages in a text. */
 const EARLIER = { part: 4000, all: 24000 };
+/** How many of them go along unless the user chooses. */
+const LATEST = 5;
 /** In every message of a run that changed nothing, and in no other. Runs of 0.3.0 have it too, so it tells them apart. */
 const UNCHANGED = 'No notes were changed';
 const CLOSED = 'Crosscheck is closing.';
@@ -328,11 +330,8 @@ export class AgentRuns implements Agents {
     for (const run of runs) {
       const words = run.task.replace(/\s+/g, ' '), item = { run: run.id, startedAt: run.started, task: words.length > 80 ? `${cut(words, 79)}…` : words };
       const leave = (message: string) => { messages.push({ ...item, included: false, reply: false, notes: [], size: 0, message }); };
-      const origin = run.from ?? (run.revision === agent.revision ? agent.grants : undefined);
-      if (this.active?.run === run) { leave('Left out: this run is still working.'); continue; }
-      if (!origin) { leave('Left out: the agent was changed since, and this run has no record of the folders it drew on.'); continue; }
-      const closed = origin.find(folder => !this.reads(agent, folder, known));
-      if (closed) { leave(`Left out: the agent may no longer read ${closed.path}.`); continue; }
+      const { origin, problem } = this.mayGo(agent, run, known);
+      if (problem) { leave(`Left out: ${problem}`); continue; }
       const { body, notes, cuts } = this.retell(run);
       // No older one jumps the queue, so what the agent gets has no hidden gap.
       if (full ||= body.length > room) { leave(`Left out: earlier messages can have ${EARLIER.all.toLocaleString('en')} characters together. Leave out a newer one to make room.`); continue; }
@@ -342,6 +341,42 @@ export class AgentRuns implements Agents {
       messages.push({ ...item, included: true, reply: !!run.reply, notes, size: body.length, message: cuts.join(' ') });
     }
     return { texts, left: messages.filter(m => !m.included).length, messages, from };
+  }
+
+  /** Whether a run may go into a new task of its agent now, and if not, why. */
+  private mayGo(agent: Agent, run: SavedRun, known: Map<string, string>): { origin: Origin; problem: string } {
+    const origin = run.from ?? (run.revision === agent.revision ? agent.grants : undefined);
+    if (this.active?.run === run) return { origin: [], problem: 'this run is still working.' };
+    if (keptOut(run)) return { origin: [], problem: 'you keep this message out.' };
+    if (!origin) return { origin: [], problem: 'the agent was changed since, and this run has no record of the folders it drew on.' };
+    const closed = origin.find(folder => !this.reads(agent, folder, known));
+    return { origin, problem: closed ? `the agent may no longer read ${closed.path}.` : '' };
+  }
+
+  latest(id: string) {
+    const agent = this.agent(id), known = new Map<string, string>(), ids: string[] = [];
+    if (!this.on || !agent) return ids;
+    for (const run of this.runs.filter(r => r.agentId === id).sort((a, b) => b.started - a.started)) {
+      if (ids.length < LATEST && !this.mayGo(agent, run, known).problem) ids.push(run.id);
+    }
+    return this.earlier(agent, ids)!.messages.filter(m => m.included).map(m => m.run);
+  }
+
+  keepOut(id: string, out: boolean): Result {
+    const run = this.runs.find(r => r.id === id);
+    if (this.around.closed()) return no(CLOSED);
+    if (!this.on || !this.log) return no(OFF);
+    if (!run) return no('This message is not in the list of runs.');
+    run.leftOut = out;
+    let problem = '';
+    try { this.log.save(this.runs); }
+    catch (error) {
+      // When in doubt it stays out.
+      run.leftOut = true;
+      problem = `${out ? 'This message is out now, but that could not be saved, so it can be back after a restart.' : 'This message stays out, because the change could not be saved.'} ${why(error)}`;
+    }
+    this.emit();
+    return problem ? no(problem) : ok(undefined);
   }
 
   /** One run in words: Crosscheck's own record first, so nothing in a reply can pass for it. No text of a note, and no path. */
@@ -361,7 +396,8 @@ export class AgentRuns implements Agents {
       return `- ${[entry.kind, names.join(' to ')].filter(Boolean).join(' ')}: ${told(entry)}`;
     });
     const changes = lines.length ? `Changes, from the record:\n${lines.join('\n')}` : noteChanges === 'none' ? 'No notes were changed.' : 'There is no record of its changes.';
-    const body = [`How it ended: ${ENDED[state]}`, changes, part('Task', run.task), run.reply ? part('Reply', run.reply, run.replyLength) : 'There was no reply.'].join('\n\n');
+    if (lost(run)) cuts.push('The reply could not be read, so it is not included.');
+    const body = [`How it ended: ${ENDED[state]}`, changes, part('Task', run.task), run.reply ? part('Reply', run.reply, run.replyLength) : lost(run) ? 'The reply could not be read.' : 'There was no reply.'].join('\n\n');
     return { body, notes: [...notes], cuts };
   }
 
@@ -463,6 +499,7 @@ export class AgentRuns implements Agents {
     const active = this.active?.run.id === run.id ? this.active : undefined;
     const receipt = active ? undefined : this.receipts.get(run.id), entries = receipt?.entries ?? [];
     const waits = entries.some(e => e.state === 'held'), noteChanges = active ? run.stage === 'changing' ? 'unknown' : 'none' : changed(run, receipt);
+    const spoke = run.reply || lost(run);
     // Nothing the agent wanted could be done. Its reply may well say otherwise, so this must not look like a success.
     const refused = noteChanges === 'none' && entries.length > 0 && entries.every(e => e.state === 'conflict');
     const state: AgentRun['state'] = active ? run.stage === 'changing' ? 'changing' : 'working'
@@ -471,11 +508,11 @@ export class AgentRuns implements Agents {
     return {
       id: run.id, agentId: run.agentId, agent: run.agent, task: run.task, model: run.model, startedAt: run.started, state,
       message: active ? '' : [
-        run.message, receipt && (entries.length || !run.reply) && summary(receipt, run.stage === 'stopped' && !run.message),
-        (refused || (receipt && !entries.length && run.reply)) && `${UNCHANGED}.`,
-        run.replyLength && `The reply had ${run.replyLength.toLocaleString('en')} characters, so only its beginning was kept.`,
+        run.message, receipt && (entries.length || !spoke) && summary(receipt, run.stage === 'stopped' && !run.message),
+        (refused || (receipt && !entries.length && spoke)) && `${UNCHANGED}.`,
+        lost(run) ? 'The reply could not be read.' : run.replyLength && `The reply had ${run.replyLength.toLocaleString('en')} characters, so only its beginning was kept.`,
       ].filter(Boolean).join(' '),
-      reply: active ? '' : run.reply ?? '', noteChanges,
+      reply: active ? '' : run.reply ?? '', noteChanges, leftOut: keptOut(run),
       activity: active?.activity ?? '', stopping: active?.control.signal.aborted ?? false, written: [...active?.written ?? []],
       version: receipt ? versionOf(receipt) : '', changes: entries.map(changeOf), noApproval: this.noApproval(run),
     };
@@ -500,6 +537,11 @@ function changed(run: SavedRun, receipt?: Receipt): AgentRun['noteChanges'] {
   return steps.some(s => s.state === 'done' || s.state === 'undone') ? 'some'
     : steps.some(s => s.state === 'uncertain' || s.state === 'writing' || s.state === 'undoing' || (s.cutOff && s.state === 'conflict')) ? 'unknown' : 'none';
 }
+
+/** It said something, and the file with that is gone or was changed. */
+const lost = (run: SavedRun) => !!run.replyHash && !run.reply;
+
+const keptOut = (run: SavedRun) => run.leftOut !== undefined && run.leftOut !== false;
 
 type Origin = NonNullable<SavedRun['from']>;
 

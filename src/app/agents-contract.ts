@@ -23,9 +23,13 @@ export interface Agents {
 
   /**
    * Free: reads the chosen notes and builds exactly what `run` would send. Nothing runs. `earlier` are IDs of runs of this agent to send along.
-   * Without it nothing earlier is sent. With no notes and no folder for new ones it can still answer, but change nothing.
+   * Without it nothing earlier is sent, so begin with `latest`. With no notes and no folder for new ones it can still answer, but change nothing.
    */
   prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[] }): Result<Plan>;
+  /** The runs to send along unless the user says otherwise, newest first: the last five of this agent that may go and fit. Ask again for each new task. */
+  latest(agent: string): string[];
+  /** Keeps one run out of every later task, or takes it back. Nothing else about it changes. To send none with one task only, call `prepare` without `earlier`. */
+  keepOut(run: string, out: boolean): Result;
   /** Only for the very plan that was on screen, and once. Refused if a note, an earlier message in it, the agent or Codex's path has changed since. One run at a time. */
   run(plan: Plan): Result<string>;
   stop(run: string): void;
@@ -126,10 +130,12 @@ export interface AgentRun {
   state: 'working' | 'changing' | 'done' | 'needs-you' | 'stopped' | 'failed' | 'interrupted';
   /** Finished sentences, ready to show. */
   message: string;
-  /** What the agent said. Empty while it works, when it said nothing, and in runs from before replies. It can be wrong or claim what never happened, so show it as plain text with `message` and `changes` beside it. */
+  /** What the agent said. Empty while it works, when it said nothing, in runs from before replies, and when it could not be read, which `message` then says. It can be wrong or claim what never happened, so show it as plain text with `message` and `changes` beside it. */
   readonly reply: string;
   /** Whether this run ever changed a note, from Crosscheck's own record. 'some' also when all was undone since. 'unknown' while it changes notes, and when the record is missing or unclear. */
   readonly noteChanges: 'none' | 'some' | 'unknown';
+  /** The user keeps it out of later tasks, until `keepOut(id, false)`. `prepare` leaves it out even when asked for it. */
+  readonly leftOut: boolean;
   /** What Codex last reported, if anything. */
   activity: string;
   /** Stop was pressed and a write already begun may still be finishing. The run is over when `state` is no longer 'working' or 'changing'. */

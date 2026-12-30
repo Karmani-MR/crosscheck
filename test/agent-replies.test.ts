@@ -1,6 +1,6 @@
 // What an agent says, and what of it goes into a later task. Everything real but Codex.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Plan } from '../src/app/agents-contract';
 import { monday, op, reply, says, test, text } from './agent-files/fixture';
@@ -9,6 +9,7 @@ import { both, ids, refused, setup, value } from './agents-setup';
 type Setup = ReturnType<typeof setup>;
 const april = 'Archive/April.md';
 const runsFile = (s: Setup) => join(s.dir, 'runs.json');
+const repliesDir = (s: Setup) => join(s.dir, 'replies');
 const saved = (s: Setup) => JSON.parse(readFileSync(runsFile(s), 'utf8'));
 /** One more run, from the text to its end. */
 async function again(s: Setup, agent: string, answer: (prompt: string) => string, ask: { task?: string; notes?: string[]; earlier?: string[] } = {}, agents = s.agents) {
@@ -130,6 +131,7 @@ test('A reply that cannot be kept is not used, and neither are its changes', asy
   const run = s.last();
   assert.deepEqual([run.state, run.reply, run.noteChanges], ['failed', '', 'none']);
   assert.equal(s.read(monday), text);
+  assert.equal(existsSync(repliesDir(s)), false);
 });
 
 // A task without notes
@@ -228,6 +230,77 @@ test('Text in a reply or task cannot close its block or pass for the task, and a
   assert.doesNotMatch(planned(s, id, [runId]).text, new RegExp(`<earlier-${mark}`));
 });
 
+test('The latest five go along unless the user says otherwise, and only those that may and fit', async t => {
+  const s = setup(t, () => says('Hello.')), { id, runId: first } = await s.go([april], 'Task 1');
+  const made = [first];
+  for (let i = 2; i <= 7; i++) made.push((await again(s, id, () => says('Hello.'), { task: `Task ${i}` })).run.id);
+  const newest = [...made].reverse();
+  assert.deepEqual(s.agents.latest(id), newest.slice(0, 5));
+  assert.deepEqual(planned(s, id, s.agents.latest(id)).earlier.map(e => e.included), Array(5).fill(true));
+  // One that is kept out makes room for the next, here down to the one that read Archive.
+  for (const run of newest.slice(0, 2)) value(s.agents.keepOut(run, true));
+  assert.deepEqual(s.agents.latest(id), newest.slice(2));
+  value(s.agents.saveAgent({ ...s.draft, folders: [s.draft.folders[0]!] }, id));
+  assert.deepEqual(s.agents.latest(id), newest.slice(2, 6));
+  // Too long to go together: no older one jumps the queue.
+  for (let i = 0; i < 4; i++) made.push((await again(s, id, () => says('r'.repeat(5000)), { task: 't'.repeat(5000) })).run.id);
+  assert.deepEqual(s.agents.latest(id), made.slice(-2).reverse());
+  assert.deepEqual(s.agents.latest('made-up'), []);
+  value(s.agents.turnOn(false));
+  assert.deepEqual(s.agents.latest(id), []);
+});
+
+test('A run that still works is not among the latest, and another agent has none', async t => {
+  const s = setup(t, () => says('Hello.')), { id, runId } = await s.go(), other = value(s.agents.saveAgent({ ...s.draft, name: 'Other' }));
+  assert.deepEqual(s.agents.latest(other), []);
+  s.next(() => says('Hello.'));
+  value(s.agents.run(planned(s, id, [])));
+  assert.deepEqual(s.agents.latest(id), [runId]);
+  await s.begun(); s.release(); await s.over();
+});
+
+test('A message that is kept out stays out, also when asked for and after a restart, until it is taken back', async t => {
+  const s = setup(t, () => says('Hello.')), { id, runId } = await s.go(), plan = planned(s, id, [runId]);
+  assert.equal(s.last().leftOut, false);
+  value(s.agents.keepOut(runId, true));
+  // Not with the text from before either.
+  refused(s.agents.run(plan), /earlier message .*Look at the text again/);
+  s.close();
+  const next = s.reopen();
+  assert.deepEqual([s.last(next).leftOut, s.last(next).reply, next.latest(id)], [true, 'Hello.', []]);
+  const [entry] = planned(s, id, [runId], {}, next).earlier;
+  assert.deepEqual([entry!.included, entry!.message], [false, 'Left out: you keep this message out.']);
+  assert.doesNotMatch(planned(s, id, [runId], {}, next).text, /Hello/);
+  value(next.keepOut(runId, false));
+  assert.deepEqual([s.last(next).leftOut, next.latest(id)], [false, [runId]]);
+  s.close();
+  assert.deepEqual(s.reopen().latest(id), [runId]);
+  assert.equal(s.asked(), 1);
+});
+
+test('A mark that cannot be read or saved keeps the message out', async t => {
+  const s = setup(t, () => says('Hello.')), { id, runId } = await s.go();
+  chmodSync(s.dir, 0o500);
+  try {
+    refused(s.agents.keepOut(runId, true), /out now, but that could not be saved/);
+    // A second press does not pretend either.
+    refused(s.agents.keepOut(runId, true), /out now, but that could not be saved/);
+    assert.deepEqual(s.agents.latest(id), []);
+    refused(s.agents.keepOut(runId, false), /stays out, because the change could not be saved/);
+    assert.deepEqual([s.last().leftOut, s.agents.latest(id)], [true, []]);
+  } finally { chmodSync(s.dir, 0o700); }
+  refused(s.agents.keepOut('made-up', true), /not in the list/);
+  s.close();
+  const [run] = saved(s);
+  for (const leftOut of [null, 0, '', 'false', {}]) {
+    writeFileSync(runsFile(s), JSON.stringify([{ ...run, leftOut }]));
+    const next = s.reopen();
+    assert.deepEqual([next.get().on, s.last(next).leftOut, next.latest(id)], [true, true, []]);
+    s.close();
+  }
+  refused(s.agents.keepOut(runId, false), /closing/);
+});
+
 // Rights
 
 test('A folder taken away takes along every message that drew on it, also through a later one', async t => {
@@ -308,7 +381,7 @@ test('Runs from before replies open as they are. They are included only while th
   const s = setup(t, both), { id, runId } = await s.go();
   s.close();
   // As 0.3.0 wrote it.
-  const old = saved(s).map(({ reply: _, from: __, ...run }: Record<string, unknown>) => run);
+  const old = saved(s).map(({ reply: _, replyHash: __, from: ___, ...run }: Record<string, unknown>) => run);
   assert.deepEqual(Object.keys(old[0]).sort(), ['agent', 'agentId', 'id', 'message', 'model', 'revision', 'stage', 'started', 'task']);
   writeFileSync(runsFile(s), JSON.stringify(old));
   const next = s.reopen();
@@ -331,7 +404,7 @@ test('A list of runs with a damaged reply is left alone, and agents stay off', a
   const s = setup(t, () => says('Hello.'));
   await s.go(); s.close();
   const [run] = saved(s);
-  for (const bad of [{ reply: 7 }, { reply: { text: 'x' } }, { from: 'Shop' }, { from: [{ path: 'Shop' }] }, { from: [null] }]) {
+  for (const bad of [{ reply: 7 }, { reply: { text: 'x' } }, { replyHash: 7 }, { from: 'Shop' }, { from: [{ path: 'Shop' }] }, { from: [null] }]) {
     const damaged = JSON.stringify([{ ...run, ...bad }]);
     writeFileSync(runsFile(s), damaged);
     const next = s.reopen();
@@ -339,6 +412,54 @@ test('A list of runs with a damaged reply is left alone, and agents stay off', a
     assert.match(next.get().problem, /cannot be read/);
     assert.equal(readFileSync(runsFile(s), 'utf8'), damaged);
   }
+});
+
+test('Each reply is in a private file of its own, and the list of runs holds none', async t => {
+  const s = setup(t, () => says('Reply one.')), { id } = await s.go();
+  await again(s, id, () => says(''));
+  assert.doesNotMatch(readFileSync(runsFile(s), 'utf8'), /Reply one/);
+  const files = readdirSync(repliesDir(s));
+  // None for an empty reply.
+  assert.equal(files.length, 1);
+  assert.equal(statSync(repliesDir(s)).mode & 0o777, 0o700);
+  assert.equal(statSync(join(repliesDir(s), files[0]!)).mode & 0o777, 0o600);
+  // Written once, however often the list is saved after it.
+  const { ino } = statSync(join(repliesDir(s), files[0]!));
+  await again(s, id, () => says('Reply three.'));
+  assert.equal(statSync(join(repliesDir(s), files[0]!)).ino, ino);
+  s.close();
+  assert.deepEqual(s.reopen().get().runs.map(r => r.reply), ['Reply three.', '', 'Reply one.']);
+});
+
+test('A reply that is gone, changed or not a real file is not shown or sent. The run says so, and agents stay on', async t => {
+  const s = setup(t, () => says('Hello.')), { id, runId } = await s.go();
+  s.close();
+  const file = join(repliesDir(s), readdirSync(repliesDir(s))[0]!), good = readFileSync(file, 'utf8'), list = readFileSync(runsFile(s), 'utf8'), other = join(s.dir, 'elsewhere');
+  writeFileSync(other, good);
+  for (const harm of [() => rmSync(file), () => writeFileSync(file, '"Other words."'), () => writeFileSync(file, '{'), () => { rmSync(file); symlinkSync(other, file); }]) {
+    harm();
+    const next = s.reopen(), run = s.last(next);
+    assert.deepEqual([next.get().on, run.state, run.reply, run.message], [true, 'done', '', 'No notes were changed. The reply could not be read.']);
+    const plan = planned(s, id, [runId], {}, next);
+    assert.deepEqual([plan.earlier[0]!.included, plan.earlier[0]!.reply], [true, false]);
+    assert.match(plan.earlier[0]!.message, /reply could not be read, so it is not included/);
+    assert.doesNotMatch(plan.text, /Hello|Other words|There was no reply/);
+    // Kept as it was, so it is back once its file is.
+    assert.equal(readFileSync(runsFile(s), 'utf8'), list);
+    s.close();
+    rmSync(file, { force: true }); writeFileSync(file, good);
+  }
+  assert.equal(s.last(s.reopen()).reply, 'Hello.');
+});
+
+test('An ID in a changed list of runs cannot lead to a file elsewhere', async t => {
+  const s = setup(t, () => says('Hello.'));
+  await s.go(); s.close();
+  const [run] = saved(s);
+  writeFileSync(join(s.dir, 'secret.json'), '"Hello."');
+  writeFileSync(runsFile(s), JSON.stringify([{ ...run, id: '../secret' }]));
+  const next = s.reopen();
+  assert.equal(next.get().runs.find(r => r.id === '../secret')!.reply, '');
 });
 
 test('Nothing is asked before the press, with or without earlier messages', async t => {
