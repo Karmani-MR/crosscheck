@@ -6,19 +6,26 @@ export interface PrivateIO { read(name: string): Promise<string | null>; write(n
 const RECORDS = 'memory-records.json', KEY = 'memory-key';
 
 export class Records {
-  private constructor(private io: PrivateIO, private key: Buffer, public file: RecordFile) {}
+  private constructor(private io: PrivateIO, private key: Buffer, public file: RecordFile, public readonly broken: boolean) {}
   static async open(io: PrivateIO, vaultPath: string, folder: string) {
-    let k = await io.read(KEY);
-    if (!k) { k = randomBytes(32).toString('hex'); await io.write(KEY, k); }
+    let k = await io.read(KEY), broken = false;
+    if (k === null) { k = randomBytes(32).toString('hex'); await io.write(KEY, k); }
+    if (!/^[0-9a-f]{64}$/.test(k.trim())) { broken = true; k = randomBytes(32).toString('hex'); }
     const raw = await io.read(RECORDS);
     let file: RecordFile = { version: 1, vaultPath, folder, memories: [], forgotten: [] };
-    if (raw) { try { const f = JSON.parse(raw) as RecordFile; if (f.version === 1) file = f; } catch { /* unreadable records: nothing is usable */ } }
-    return new Records(io, Buffer.from(k, 'hex'), file);
+    if (raw !== null) {
+      try { const f = JSON.parse(raw) as RecordFile; if (f.version === 1 && Array.isArray(f.memories) && Array.isArray(f.forgotten)) file = f; else broken = true; }
+      catch { broken = true; }
+    }
+    // Unreadable records or key: nothing is usable and nothing is overwritten until Marc looks.
+    if (broken) file = { version: 1, vaultPath, folder, memories: [], forgotten: [] };
+    return new Records(io, Buffer.from(k.trim(), 'hex'), file, broken);
   }
   /** Keyed hash, so a short fact can't be guessed from it. */
   hash(text: string) { return createHmac('sha256', this.key).update(normalize(text)).digest('hex'); }
   /** True when the vault or memory folder moved, or this is another computer: nothing is used until Marc confirms. */
   moved(vaultPath: string, folder: string) { return this.file.vaultPath !== vaultPath || this.file.folder !== folder; }
-  async save() { await this.io.write(RECORDS, JSON.stringify(this.file, null, 1)); }
+  async save() {
+    if (this.broken) throw new Error('Crosscheck could not read its memory records, so it will not change them.'); await this.io.write(RECORDS, JSON.stringify(this.file, null, 1)); }
 }
 export const normalize = (t: string) => t.replace(/\r\n/g, '\n').trim();

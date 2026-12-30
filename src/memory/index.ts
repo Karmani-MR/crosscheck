@@ -7,3 +7,4 @@ export * from './note';
 export * from './records';
 export * from './lifecycle';
 export * from './picker';
+export * from './settings';

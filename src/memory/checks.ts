@@ -1,13 +1,18 @@
 // Checks on wording before it can become a memory. All local, fixed rules, no AI call.
 
 /** Characters that can hide or reorder text: zero-width, bidi controls, tag characters, soft hyphen. */
-const HIDDEN = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\u{E0000}-\u{E007F}]/u;
-export const hasHiddenCharacters = (text: string) => HIDDEN.test(text);
+const HIDDEN = /[\u0085\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{1D173}-\u{1D17A}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u;
+/** Line breaks and control characters other than an ordinary newline or tab. */
+const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/;
+export const hasHiddenCharacters = (text: string) => HIDDEN.test(text) || CONTROL.test(text);
+/** Second line of defence when text is placed in the sent block. */
+export const flatten = (text: string) => text.replace(new RegExp(HIDDEN.source, 'gu'), '').replace(/[\u0000-\u001F\u007F-\u009F]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 const SECRET = [
   /\b(sk|pk|rk)[-_][A-Za-z0-9_-]{16,}/, /\bgh[pousr]_[A-Za-z0-9]{20,}/, /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
   /\bAKIA[0-9A-Z]{16}\b/, /\bAIza[0-9A-Za-z_-]{30,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\b(password|passwd|passcode|api[ _-]?key|secret|token|pin)\s*(is|:|=)\s*\S+/i,
+  /\b(password|passwd|passphrase|passcode|pwd|api[ _-]?key|secret|token|pin)('s|s)?\b\s*(is\b|:|=)?\s*\S{4,}/i,
+  /\bbearer\s+[A-Za-z0-9._~+/=-]{12,}/i, /\b[0-9a-f]{32,}\b/i, /\b[A-Za-z0-9+/_-]{40,}={0,2}(?![A-Za-z0-9])/,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./,
 ];
 /** Wording that looks like a key or password. It can never be approved. */

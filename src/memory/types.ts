@@ -6,12 +6,16 @@ export interface Source {
   path: string;
   /** For chat answers: the AI that wrote it. Stays even after Marc edits the text. */
   ai?: string;
+  /** For chat answers: which turn. */
+  turn?: number;
   origin: Origin;
 }
 export interface MemoryRecord {
   id: string; path: string; hash: string; source: Source; scope: string | null; approved: string;
   /** Vault path and memory folder where Marc last approved it. Elsewhere it needs approval again. */
   confirmedIn?: string;
+  /** Paused after its source was deleted or excluded, until Marc decides. */
+  paused?: boolean;
 }
 export interface ForgottenRecord { sourceHash: string; forgotten: string }
 export interface RecordFile { version: 1; vaultPath: string; folder: string; memories: MemoryRecord[]; forgotten: ForgottenRecord[] }
