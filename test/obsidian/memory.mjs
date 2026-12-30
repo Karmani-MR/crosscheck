@@ -243,6 +243,26 @@ await check('An agent notices a memory note edited on disk: the plan drops it', 
   assert.ok(!(await plan()).some(m => /Ober|Unter/.test(m)));
 });
 
+await check('An agent Run right after a memory note is edited on disk, before Obsidian says so: nothing with that memory goes', async () => {
+  const agents = (name, ...args) => page.evaluate(([id, name, args]) => window.app.plugins.plugins[id].store.agents[name](...args), [manifest.id, name, args]);
+  const agent = (await agents('get')).agents[0].id;
+  const before = runs().length;
+  const r = await page.evaluate(([id, ask]) => {
+    const a = window.app.plugins.plugins[id].store.agents, fs = window.require('fs'), base = window.app.vault.adapter.getBasePath();
+    const p = a.prepare(ask);
+    if (!p.ok) return { prepared: p.message };
+    const file = window.app.vault.getMarkdownFiles().map(f => f.path).find(f => /Memory\//.test(f) && fs.readFileSync(`${base}/${f}`, 'utf8').includes('harbor reports'));
+    // The edit and the Run in the same turn: no vault event can come in between.
+    fs.writeFileSync(`${base}/${file}`, fs.readFileSync(`${base}/${file}`, 'utf8').replace('harbor reports', 'river reports'));
+    const run = a.run(p.value);
+    return { memories: p.value.memories.length, run: run.ok ? 'started' : run.message };
+  }, [manifest.id, { agent, task: ABOUT_ME, notes: [] }]);
+  assert.ok(r.memories >= 1, JSON.stringify(r));
+  await wait(2000);
+  const sentNow = runs().slice(before).map(x => x.prompt);
+  assert.ok(!sentNow.some(pr => /harbor reports|river reports/.test(pr)), `the edited memory did not go: ${JSON.stringify(r)}`);
+});
+
 assert.deepEqual(o.errors, [], 'no errors in the window');
 await o.close?.();
 rmSync(box, { recursive: true, force: true });

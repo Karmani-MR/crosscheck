@@ -24,7 +24,7 @@ import { asAsked, buildPacket, copyText } from './packet';
 import type { Choices } from './note-shelf';
 import type { VaultNotes } from './notes';
 import { neverWhy } from './notes-words';
-import { checkSent, hasMemoryBlock, MEMORY_CHANGED, withMemory, type MemoryHook, type Prepared as MemoryPrepared } from '../memory/wire';
+import { checkSent, hasMemoryText, MEMORY_CHANGED, withMemory, type MemoryHook, type Prepared as MemoryPrepared } from '../memory/wire';
 import type { AiInfo } from '../context/locked';
 import { sentNotes } from './sent-notes';
 import { mayNameForDraft, watchNamesForDraft } from './shared-notes';
@@ -344,11 +344,11 @@ export class LiveStore implements Store {
     const added = await sentNotes(this.notes, ask, provider.id, file);
     if (!added.ok) return added;
     // Memory as it is now, not as it was shown: the text must hold exactly this block, seen, or none.
-    const mem = this.memoryFor(ask.question, provider.id, ask.model), memWhy = checkSent(ask.packet, mem, !!ask.seen, ask.memory);
-    if (memWhy) return no(memWhy);
+    const mem = this.memoryFor(ask.question, provider.id, ask.model);
     // Right before the text leaves: everything again (switch, lock, model, exclusions, records, block text), waiting for nothing.
+    // Right before the text leaves, whenever the text holds anything like a memory: everything again, waiting for nothing.
     const memStill = () => {
-      if (ask.memory === '' || (ask.memory === undefined && !hasMemoryBlock(ask.packet)) || (ask.memory && !ask.packet.includes(ask.memory))) return '';
+      if (!hasMemoryText(ask.packet)) return '';
       const again = this.memoryFor(ask.question, provider.id, ask.model);
       return again.block === mem.block ? again.still() : MEMORY_CHANGED;
     };
@@ -371,6 +371,9 @@ export class LiveStore implements Store {
       if (why) return { ok: false, why };
       if (!parsed.ok) return parsed;
       const built = buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure, context: withMemory(added.value.context, mem) });
+      // The memory block at its own slot: exactly today's, seen, or none from Crosscheck.
+      const memWhy = checkSent(ask.packet, built.text, mem, !!ask.seen);
+      if (memWhy) return { ok: false, why: memWhy };
       if (built.mustShow && !ask.seen) return { ok: false, why: 'The last message was edited or its turn cannot be read. Look at the text of this one first.' };
       turn.question = asAsked(ask.question, built.text, ask.packet);
       const edit = engine.begin(text, turn, mark, records);

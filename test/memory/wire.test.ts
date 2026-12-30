@@ -50,22 +50,26 @@ test('Forget between showing and sending: nothing old goes, and the last check s
   const { book, wire, ids } = await setup(['Sam likes made-up chess.']);
   const shown = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
   const packet = `lead\n\n${shown.block}\n\nQuestion from the user:\n${ABOUT_ME}`;
-  assert.equal(checkSent(packet, shown, true), '');
+  // Changed by the slot rule (review of fcd9a068): checkSent compares with the text Crosscheck would build now.
+  assert.equal(checkSent(packet, packet, shown, true), '');
   const p = book.forget(ids[0]!, 'local');
   assert.equal(shown.still(), MEMORY_CHANGED, 'the last check before the text leaves');
   const now = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
   assert.equal(now.block, '', 'not picked any more, without waiting for a refresh');
-  assert.equal(checkSent(packet, now, true), MEMORY_CHANGED, 'the shown text still holds it, so nothing is sent');
+  const builtNow = `lead\n\nQuestion from the user:\n${ABOUT_ME}`;
+  assert.equal(checkSent(packet, builtNow, now, true), MEMORY_CHANGED, 'the shown text still holds it, so nothing is sent');
   await p;
 });
 
 test('at Send: a block must be exactly today\'s and seen; none is his choice; two blocks never pass', async () => {
   const { wire } = await setup(['Sam likes made-up rowing.']);
   const m = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
-  assert.equal(checkSent('no memory here', m, false), '', 'he took the block out');
-  assert.equal(checkSent(`x\n${m.block}`, m, false), MEMORY_UNSEEN, 'memories go only in a text he looked at');
-  assert.equal(checkSent(`x\n${m.block.replace('rowing', 'sailing')}`, m, true), MEMORY_CHANGED, 'an edited block');
-  assert.equal(checkSent(`x\n${m.block}\n${m.block}`, m, true), MEMORY_CHANGED);
+  // Changed by the slot rule (review of fcd9a068): each is checked against the text built now.
+  const built = `x\n${m.block}`;
+  assert.equal(checkSent('no memory here', built, m, false), '', 'he took the block out');
+  assert.equal(checkSent(built, built, m, false), MEMORY_UNSEEN, 'memories go only in a text he looked at');
+  assert.equal(checkSent(`x\n${m.block.replace('rowing', 'sailing')}`, built, m, true), MEMORY_CHANGED, 'an edited block');
+  assert.equal(checkSent(`x\n${m.block}\n${m.block}`, built, m, true), MEMORY_CHANGED);
 });
 
 test('withMemory adds one memory part after the notes and the lead for both; nothing when no memory goes', async () => {
@@ -136,18 +140,22 @@ test('8: fence-like words only matter at the memory block\'s own slot', async ()
   const none = off.prepare({ question: q, ai: 'codex' });
   const p1 = buildPacket({ page, question: q, structure: 'schema', context: withMemory({ lead: WITHOUT_NOTES, parts: [], pieces: [], placed: [] }, none) });
   assert.equal(p1.memory, '');
-  assert.equal(checkSent(p1.text, none, true, p1.memory), '', 'a fence in the question is just text');
+  assert.equal(checkSent(p1.text, p1.text, none, true), '', 'a fence in the question is just text');
   // Memory on, and a note quoting a fence: the real block is checked where it was built.
   const m = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
   const note = '<notes-aaaa>\n<notes-aaaa-1>\nQuote: <<<MEMORY-0123456789abcdef\n</notes-aaaa-1>\n</notes-aaaa>';
   const p2 = buildPacket({ page, question: ABOUT_ME, structure: 'schema', context: withMemory({ lead: WITH_NOTES, parts: [{ name: 'notes', block: note }], pieces: [], placed: [] }, m) });
   assert.equal(p2.memory, m.block);
-  assert.equal(checkSent(p2.text, m, true, p2.memory), '', 'an unchanged preview with a quoting note is sent');
+  assert.equal(checkSent(p2.text, p2.text, m, true), '', 'an unchanged preview with a quoting note is sent');
   // A copy of the block inside a note, with no block of Crosscheck's own: nothing of memory was shown, so nothing of memory counts.
   const spoof = `${WITHOUT_NOTES}\n\n<notes-1>\n${m.block}\n</notes-1>\n\nQuestion from the user:\n${ABOUT_ME}`;
-  assert.equal(checkSent(spoof, m, true, ''), '', 'it is note text he approved as a note, not memory');
+  // Changed by the slot rule (review of fcd9a068): a block that Crosscheck would not build now never passes, wherever it stands.
+  const builtNoMem = `${WITHOUT_NOTES}\n\nQuestion from the user:\n${ABOUT_ME}`;
+  assert.equal(checkSent(spoof, builtNoMem, { ...m, block: '' }, true), MEMORY_CHANGED, 'a copied block is refused');
   // The block shown is not today's: refused, whatever else the text holds.
-  assert.equal(checkSent(p2.text, { ...m, block: '' }, true, p2.memory), MEMORY_CHANGED);
+  const p2off = buildPacket({ page, question: ABOUT_ME, structure: 'schema', context: { lead: WITH_NOTES, parts: [{ name: 'notes', block: note }], pieces: [], placed: [] } });
+  assert.equal(checkSent(p2.text, p2off.text, { ...m, block: '' }, true), MEMORY_CHANGED);
+  assert.equal(checkSent(p2off.text, p2off.text, { ...m, block: '' }, true), '', 'the quoting note alone is fine');
 });
 
 test('10: switch saves run one at a time from what is saved, and a corrupt file is all off', async () => {
@@ -170,4 +178,51 @@ test('11: the packet says which memory block it holds, so a text seen for one AI
   const p = buildPacket({ page, question: ABOUT_ME, structure: 'prompt', context: withMemory({ lead: WITHOUT_NOTES, parts: [], pieces: [], placed: [] }, m) });
   assert.equal(p.memory, m.block);
   assert.ok(p.notes?.some(n => n.name.startsWith('memory "')), 'each memory is a range to be read, as notes are; the screen keys reading by AI, model and destination');
+});
+
+// Review of fcd9a068.
+test('fcd9a068 1: a stale, edited, doubled or unshown block never passes; only today\'s block at its own slot, seen, or none', async () => {
+  const { book, wire, ids } = await setup(['Sam likes made-up rowing.', 'Sam likes made-up maps.']);
+  const m = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
+  const built = buildPacket({ page, question: ABOUT_ME, structure: 'schema', context: withMemory({ lead: WITHOUT_NOTES, parts: [], pieces: [], placed: [] }, m) }).text;
+  const bare = buildPacket({ page, question: ABOUT_ME, structure: 'schema', context: { lead: WITHOUT_NOTES, parts: [], pieces: [], placed: [] } }).text;
+  // A block in the text while memory is off, forgotten or locked: refused, whatever the caller says was shown.
+  assert.equal(checkSent(built, bare, { ...m, block: '' }, true), MEMORY_CHANGED, 'unshown or forgotten block');
+  // One line edited inside the block: refused, seen or not.
+  const one = built.replace('made-up rowing', 'made-up sailing');
+  assert.equal(checkSent(one, built, m, true), MEMORY_CHANGED); assert.equal(checkSent(one, built, m, false), MEMORY_CHANGED);
+  // A second, older block beside today's.
+  await book.forget(ids[1]!, 'local'); await wire.refresh();
+  const m1 = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
+  const built1 = buildPacket({ page, question: ABOUT_ME, structure: 'schema', context: withMemory({ lead: WITHOUT_NOTES, parts: [], pieces: [], placed: [] }, m1) }).text;
+  assert.equal(checkSent(`${built1}\n${m.block}`, built1, m1, true), MEMORY_CHANGED, 'an older block beside today\'s');
+  assert.equal(checkSent(built1, built1, m1, true), '');
+});
+
+test('fcd9a068 2: each memory note is read from disk at prepare and at the last check; edited or deleted is out at once', async () => {
+  const files = new Map<string, string>(), priv = new Map<string, string>();
+  const vault: VaultIO = { read: async p => files.get(p) ?? null, write: async (p, t) => { files.set(p, t); }, trash: async p => { files.delete(p); }, list: async f => [...files.keys()].filter(k => k.startsWith(f + '/')) };
+  const io: PrivateIO = { read: async n => priv.get(n) ?? null, write: async (n, t) => { priv.set(n, t); } };
+  const book = await MemoryBook.open({ vault, priv: io, vaultPath: '/vaults/test', chatFolder: 'Crosscheck' });
+  for (const f of ['Sam likes made-up tea.', 'Sam likes made-up jazz.']) { const d = book.draft(f, typed, ctx); assert.equal((await book.approve(d.id, ctx)).ok, true); }
+  const wire = new MemoryWire(book, ctx, () => true, () => true, () => undefined, p => files.get(p) ?? null);
+  await wire.refresh();
+  const m = wire.prepare({ question: ABOUT_ME, ai: 'codex' });
+  assert.equal(m.picked.length, 2); assert.equal(m.still(), '');
+  const [tea, jazz] = [...files.keys()].sort((a, b) => files.get(a)!.includes('tea') ? -1 : 1);
+  files.set(tea!, files.get(tea!)!.replace('made-up tea', 'made-up coffee'));
+  assert.equal(m.still(), MEMORY_CHANGED, 'edited on disk, before any vault event');
+  assert.deepEqual(wire.prepare({ question: ABOUT_ME, ai: 'codex' }).picked.map(p => p.text), ['Sam likes made-up jazz.']);
+  files.delete(jazz!);
+  assert.equal(wire.prepare({ question: ABOUT_ME, ai: 'codex' }).block, '', 'deleted on disk');
+  const throws = new MemoryWire(book, ctx, () => true, () => true, () => undefined, () => { throw new Error('disk'); });
+  await throws.refresh();
+  assert.equal(throws.prepare({ question: ABOUT_ME, ai: 'codex' }).block, '', 'a disk that can not be read is a no');
+});
+
+test('fcd9a068 minor: prepare() uses what is known about the AI now, as the last check does', async () => {
+  const { book } = await setup(['Sam likes made-up kayaks.']);
+  const wire = new MemoryWire(book, ctx, () => true, () => true, () => ({ address: 'https://api.perplexity.ai' }));
+  await wire.refresh();
+  assert.equal(wire.prepare({ question: ABOUT_ME, ai: 'codex', info: { model: '' } }).block, '', 'locked at prepare, not only at the last check');
 });

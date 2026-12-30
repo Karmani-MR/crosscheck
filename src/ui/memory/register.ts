@@ -58,7 +58,11 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       const on = (ai: string) => memorySwitch(saver.get(), ai2 => { try { return store.noteChoices?.about(ai2); } catch { return { program: true }; } })(ai);
       const about = (ai: string) => { try { return store.noteChoices?.about(ai); } catch { return { program: true }; } };
       const live = () => { const n = sharedNotes(app); return !!n && n.ensureQuestionsCurrent() === true; };
-      const wire = new MemoryWire(book, ctx, on, live, about);
+      // Memory notes are read from disk at the last check, as vault notes are, so an edit or a deletion that Obsidian hasn't reported yet still counts.
+      const base = (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.();
+      const fs = base ? (globalThis as { require?: (m: string) => typeof import('node:fs') }).require?.('fs') : undefined;
+      const readSync = (p: string) => { if (!base || !fs) throw new Error('no disk'); try { return fs.readFileSync(`${base}/${p}`, 'utf8'); } catch (e) { if ((e as { code?: string }).code === 'ENOENT') return null; throw e; } };
+      const wire = new MemoryWire(book, ctx, on, live, about, readSync);
       store.memory = wire; store.agents.memory = wire;
       wire.changed = () => store.agents.memoryChanged();
       // Unloaded: nobody keeps asking an old book.
