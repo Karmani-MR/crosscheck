@@ -23,6 +23,7 @@ export interface Agents {
 
   /**
    * Free: reads the chosen notes and builds exactly what `run` would send. Nothing runs. `earlier` are IDs of runs of this agent to send along.
+   * Each goes only if every folder and note behind it is still there and open to this agent.
    * Without it nothing earlier is sent, so begin with `latest`. With no notes and no folder for new ones it can still answer, but change nothing.
    */
   prepare(ask: { agent: string; task: string; notes: string[]; earlier?: string[] }): Result<Plan>;

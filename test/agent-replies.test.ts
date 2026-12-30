@@ -1,6 +1,6 @@
 // What an agent says, and what of it goes into a later task. Everything real but Codex.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hiddenCharacters } from '../src/hidden';
 import type { Plan } from '../src/app/agents-contract';
@@ -351,6 +351,81 @@ test('A folder that is protected now is not drawn on through an earlier message'
   assert.equal(planned(s, id, [runId]).earlier[0]!.included, false);
 });
 
+test('Each run records the notes behind it, and that list is never sent', async t => {
+  const s = setup(t, () => says('Fine.')), { runId } = await s.go([monday, 'Shop/April/Plan.md']), [run] = saved(s);
+  assert.deepEqual(run.notes, [monday, 'Shop/April/Plan.md'].map(path => ({ path, identity: s.gate.identify(s.grants, path) })));
+  const { text } = planned(s, run.agentId, [runId], { notes: [] });
+  assert.match(text, /Fine\./);
+  for (const { path, identity } of run.notes) assert.ok(!text.includes(path) && !text.includes(identity));
+});
+
+const plan = 'Shop/April/Plan.md';
+for (const [what, change, reason] of [
+  ['renamed', s => renameSync(s.path(plan), s.path('Shop/April/Later.md')), /Plan\.md was moved or deleted/],
+  ['moved to another folder the agent may read', s => renameSync(s.path(plan), s.path('Shop/Plan.md')), /Plan\.md was moved or deleted/],
+  ['moved out of its folders', s => renameSync(s.path(plan), s.path('Other/Plan.md')), /Plan\.md was moved or deleted/],
+  ['deleted', s => rmSync(s.path(plan)), /Plan\.md was moved or deleted/],
+  ['replaced by another note of that name', s => { renameSync(s.path(plan), s.path('Other/Plan.md')); s.write(plan, 'Plan'); }, /Plan\.md is not the same file/],
+  ['replaced by a link', s => { renameSync(s.path(plan), s.path('Other/Plan.md')); symlinkSync(s.path('Other/Plan.md'), s.path(plan)); }, /can no longer read it/],
+  ['protected now', s => { s.excluded.push(plan); }, /can no longer read it/],
+  ['no longer a text the gate gives out', s => writeFileSync(s.path(plan), Buffer.from([0xff, 0xfe, 0])), /can no longer read it/],
+] as [string, (s: Setup) => void, RegExp][]) {
+  test(`A message stays out once a note behind it was ${what}, also on the press`, async t => {
+    const s = setup(t, () => says('The plan is short.')), { id, runId } = await s.go([plan]);
+    const { run: { id: apart } } = await again(s, id, () => says('Monday is fine.'));
+    const shown = planned(s, id, [runId]);
+    assert.equal(shown.earlier[0]!.included, true);
+    change(s);
+    refused(s.agents.run(shown), /earlier message .*Look at the text again/);
+    const now = planned(s, id, [runId, apart]);
+    assert.deepEqual(now.earlier.map(e => e.included), [true, false]);
+    assert.match(now.earlier[1]!.message, reason);
+    assert.doesNotMatch(now.text, /plan is short|Plan\.md/);
+    assert.deepEqual(s.agents.latest(id), [apart]);
+    assert.equal(s.asked(), 2);
+  });
+}
+
+test('A note behind a message can be edited, by the agent too, and be open in a tab', async t => {
+  const s = setup(t, p => says('Ana owns it.', op('append', { file: ids(p).file, text: '- Owner: Ana.' }))), { id, runId } = await s.go();
+  assert.equal(s.last().noteChanges, 'some');
+  s.write(monday, `${text}More.\n`); s.busy.add(monday);
+  assert.equal(planned(s, id, [runId], { notes: [] }).earlier[0]!.included, true);
+});
+
+test('Three follow-ups in a row, the last ones without that note: once it is gone, all of them stay out', async t => {
+  const s = setup(t, () => says('The plan is short.')), { id, runId: first } = await s.go([plan]), chain = [first];
+  for (const notes of [[monday], [], []]) chain.push((await again(s, id, () => says('Still short.'), { notes, earlier: [chain.at(-1)!] })).run.id);
+  const { run: { id: apart } } = await again(s, id, () => says('Monday is fine.'));
+  const paths = () => saved(s).map((r: { notes: { path: string }[] }) => r.notes.map(n => n.path));
+  assert.deepEqual(paths(), [[plan], [plan, monday], [plan, monday], [plan, monday], [monday]]);
+  s.close();
+  const next = s.reopen();
+  assert.deepEqual(next.latest(id), [apart, ...[...chain].reverse()]);
+  rmSync(s.path(plan));
+  assert.deepEqual(next.latest(id), [apart]);
+  const now = planned(s, id, [...chain, apart], {}, next);
+  assert.deepEqual(now.earlier.map(e => e.included), [true, false, false, false, false]);
+  assert.doesNotMatch(now.text, /plan is short|Still short/);
+});
+
+test('What a later version records about a note is kept and passed on, and never merged away', async t => {
+  const s = setup(t, () => says('Fine.')), { id, runId } = await s.go();
+  s.close();
+  const [run] = saved(s), [note] = run.notes;
+  writeFileSync(runsFile(s), JSON.stringify([{ ...run, notes: [{ ...note, hidden: 2, added: true }] }]));
+  const next = s.reopen();
+  await again(s, id, () => says('Yes.'), { earlier: [runId] }, next);
+  assert.deepEqual(saved(s).map((r: { notes: object[] }) => r.notes), [[{ ...note, hidden: 2, added: true }], [{ ...note, hidden: 2, added: true }, note]]);
+});
+
+test('Without a list of notes a message stays out, also when its folders are known', async t => {
+  const s = setup(t, () => says('Fine.')), { id, runId } = await s.go();
+  s.close();
+  writeFileSync(runsFile(s), JSON.stringify(saved(s).map(({ notes: _, ...run }: Record<string, unknown>) => run)));
+  assert.match(planned(s, id, [runId], {}, s.reopen()).earlier[0]!.message, /no record of the notes/);
+});
+
 test('An earlier message that changed after the text was shown stops the press', async t => {
   const s = setup(t, both), { id, runId, run } = await s.go(), plan = planned(s, id, [runId], { notes: ['Shop/April/Plan.md'] });
   value(await s.agents.undo(runId, run.version, { change: 0 }));
@@ -391,27 +466,20 @@ test('An earlier message gives no right: the notes in it cannot be changed unles
 
 // Storage
 
-test('Runs from before replies open as they are. They are included only while the agent is still the same', async t => {
+test('Runs from before replies open as they are, and are never included: nobody knows which notes are behind them', async t => {
   const s = setup(t, both), { id, runId } = await s.go();
   s.close();
   // As 0.3.0 wrote it.
-  const old = saved(s).map(({ reply: _, replyHash: __, from: ___, ...run }: Record<string, unknown>) => run);
+  const old = saved(s).map(({ reply: _, replyHash: __, from: ___, notes: ____, ...run }: Record<string, unknown>) => run);
   assert.deepEqual(Object.keys(old[0]).sort(), ['agent', 'agentId', 'id', 'message', 'model', 'revision', 'stage', 'started', 'task']);
   writeFileSync(runsFile(s), JSON.stringify(old));
   const next = s.reopen();
   assert.deepEqual([s.last(next).reply, s.last(next).state, s.last(next).noteChanges], ['', 'done', 'some']);
   assert.deepEqual(saved(s), old);
+  assert.deepEqual(next.latest(id), []);
   const plan = planned(s, id, [runId], {}, next);
-  assert.equal(plan.earlier[0]!.included, true);
-  assert.match(plan.text, /- create Handoff\.md: made/);
-  // A run that was given such a message drew on every folder the agent had then.
-  const { run: { id: later } } = await again(s, id, () => says('Yes.'), { earlier: [runId] }, next);
-  value(next.saveAgent({ ...s.draft, folders: [s.draft.folders[0]!] }, id));
-  assert.deepEqual(planned(s, id, [runId, later], {}, next).earlier.map(e => e.included), [false, false]);
-  assert.match(planned(s, id, [runId], {}, next).earlier[0]!.message, /agent was changed since/);
-  // Back to the same folders is not the same agent, so it stays out.
-  value(next.saveAgent(s.draft, id));
-  assert.equal(planned(s, id, [runId], {}, next).earlier[0]!.included, false);
+  assert.deepEqual([plan.earlier[0]!.included, plan.earlier[0]!.message], [false, 'Left out: there is no record of the notes and folders behind it.']);
+  assert.doesNotMatch(plan.text, /Handoff\.md/);
 });
 
 test('A list of runs with a damaged reply is left alone, and agents stay off', async t => {
@@ -464,6 +532,21 @@ test('A reply that is gone, changed or not a real file is not shown or sent. The
     rmSync(file, { force: true }); writeFileSync(file, good);
   }
   assert.equal(s.last(s.reopen()).reply, 'Hello.');
+});
+
+test('When the history of changes is full, the reply is kept, no note changes, and nothing is deleted to make room', async t => {
+  const s = setup(t, () => says('Fine.')), { runId } = await s.go(), history = join(s.dir, readdirSync(s.dir).find(n => n.endsWith('-agents'))!);
+  writeFileSync(join(history, 'filler'), ''); truncateSync(join(history, 'filler'), 32 * 1024 * 1024);
+  const files = () => [readdirSync(history).sort(), readdirSync(repliesDir(s)).length], before = files();
+  const { run } = await again(s, s.last().agentId, p => says('Ana owns it now.', op('append', { file: ids(p).file, text: '- Owner: Ana.' })));
+  assert.deepEqual([run.state, run.reply, run.noteChanges], ['failed', 'Ana owns it now.', 'none']);
+  assert.match(run.message, /history is full.*No notes were changed\./);
+  // Words alone need a record as well.
+  const { run: words } = await again(s, run.agentId, () => says('Only words.'));
+  assert.deepEqual([words.state, words.reply], ['failed', 'Only words.']);
+  assert.equal(s.read(monday), text);
+  assert.deepEqual(files(), [before[0], (before[1] as number) + 2]);
+  assert.ok(s.agents.get().runs.some(r => r.id === runId));
 });
 
 test('An ID in a changed list of runs cannot lead to a file elsewhere', async t => {

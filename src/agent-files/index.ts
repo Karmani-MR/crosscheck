@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { parseChanges, type Control, type Entry, type Host, type Operation, type Preview, type Receipt, type RecoveryControl, type Step } from './contract';
-import { Guard, check, digest, fold, MAX_TOTAL, noteName, type Grant, type Image } from './guard';
+import { Guard, check, digest, fileOf, fold, MAX_TOTAL, noteName, type Grant, type Image } from './guard';
 import { Journal } from './journal';
 import { canRemember, note, prepare, values } from './prose';
 
@@ -82,16 +82,12 @@ export class FileGate {
     const files = new Map<string, Selected>(), folders = new Map<string, Grant>();
     let total = 0;
     for (const path of new Set(paths)) {
-      const slash = path.lastIndexOf('/');
-      check(slash > 0, 'Choose a note in a granted folder.');
-      const grant = this.guard.within(grants, path.slice(0, slash)), name = path.slice(slash + 1);
-      let image: Image | null;
+      const { grant, name } = this.place(grants, path);
+      let image: Image;
       try {
         noteName(name);
         check(!this.host.busy(path), openNote);
-        image = this.guard.read(grant, name);
-        check(image, 'This note is missing.');
-        values(note(image.text, this.host.parseYaml), this.host.parseYaml);
+        image = this.look(grant, name);
       }
       catch (error) {
         if (paths.length === 1 || !(error instanceof Error) || 'code' in error) throw error;
@@ -112,6 +108,25 @@ export class FileGate {
     }
     this.previews.set(result, { files, folders, digest: digest(JSON.stringify(result)) });
     return result;
+  }
+
+  private place(grants: readonly Grant[], path: string) {
+    const slash = path.lastIndexOf('/');
+    check(slash > 0, 'Choose a note in a granted folder.');
+    return { grant: this.guard.within(grants, path.slice(0, slash)), name: path.slice(slash + 1) };
+  }
+
+  private look(grant: Grant, name: string): Image {
+    const image = this.guard.read(grant, name);
+    check(image, 'This note is missing.');
+    values(note(image.text, this.host.parseYaml), this.host.parseYaml);
+    return image;
+  }
+
+  /** Which file a note is, if these grants let it be read now, by the same rules as `preview`. It may be open in a tab. Gives out no text and allows nothing. */
+  identify(grants: readonly Grant[], path: string): string {
+    const { grant, name } = this.place(grants, path);
+    return fileOf(this.look(grant, name).stamp);
   }
 
   /** Only this projection, not the preview or local receipt, belongs in the model request. */

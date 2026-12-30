@@ -123,7 +123,7 @@ Tested with a stand-in program and a stand-in server. `llm` 0.38 was also run on
 
 ## Agents (pilot)
 
-An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes. Codex sends back a list of changes, and Crosscheck checks them and makes them. Codex is the only AI that agents can use.
+An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes. Codex sends back a short reply and a list of changes. Crosscheck shows the reply, checks the changes and makes them. Codex is the only AI that agents can use.
 
 This is a pilot:
 
@@ -149,6 +149,15 @@ An agent runs only when you press run, one at a time, for up to ten minutes. The
 ### What an agent sends
 
 The agent's name, job and instructions, your task, fixed rules, and the full text and file name of each note you picked, with whether it may be edited. For folders where it may make notes, only the folder's own name is sent. Crosscheck sends no paths. That text is sent once, when you press run. If a picked note changed since you looked, nothing is sent and you look again.
+
+Earlier messages of the same agent go along too: the latest five that fit in 24,000 characters. Of each, Codex gets the date, your task, the reply, how it ended, and the names of the notes it changed, but not their text. A task or a reply is cut after 4,000 characters. You see each one before you press run, and can leave it out.
+
+- A reply can quote notes that you did not pick this time. If you leave out one message, a later reply can still quote it.
+- A message stays out if a note or folder behind it was moved, renamed, deleted or replaced, or if the agent may no longer read it. This also holds for notes behind the messages it was given itself. A note put back by Undo, or by a program that saves a new file in place of the old one, counts as replaced.
+- A message you keep out stays out of every later task until you add it back.
+- Messages from 0.3.0 are never sent along, because they hold no list of the notes behind them.
+
+A reply is only text. It can be wrong, or say that something was changed when it was not. What was changed is listed beside it, from Crosscheck's own record.
 
 Codex gets a fixed reply format with it, and adds its own instructions, your global `AGENTS.md`, if you have one, and [some details of its own](#what-is-sent-where). Its memory is always off for agents. Codex runs with the same settings as for a chat, so the same limits apply: see [What each tool can still reach](#what-each-tool-can-still-reach).
 
@@ -186,11 +195,12 @@ Chats and answer files, hidden folders, your template folders, files that instru
 
 ### What agents keep on your computer
 
-Agents keep a private folder outside the vault: `~/Library/Application Support/Crosscheck` on a Mac, and `~/.local/state/crosscheck` on Linux, or `crosscheck` inside `XDG_STATE_HOME` if you set it. It holds the switch, your agents, their instructions and folders, your tasks, and the text of changed notes before and after. None of this is encrypted. It does not sync, and it stays when you remove the plugin.
+Agents keep a private folder outside the vault: `~/Library/Application Support/Crosscheck` on a Mac, and `~/.local/state/crosscheck` on Linux, or `crosscheck` inside `XDG_STATE_HOME` if you set it. It holds the switch, your agents, their instructions and folders, your tasks, the replies, the paths of the notes behind each run, and the text of changed notes before and after. None of this is encrypted. It does not sync, and it stays when you remove the plugin.
 
 - If you move or rename the vault's folder, agents are off there, with no agents and an empty history. The old ones stay in the private folder.
 - If the number your computer gives the disk changes, agents stay off and earlier runs cannot be undone. macOS may do this after a restart.
 - The history of changes holds at most 32 MB and is never cleared by itself. When it is full, a run still sends your text to Codex but changes no note. There is no button to make room: you delete history yourself, and what you delete cannot be undone.
+- Your tasks and the replies do not count towards the 32 MB, and are never cleared by themselves either. Each reply is a file of its own in the folder `replies`. If one is missing or was changed, the run says so, and that message is not sent with its reply.
 
 Other plugins can react to a changed note, for example by running something in it.
 
@@ -339,7 +349,7 @@ The plugin keeps the folder names, the last-used provider and whether answers ar
 - Most testing was on Linux. Agents have been tried only in part on a Mac ([what was run](#agents-pilot)), and do not work on Windows. On macOS, the unit tests passed on one Mac, and so did a run of 0.1.0 with all three tools: ask, edit and reject a proposal, stop, rename a page, paste a chat and start from a note. Copying a page was not tried there. On Windows, unit tests that start and stop a tool are skipped, and so are the agent tests of file changes, because agents are refused there. The other unit tests passed there before agents were added. The plugin has never been used on Windows.
 - On Windows, a tool left running by a crash of Obsidian is not cleaned up at the next start.
 - Sending never waits for Perplexity's list of models. If you send before the list has loaded, or the program cannot list its models, the chat shows the ID of the model you picked instead of its readable name. The ID sent to the program is the same.
-- When the agents' history is full, a run still uses Codex and changes nothing. There is no button to clear the history.
+- When the agents' history is full, a run still uses Codex, shows its reply and changes nothing. There is no button to clear the history.
 - On a slow or busy computer, a simple change by an agent can wait for your approval with "Check long or complex Markdown.", because the check gives up after 0.3 seconds. Nothing is lost by that.
 
 ## Add a provider to the code

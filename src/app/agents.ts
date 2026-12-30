@@ -228,7 +228,7 @@ export class AgentRuns implements Agents {
     this.plans.delete(plan);
     const { agent } = job, control = new AbortController();
     if (!this.allowed(agent)) return no('The agent was changed. Look at the text again.');
-    let from: SavedRun['from'];
+    let from: Origin, notes: Origin;
     try {
       // The notes are read once more, and what goes out must still be what was on screen. The folder rule for earlier messages is checked again too.
       const earlier = this.earlier(agent, job.earlier);
@@ -236,8 +236,9 @@ export class AgentRuns implements Agents {
         return no(`A note ${job.earlier.length ? 'or an earlier message ' : ''}was changed. Look at the text again.`);
       }
       from = this.origin(job.preview, earlier.from);
+      notes = distinct([...earlier.behind, ...job.preview.files.map(({ path }) => ({ path, identity: gate.identify(agent.grants, path) }))]);
     } catch (error) { return no(`${why(error)} Look at the text again.`); }
-    const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '', from };
+    const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '', from, notes };
     try { log.save([...this.runs, run]); }
     catch (error) { return no(`The run could not be recorded, so it was not started. ${why(error)}`); }
     this.runs = [...this.runs, run];
@@ -323,42 +324,49 @@ export class AgentRuns implements Agents {
   // Earlier messages
 
   /** What earlier runs add to a text, from how things are right now. Nothing if one of them is not a run of this agent. */
-  private earlier(agent: Agent, ids: string[]): Earlier & { messages: EarlierMessage[]; from: Origin } | undefined {
+  private earlier(agent: Agent, ids: string[]): Earlier & { messages: EarlierMessage[]; from: Origin; behind: Origin } | undefined {
     const runs = this.runs.filter(r => r.agentId === agent.id && ids.includes(r.id)).sort((a, b) => b.started - a.started);
     if (runs.length !== ids.length) return undefined;
-    const texts: Earlier['texts'] = [], messages: EarlierMessage[] = [], from: Origin = [], known = new Map<string, string>();
+    const texts: Earlier['texts'] = [], messages: EarlierMessage[] = [], from: Origin = [], behind: Origin = [], known = new Map<string, string>();
     let room = EARLIER.all, full = false;
     for (const run of runs) {
       const words = run.task.replace(/\s+/g, ' '), item = { run: run.id, startedAt: run.started, task: words.length > 80 ? `${cut(words, 79)}…` : words };
       const leave = (message: string) => { messages.push({ ...item, included: false, reply: false, notes: [], size: 0, message }); };
-      const { origin, problem } = this.mayGo(agent, run, known);
+      const problem = this.mayNotGo(agent, run, known);
       if (problem) { leave(`Left out: ${problem}`); continue; }
       const { body, notes, cuts } = this.retell(run);
       // No older one jumps the queue, so what the agent gets has no hidden gap.
       if (full ||= body.length > room) { leave(`Left out: earlier messages can have ${EARLIER.all.toLocaleString('en')} characters together. Leave out a newer one to make room.`); continue; }
       room -= body.length;
-      from.push(...origin);
+      from.push(...run.from!);
+      behind.push(...run.notes!);
       texts.unshift({ run: run.id, date: minute(run.started), body });
       messages.push({ ...item, included: true, reply: !!run.reply, notes, size: body.length, message: cuts.join(' ') });
     }
-    return { texts, left: messages.filter(m => !m.included).length, messages, from };
+    return { texts, left: messages.filter(m => !m.included).length, messages, from, behind };
   }
 
-  /** Whether a run may go into a new task of its agent now, and if not, why. */
-  private mayGo(agent: Agent, run: SavedRun, known: Map<string, string>): { origin: Origin; problem: string } {
-    const origin = run.from ?? (run.revision === agent.revision ? agent.grants : undefined);
-    if (this.active?.run === run) return { origin: [], problem: 'this run is still working.' };
-    if (keptOut(run)) return { origin: [], problem: 'you keep this message out.' };
-    if (!origin) return { origin: [], problem: 'the agent was changed since, and this run has no record of the folders it drew on.' };
-    const closed = origin.find(folder => !this.reads(agent, folder, known));
-    return { origin, problem: closed ? `the agent may no longer read ${closed.path}.` : '' };
+  /** Why a run may not go into a new task of its agent now. Empty if it may: then every folder and note behind it is known, still the same, and open to this agent. */
+  private mayNotGo(agent: Agent, run: SavedRun, known: Map<string, string>): string {
+    if (this.active?.run === run) return 'this run is still working.';
+    if (keptOut(run)) return 'you keep this message out.';
+    if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
+    const closed = run.from.find(folder => !this.reads(agent, folder, known));
+    if (closed) return `the agent may no longer read ${closed.path}.`;
+    const now = (path: string) => {
+      const key = `note:${path}`;
+      if (!known.has(key)) try { known.set(key, this.gate!.identify(agent.grants, path)); } catch { known.set(key, ''); }
+      return known.get(key);
+    };
+    const gone = run.notes.find(note => now(note.path) !== note.identity);
+    return !gone ? '' : now(gone.path) ? `${gone.path} is not the same file as then.` : `${gone.path} was moved or deleted, or the agent can no longer read it.`;
   }
 
   latest(id: string) {
     const agent = this.agent(id), known = new Map<string, string>(), ids: string[] = [];
     if (!this.on || !agent) return ids;
     for (const run of this.runs.filter(r => r.agentId === id).sort((a, b) => b.started - a.started)) {
-      if (ids.length < LATEST && !this.mayGo(agent, run, known).problem) ids.push(run.id);
+      if (ids.length < LATEST && !this.mayNotGo(agent, run, known)) ids.push(run.id);
     }
     return this.earlier(agent, ids)!.messages.filter(m => m.included).map(m => m.run);
   }
@@ -405,7 +413,7 @@ export class AgentRuns implements Agents {
   /** The folders a new run draws on: those of its notes and for new ones, and all that its earlier messages drew on. */
   private origin({ files, folders }: Preview, earlier: Origin): Origin {
     const own = [...new Set([...files.map(f => f.path.slice(0, f.path.lastIndexOf('/'))), ...folders.map(f => f.path)])].map(path => this.gate!.bind(path));
-    return [...new Map([...earlier, ...own].map(({ path, identity }) => [`${path}\n${identity}`, { path, identity }])).values()];
+    return distinct([...earlier, ...own.map(({ path, identity }) => ({ path, identity }))]);
   }
 
   /** Whether the agent may read this very folder now: allowed, still there, and not another one of that name. */
@@ -545,6 +553,8 @@ const lost = (run: SavedRun) => !!run.replyHash && !run.reply;
 const keptOut = (run: SavedRun) => run.leftOut !== undefined && run.leftOut !== false;
 
 type Origin = NonNullable<SavedRun['from']>;
+/** The same folder or note counts once, but not if anything recorded about it differs. */
+const distinct = (list: Origin) => [...new Map(list.map(it => [JSON.stringify(it), it])).values()];
 
 /** How a run ended and what became of a change, as a later task is told. */
 const ENDED: Record<AgentRun['state'], string> = {

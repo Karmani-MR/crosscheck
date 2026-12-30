@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Agents answer in words, beside the changes they make. A task without notes is a plain question and changes nothing.
+- An agent gets its latest messages with the next task, five at most, so you can answer a question it asked. You see each one first and can leave it out. A message stays out by itself once a note or folder behind it is gone or closed to the agent.
+- Replies are kept in the private folder on your computer, unencrypted, and are never cleared by themselves.
+
 ## 0.3.0 (2026-12-29)
 
 - **Open the assistant** shows a chat in a panel beside your notes, with the AI, the model and a microphone.

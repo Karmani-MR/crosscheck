@@ -19,6 +19,11 @@ export interface SavedRun {
   leftOut?: unknown;
   /** Every folder that what was sent came from, also through earlier messages. A later task gets this run only if the agent may still read them all. */
   from?: { path: string; identity: string }[];
+  /**
+   * Every note whose text was sent, also the ones behind earlier messages, so a list is passed on and never gets shorter. For checks only, never sent.
+   * A later version can add to a note, for example how many keys were hidden in it. Such values are kept and passed on as they are.
+   */
+  notes?: { path: string; identity: string }[];
 }
 
 /** A private folder on this computer, outside the vault: it must not sync, and must outlive the plugin. Without `make`, an empty text if it is not there. */
@@ -53,7 +58,7 @@ export class AgentLog {
     const runs = readFile(this.file, UNREADABLE, []);
     if (!Array.isArray(runs) || !runs.every(r => r && [r.id, r.agentId, r.revision, r.agent, r.task, r.model, r.message].every(text)
       && typeof r.started === 'number' && STAGES.includes(r.stage) && optional(r.reply, text) && optional(r.replyHash, text) && optional(r.replyLength, n => typeof n === 'number')
-      && optional(r.from, f => Array.isArray(f) && f.every(g => g && [g.path, g.identity].every(text))))) throw new Error(UNREADABLE);
+      && [r.from, r.notes].every(list => optional(list, l => Array.isArray(l) && l.every(it => it && [it.path, it.identity].every(text)))))) throw new Error(UNREADABLE);
     for (const run of runs as SavedRun[]) {
       if (run.replyHash === undefined) continue;
       delete run.reply;
