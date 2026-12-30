@@ -5,7 +5,7 @@ import { appendFileSync, readdirSync } from 'node:fs';
 
 const [mode, ...args] = process.argv.slice(2);
 let prompt = '';
-for await (const chunk of process.stdin) prompt += chunk;
+for await (const chunk of process.stdin.setEncoding('utf8')) prompt += chunk;
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const proposals = [{ kind: 'decide', target: null, text: 'Use a hosted booking calendar', source: null, restsOn: [] }];

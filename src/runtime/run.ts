@@ -8,7 +8,7 @@ import { isModelName, type FailureReason, type Model, type Outcome, type Provide
 import { RUN_FOLDER, type Leftovers } from './leftovers';
 import { NO_CONTACT, type Vault } from './key';
 import { envFor, host, locate, runnable, type Host } from './locate';
-import { exec, isGone, signalTree, start, unlessStopped, whileOpen } from './process';
+import { exec, isGone, signalTree, start, stopRunning, unlessStopped, whileOpen } from './process';
 import { askServer, reachServer } from './server';
 import { MAX_ANSWER, tidy } from './text';
 
@@ -189,7 +189,7 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
     if (pid) input.leftovers?.add(pid, folder);
 
     // Once it has exited, its number may belong to another program.
-    const kill = (name: NodeJS.Signals) => { if (!exited) signalTree(pid, name); };
+    const kill = (name: NodeJS.Signals) => { if (!exited) stopRunning(child, name); };
 
     const stop = (reason: NonNullable<typeof why>) => {
       if (why || settled) return;
@@ -233,14 +233,17 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
       let more = false;
       try {
         const { size } = fstatSync(from);
-        for (let n: number; why !== 'flooded' && (n = readSync(from, bytes, 0, Math.min(bytes.length, most - at), at)); at += n) {
-          if (at - before >= LOOK_BYTES || performance.now() > until) { more = true; break; }
+        for (let n: number; why !== 'flooded' && (n = readSync(from, bytes, 0, Math.min(bytes.length, most - at), at));) {
           const text = decoder.write(bytes.subarray(0, n));
-          if (!parse) { buffer += text; continue; }
-          const lines = text.split('\n');
-          lines[0] = buffer + lines[0]!;
-          buffer = lines.pop()!;
-          lines.some(line => { take(line); return why === 'flooded'; });
+          if (parse) {
+            const lines = text.split('\n');
+            lines[0] = buffer + lines[0]!;
+            buffer = lines.pop()!;
+            lines.some(line => { take(line); return why === 'flooded'; });
+          } else buffer += text;
+          at += n;
+          // Only now, so that every look gets ahead, also on a disk that needs longer than this for one piece.
+          if (at - before >= LOOK_BYTES || performance.now() > until) { more = true; break; }
         }
         if (fstatSync(from).size > most) { if (settled) why ??= 'flooded'; else stop('flooded'); }
         // A read can also stop short without an error.
@@ -254,13 +257,15 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
       if (exited) return;
       kill('SIGKILL');
       exited = true;
-      input.leftovers?.add(0, folder);
+      // Without a number it never started, and its folder is gone already.
+      if (pid) input.leftovers?.add(0, folder);
     };
 
     const watch = setInterval(() => {
       read();
       // Obsidian can drop the news that it ended. That news may also still be on its way.
-      if (pid && !exited && !settled && isGone(pid)) { left(); after(500, () => finish(undefined)); }
+      // Nobody has its number at this moment, so the signal reaches only helpers it left behind.
+      if (pid && !exited && !settled && isGone(pid)) { signalTree(pid, 'SIGKILL'); left(); after(500, () => finish(undefined)); }
     }, LOOK_MS);
 
     /** `code` is null after a signal, and undefined if nobody knows how it ended. */

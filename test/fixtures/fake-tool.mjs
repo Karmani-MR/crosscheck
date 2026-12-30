@@ -53,7 +53,7 @@ if (args[0] === 'debug' && args[1] === 'models') {
 }
 
 let prompt = '';
-for await (const chunk of process.stdin) prompt += chunk;
+for await (const chunk of process.stdin.setEncoding('utf8')) prompt += chunk;
 
 const mode = script.mode ?? 'decide';
 if (process.env.FAKE_TOOL_LOG) {
