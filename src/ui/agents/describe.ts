@@ -1,5 +1,5 @@
 import { Component, Notice } from 'obsidian';
-import { PARTS, namedFolders, namesIn, namesOf, namesSent, reached, unconfirmed, writtenNames, type Access, type DraftAnswer, type DraftPart, type DraftWords, type Exchange, type FolderIdea } from '../../app/agent-draft';
+import { PARTS, namedFolders, namesIn, namesOf, namesSent, reached, recipient, unconfirmed, writtenNames, type Access, type DraftAnswer, type DraftPart, type DraftWords, type LastExchange, type FolderIdea } from '../../app/agent-draft';
 import { DRAFT_SECONDS, type DraftPlan } from '../../app/agent-drafter';
 import type { AgentDraft } from '../../app/agents-contract';
 import { button, fill, inFront, inUse, list, named, plural } from '../dom';
@@ -64,6 +64,8 @@ const control = (el: Element) => {
 
 /** One message of the user, and what came of it. */
 interface Entry {
+  /** The folder names that went to the AI with this message. */
+  gave?: readonly string[];
   said: string;
   ai: string;
   /** What `receiver` gave for it. */
@@ -131,7 +133,7 @@ export class Describe extends Component {
   private held?: Entry;
   /** The last answer that went into the form. Only this one can be undone. */
   private placed?: Entry;
-  private last?: Exchange & { sawFolders: boolean };
+  private last?: LastExchange & { sawFolders: boolean };
   /** Folder names an AI wrote, or nobody knows who. One that is in here stays, also when it leaves the form: it can come back by Undo, or by pasting. */
   private notHis: Set<string>;
   /** Folder names confirmed by an answer from each AI, including names it wrote itself. */
@@ -384,8 +386,7 @@ export class Describe extends Component {
     for (const text of Object.values(words)) for (const name of namesIn(text, all)) if (!own.has(name)) this.notHis.add(name);
   }
   private foreign() { const words = this.words(); return [...new Set(PARTS.flatMap(p => namesIn(words[p], this.notHis)))]; }
-  /** The same AI with another address or model is another one. */
-  private receiver(plan: DraftPlan) { return JSON.stringify([plan.destination, plan.model]); }
+  private receiver(plan: DraftPlan) { return recipient(plan.destination, plan.model); }
   /** Names in the form that no answer from this AI has confirmed yet. */
   private news(plan: DraftPlan) { return unconfirmed(this.foreign(), this.seen.get(this.receiver(plan))); }
 
@@ -453,12 +454,12 @@ export class Describe extends Component {
     const changed = from !== 'choose' && (moved || model || from === 'speech' || (!from && drawn && wordsChanged));
     if (changed && plan) this.openText(true);
     const names = this.foreign(), notAll = !!plan && this.mayMiss(plan);
-    fill(this.sent, [missing, notAll, plan && { ...plan, text: '' }, problem, filled, blank, folders?.length, !!last, hidden], () => {
+    fill(this.sent, [missing, notAll, plan && { ...plan, text: '' }, problem, filled, blank, folders?.length, !!last, plan?.note, hidden], () => {
       if (missing) return;
       if (!plan) { this.sent.createDiv({ cls: blank ? 'crosscheck-faint' : '', text: blank ? 'What is sent, and to whom, shows here once you write something.' : problem }); return; }
-      const parts = ['what you wrote here', filled && 'the name, job and instructions now in the form', last && 'your last message with the note it got', folders && `the ${plural(plan.folders?.length ?? 0, 'folder name')} in this vault that an agent may use`, 'fixed directions from Crosscheck'];
+      const parts = ['what you wrote here', filled && 'the name, job and instructions now in the form', last && `your last message${plan.note ? ' with the note it got' : ''}`, folders && `the ${plural(plan.folders?.length ?? 0, 'folder name')} in this vault that an agent may use`, 'fixed directions from Crosscheck'];
       this.sent.createDiv({ text: `${plan.name} gets ${list(parts.filter(p => typeof p === 'string'))}.` });
-      this.sent.createDiv({ cls: 'crosscheck-faint', text: `Not sent: ${list(['your notes', ...folders ? [] : ['the list of your folders'], 'older messages', 'other agents'])}.` });
+      this.sent.createDiv({ cls: 'crosscheck-faint', text: `Not sent: ${list(['your notes', ...folders ? [] : ['the list of your folders'], ...last && !plan.note ? ['the note you got for your last message'] : [], 'older messages', 'other agents'])}.` });
       if (hidden.length) this.sent.createDiv({ text: `The text has ${plural(hidden.length, 'character')} that ${hidden.length === 1 ? 'does' : 'do'} not show: ${codes(hidden)}. The exact text marks ${hidden.length === 1 ? 'it' : 'them'}.` });
       this.sent.createDiv({ cls: 'crosscheck-faint', text: `${plan.adds} ${plan.where}.${plan.limits && ` ${plan.limits}`}${plan.model && ` Model: ${plan.model}.`}`.trim() });
       if (notAll) this.sent.createDiv({ text: `An AI that saw your folder names may have written some into the form. Crosscheck asks before ${plan.name} gets one, but it misses other spellings, very short names, and names written only in part. Check the exact text.` });
@@ -559,6 +560,7 @@ export class Describe extends Component {
     this.open.push(entry);
     // Only what is in the text. A name that was left out must still be asked about before this AI gets it.
     const names = reached(plan.folders, this.foreign());
+    entry.gave = names;
     const row = entry.answer.createDiv({ cls: 'crosscheck-describe-run' });
     row.createSpan({ cls: 'crosscheck-ring', attr: { 'aria-hidden': 'true' } });
     row.createSpan({ text: `${plan.name} is writing. It has ${DRAFT_SECONDS / 60} minutes.` });
@@ -675,7 +677,7 @@ export class Describe extends Component {
     this.open = this.open.filter(e => e !== entry);
     undo?.remove();
     this.placed = entry;
-    this.last = { user: entry.said, note: reply.note, sawFolders: entry.sawFolders };
+    this.last = { user: entry.said, note: reply.note, sawFolders: entry.sawFolders, by: entry.to, gave: entry.gave };
 
     const changed = PARTS.filter(p => entry.wrote[p]), old = changed.filter(p => entry.wrote[p]!.was.trim());
     this.say(entry, reply.note);

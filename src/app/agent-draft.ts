@@ -15,6 +15,10 @@ export type Access = 'read' | 'edit' | 'create';
 export interface FolderIdea { path: string; access: Access }
 /** The message before this one, and what the AI said to it. */
 export interface Exchange { user: string; note: string }
+/** A place and a model. The same AI with another address or model is another one. */
+export const recipient = (destination: string, model: string) => JSON.stringify([destination, model]);
+/** `by` wrote the note, and had been given the folder names in `gave` when it did. */
+export interface LastExchange extends Exchange { by?: string; gave?: readonly string[] }
 export interface DraftAnswer { reply: DraftReply; ideas: FolderIdea[] }
 
 const KEYS = [...PARTS, 'note'] as const;
@@ -51,7 +55,7 @@ Keep to what the user said. Do not make up facts, names, rules or numbers. Leave
 const CHANGE = `There is already a draft. Change only what the user asks for, and give every other part back exactly as it is, word for word.`;
 
 /** The complete text that is sent. `now` is what the form holds. It is left out while the form is empty. `folders` is there only if the user lets the AI see their names. Of the conversation, only the `last` exchange goes along. */
-export function draftText(wish: string, now?: DraftWords, folders?: readonly string[], last?: Exchange): string {
+export function draftText(wish: string, now?: DraftWords, folders?: readonly string[], last?: Pick<Exchange, 'user'> & Partial<Exchange>): string {
   const has = now && PARTS.some(part => now[part].trim());
   return [
     rules(!!folders),

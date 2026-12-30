@@ -1,7 +1,7 @@
 import { modelProblem, type RunInput } from '../runtime/run';
 import type { Outcome } from '../providers/types';
 import { isLockedOff } from '../context/locked';
-import { LONGEST_WISH, MOST_FOLDER_NAMES, draftSchema, draftText, readDraft, tooManyFolders, type DraftAnswer, type DraftWords, type Exchange } from './agent-draft';
+import { LONGEST_WISH, MOST_FOLDER_NAMES, draftSchema, draftText, namesOf, readDraft, recipient, tooManyFolders, type DraftAnswer, type DraftWords, type LastExchange } from './agent-draft';
 import type { AgentRuns } from './agents';
 import type { Result } from './store';
 
@@ -15,8 +15,10 @@ export interface Drafter {
   write(plan: DraftPlan, control: AbortController): Promise<Result<DraftAnswer>>;
 }
 /** `folders` only if the user lets the AI see their names. Without it, an answer that names folders is refused. */
-export interface DraftAsk { provider: string; wish: string; now: DraftWords; folders?: readonly string[]; last?: Exchange }
+export interface DraftAsk { provider: string; wish: string; now: DraftWords; folders?: readonly string[]; last?: LastExchange }
 export interface DraftPlan {
+  /** Whether the note of the last answer goes along. */
+  readonly note: boolean;
   /** A comparison key, not for display. Includes the address and key setting, never the key itself. */
   readonly destination: string;
   /** The complete text that is sent. */
@@ -79,7 +81,12 @@ export class AgentDrafter implements Drafter {
     const { provider } = ai, model = provider.model === 'none' ? '' : ai.model, problem = modelProblem(provider, model);
     if (problem) return no(problem);
     const destination = JSON.stringify([provider, ai.file]);
-    const { name, where, adds, limits } = provider, plan: DraftPlan = { text: draftText(wish, now, folders, last), folders: folders && [...folders], name, where, adds, limits, model, destination };
+    // A note goes back only to who wrote it, and only while that one still gets every name it had then.
+    // Looking for folder names in it would miss other spellings.
+    const given = new Set(namesOf([...folders ?? []]));
+    const note = !!last && last.by === recipient(destination, model) && (last.gave ?? []).every(n => given.has(n));
+    const before = last && { user: last.user, note: note ? last.note : undefined };
+    const { name, where, adds, limits } = provider, plan: DraftPlan = { note, text: draftText(wish, now, folders, before), folders: folders && [...folders], name, where, adds, limits, model, destination };
     this.plans.set(plan, { id, ai: JSON.stringify(ai), folders });
     return { ok: true, value: plan };
   }

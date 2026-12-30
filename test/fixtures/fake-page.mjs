@@ -25,7 +25,7 @@ const matches = (el, selector) => selector.split(/,(?![^(]*\))/).some(chain => {
 
 class Events {
   listeners = [];
-  addEventListener(type, run) { this.listeners.push({ type, run }); }
+  addEventListener(type, run, capture) { this.listeners.push({ type, run, capture: capture === true || !!capture?.capture }); }
   removeEventListener(type, run) { this.listeners = this.listeners.filter(l => l.type !== type || l.run !== run); }
 }
 export class Node extends Events {
@@ -108,8 +108,13 @@ export class HTMLElement extends Element {
   setSelectionRange() {}
   click() {
     const event = { type: 'click', target: this, currentTarget: this, detail: 0, stopped: false, preventDefault() {}, stopPropagation() { this.stopped = true; }, stopImmediatePropagation() { this.stopped = true; } };
-    // Capturing order does not matter to what these tests press.
-    for (let el = this; el && !event.stopped; el = el.parentElement) for (const l of [...el.listeners]) if (l.type === 'click' && !event.stopped) l.run(event);
+    // Down to the button first, then back up, as in a browser.
+    const up = [];
+    for (let el = this; el; el = el.parentElement) up.push(el);
+    for (const [path, capture] of [[[...up].reverse(), true], [up, false]]) for (const el of path) {
+      if (event.stopped) return;
+      for (const l of [...el.listeners]) if (l.type === 'click' && l.capture === capture) l.run(event);
+    }
   }
 }
 
