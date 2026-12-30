@@ -40,12 +40,14 @@ export const plain = (t: string) => t
  * gives undefined for a note that may not be used, and its text with keys hidden. Memory never asks mayUse itself.
  */
 /** What openForUser() gives: the text with keys hidden, and where it may hold passwords (positions in that same text). */
-export interface Opened { text: string; passwordLines?: { from: number; to: number }[]; passwordPlace?: true }
+export interface Opened { text: string; passwordLines?: { from: number; to: number }[]; passwordPlace?: true; personal?: readonly string[] }
 export function mayRemember(opened: Opened | undefined, note: string, selection: string, parseYaml?: (t: string) => unknown): { ok: true } | { ok: false; why: 'excluded-source' | 'secret' | 'not-in-note' } {
   if (!opened || sourceOptedOut(note, parseYaml)) return { ok: false, why: 'excluded-source' };
   if (looksLikeSecret(selection)) return { ok: false, why: 'secret' };
   // The connector's password warning: refuse outright, and no click overrides it.
   if (opened.passwordPlace) return { ok: false, why: 'secret' };
+  // Flagged as a possible password, but with no lines to single out: refuse every selection.
+  if (opened.personal?.includes('possible password') && !opened.passwordLines?.length) return { ok: false, why: 'secret' };
   const lines = opened.passwordLines ?? [];
   if (lines.length) {
     const at = opened.text.indexOf(selection.trim());

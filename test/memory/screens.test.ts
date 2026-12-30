@@ -239,4 +239,6 @@ test('lines the connector flags as maybe holding a password can never be remembe
   assert.deepEqual(mayRemember(o, text, 'tea.\nwifi'), { ok: false, why: 'secret' }, 'touching the range is enough');
   assert.deepEqual(mayRemember(o, text, 'Owns a **kayak**.'), { ok: false, why: 'secret' }, 'not placeable exactly: refused');
   assert.deepEqual(mayRemember({ text, passwordPlace: true }, text, 'Likes tea.'), { ok: false, why: 'secret' });
+  assert.deepEqual(mayRemember({ text, personal: ['possible password'] }, text, 'Likes tea.'), { ok: false, why: 'secret' }, 'flagged with no lines: refuse all');
+  assert.deepEqual(mayRemember({ text, personal: ['possible password'], passwordLines: [{ from, to }] }, text, 'Likes tea.'), { ok: true });
 });

@@ -22,7 +22,7 @@ export interface Context { excluded: (path: string) => boolean; ownerNames: stri
   standing: (path: string) => Promise<string> | string;
   /** The connector's openForUser(path): the text as Marc may see it, or undefined. standing() doesn't read the note, so this catches crosscheck-context: false inside it. */
   openForUser: (path: string) => Promise<OpenedNote | undefined> | OpenedNote | undefined }
-export interface OpenedNote { text: string; passwordLines?: { from: number; to: number }[]; passwordPlace?: true }
+export interface OpenedNote { text: string; passwordLines?: { from: number; to: number }[]; passwordPlace?: true; personal?: readonly string[] }
 /** One rule with vault context: a source whose properties opt out, or can't be read for certain, may not be used. */
 export const sourceOptedOut = (text: string, parseYaml?: (t: string) => unknown) => { const k = judge(opening(text), parseYaml); return k === 'excluded' || k === 'unreadable'; };
 
