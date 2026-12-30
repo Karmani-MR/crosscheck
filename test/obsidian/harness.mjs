@@ -163,7 +163,11 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
       await page.evaluate(id => { window.app.setting.open(); window.app.setting.openTabById(id); }, manifest.id);
       for (let i = 0; i < 75; i++, await wait(200))
         for (const p of browser.contexts().flatMap(c => c.pages()))
-          if (await p.locator('.crosscheck-provider').count().catch(() => 0)) return p;
+          if (await p.locator('.crosscheck-provider').count().catch(() => 0)) {
+            // Exclusions are folded away until asked for. These tests work inside them.
+            await p.evaluate(() => document.querySelectorAll('details.crosscheck-optional').forEach(el => { el.open = true; }));
+            return p;
+          }
       throw new Error('Settings did not open');
     },
     closeSettings,

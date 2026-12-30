@@ -2,7 +2,7 @@ import { Events, MarkdownView, Notice, type App, type PaneType, type Plugin } fr
 import type { Result, Store } from '../app/store';
 import { ASSISTANT_VIEW, CrosscheckAssistantView } from './assistant-view';
 import type { Drafts } from './composer';
-import { AGENTS_VIEW } from './agents/view';
+import { AGENTS_VIEW, CrosscheckAgentsView } from './agents/view';
 import { button, tell, Watch } from './dom';
 import { LIST_VIEW } from './list-view';
 import { PagePicker, PasteChatModal } from './modals';
@@ -94,11 +94,13 @@ export class Actions {
   /** The start screen, for when there is no chat to open. */
   async openStart() { await this.openPage(''); }
 
-  async openAgents() {
+  async openAgents(id?: string) {
     const { workspace } = this.app, open = workspace.getLeavesOfType(AGENTS_VIEW)[0], leaf = open ?? workspace.getLeaf('tab');
     if (!open) await leaf.setViewState({ type: AGENTS_VIEW, active: true });
     await workspace.revealLeaf(leaf);
     workspace.setActiveLeaf(leaf, { focus: true });
+    // Its thread, where a task is typed. Nothing is prepared or run.
+    if (id && leaf.view instanceof CrosscheckAgentsView) leaf.view.go({ kind: 'task', id });
   }
 
   async openList() {

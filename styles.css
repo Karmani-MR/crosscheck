@@ -808,3 +808,6 @@
 .crosscheck-describe-folder > div { min-width: 0; }
 .crosscheck-describe-folder > button { flex: none; }
 @container crosscheck (max-width: 360px) { .crosscheck-describe { padding: 12px 10px; } }
+
+/* Exclusions are optional and folded away. */
+.crosscheck-settings .crosscheck-optional > summary { padding: 12px 0; border-top: 1px solid var(--background-modifier-border); color: var(--text-muted); cursor: pointer; }

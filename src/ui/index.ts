@@ -12,6 +12,7 @@ import { AGENTS_VIEW, CrosscheckAgentsView } from './agents/view';
 import { ASSISTANT_VIEW, CrosscheckAssistantView } from './assistant-view';
 import type { Drafts } from './composer';
 import { ICON } from './host';
+import { closeSettings } from './note-modals';
 import { CrosscheckListView, LIST_VIEW } from './list-view';
 import { CrosscheckPageView, PAGE_VIEW } from './page-view';
 import { CrosscheckSettings } from './settings';
@@ -38,7 +39,10 @@ export function registerUi(plugin: Plugin, store: Store, agents?: Agents, engine
       return on;
     } });
   }
-  plugin.addSettingTab(new CrosscheckSettings(plugin.app, plugin, store, agents, notes));
+  plugin.addSettingTab(new CrosscheckSettings(plugin.app, plugin, store, agents, notes, id => {
+    closeSettings(plugin.app);
+    void actions.openAgents(id);
+  }));
   plugin.addRibbonIcon(ICON, 'Open Crosscheck', () => {
     void actions.openList().then(() => { if (!store.get().pages.length) void actions.openStart(); });
   });

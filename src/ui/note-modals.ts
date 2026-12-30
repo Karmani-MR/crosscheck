@@ -81,3 +81,7 @@ export function openSettings(app: App) {
   setting?.open();
   setting?.openTabById('crosscheck');
 }
+
+export function closeSettings(app: App) {
+  (app as unknown as { setting?: { close(): void } }).setting?.close();
+}
