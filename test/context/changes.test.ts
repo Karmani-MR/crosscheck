@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { Gate, opening } from '../../src/context/gate';
 import { diskLook, Finder, type Bounds, type Question, type Saved } from '../../src/context/index';
 import { asking, WHOLE } from './rate';
-import { chance, shelfOf, yes } from './vault';
+import { chance, corrected, drop, shelfOf, yes } from './vault';
 
 /** Not `assert.ok`: to say what failed, that one reads the whole file as one line, and that takes minutes. */
 const ok = (value: unknown, why?: string) => assert.equal(!!value, true, why);
@@ -96,16 +96,18 @@ test('a question stays open whatever has the old name now, and one answer closes
     assert.deepEqual([(await half.state()).state, half.kept.missing], ['confirm', []], name);
     // Corrected instead.
     await half.use({ excluded: [...now, ...note] });
-    // It stays if things only left it, and then he confirms it too.
-    assert.equal(await yes(half.finder, entry), now.includes(entry), name);
+    // It was asked before a restart, so that alone is no answer: nobody knows whether that is all of it.
+    assert.equal(await corrected(half.finder, entry), false, name);
+    assert.deepEqual([(await half.state()).state, (await half.state()).open], ['confirm', []], name);
+    assert.equal(await yes(half.finder, entry), true, name);
     const right = await half.state();
     assert.deepEqual([right.state, right.open.includes(SECRET), half.kept.open], ['ready', false, []], name);
     // Removed.
     await half.use({ excluded: [] });
+    for (const { entry } of half.finder.doubts()) assert.equal(await drop(half.finder, entry), true, name);
     assert.equal((await half.state()).state, 'ready', name);
     // He says it is right as it is, and that stays so, also with the next settings.
-    assert.equal(await yes(next.finder, entry), !note.length, name);
-    if (note.length) continue;
+    assert.equal(await yes(next.finder, entry), true, name);
     assert.deepEqual([next.kept.open, await yes(next.finder, entry)], [[], false], name);
     const secret = Object.keys(vault.shelf.files).find(path => vault.shelf.files[path] === SECRET)!;
     for (let i = 0; i < 2; i++) { next.finder.changed(secret); const { state, open } = await next.state(); assert.deepEqual([state, open.includes(SECRET)], ['ready', true], name); await next.use({ missing: [], open: [entry] }); }
@@ -173,13 +175,13 @@ test('a note that leaves an excluded folder asks, however it goes', async () => 
   for (const names of [['x'], ['x', 'y']]) for (const events of [true, false]) {
     const vault = await start(files, ['Private']), moved = names.flatMap(name => vault.move(`Private/${name}.md`, `Work/${name}.md`)), now = names.map(name => `Work/${name}.md`);
     if (events) send(vault.finder, moved); else for (const path of moved.flat()) vault.finder.changed(path);
-    assert.deepEqual(await vault.state(), { state: 'confirm', missing: ['Private'], questions: [{ entry: 'Private', why: events ? 'moved' : 'other', now: events ? ['Private', ...now] : ['Private'] }], open: [] });
+    assert.deepEqual(await vault.state(), { state: 'confirm', missing: ['Private'], questions: [{ entry: 'Private', why: events ? 'moved' : 'other', now: events ? ['Private', ...now] : ['Private'], ...!events && { unknown: true } }], open: [] });
     assert.deepEqual([vault.kept.open, await yes(vault.finder, 'Private'), (await vault.state()).open], [['Private'], true, [...names.map((_, i) => `heron ${i + 1}`), PLAIN]]);
   }
   // Deleted. Nobody can tell that from a note that another program took out.
   const vault = await start(files, ['Private']);
   vault.remove('Private/x.md'); vault.finder.changed('Private/x.md');
-  assert.deepEqual((await vault.state()).questions, [{ entry: 'Private', why: 'other', now: ['Private'] }]);
+  assert.deepEqual((await vault.state()).questions, [{ entry: 'Private', why: 'other', now: ['Private'], unknown: true }]);
   // Another one goes while the answer is being saved.
   const early = yes(vault.finder, 'Private');
   vault.remove('Private/y.md');
@@ -240,8 +242,8 @@ test('Obsidian tells of a renamed folder first and of its notes a moment later',
   };
   let { vault, later } = await fresh();
   const waits = { state: 'confirm', missing: ['Private'], questions: [{ entry: 'Private', why: 'moved', now: ['Old'] }], open: [] };
-  // Its notes still seem to be there, so for this moment the exclusion stays among them.
-  assert.deepEqual(await vault.state(), { ...waits, questions: [{ entry: 'Private', why: 'moved', now: ['Old', 'Private'] }] });
+  // Its notes still seem to be there and the disk does not have them, so for this moment the exclusion stays among them.
+  assert.deepEqual(await vault.state(), { ...waits, questions: [{ entry: 'Private', why: 'moved', now: ['Old', 'Private'], unknown: true }] });
   later();
   assert.deepEqual(await vault.state(), waits);
   // Back again. That is no answer.
@@ -308,7 +310,10 @@ test('a confirmation covers only what he saw, also after a restart', async () =>
     const vault = await start({ 'Private/x.md': SECRET, 'Private.md': PLAIN }, [entry]);
     const { questions } = await vault.step('Private', 'Old');
     assert.deepEqual([questions![0]!.now, (await vault.finder.find(asking('heron'))).unreadable, await yes(vault.finder, entry), (await vault.state()).open], [entry === 'Private' ? ['Old', 'Private.md'] : ['Old'], [entry], false, []]);
+    // Not every place is covered, so only giving it up ends it.
     await vault.use({ excluded: ['Old'] });
+    if (entry === 'Private') assert.deepEqual([await corrected(vault.finder, entry), (await vault.state()).open], [false, []]);
+    assert.equal(await (entry === 'Private' ? drop : corrected)(vault.finder, entry), true);
     assert.deepEqual((await vault.state()).open, [PLAIN]);
   }
 });
@@ -445,18 +450,19 @@ test('the disk is asked for exactly this name', () => {
 test('a list of changes over time, with and without the events', async () => {
   const S = SECRET, Z = PLAIN;
   type Step = [string, string | null] | 'confirm';
-  const list: [Record<string, string>, string[], Step[], string][] = [
+  const list: [Record<string, string>, string[], Step[], string, string?][] = [
     [{ 'Private/x.md': S }, ['Private'], [['Private', 'Old']], 'confirm'],
     [{ 'Health/x.md': S, 'Health.md': Z }, ['Health'], [['Health', 'Health old']], 'confirm'],
     [{ 'Diary.md': S, 'Diary/y.md': Z }, ['Diary'], [['Diary.md', 'Diary old.md']], 'confirm'],
-    [{ 'Diary.md': S }, ['Diary'], ['confirm', ['Diary.md', 'Diary old.md']], 'confirm confirm'],
+    [{ 'Diary.md': S }, ['Diary'], ['confirm', ['Diary.md', 'Diary old.md']], 'ready confirm'],
     [{ 'Diary.md': S, 'Diary/y.md': Z }, ['Diary.md'], [['Diary.md', 'Diary old.md']], 'confirm'],
     [{ 'Private/x.md': S }, ['Private'], [['Private', 'Old'], ['Private/new.md', 'NEW']], 'confirm confirm'],
     [{ 'Private/x.md': S }, ['Private'], [['Private', 'Old'], ['Private.md', 'NEW']], 'confirm confirm'],
     [{ 'Private/x.md': S }, ['Private'], [['Private', 'Old'], ['private./n.md', 'NEW']], 'confirm confirm'],
     [{ 'Private/x.md': S, 'Pri-vate/n.md': Z }, ['Private'], [['Private', 'Old']], 'confirm'],
     [{ 'Private/x.md': S }, ['Private'], [['Private', 'Old'], 'confirm', ['Old', 'Private'], ['Private', 'Old']], 'confirm ready+S ready confirm'],
-    [{ 'Private/x.md': S }, ['Private'], [['Private', 'PRIVATE']], 'ready'],
+    // Without the event nobody knows that it is the same folder.
+    [{ 'Private/x.md': S }, ['Private'], [['Private', 'PRIVATE']], 'ready', 'confirm'],
     [{ 'Private/x.md': S }, ['Private'], [['Private', 'Work/Private']], 'confirm'],
     [{ 'Work/Private/x.md': S }, ['Work/Private'], [['Work', 'Job']], 'confirm'],
     [{ 'Work/Private/x.md': S, 'Job/Private/n.md': Z }, ['Work/Private'], [['Work', 'Job']], 'confirm'],
@@ -469,7 +475,7 @@ test('a list of changes over time, with and without the events', async () => {
     [{ 'Private/x.md': S, 'private/n.md': Z }, ['Private'], [['Private', 'Old']], 'confirm'],
     [{ 'Private/x.md': S, 'Trips/n.md': Z }, ['Private'], [['Private', 'tmp'], ['Trips', 'Private'], ['tmp', 'Trips']], 'confirm confirm confirm'],
     [{ 'Diary.md': S }, ['Diary.md'], [['Diary.md', 'Diary/Diary.md']], 'confirm'],
-    [{ 'Diary.md': S }, ['Diary'], ['confirm', ['Diary.md', 'Diary2/Diary.md']], 'confirm confirm'],
+    [{ 'Diary.md': S }, ['Diary'], ['confirm', ['Diary.md', 'Diary2/Diary.md']], 'ready confirm'],
     // The same names are no answer, only the event that brings the same thing back.
     [{ 'Private/x.md': S }, ['Private'], [['Private', 'Old'], ['Private/x.md', 'NEW']], 'confirm confirm'],
     [{ 'Health.md': S }, ['Health.md'], [['Health.md', 'Old.md'], ['Health.md', 'NEW']], 'confirm confirm'],
@@ -478,7 +484,7 @@ test('a list of changes over time, with and without the events', async () => {
     [{ 'Private/x.md': S }, ['Private'], [['Private/x.md', 'Other/x.md']], 'confirm'],
     [{ 'Private/x.md': S }, ['Private'], [['Private', 'Old'], ['Old', 'Private'], 'confirm'], 'confirm confirm ready'],
   ];
-  for (const [files, excluded, steps, wanted] of list) for (const events of [true, false]) for (const during of [false, true]) {
+  for (const [files, excluded, steps, wanted, silent] of list) for (const events of [true, false]) for (const during of [false, true]) {
     const vault = await start({ 'Other/y.md': Z, ...files }, excluded), said: string[] = [];
     for (const step of steps) {
       if (step === 'confirm') for (const entry of excluded) await yes(vault.finder, entry);
@@ -492,7 +498,7 @@ test('a list of changes over time, with and without the events', async () => {
       const { state, open } = await vault.state();
       said.push(state + (open.includes(S) ? '+S' : ''));
     }
-    assert.equal(said.join(' '), wanted, JSON.stringify([files, excluded, steps, events, during]));
+    assert.equal(said.join(' '), events ? wanted : silent ?? wanted, JSON.stringify([files, excluded, steps, events, during]));
   }
 });
 
@@ -566,6 +572,53 @@ test('two presses, and changes while the answer is being saved', async () => {
   assert.equal(await answer, false);
 });
 
+/** What another program does: Obsidian lists the new paths first and drops the old ones later, and tells only of that. */
+async function silently({ shelf, dirs, move, finder }: Awaited<ReturnType<typeof start>>, from: string, to: string) {
+  const before = [shelf.notes(), shelf.folders()] as const, events = move(from, to), { notes, folders } = shelf;
+  shelf.notes = () => [...new Set([...before[0], ...notes()])]; shelf.folders = () => [...new Set([...before[1], ...folders()])];
+  for (const [, path] of events) finder.changed(path);
+  await finder.ready();
+  shelf.notes = notes; shelf.folders = folders;
+  for (const [path] of events) finder.changed(path);
+  await finder.ready();
+}
+
+test('if a part of what an exclusion covered is gone and nobody knows where, a correction only adds, and only his answer ends the question', async () => {
+  const work = { 'Work/a.md': PLAIN }, cases: [string, Record<string, string>, [string, string, boolean?][], Partial<Question>][] = [
+    // The last word of a move says whether Obsidian did it.
+    ['A', { 'Health/h.md': SECRET, 'Health.md': SECRET }, [['Health', 'Old']], { why: 'note', now: ['Health', 'Health.md'] }],
+    ['B', { 'Health/h.md': SECRET, 'Health/y.md': SECRET }, [['Health/y.md', 'Work/y.md', true], ['Health', 'Old']], { why: 'moved', now: ['Health', 'Work/y.md'] }],
+    ['the other way round', { 'Health/h.md': SECRET, 'Health/Deep/y.md': SECRET }, [['Health/Deep', 'Old'], ['Health', 'Older', true]], { why: 'moved', now: ['Health', 'Older'] }],
+    ['two moves in a row', { 'Health/h.md': SECRET }, [['Health', 'Old', true], ['Old', 'Older']], { why: 'moved', now: ['Health', 'Old'] }],
+    ['a part of what was moved', { 'Health/h.md': SECRET, 'Health/Deep/y.md': SECRET }, [['Health', 'Old', true], ['Old/Deep', 'Deep']], { why: 'moved', now: ['Health', 'Old'] }],
+    ['two names that are one', { 'Health/Deep/y.md': SECRET, 'Health/deep/y.md': SECRET }, [['Health/deep', 'Deep']], { why: 'other', now: ['Health'] }],
+  ];
+  for (const [name, files, moves, expected] of cases) {
+    const it = await start({ ...files, ...work }, ['Health']), only = async (why: string) => assert.deepEqual((await it.state()).open, [], `${name}: ${why}`);
+    assert.deepEqual(it.finder.doubts(), [], name);
+    for (const [from, to, own] of moves) { if (own) await it.step(from, to); else await silently(it, from, to); await only(`${from} is ${to}`); }
+    const [question] = it.finder.doubts();
+    assert.deepEqual(plain([question!]), [{ entry: 'Health', unknown: true, ...expected }], name);
+    await it.use({ excluded: question!.now });
+    await only('corrected');
+    const again = it.finder.doubts().find(one => one.entry === 'Health')!;
+    assert.equal(again.unknown, true, name);
+    // After a restart nothing is known of before, so the same holds for it.
+    const next = await it.again({ excluded: question!.now } as Partial<Bounds>);
+    assert.ok(next.finder.doubts().every(one => one.unknown && one.now.includes(one.entry)), name);
+    assert.deepEqual((await next.state()).open, [], `${name}: after a restart`);
+    for (const one of next.finder.doubts()) assert.equal(await next.finder.confirm(one.entry, one.print), true, `${name}: ${one.entry} (${one.why})`);
+    assert.equal((await next.state()).state, 'ready', name);
+    // He is not asked again, and the exclusion still covers what has its name.
+    const last = await next.again({ excluded: question!.now });
+    assert.deepEqual([last.finder.doubts(), (await last.state()).state], [[], 'ready'], name);
+    last.put('Health/new.md', 'heron new secret');
+    last.finder.changed('Health/new.md');
+    assert.ok(!(await last.state()).open.includes('heron new secret'), name);
+    if (name === 'A') assert.equal(await last.finder.open('Health.md'), undefined);
+  }
+});
+
 test('what he is told to exclude instead never frees what is still covered', async () => {
   const P = { 'P/x.md': SECRET, 'P/y.md': SECRET }, cases: [string, Record<string, string>, Event[], string[]][] = [
     ['P', P, [['P', 'O'], ['O/x.md', 'P/x.md']], ['O', 'P']],
@@ -579,16 +632,16 @@ test('what he is told to exclude instead never frees what is still covered', asy
   ];
   for (const [entry, files, moves, now] of cases) for (const restart of [false, true]) {
     let vault = await start({ ...files, 'Work/a.md': PLAIN }, [entry]);
-    if (vault.finder.doubts().length) assert.equal((await yes(vault.finder, entry)) || entry === 'P', true);
+    if (vault.finder.doubts().length) assert.equal(await yes(vault.finder, entry), true);
     for (const [from, to] of moves) send(vault.finder, vault.move(from, to));
     if (restart) vault = await vault.again();
     const [seen] = vault.finder.doubts();
-    // After a restart the new places are not known, only what is still there.
-    assert.deepEqual(seen!.now, restart ? now.filter(path => path === entry || (path === `${entry}.md` && path in vault.shelf.files)) : now, `${entry} ${JSON.stringify(moves)}`);
+    // After a restart the new places are not known, only what is still there, so the exclusion always stays.
+    assert.deepEqual([seen!.now, seen!.unknown], restart ? [[entry, ...now.filter(path => path === `${entry}.md` && path in vault.shelf.files)], true] : [now, undefined], `${entry} ${JSON.stringify(moves)}`);
     if (restart) continue;
     await vault.use({ excluded: seen!.now });
     // The one press is enough, because it is still the question he saw.
-    if (seen!.now.includes(entry)) assert.equal(await vault.finder.confirm(entry, seen!.print), true);
+    assert.equal(await vault.finder.corrected(entry, seen!.print), true);
     assert.deepEqual([(await vault.state()).state, (await vault.state()).open], ['ready', [PLAIN]]);
   }
   // If it looks different by then, the old press does not count.
@@ -691,7 +744,7 @@ test('what is missing inside an exclusion: nothing is given out, and he is asked
       finder.changed(file);
       const since = performance.now();
       const { state, questions } = await finder.find(asking('heron'));
-      assert.deepEqual([state, plain(questions), await finder.open(file), finder.safe()], ['confirm', [{ entry: 'Private', why: 'other', now: ['Private'] }], undefined, false]);
+      assert.deepEqual([state, plain(questions), await finder.open(file), finder.safe()], ['confirm', [{ entry: 'Private', why: 'other', now: ['Private'], unknown: true }], undefined, false]);
       ok(performance.now() - since < 1500);
       // The list still does not follow. His answer counts all the same.
       assert.equal(await yes(finder, 'Private'), true);
@@ -823,6 +876,8 @@ test('no change to the vault opens a note that was protected, in whatever order 
         for (const [i, finder] of finders.entries()) finder.use(bounds(i));
         // If the exclusion stays, its question is the one he saw, so that he can confirm it with the same press.
         if (excluded.includes(entry) && !shut) for (const [i, finder] of finders.entries()) assert.equal(await finder.confirm(entry, [q, other][i]!.print), true, log.join('\n'));
+        // Without the exclusion in the settings that alone is no answer.
+        else if (!excluded.includes(entry)) for (const finder of finders) { const open = finder.doubts().some(one => one.entry === entry); ok(open, `closed without an answer\n${log.join('\n')}`); assert.equal(await (how === 'remove' ? drop : corrected)(finder, entry), true, log.join('\n')); }
         for (const finder of finders) await finder.ready();
       }
     };

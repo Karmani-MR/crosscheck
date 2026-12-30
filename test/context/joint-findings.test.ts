@@ -139,6 +139,95 @@ describe('joint note connector 2daf82a findings', () => {
     }
   });
 
+  it('F3: respelling an excluded entry to the same folder key must not clear an open exclusion question', async () => {
+    const box = mkdtempSync(path.join(tmpdir(), 'f3-respelled-'));
+    try {
+      const vault = path.join(box, 'vault');
+      mkdirSync(path.join(vault, 'Private'), { recursive: true });
+      writeFileSync(path.join(vault, 'Private', 'Secret.md'), 'Top secret');
+      let notesList = ['Private/Secret.md'];
+      let foldersList = ['Private'];
+
+      const below = withRaw({
+        notes: () => notesList,
+        folders: () => foldersList,
+        links: () => ({}),
+        read: diskReader(vault),
+        gone: diskLook(vault),
+        stamp: diskStamp(vault),
+        version: () => 1,
+      });
+      const finder = new Finder(below, { pause: async () => {} });
+      finder.use(baseBounds({ excluded: ['Private'] }));
+      await finder.ready();
+
+      // Private is renamed to Exposed, and a new empty Private folder appears -> question opens.
+      renameSync(path.join(vault, 'Private'), path.join(vault, 'Exposed'));
+      mkdirSync(path.join(vault, 'Private'), { recursive: true });
+      notesList = ['Exposed/Secret.md'];
+      foldersList = ['Exposed', 'Private'];
+      finder.renamed('Private', 'Exposed');
+      assert.equal(finder.doubts().length, 1, 'Expected open question after Private -> Exposed');
+
+      // Respell 'Private' to 'Private/' (same normalized folder key) without answering the question.
+      finder.use(baseBounds({ excluded: ['Private/'] }));
+      assert.ok(
+        finder.doubts().length > 0,
+        'Open exclusion question disappeared after changing "Private" to "Private/", exposing Exposed/Secret.md',
+      );
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  });
+
+  it('F4: external disappearance of an excluded folder after a partial move must not offer a correction that drops the folder', async () => {
+    const box = mkdtempSync(path.join(tmpdir(), 'f4-partial-move-'));
+    try {
+      const vault = path.join(box, 'vault');
+      mkdirSync(path.join(vault, 'Private'), { recursive: true });
+      mkdirSync(path.join(vault, 'Public'), { recursive: true });
+      writeFileSync(path.join(vault, 'Private', 'A.md'), 'Secret A');
+      writeFileSync(path.join(vault, 'Private', 'B.md'), 'Secret B');
+      let notesList = ['Private/A.md', 'Private/B.md'];
+      let foldersList = ['Private', 'Public'];
+
+      const below = withRaw({
+        notes: () => notesList,
+        folders: () => foldersList,
+        links: () => ({}),
+        read: diskReader(vault),
+        gone: diskLook(vault),
+        stamp: diskStamp(vault),
+        version: () => 1,
+      });
+      const finder = new Finder(below, { pause: async () => {} });
+      finder.use(baseBounds({ excluded: ['Private'] }));
+      await finder.ready();
+
+      // 1. User moves one note Private/A.md -> Public/A.md inside Obsidian.
+      renameSync(path.join(vault, 'Private', 'A.md'), path.join(vault, 'Public', 'A.md'));
+      notesList = ['Public/A.md', 'Private/B.md'];
+      finder.renamed('Private/A.md', 'Public/A.md');
+
+      // 2. Before user answers, another program renames Private -> Exposed (untracked delete + create).
+      renameSync(path.join(vault, 'Private'), path.join(vault, 'Exposed'));
+      notesList = ['Public/A.md', 'Exposed/B.md'];
+      foldersList = ['Public', 'Exposed'];
+      finder.changed('Private');
+
+      const doubts = finder.doubts();
+      assert.equal(doubts.length, 1);
+      // Must NOT offer why='moved' with now=['Public/A.md'] (which drops 'Private' and pretends everything moved to Public/A.md).
+      assert.notDeepEqual(
+        { why: doubts[0]!.why, now: doubts[0]!.now },
+        { why: 'moved', now: ['Public/A.md'] },
+        'Offered correction drops Private and reports why="moved" with only Public/A.md even though Private disappeared untracked',
+      );
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  });
+
   it('F5: watch([{ folder }]) must refuse when the folder is deleted or replaced by a symlink on disk', async () => {
     const box = mkdtempSync(path.join(tmpdir(), 'f5-folder-symlink-'));
     try {

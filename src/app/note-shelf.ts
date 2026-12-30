@@ -6,7 +6,7 @@ import { diskStamp, withRaw } from '../context/raw';
 import { noteLists } from './note-lists';
 
 /** What he chose. The two lists of the finder are added here, so that nobody else has to keep them. */
-export type Choices = Omit<Rules, 'bounds'> & { bounds(): Omit<Bounds, 'open' | 'missing'> | undefined };
+export type Choices = Omit<Rules, 'bounds' | 'unread'> & { bounds(): Omit<Bounds, 'open' | 'missing'> | undefined };
 
 /**
  * Joins the finder and the connector to this vault. The only place where they are made, because both need the same shelf, and where the vault's events
@@ -30,7 +30,7 @@ export function openNotes(plugin: Plugin, choices: Choices, parseYaml: (text: st
   const lists = noteLists(plugin.app, path.join(root, plugin.manifest.dir ?? `${vault.configDir}/plugins/${plugin.manifest.id}`)), rules: Rules = {
     // The lists stand in the config folder, whatever its name is, so it is always left out.
     bounds: () => { const bounds = choices.bounds(); return bounds && { ...bounds, fixed: [...bounds.fixed, vault.configDir], ...lists.read(bounds.excluded) }; },
-    about: ai => choices.about(ai), allowed: ai => choices.allowed(ai), always: () => choices.always(), version: () => choices.version(),
+    about: ai => choices.about(ai), allowed: ai => choices.allowed(ai), always: () => choices.always(), version: () => choices.version(), unread: () => lists.unread(),
   };
   const finder = new Finder(shelf, { parseYaml, save: next => { lists.save(next); } }), notes = new NotesConnector(finder, shelf, rules, parseYaml);
   const changed = (path: string) => { if (isNote(path)) notes.changed(path); };
@@ -45,7 +45,7 @@ export function openNotes(plugin: Plugin, choices: Choices, parseYaml: (text: st
   plugin.registerEvent(vault.on('modify', file => { changed(file.path); }));
   plugin.register(() => { finder.close(); });
   notes.refresh();
-  return { finder, notes, version: () => version, /** The plugin's own folder cannot be read, so no notes are used. Each look at what is allowed tries again. */ unread: () => lists.unread() };
+  return { finder, notes, version: () => version };
 }
 
 const isNote = (path: string) => /\.md$/i.test(path);

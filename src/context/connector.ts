@@ -20,10 +20,14 @@ export interface Rules {
   always(): { path: string; print: string }[];
   /** New with every change of what is allowed, and of the address, program and model of an AI, so that one that was taken back in between is noticed too. A number, or nothing may be used. */
   version(): number;
+  /** Whether `bounds` just failed because Crosscheck cannot read its own folder. */
+  unread?(): boolean;
 }
 
 /** Control characters, backslashes, and empty, `.` or `..` parts. */
 const ODD = /[\\\p{Cc}]|(^|\/)\.{0,2}(\/|$)/u;
+/** How often a search starts again when something changed in between. */
+const SEARCHES = 30;
 const NOT_READ = 'The list of notes could not be read, so nothing was sent.';
 const UNSURE = 'An excluded folder or note changed, or could not be checked, so nothing was sent.';
 const CHECKING = 'Your vault just changed, so nothing was sent. Please try again.';
@@ -106,11 +110,22 @@ export class NotesConnector implements Connector {
     this.finder.changed(path);
   }
 
-  async confirm(entry: string, shown: string): Promise<boolean> {
+  confirm(entry: string, shown: string) { return this.settle('confirm', entry, shown); }
+  corrected(entry: string, shown: string) { return this.settle('corrected', entry, shown); }
+  drop(entry: string, shown: string) { return this.settle('drop', entry, shown); }
+
+  private async settle(how: 'confirm' | 'corrected' | 'drop', entry: string, shown: string): Promise<boolean> {
+    // The finder answers by his exclusions of now.
     this.refresh();
     // What was opened or shown before the question must not count again after it.
     this.forget();
-    try { return this.sure && await this.finder.confirm(entry, shown); } catch { throw new Error(NOT_SAVED); } finally { this.unlist(); this.forget(); }
+    try { return this.sure && await this.finder[how](entry, shown); } catch { throw new Error(NOT_SAVED); } finally {
+      this.unlist();
+      this.forget();
+      // An exclusion that counted only for its question ends with it. The finder knows that already, but this gate was made before.
+      this.used = undefined;
+      this.guarded(() => this.refresh(), undefined);
+    }
   }
 
   private forget() {
@@ -136,7 +151,7 @@ export class NotesConnector implements Connector {
     this.look();
     // Asked first, so that a change is noticed whatever the answer is.
     const may = !who || this.may(who);
-    if (!this.sure) return 'confirm';
+    if (!this.sure) return this.used === '' && this.rules.unread?.() ? 'plugin-folder' : 'confirm';
     if (!this.gate?.chosen) return 'not-chosen';
     try {
       if (this.asks()) return 'confirm';
@@ -263,35 +278,39 @@ export class NotesConnector implements Connector {
     } finally { readings.end(); }
   }
 
-  private search(who: Who, ask: Omit<Ask, 'agent'>) { return this.tying(tie => this.searched(who, ask, tie)); }
+  private search(who: Who, ask: Omit<Ask, 'agent'>, tries = 0) { return this.tying(tie => this.searched(who, ask, tie, tries)); }
 
-  private async searched(who: Who, { me, ...rest }: Omit<Ask, 'agent'>, tie: Tie): Promise<Findings & { refusal?: Refusal }> {
+  private async searched(who: Who, { me, ...rest }: Omit<Ask, 'agent'>, tie: Tie, tries: number): Promise<Findings & { refusal?: Refusal }> {
     // His name is for his own list only, and never for an agent.
     const ask = who.kind === 'chat' && me ? { ...rest, me } : rest;
     const none = (refusal: Refusal): Findings & { refusal: Refusal } => ({
-      state: refusal === 'not-chosen' ? 'off' : refusal === 'confirm' ? 'confirm' : 'ready', refusal,
+      state: refusal === 'not-chosen' || refusal === 'plugin-folder' ? 'off' : refusal === 'confirm' || refusal === 'checking' ? refusal : 'ready', refusal,
       missing: [], unreadable: [], building: false, broad: false, notes: [], refused: [],
     });
-    const before = this.closed(who);
+    // The vault can go on changing while it is searched. Then he is told to try again.
+    if (tries >= SEARCHES) return none('checking');
+    const again = () => this.search(who, ask, tries + 1), before = this.closed(who);
     if (before === 'unreadable') throw new Error(NO_LIST);
     if (before && before !== 'confirm') return none(before);
     this.refresh();
     if (before) {
       // The finder says what it asks. If it asks nothing any more, everything starts again.
       const now = this.closed(who);
-      if (now !== 'confirm') return this.search(who, ask);
+      if (now !== 'confirm') return again();
       if (!this.sure) return none('confirm');
     }
     const { age } = this, room = ask.room === undefined || Number.isFinite(ask.room) ? ask.room : 0;
     const folders = only(who), found = await this.finder.find({ ...ask, ...(room === undefined ? {} : { room }), ...(folders ? { agent: { folders } } : {}) });
     // It can be taken away while the notes are read.
     const after = this.closed(who);
-    if (!after && this.age !== age) return this.search(who, ask);
+    // The finder has already tried for a while.
+    if (found.state === 'checking') return none(after && after !== 'confirm' && after !== 'unreadable' ? after : 'checking');
+    if (!after && this.age !== age) return again();
     if (after === 'unreadable') throw new Error(NO_LIST);
     if (after && after !== 'confirm') return none(after);
     // It may have looked at another time than the connector. Whoever has a question stops the search.
     if (found.state === 'confirm') return { ...found, refusal: 'confirm', notes: [], refused: [] };
-    if (after) return this.search(who, ask);
+    if (after) return again();
     const notes = found.notes.filter(note => !this.path(note.path, folders));
     for (const note of notes) {
       if (note.state !== 'included' || !note.shortened) continue;
@@ -305,7 +324,7 @@ export class NotesConnector implements Connector {
     const last = this.closed(who);
     if (last === 'unreadable') throw new Error(NO_LIST);
     if (last && last !== 'confirm') return none(last);
-    if (last || this.age !== age || !this.finder.safe()) return this.search(who, ask);
+    if (last || this.age !== age || !this.finder.safe()) return again();
     for (const { path, print, text, state } of notes) if (state === 'included') tie(this.shown, key(...of(who), path, print, text), path);
     return { ...found, notes };
   }

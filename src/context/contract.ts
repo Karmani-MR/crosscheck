@@ -11,8 +11,9 @@ import type { Ask, Detail, Findings, Found } from './index';
  */
 export interface Who { kind: 'chat' | 'agent' | 'call'; ai: string; model?: string; folders?: string[] }
 
-/** 'not-chosen': nothing chosen yet. 'confirm': an exclusion no longer names what it did. 'checking': the vault just changed, and he can try again in a moment; no error. 'ai': this AI may not get notes. */
-export type Refusal = 'not-chosen' | 'confirm' | 'checking' | 'ai' | 'folder' | 'excluded' | 'missing' | 'unreadable';
+/** 'not-chosen': nothing chosen yet. 'confirm': an exclusion no longer names what it did. 'checking': the vault just changed, and he can try again in a moment; no error. 'ai': this AI may not get notes.
+ * 'plugin-folder': Crosscheck cannot read its own folder in the vault, so it cannot tell which questions are open. He has none to answer then, and each new try looks again. */
+export type Refusal = 'not-chosen' | 'confirm' | 'plugin-folder' | 'checking' | 'ai' | 'folder' | 'excluded' | 'missing' | 'unreadable';
 
 /**
  * `print` is the fingerprint of the text with its keys hidden. It stays the same if only the policy or a hidden key changes,
@@ -76,6 +77,13 @@ export interface Connector extends Policy {
    * True once it is saved. False if it can only be corrected or removed, or if the question is another one or closed by now. Fails with NOT_SAVED if it could not be saved, and then the question stays open.
    */
   confirm(entry: string, shown: string): Promise<boolean>;
+  /**
+   * He took the places in the question's `now` over into his exclusions. Call it once that is saved. True, false and NOT_SAVED as for `confirm`.
+   * Also false if the question is `unknown`, or if his exclusions do not have every one of those places.
+   */
+  corrected(entry: string, shown: string): Promise<boolean>;
+  /** He took the exclusion out of his list, was told that the notes it covered may be found then, and gives it up. Call it once that is saved. True, false and NOT_SAVED as for `confirm`. Also false while his list still has it. */
+  drop(entry: string, shown: string): Promise<boolean>;
   /** The whole text as the user may see it, before he adds or marks it. */
   open(who: Who, path: string): Promise<{ name: string; text: string; print: string; hidden: number; unseen: boolean; personal: Detail[] } & Pick<Found, 'passwordLines' | 'passwordPlace'> | undefined>;
   /** The same for the user alone: to mark a note in the settings, or to remember something from it. No AI is about to get it, so it never counts as opened for one. */
@@ -103,7 +111,7 @@ export interface Connector extends Policy {
    * Every note has to be what the finder read last, with its keys. If the finder is behind, the run is refused until it has read the note again.
    * It counts as changed from Obsidian's event on, or if its file has another size, time or number, also if the text is the same. So have the finder read each note (`openForUser`) right before `mayUse`.
    * An open question about an exclusion is in a file on this computer before anything from a note can go out. It can be lost in a power cut or a crash of the whole system in the moment of writing,
-   * if it could not be written until Obsidian was closed and the older lists on the disk could not be emptied either (no permission; a full disk is no problem),
+   * if it could not be written until Obsidian was closed and the older lists on the disk could not be emptied either (no permission; a full disk is no problem), or if it is about an exclusion that his list has no more,
    * or if another program deletes that file together with the ID in Obsidian's storage, or puts an older one back. Then a folder that was renamed and replaced by another of the same name is not noticed.
    * What stays unnoticed is a change in the moment between this last look and the send, or one the file system does not show in size, times or file number.
    */

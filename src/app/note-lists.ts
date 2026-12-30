@@ -90,9 +90,13 @@ export function noteLists(storage: Storage, folder: string) {
   const save = ({ open, missing }: Saved) => {
     const next = { open: [...open], missing: [...missing] }, before = wanted ?? now;
     try { write(next); } catch {
-      if (id) emptyLists(path.join(folder, nameOf(id)));
       // If it was his answer that failed, it does not count. So every question of before stays, and a new one is added.
       wanted = { open: [...new Set([...before?.open ?? [], ...open])], missing: missing.filter(one => before?.missing.includes(one)) };
+      if (id) {
+        // After an answer that failed, the old file still says all of that. It also knows the questions about exclusions that his list has no more, so only one that says too little is emptied.
+        const file = path.join(folder, nameOf(id)), there = readLists(file), { open, missing } = wanted;
+        if (!there || open.some(one => !there.open.includes(one)) || there.missing.some(one => !missing.includes(one))) emptyLists(file);
+      }
       throw new Error(NOT_SAVED); // The real error could hold a path.
     }
   };
