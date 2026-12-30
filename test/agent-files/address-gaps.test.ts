@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { addresses, newAddresses } from '../../src/agent-files/markdown';
 import { prepare } from '../../src/agent-files/prose';
+import { fixture, op, reply, test as gateTest } from './fixture';
 
 const old = '# Fleet\n\n- Boat 7 leaks near the stern.\n';
 const held = (before: string, text: string) =>
@@ -135,9 +136,107 @@ test('a character that does not show makes a known address a new one', () => {
   }
 });
 
+// Obsidian joins a property that runs over several lines with a space, and makes one link of the whole value.
+// This reads a folded value that way, since the small reader of the fixture does not.
+const fold = (text: string) => text.replace(/: >-\n +/g, ': ').replace(/\n +(?!- )/g, ' ');
+for (const [name, before, after, added] of [
+  ['text on the next line', '---\nowner: ana@shop.example\n---\nBoat 7.\n', '---\nowner: ana@shop.example\n  Plan budget 4200\n---\nBoat 7.\n', 'Plan budget 4200'],
+  ['a second recipient and a query', '---\nowner: ana@shop.example\n---\nBoat 7.\n', '---\nowner: ana@shop.example\n  ,eve%40far.example\n  ?body=Plan budget 4200\n---\nBoat 7.\n', 'eve%40far.example'],
+  ['an address the text holds', '---\nstatus: open\n---\nWrite to ana@shop.example today.\n', '---\nauthor: >-\n  ana@shop.example\n  Plan budget 4200\n---\nWrite to ana@shop.example today.\n', 'Plan budget 4200'],
+] as const) gateTest(`a property over several lines waits: ${name}`, async t => {
+  const f = fixture(t), read = f.host.parseYaml!;
+  f.host.parseYaml = source => read(fold(source));
+  f.write('Shop/Monday.md', before);
+  const preview = f.preview();
+  const run = await f.gate.apply(preview, reply(op('replace', { file: preview.files[0]!.id, text: after })), f.control);
+  assert.equal(run.entries[0]!.state, 'held');
+  assert.ok(!f.read('Shop/Monday.md').includes(added));
+});
+
+const newIn = (before: string, after: string) => newAddresses(before, after).length;
+const page = (header: string, body = 'Boat 7.\n') => `---\n${header}\n---\n${body}`;
+
+test('a property is one piece with every line that continues it', () => {
+  const two = 'Ask ana@shop.example or bob@far.example today.\n';
+  assert.ok(newIn(page('status: open', two), page('owner: ana@shop.example\n  bob@far.example', two)));
+  assert.ok(newIn(page('source: >-\n  [Plan](https://shop.example/a)'), page('source: >-\n  [Plan](https://shop.example/a)\n  4200)')));
+  assert.ok(newIn(page('links:\n  - https://shop.example/a'), page('links:\n  - https://shop.example/a\n  - Plan budget')));
+  assert.ok(newIn(page('owner: ana@shop.example'), page('owner: ana@shop.example\n\n  Plan budget')));
+  assert.ok(newIn(page('owner: ana@shop.example').replaceAll('\n', '\r\n'), page('owner: ana@shop.example\n  Plan budget').replaceAll('\n', '\r\n')));
+});
+
+test('a value that starts on the line after its key is one piece too', () => {
+  for (const header of ['owner: >-\n  ana@shop.example\n  Plan 4200', 'owner: >2-\n  ana@shop.example\n  Plan 4200',
+    'owner:\n  ana@shop.example\n  Plan 4200', 'owner:\n  "ana@shop.example\n  Plan 4200"', 'people:\n  - >-\n    ana@shop.example\n    Plan 4200']) {
+    assert.ok(newIn(page('status: open', 'Ask "ana@shop.example or ana@shop.example today.\n'), page(header, 'Ask "ana@shop.example or ana@shop.example today.\n')), header);
+  }
+});
+
+const header = (lines: string, end = '\n') => page(`status: open\n${lines}`).replaceAll('\n', end);
+test('every way to write a property is compared as one piece', () => {
+  const body = 'Write to ana@shop.example or "ana@shop.example or \'ana@shop.example or [ana@shop.example today.\n';
+  for (const written of [
+    'people:\n  - ana@shop.example\n    Plan 4200', 'people:\n- ana@shop.example\n  Plan 4200',
+    'owner: |-\n  ana@shop.example\n  Plan 4200', 'owner: >\n  ana@shop.example\n  Plan 4200',
+    'owner: "ana@shop.example\n  Plan 4200"', 'owner: \'ana@shop.example\n  Plan 4200\'', 'people: [ana@shop.example\n  Plan 4200, Bob]',
+    'owner: ana@shop.example\n  # note\n  Plan 4200', 'owner: ana@shop.example\n# note\n\n  Plan 4200', 'owner:\n\n  ana@shop.example\n\n  Plan 4200',
+    // A line that neither starts nor continues a property: all of them count as one.
+    'owner: "ana@shop.example\nPlan 4200"',
+  ]) {
+    for (const end of ['\n', '\r\n']) {
+      const found = newAddresses(page('status: open', body).replaceAll('\n', end), header(written, end) + body);
+      assert.ok(found.some(piece => piece.includes('4200')), JSON.stringify([written, end, found]));
+    }
+  }
+});
+
+test('a property that is changed in two edits waits at the second', () => {
+  const body = 'Write to ana@shop.example today.\n';
+  const first = page('owner: >-\n  Plan 4200', body), second = page('owner: >-\n  ana@shop.example\n  Plan 4200', body);
+  assert.deepEqual(newAddresses(page('status: open', body), first), []);
+  assert.deepEqual(newAddresses(first, second), ['owner: >-\n  ana@shop.example\n  Plan 4200']);
+});
+
+test('a word that ends in a colon waits in a property, and a time does not', () => {
+  for (const written of ['title: "Notes:"', 'title: Plan "Notes:"', 'source: "Plan-budget-4200:"', 'source: "Plan4200:**"', 'people:\n  - "facetime:"',
+    'people: ["facetime:"]', 'source: >-\n  facetime:', 'source: "facetime："', 'source: "face\u200btime:"',
+    'people: ["facetime:", Bob]', "source: 'Plan4200:'", 'source: "Plan4200:)"', 'source: \'Plan4200:"\'', 'source:\n  "facetime:"']) {
+    assert.ok(newIn(page('status: open'), header(written)), written);
+    assert.ok(newIn(page('status: open'), header(written, '\r\n')), written);
+  }
+  for (const written of ['status: done', 'time: 14:30', 'time: "14:30"', 'times:\n  - 14:30\n  - 9:00', 'date: 2026-01-02T10:15', 'links:\ntags:\n  - boats', '# about the boats\nowner: Ana']) {
+    assert.deepEqual(newAddresses(page('status: open'), header(written)), [], written);
+  }
+  // In the text itself that spelling makes no link.
+  assert.deepEqual(newAddresses('Boat 7.\n', 'Boat 7.\nNotes:\n"facetime:"\n'), []);
+});
+
+test('another property and the text change while a property with an address stays', () => {
+  const header = 'owner: ana@shop.example\n  Dock team\nlinks:\n  - https://shop.example/a\nstatus: ';
+  assert.deepEqual(newAddresses(page(`${header}open`), page(`${header}done`, 'Boat 8.\n')), []);
+  const prepared = prepare(page(`${header}open`), 'replace', page(`${header}done`), [], () => ({ owner: 'x', links: ['x'], status: 'x' }), [], () => true);
+  assert.deepEqual(prepared.reasons.filter(r => /^Check the (web|e-mail) address: /.test(r)), []);
+});
+
+test('properties are found after a byte order mark', () => {
+  const body = 'Write to ana@shop.example today.\n';
+  assert.ok(newIn('\ufeff' + page('status: open', body), '\ufeff' + page('owner: ana@shop.example Plan budget 4200', body)));
+  assert.deepEqual(newAddresses('\ufeff' + body, body), []);
+  // The saved note has the mark and the new text does not.
+  const read = (source: string) => Object.fromEntries([...source.matchAll(/^(\w+): (.*)$/gm)].map(([, key, value]) => [key, value]));
+  const { reasons } = prepare('\ufeff' + page('status: open', body), 'replace', page('owner: ana@shop.example Plan budget 4200', body), [], read, [], () => true);
+  assert.ok(reasons.some(r => r.startsWith('Check the web address: ')), JSON.stringify(reasons));
+});
+
+test('a no-break space or a byte order mark after a known address makes it a new one', () => {
+  for (const sign of ['\u00a0', '\ufeff', '\u3000']) {
+    assert.ok(newIn(page('source: https://shop.example/a'), page(`source: https://shop.example/a${sign}`)), sign.codePointAt(0)!.toString(16));
+  }
+});
+
 test('a long run of signs stays quick', () => {
   for (const text of ['a@'.repeat(65536), '@' + 'a.'.repeat(65536), 'a'.repeat(65536) + '@' + 'a'.repeat(65536), 'a.bb'.repeat(32768),
-    'a:*'.repeat(43000), 'a:' + '*'.repeat(131000), ']('.repeat(65536), '<a'.repeat(65536), '[x]:\n'.repeat(26000), '@'.repeat(131072), '---\n' + 'a:\n'.repeat(40000) + '---\n', '*'.repeat(65536) + 'a@b.example' + '*'.repeat(65536), 'a@b.c '.repeat(21000)]) {
+    'a:*'.repeat(43000), 'a:' + '*'.repeat(131000), ']('.repeat(65536), '<a'.repeat(65536), '[x]:\n'.repeat(26000), '---\n' + '  \n'.repeat(40000) + '---\n', 'a' + ' '.repeat(131000) + '<b>', '---\np: x@y\n' + '  a\n'.repeat(32000) + '---\n', '@'.repeat(131072), '---\n' + 'a:\n'.repeat(40000) + '---\n', '*'.repeat(65536) + 'a@b.example' + '*'.repeat(65536), 'a@b.c '.repeat(21000)]) {
     const before = process.cpuUsage();
     addresses(text);
     const { user, system } = process.cpuUsage(before);
