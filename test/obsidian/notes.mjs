@@ -263,8 +263,71 @@ for (const [how, change] of [['a little', some], ['until nothing of the note is 
   await ready(RAIN);
   await edit(change);
   const mine = await cc('packet').inputValue();
-  assert.equal(await send(), mine);
+  const prior = got().length;
+  const field = cc('packet');
+  const overflow = await field.evaluate(el => el.scrollHeight > el.clientHeight);
+  const review = /^Nothing was sent yet\. Read all of your edited text below, then press Send again\./;
+  // Keep the identities in the page. No log entry alone does not prove refusal.
+  const original = await field.evaluateHandle(el => {
+    const c = window.app.workspace.activeLeaf.view.composer;
+    if (c.packetText !== el || !c.draft.edit) throw new Error('Missing edit');
+    if (c.why !== '' || c.draft.sending || c.view?.run) throw new Error('An earlier refusal or send is still active');
+    return { edit: c.draft.edit, packet: c.packet };
+  });
+  const refused = () => field.evaluate((el, first) => {
+    const c = window.app.workspace.activeLeaf.view.composer;
+    return c.packetText === el && c.draft.edit === first.edit && el.value === first.edit.text &&
+      c.packet !== first.packet && !c.draft.sending && !c.view?.run && !c.waiting &&
+      c.notice.isShown() && c.why.startsWith('Nothing was sent yet.') && c.notice.innerText.includes(c.why);
+  }, original);
+  await cc('send').click();
+  await until('first send or a fresh review notice', () => got().length > prior || refused());
+  // After permissions changed, only a review under the current permissions counts.
+  // Even a short replacement can need a fresh look, but not a second press if sent.
+  if (overflow || (got().length === prior && review.test(await cc('notice').innerText()))) {
+    assert.equal(got().length, prior);
+    assert.match(await cc('notice').innerText(), review);
+    await field.scrollIntoViewIfNeeded();
+    if (overflow) await field.evaluate(el => { el.scrollTop = 0; });
+    // Wait for the actual review of each overlapping view, not a guessed delay.
+    // Read only the continuous prefix and the completion flag; never export the key.
+    let reached = 0, complete = false;
+    while (!complete) {
+      await until('the displayed edit was reviewed', async () => {
+        const progress = await field.evaluate(el => {
+          const c = window.app.workspace.activeLeaf.view.composer;
+          if (c.packetText !== el) throw new Error('Wrong preview');
+          const key = c.editKey(c.recipient(), c.draft.edit);
+          if (c.openedFor !== c.nowFor || c.editedLook?.key !== key) return;
+          let end = 0;
+          for (const span of c.inSight.seen.get(key) ?? []) if (span.top <= end + 1) end = Math.max(end, span.bottom);
+          return { end, done: c.editedLook.complete };
+        });
+        if (!progress || (!progress.done && (!overflow || progress.end <= reached))) return false;
+        reached = progress.end;
+        complete = progress.done;
+        return true;
+      });
+      if (!complete) assert.ok(await field.evaluate(el => {
+        const top = el.scrollTop;
+        el.scrollTop += Math.floor(el.clientHeight * 0.6);
+        return el.scrollTop > top;
+      }), 'the end of the field was reached before review finished');
+    }
+    assert.equal(got().length, prior);
+  }
+  if (got().length === prior) {
+    assert.equal(await refused(), true);
+    assert.equal(got().length, prior);
+    await cc('send').click();
+  }
+  await original.dispose();
+  await until('it is sent', () => got().length > prior);
+  assert.equal(got().length, prior + 1);
+  assert.equal(got().at(-1).prompt, mine);
   await wait(1500);
+  assert.equal(got().length, prior + 1);
+  assert.equal(got().at(-1).prompt, mine);
 }
 await type(ASK);
 await ready(RAIN);
@@ -374,13 +437,31 @@ assert.ok(!/Note 1|ALLOWED/.test((await send()).split('<notes-').slice(1).join('
 await wait(1500);
 await cc('provider').selectOption('codex');
 await ui(notes => { for (const ai of ['claude', 'codex']) if (!notes.allow(ai, ai === 'codex').ok) throw new Error('not saved'); });
+// Ordinary changes can persist pending choices but must not reopen access.
+const permissions = () => ui(notes => [notes.permission('claude'), notes.permission('codex')]);
+const saveAgain = async () => {
+  const count = got().length;
+  const settings = await o.openSettings();
+  const retry = settings.getByRole('button', { name: 'Save again', exact: true });
+  await retry.waitFor({ state: 'visible' });
+  assert.deepEqual(await permissions(), ['off', 'off']);
+  await retry.click();
+  await retry.waitFor({ state: 'hidden' });
+  await o.closeSettings();
+  assert.equal(got().length, count);
+};
+await saveAgain();
+assert.deepEqual(await permissions(), ['off', 'on']);
 await type(ASK);
 await ready(RAIN).catch(() => {});
 await until('notes are there again', async () => (await shown()).rows.some(it => it.state === 'included'));
 await unsaved(notes => notes.allow('codex', false).ok);
 await wait(1200);
 assert.equal((await shown()).rows.length, 0);
+assert.deepEqual(await permissions(), ['off', 'off']);
 await ui(notes => { if (!notes.allow('codex', true).ok) throw new Error('not saved'); });
+await saveAgain();
+assert.deepEqual(await permissions(), ['off', 'on']);
 
 step('all notes are taken out after the text was built: the old text never goes');
 await type(ASK);

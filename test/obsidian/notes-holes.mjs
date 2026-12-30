@@ -1,7 +1,7 @@
 // Ways in which notes could go out, or stay out, without him knowing. Each was found by a review. A real Obsidian with the real store and a stand-in tool that writes down exactly what it got. All notes are made up.
 // Run with: node test/obsidian/notes-holes.mjs [part of a name]
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { manifest, open, released, root, wait } from './harness.mjs';
@@ -76,29 +76,110 @@ const nothing = () => assert.equal(marked(), 0, 'the note went out');
 await test('two views: the note is excluded after the edit', async chat => { const a = await twoViews(chat); await a.edit(); await notes(notes => { notes.choose({ excluded: ['Private', 'Shop'] }); }); await wait(600); await a.press(4); nothing(); });
 await test('two views: the note is taken out after the edit', async chat => { const a = await twoViews(chat); await a.edit(); await notes((notes, [chat, path]) => notes.setRemoved(chat, [path]), [chat, RAIN]); await wait(600); await a.press(4); nothing(); });
 await test('two views: an AI that may not get any is chosen after the edit', async chat => { const a = await twoViews(chat); await a.edit(); await a.at('provider').selectOption('claude'); await wait(600); await a.press(4); nothing(); });
-await test('one view: the edited text goes, with its note checked', async chat => { const a = await show(chat); await a.type(ASK); await a.ready(); await a.openText(); await until('the note is in the text', async () => (await a.text()).includes(LINE)); await a.edit(); await a.press(3); assert.equal(marked(), 1); assert.match(got()[0].prompt, /without any cost/); });
+await test('one view: the edited text goes, with its note checked', async chat => {
+  const a = await show(chat);
+  await a.type(ASK);
+  await a.ready();
+  await a.openText();
+  await until('the note is in the text', async () => (await a.text()).includes(LINE));
+  await a.edit();
+  const mine = await a.text(), field = a.at('packet');
+  assert.match(mine, /without any cost/);
+  assert.equal(got().length, 0);
+  await a.at('send').click();
+  await until('review requested', async () => (await a.at('notice').innerText()).startsWith('Nothing was sent yet. Read all of your edited text below, then press Send again.'));
+  assert.equal(got().length, 0);
+  await field.scrollIntoViewIfNeeded();
+  await field.evaluate(el => { el.scrollTop = 0; });
+  let reached = 0, complete = false;
+  while (!complete) {
+    await until('more of this edit was reviewed', async () => {
+      const progress = await field.evaluate(el => {
+        const c = window.views[0].view.composer;
+        if (c.packetText !== el || !c.draft.edit || el.value !== c.draft.edit.text) throw new Error('Wrong edit');
+        const key = c.editKey(c.recipient(), c.draft.edit);
+        if (c.openedFor !== c.nowFor || c.editedLook?.key !== key) return;
+        let end = 0;
+        for (const span of c.inSight.seen.get(key) ?? []) if (span.top <= end + 1) end = Math.max(end, span.bottom);
+        return { end, done: c.editedLook.complete };
+      });
+      if (!progress || progress.end <= reached) return false;
+      reached = progress.end;
+      complete = progress.done;
+      return true;
+    });
+    if (!complete) assert.ok(await field.evaluate(el => {
+      const top = el.scrollTop;
+      el.scrollTop += Math.floor(el.clientHeight * 0.6);
+      return el.scrollTop > top;
+    }), 'Reached the bottom without reviewing the edit');
+  }
+  assert.equal(await a.text(), mine);
+  assert.equal(got().length, 0);
+  await a.at('send').click();
+  await until('the edit reached the tool', () => got().length > 0);
+  await wait(1000);
+  assert.equal(got().length, 1);
+  assert.equal(marked(), 1);
+  assert.equal(got()[0].prompt, mine);
+  assert.match(got()[0].prompt, /without any cost/);
+});
+
+// Subscribe before the composer. A later vault rename listener sees the list already cleared.
+const beforeList = chat => page.evaluateHandle(async ([id, chat, rain]) => {
+  const store = app.plugins.plugins[id].store, file = app.vault.getAbstractFileByPath(chat);
+  if (!file) throw new Error('Missing new chat');
+  // The first creation of the answer folder also clears the list. Finish that setup first.
+  const folder = store.get().settings.answers;
+  if (!app.vault.getAbstractFileByPath(folder)) await app.vault.createFolder(folder);
+  const state = { clicks: 0, missed: false, stop: store.notes.subscribe(() => {
+    if (file.path === chat || state.missed || state.clicks) return;
+    const view = window.views[0].view;
+    const button = view.containerEl.querySelector('li[data-key="' + rain + '"][data-state="included"] [data-cc="context-remove"]');
+    if (view.file !== file || !button?.isConnected || !button.isShown() || button.disabled) { state.missed = true; return; }
+    state.clicks++;
+    button.click();
+  }) };
+  return state;
+}, [manifest.id, chat, RAIN]);
 
 // A new chat gets its name from the first question, while that is on its way and the sign-in is still checked.
 for (const [when, late] of [['before the list has followed', 0], ['later', 900]]) for (const slow of ['sign-in', 'run']) await test(`first question of a new chat, slow ${slow}: taken out after the renaming, ${when}`, async () => {
   if (slow === 'sign-in') says({ signInMs: 4000 });
-  const chat = await store(async store => (await store.newChat()).value), a = await show(chat);
-  const file = await page.evaluate(chat => { window.chat = app.vault.getAbstractFileByPath(chat); return !!window.chat; }, chat);
-  assert.ok(file);
-  await a.type(ASK);
-  await a.ready();
-  await page.evaluate(([id, late, slow, n]) => {
-    const { store } = app.plugins.plugins[id], out = () => { window.took = !!document.querySelector(`[data-hole="${n}"] [data-cc="context-remove"]`); document.querySelector(`[data-hole="${n}"] [data-cc="context-remove"]`)?.click(); };
-    window.took = undefined;
-    const ref = app.vault.on('rename', file => { if (file !== window.chat) return; app.vault.offref(ref); if (late) setTimeout(out, late); else out(); });
-    if (slow !== 'run') return;
-    const real = store.ask, own = Object.hasOwn(store, 'ask');
-    store.ask = async function (...args) { if (own) store.ask = real; else delete store.ask; await new Promise(done => setTimeout(done, 2500)); return real.apply(store, args); };
-  }, [manifest.id, late, slow, 0]);
-  for (let i = 0; i < 3 && await page.evaluate(chat => window.chat.path === chat, chat); i++) await a.press(1);
-  await until('the chat has its new name', () => page.evaluate(chat => window.chat.path !== chat, chat));
-  await wait(late + 6500);
-  assert.equal(await page.evaluate(() => window.took), true, 'there was nothing to take out');
-  assert.equal(got().length, 0, 'the question went out');
+  const chat = await store(async store => (await store.newChat()).value);
+  const early = late ? undefined : await beforeList(chat);
+  try {
+    const a = await show(chat);
+    const file = await page.evaluate(chat => { window.chat = app.vault.getAbstractFileByPath(chat); return !!window.chat; }, chat);
+    assert.ok(file);
+    await a.type(ASK);
+    await a.ready();
+    await page.evaluate(([id, late, slow, n]) => {
+      const { store } = app.plugins.plugins[id], out = () => { window.took = !!document.querySelector(`[data-hole="${n}"] [data-cc="context-remove"]`); document.querySelector(`[data-hole="${n}"] [data-cc="context-remove"]`)?.click(); };
+      window.took = undefined;
+      if (late) {
+        const ref = app.vault.on('rename', file => { if (file !== window.chat) return; app.vault.offref(ref); setTimeout(out, late); });
+      }
+      if (slow !== 'run') return;
+      const real = store.ask, own = Object.hasOwn(store, 'ask');
+      store.ask = async function (...args) { if (own) store.ask = real; else delete store.ask; await new Promise(done => setTimeout(done, 2500)); return real.apply(store, args); };
+    }, [manifest.id, late, slow, 0]);
+    for (let i = 0; i < 3 && await page.evaluate(chat => window.chat.path === chat, chat); i++) await a.press(1);
+    await until('the chat has its new name', () => page.evaluate(chat => window.chat.path !== chat, chat));
+    await wait(late + 6500);
+    if (early) {
+      const result = await early.evaluate(({ clicks, missed }) => ({ clicks, missed, name: window.chat.path }));
+      assert.equal(result.missed, false, 'Rain was not visible at rename');
+      assert.equal(result.clicks, 1, 'there was nothing to take out');
+      const files = readdirSync(env.XDG_STATE_HOME, { recursive: true }).filter(name => path.basename(name) === 'notes.json');
+      assert.equal(files.length, 1);
+      const saved = JSON.parse(readFileSync(path.join(env.XDG_STATE_HOME, files[0]), 'utf8'));
+      assert.deepEqual(saved.removed[result.name], [RAIN]);
+    } else assert.equal(await page.evaluate(() => window.took), true, 'there was nothing to take out');
+    assert.equal(got().length, 0, 'the question went out');
+  } finally {
+    if (early) { await early.evaluate(state => state.stop()); await early.dispose(); }
+  }
 });
 await test('a note that was taken out before the chat was renamed stays out', async chat => {
   const a = await show(chat);
