@@ -111,6 +111,12 @@ export class NotesConnector implements Connector {
     return;
   }
 
+  /** The exclusions to confirm, and those of them that he can only correct or remove. */
+  private doubts(refusal: Refusal) {
+    const missing = refusal === 'confirm' && this.sure ? this.missing() : [];
+    return { missing, unreadable: missing.filter(raw => this.gate!.unreadable.has(raw)) };
+  }
+
   private unlist() { this.listed = this.gone = undefined; }
 
   private gone?: { gate: Gate; version: number; missing: string[] };
@@ -194,7 +200,7 @@ export class NotesConnector implements Connector {
     const ask = who.kind === 'chat' && me ? { ...rest, me } : rest;
     const none = (refusal: Refusal): Findings & { refusal: Refusal } => ({
       state: refusal === 'not-chosen' ? 'off' : refusal === 'confirm' ? 'confirm' : 'ready', refusal,
-      missing: refusal === 'confirm' && this.sure ? this.missing() : [],
+      ...this.doubts(refusal),
       building: false, broad: false, notes: [], refused: [],
     });
     const before = this.closed(who);

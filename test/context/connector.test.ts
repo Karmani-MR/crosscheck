@@ -845,6 +845,65 @@ test('every shortened note of the finder is whole lines with their marks', () =>
   assert.ok(cut > 50, String(cut));
 });
 
+/** What each question says about one note and its folder once the choices are these. The note was allowed and shown before. */
+async function answers(excluded: string[], missing: string[], path: string) {
+  const it = setup({ bounds: bounds({ excluded: [] }), files: { ...OTHERS, [path]: 'Plain.' } }), folder = path.split('/')[0]!;
+  const row = (await find(it, CODEX, 'Kayak?', { added: [{ path, print: 'unseen' }] })).notes.find(note => note.path === path)!, note = { path, print: row.print, text: row.text };
+  const packed = await it.notes.pack(CODEX, [note]);
+  assert.ok(packed.ok, 'it could go before');
+  const earlier = it.notes.watch(CODEX);
+  assert.equal(earlier([{ path, print: row.print }]), undefined);
+  it.now.bounds = bounds({ excluded, missing });
+  it.now.version++;
+  const now = await it.notes.pack(CODEX, [note]), found = await find(it, CODEX, 'Kayak?', { added: [{ path, print: row.print }] });
+  return {
+    read: it.notes.mayRead(path, CODEX), use: it.notes.mayUse(path, 'Plain.', CODEX), name: it.notes.mayName(folder, CODEX), standing: it.notes.standing(path), pack: now.ok ? 'yes' : now.changed[0]!.why,
+    open: await it.notes.open(CODEX, path), openForUser: await it.notes.openForUser(path), listed: found.notes.some(one => one.path === path && one.state === 'included'),
+    stops: [packed.still(), earlier([{ path, print: row.print }]), it.notes.watch(CODEX)([{ path, print: row.print }]), it.notes.watch(CODEX)([{ folder }])].map(said => typeof said),
+  };
+}
+const refused = (why: string) => ({ read: { use: 'no', why }, use: { use: 'no', why }, name: { use: 'no', why }, standing: why, pack: why, open: undefined, openForUser: undefined, listed: false, stops: ['string', 'string', 'string', 'string'] });
+
+test('an exclusion that he confirmed as missing still protects the folder it means', async () => {
+  for (const one of ['./Private', 'Private', '/Private/', 'private']) assert.deepEqual(await answers([one], [one], 'Private/x.md'), refused('excluded'), one);
+});
+
+test('an exclusion that cannot be read stops every note, also if it was confirmed', async () => {
+  for (const one of ['../x', '.', '..', 'a/../Private']) for (const path of ['Private/x.md', 'Shop/Plain.md']) assert.deepEqual(await answers([one], [one], path), refused('confirm'), `${one} ${path}`);
+});
+
+test('no spelling of an exclusion leaves its folder open without a word', async () => {
+  for (const one of ['Private/...', '\uff0e/Private', 'Private/*', 'Private/**', 'Private\uff0f', '\uff0fPrivate', '.\uff0fPrivate', 'Pri\u200bvate', '\u200bPrivate', 'Private\u00ad', 'Private/\u200b', '\uff30rivate']) {
+    const now = await answers([one], [one], 'Private/x.md');
+    assert.ok(now.standing === 'excluded' || now.standing === 'confirm', `${JSON.stringify(one)} ${now.standing}`);
+    assert.deepEqual(now, refused(now.standing), JSON.stringify(one));
+  }
+});
+
+test('the connector adds nothing to what is excluded, and an entry that cannot be read stops the notes only as long as it is there', async () => {
+  for (const list of ['fixed', 'excluded'] as const) for (const one of ['/', '../x']) {
+    const right = bounds(), it = setup({ bounds: right }), handed: unknown[] = [], use = it.finder.use.bind(it.finder);
+    it.finder.use = given => { handed.push(given); use(given); };
+    const shown = kept((await find(it)).notes);
+    assert.ok(shown.length);
+    assert.deepEqual(handed, handed.map(() => right));
+    it.now.bounds = bounds({ [list]: [...right[list], one] });
+    const stopped = await it.notes.find(CODEX, asking('kayak'));
+    assert.deepEqual([stopped.refusal, stopped.missing, stopped.unreadable, stopped.notes], ['confirm', [one], [one], []], 'it is named, so that it can be corrected');
+    assert.ok(!(await it.notes.pack(CODEX, shown)).ok);
+    it.now.bounds = right;
+    assert.ok(kept((await find(it)).notes).length, 'corrected');
+  }
+});
+
+test('the screen is told which exclusions he can confirm and which he can only correct', async () => {
+  const it = setup({ bounds: bounds({ excluded: ['Private', 'Renamed', '../x', './Gone', 'Shop!'], missing: ['../x', 'Shop!'] }) }), doubts = async () => { const { state, refusal, missing, unreadable } = await it.notes.find(CODEX, asking('kayak')); return [state, refusal, [...missing].sort(), [...unreadable].sort()]; };
+  assert.deepEqual(await doubts(), ['confirm', 'confirm', ['../x', './Gone', 'Renamed', 'Shop!'], ['../x', 'Shop!']]);
+  it.now.bounds = bounds({ excluded: ['Private', 'Renamed'], missing: ['Renamed'] });
+  assert.deepEqual(await doubts(), ['ready', undefined, [], []]);
+  assert.deepEqual(it.shelf.asked.filter(path => path.startsWith('Private')), []);
+});
+
 test('if the list of the vault cannot be read, nobody gets a note and it never looks as if none fitted', async () => {
   const it = setup(), agent: Who = { kind: 'agent', ai: 'codex', folders: ['Shop'] };
   const list = kept((await find(it)).notes), path = 'Shop/Rain policy.md', text = files()[path];
@@ -901,7 +960,7 @@ test('a guess about whose note it is stays left out until he adds it, for this A
 test('mayUse, the list and an opened note agree on every new sign of a password', async () => {
   const lines = ['Password heronlake', '[Password](heronlake)', 'login ada pass heronlake', 'The password for the shop is only heronlake', '# Wallet', 'Recovery words', 'Mnemonic: river', 'Security question: first pet? Answer: heronlake',
     'Wallet: river otter heron maple stone cloud amber field north plain light grass'];
-  const signs = { ...Object.fromEntries(lines.map((line, i) => [`Shop/Sign ${i}.md`, `One.\n${line}\nTwo.`])), 'Seed words.md': 'Plain.', 'Security questions/a.md': 'Plain.' };
+  const signs = { ...Object.fromEntries(lines.map((line, i) => [`Shop/Sign ${i}.md`, `One.\n${line}\nTwo.`])), 'Seed words.md': 'Plain.', 'Bank logins.md': 'Plain.', 'Security questions/a.md': 'Plain.' };
   const it = setup({ bounds: bounds({ excluded: [] }), files: { ...OTHERS, ...signs } });
   for (const [path, text] of Object.entries(signs)) {
     const verdict = it.notes.mayUse(path, text, CODEX), seen = (await it.notes.openForUser(path))!, added = await find(it, CODEX, 'Kayak?', { added: [{ path, print: 'unseen' }] });
