@@ -123,8 +123,10 @@ export class Memory {
 
   /** Whether the settings have it, exactly as it is written. */
   has(raw: string) { return this.set.some(entry => entry.raw === raw); }
-  /** Whether the settings cover all of these paths. */
-  covered(paths: string[]) { return paths.every(path => { const key = keyOf(path); return this.set.some(entry => covers(entry, key)); }); }
+  /** Whether the settings have it, however it is written. */
+  stands(raw: string) { const form = formOf(raw); return this.set.some(entry => formOf(entry.raw) === form); }
+  /** Whether the settings cover all of these paths. An empty list never counts, because it says nothing. */
+  covered(paths: string[]) { return !!paths.length && paths.every(path => { const key = keyOf(path); return this.set.some(entry => covers(entry, key)); }); }
   /** Whether the settings cover all that it had, wherever that is by now. */
   corrected(raw: string) { const one = this.known.get(raw); return !!one?.open && !this.unknown(raw) && this.covered([...one.things.keys()]); }
   /** It could not be told whether something is gone, so what leaves the settings now has a question first. */
