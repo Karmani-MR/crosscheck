@@ -272,11 +272,11 @@ test('After closing, no agent is saved or removed', t => {
   assert.deepEqual(s.local(), before);
 });
 
-test('One run at a time, and an answer that is no list of changes changes nothing', async t => {
+test('One run at a time per agent, and an answer that is no list of changes changes nothing', async t => {
   const s = setup(t, () => 'Done! I changed Monday.'), id = s.on();
   const plans = [1, 2].map(() => value(s.agents.prepare({ agent: id, task: 'x', notes: [monday] })));
   value(s.agents.run(plans[0]!));
-  refused(s.agents.run(plans[1]!), /Another agent is working/);
+  refused(s.agents.run(plans[1]!), /This agent is working/);
   refused(s.agents.saveAgent({ ...s.draft, name: 'B' }, id), /Stop it first/);
   await s.begun(); s.release(); await s.over();
   assert.equal(s.last().state, 'failed');

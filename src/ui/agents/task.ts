@@ -107,27 +107,30 @@ export class TaskPane extends Pane {
     this.register(() => { window.clearTimeout(this.timer); this.behind.stop(); });
   }
 
-  draw({ agents, where, runs }: AgentsView) {
+  draw({ agents, where, runs, most }: AgentsView) {
     const agent = agents.find(a => a.id === this.id);
     if (!agent) return false;
     const changed = JSON.stringify(agent) !== JSON.stringify(this.agent);
     this.agent = agent;
     fill(this.tools, agent, () => this.drawTools(agent));
     this.where.setText(where + ' · Codex, ' + (agent.model || 'default model'));
-    const active = runs.find(live);
-    fill(this.busy, active?.id, () => {
-      if (!active) return;
-      this.busy.createSpan({ text: active.agent + ' is working. You can prepare this task, but only one run can start at a time.' });
-      if (active.agentId !== this.id) button(this.busy, { text: 'Open run', cls: 'crosscheck-text', action: 'open-live', run: () => this.desk.go({ kind: 'run', id: active.id }) });
+    const working = runs.filter(live), own = working.find(r => r.agentId === this.id), full = working.length >= most;
+    fill(this.busy, [working.map(r => r.id), own?.id, full], () => {
+      if (!working.length) return;
+      this.busy.createSpan({ text: own ? own.agent + ' is working. You can prepare its next task, and run it when this run ends.'
+        : full ? most + ' agents are working, the most at once. You can prepare this task and run it when one ends.'
+          : working.map(r => r.agent).join(', ') + (working.length === 1 ? ' is working.' : ' are working.') + ' This agent can run at the same time.' });
+      const other = working.find(r => r !== own);
+      if (!own && other) button(this.busy, { text: 'Open run', cls: 'crosscheck-text', action: 'open-live', run: () => this.desk.go({ kind: 'run', id: other.id }) });
     });
-    this.busy.toggle(!!active);
+    this.busy.toggle(!!working.length);
     const history = JSON.stringify(runs.filter(r => r.agentId === this.id).map(r => [r.id, r.state, r.version, r.leftOut]));
     if (changed || history !== this.history) {
       this.history = history;
       this.settled(runs);
       this.refresh();
     }
-    this.start.disabled = !!active || !this.plan;
+    this.start.disabled = !!own || full || !this.plan;
     return true;
   }
 

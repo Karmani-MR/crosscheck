@@ -56,7 +56,7 @@ export function section(parent: HTMLElement, text: string) {
   } };
 }
 
-export const BLOCKED = 'Review now. Approve, leave out or undo when the current run ends.';
+export const BLOCKED = 'Review now. Approve, leave out or undo when no agent is working.';
 
 export class Progress extends Component {
   private row: HTMLElement;

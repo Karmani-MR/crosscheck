@@ -10,7 +10,7 @@ export interface Agents {
   get(): AgentsView;
   /** Called after any change. Returns a function that unsubscribes. */
   subscribe(changed: () => void): () => void;
-  /** For this vault on this computer only. Turning it off stops a run, and nothing is applied after that. Runs are shown again when it is back on. */
+  /** For this vault on this computer only. Turning it off stops every run, and nothing is applied after that. Runs are shown again when it is back on. */
   turnOn(on: boolean): Result;
 
   /** Folders that can be chosen. The gate refuses hidden, protected and ambiguous ones. */
@@ -37,7 +37,8 @@ export interface Agents {
   /** Keeps one run out of every later task, or takes it back. Nothing else about it changes. To send none with one task only, call `prepare` without `earlier`. */
   keepOut(run: string, out: boolean): Result;
   /**
-   * Only for the very plan that was on screen, and once. Refused if a note, its permissions, one behind an earlier message in it, the agent or Codex's path has changed since. One run at a time.
+   * Only for the very plan that was on screen, and once. Refused if a note, its permissions, one behind an earlier message in it, the agent or Codex's path has changed since.
+   * Up to `AgentsView.most` agents work at once, one run each. Also refused while notes are being changed, and when a running agent has one of its notes to change.
    * All of that is watched until right before Codex starts. If something changed by then, nothing is sent and the run ends as 'failed', which `message` explains.
    */
   run(plan: Plan): Result<string>;
@@ -81,6 +82,8 @@ export interface AgentsView {
   where: string;
   /** The longest a run can take. */
   seconds: number;
+  /** How many agents can work at once. */
+  most: number;
   agents: AgentView[];
   /** Newest first, earlier sessions included. */
   runs: AgentRun[];

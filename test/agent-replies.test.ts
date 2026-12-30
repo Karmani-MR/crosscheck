@@ -889,7 +889,7 @@ test('Nothing is asked before the press, with or without earlier messages', asyn
   const plan = planned(s, id, [runId]);
   s.next(() => reply());
   value(s.agents.run(plan));
-  refused(s.agents.run(plan), /Another agent is working/);
+  refused(s.agents.run(plan), /This text was already used/);
   await s.begun(); s.release(); await s.over();
   refused(s.agents.run(plan), /already used/);
   assert.equal(s.asked(), 2);

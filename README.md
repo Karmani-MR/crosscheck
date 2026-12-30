@@ -144,7 +144,7 @@ This is a pilot:
 
 If an agent was changed in another tab, an older form says so, and its first **Save** writes nothing. It lists which folder rights would change and whether the agent would be turned on or off, and offers **Load the saved version** or **Save anyway**, which replaces the whole saved agent with what is in the form, instructions included. An out-of-date draft from a closed tab is not loaded by itself: the form offers **Open older draft**.
 
-An agent runs only when you press run, one at a time, for up to ten minutes. There are no schedules. A run takes up to 32 notes of 128 KB each, 512 KB together. It can make at most 24 changes, one per note. An agent has up to 32 folders, and cannot make folders.
+An agent runs only when you press run, for up to ten minutes. Up to three agents can work at once, one run each; two of them never have the same note to change. There are no schedules. A run takes up to 32 notes of 128 KB each, 512 KB together. It can make at most 24 changes, one per note. An agent has up to 32 folders, and cannot make folders.
 
 ### Describe an agent
 

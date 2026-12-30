@@ -24,7 +24,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   private place?: Place;
   private from?: HTMLElement;
   private scroll = 0;
-  private active?: string;
+  private running: string[] = [];
 
   constructor(leaf: WorkspaceLeaf, readonly agents: Agents, readonly drafts: AgentDrafts, readonly models: Desk['models'], private chats: () => void, readonly help?: Desk['help']) { super(leaf); }
   getViewType() { return AGENTS_VIEW; }
@@ -72,7 +72,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     }
     this.frame.scrollTop = 0;
     const pane = this.panes.get(keyOf(this.place));
-    if (pane instanceof ThreadPane) { pane.open(target); return; }
+    if (pane instanceof ThreadPane) { pane.open(target, this.place.compose); return; }
     pane?.shown();
     pane?.focus();
   }
@@ -89,15 +89,13 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
       if (view.problem) box.createDiv({ cls: 'crosscheck-error', text: view.problem });
     });
     if (!view.on) { this.overview.pause(); return; }
-    const previous = this.active && view.runs.find(r => r.id === this.active);
-    this.active = view.runs.find(live)?.id;
+    const over = view.runs.filter(r => this.running.includes(r.id) && !live(r));
+    this.running = view.runs.filter(live).map(r => r.id);
     const problems = [view.problem, ...view.historyProblems].filter(Boolean);
     fill(this.problems, problems, () => { for (const text of problems) this.problems.createDiv({ cls: 'crosscheck-error crosscheck-desk-problem', text }); });
     this.arrange(view);
     this.hold();
-    if (previous && !live(previous)) {
-      this.say(`${previous.agent}: ${RUN_STATES[previous.state]}. ${previous.message}`);
-    }
+    if (over.length) this.say(over.map(r => `${r.agent}: ${RUN_STATES[r.state]}. ${r.message}`).join(' '));
   }
 
   private arrange(view: AgentsView) {

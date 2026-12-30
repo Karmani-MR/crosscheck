@@ -5,6 +5,7 @@ import { CHANGE_SCHEMA, parseReply, type Control, type Entry, type FileGate, typ
 import { covers, folderOf, joinPath, TOP } from '../agent-files/guard';
 import { notSent, safePath, vaultProblem } from '../agent-files/permission';
 import { expectedFor } from '../agent-files/send-check';
+import { fold } from '../agent-files/guard';
 import { countHidden, hiddenCharacters } from '../hidden';
 import { codex } from '../providers/codex';
 import { isModelName, type Outcome } from '../providers/types';
@@ -19,6 +20,8 @@ import { firstRefusal, type LastCheck } from './last-check';
 import type { Result } from './store';
 
 const RUN_SECONDS = 600;
+/** Agents that can work at the same time. Each is a Codex of its own. */
+export const MOST_AT_ONCE = 3;
 const LONGEST = { name: 60, job: 300, instructions: 20000, task: 20000 };
 /** A reply is asked to be short. A longer one is kept up to here. */
 const LONGEST_REPLY = 20000;
@@ -65,7 +68,7 @@ const no = (message: string): { ok: false; message: string } => ({ ok: false, me
 const why = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /**
- * Runs one agent at a time: Codex gets a text and gives back a reply and a list of changes, and the file gate alone touches the notes.
+ * Runs up to MOST_AT_ONCE agents, one run each: Codex gets a text and gives back a reply and a list of changes, and the file gate alone touches the notes, one run at a time.
  * Codex runs exactly as for a chat, with its tools off, in an empty folder.
  */
 export class AgentRuns implements Agents {
@@ -81,7 +84,12 @@ export class AgentRuns implements Agents {
   private receipts = new Map<string, Receipt>();
   /** Only a plan made here can be run, and only once. */
   private plans = new WeakMap<Plan, Job>();
-  private active?: Active;
+  /** The runs that are not over, by their ID. */
+  private live = new Map<string, Active>();
+  /** The last place in the line of those that wait to change notes. */
+  private queue: Promise<void> = Promise.resolve();
+  /** Set while a run changes notes. */
+  private writing = false;
   /** Set while an approval or an undo is under way. */
   private acting?: AbortController;
   /** Set while an AI writes a draft of an agent. */
@@ -114,7 +122,7 @@ export class AgentRuns implements Agents {
     if (this.around.closed()) return no(CLOSED);
     if (on && this.on) return ok(undefined);
     this.problem = '';
-    if (!on) { this.on = false; this.active?.control.abort(); this.acting?.abort(); this.drafting?.abort(); }
+    if (!on) { this.on = false; this.live.forEach(a => a.control.abort()); this.acting?.abort(); this.drafting?.abort(); }
     else if (!this.gate) this.open();
     if (!this.problem && this.file) {
       try { this.keep(this.agents, on); this.on = on; }
@@ -178,7 +186,7 @@ export class AgentRuns implements Agents {
     if (this.around.closed()) return no(CLOSED);
     if (!this.on || !gate) return no(OFF);
     if (id !== undefined && !before) return no('This agent was removed.');
-    if (before && this.active?.run.agentId === id) return no('This agent is working. Stop it first.');
+    if (before && this.working(before.id)) return no('This agent is working. Stop it first.');
     const name = draft.name.trim().replace(/\s+/g, ' '), job = draft.job.trim().replace(/\s+/g, ' '), instructions = draft.instructions.trim(), model = draft.model.trim();
     if (!name) return no('Give the agent a name.');
     for (const [part, text] of Object.entries({ name, job, instructions })) {
@@ -206,7 +214,7 @@ export class AgentRuns implements Agents {
 
   removeAgent(id: string): Result {
     if (this.around.closed()) return no(CLOSED);
-    if (this.active?.run.agentId === id) return no('This agent is working. Stop it first.');
+    if (this.working(id)) return no('This agent is working. Stop it first.');
     if (!this.agent(id)) return ok(undefined);
     try { this.keep(this.agents.filter(a => a.id !== id)); } catch (error) { return no(`The agent could not be removed. ${why(error)}`); }
     this.saves.delete(id);
@@ -269,10 +277,16 @@ export class AgentRuns implements Agents {
     const job = this.plans.get(plan), { gate, log } = this;
     if (this.around.closed()) return no(CLOSED);
     if (!this.on || !gate || !log) return no(OFF);
-    if (this.active) return no('Another agent is working. Wait for it or stop it first.');
-    if (this.acting) return no('Notes are being changed. Try again in a moment.');
+    if (this.acting || this.writing) return no('Notes are being changed. Try again in a moment.');
     if (this.drafting) return no('An AI is writing a draft of an agent. Wait for it or stop it first.');
     if (!job) return no('This text was already used. Look at the new one first.');
+    // Refused before the plan is used up, so the same text can be run later.
+    if (this.live.size >= MOST_AT_ONCE) return no(`${MOST_AT_ONCE} agents are working, which is the most at once. Wait for one or stop one first.`);
+    if (this.working(job.agent.id)) return no('This agent is working. Wait for it or stop it first.');
+    const clash = this.clash(job.preview);
+    if (clash) return no(clash);
+    // Room for the records of the running ones too, which are not written yet.
+    const all = { ...job.preview, files: [...[...this.live.values()].flatMap(a => a.job.preview.files), ...job.preview.files] };
     this.plans.delete(plan);
     const { agent } = job, control = new AbortController();
     if (!this.allowed(agent)) return no(`${CHANGED} Look at the text again.`);
@@ -283,7 +297,7 @@ export class AgentRuns implements Agents {
       watched = gate.watch(job.preview, job.expected);
       const earlier = this.recheck(job, gate, watched);
       if (!earlier) return no(changedSince(job));
-      if (!gate.hasRoom(job.preview)) return no(NO_ROOM);
+      if (!gate.hasRoom(all)) return no(NO_ROOM);
       took = earlier.texts.map(e => e.run);
       gone = earlier.gone;
       from = this.origin(job.preview, earlier.from);
@@ -296,7 +310,7 @@ export class AgentRuns implements Agents {
     catch (error) { return no(`The run could not be recorded, so it was not started. ${why(error)}`); }
     this.runs = [...this.runs, run];
     const active: Active = { run, job, control, activity: '', written: [] };
-    this.active = active;
+    this.live.set(run.id, active);
     this.emit();
     void this.work(active, gate, watched, gone);
     return ok(run.id);
@@ -349,16 +363,38 @@ export class AgentRuns implements Agents {
   holdForDraft(control: AbortController): Result<() => void> {
     if (this.around.closed()) return no(CLOSED);
     if (!this.on) return no(OFF);
-    if (this.active) return no('An agent is working. Wait for it or stop it first.');
+    if (this.live.size) return no('An agent is working. Wait for it or stop it first.');
     if (this.drafting) return no('Another draft is being written. Wait for it or stop it first.');
     this.drafting = control;
     return ok(() => { if (this.drafting === control) this.drafting = undefined; });
   }
 
   stop(id: string) {
-    if (this.active?.run.id !== id) return;
-    this.active.control.abort();
+    const active = this.live.get(id);
+    if (!active) return;
+    active.control.abort();
     this.emit();
+  }
+
+  private working(agent: string) { return [...this.live.values()].some(a => a.run.agentId === agent); }
+
+  /** Why this run can't start beside the running ones: two runs never have the same note to change. */
+  private clash({ files }: Preview) {
+    const mine = new Set(files.filter(f => f.edit).map(f => fold(f.path)));
+    for (const { run, job } of this.live.values()) {
+      const same = job.preview.files.find(f => f.edit && mine.has(fold(f.path)));
+      if (same) return `${run.agent} is working and may change ${safePath(same.path)}. Wait for it or stop it first.`;
+    }
+    return '';
+  }
+
+  /** The turn to change notes: the gate does one thing to the files at a time. Call what it gives when done. After Stop it comes at once, only to end. */
+  private async turnToWrite(signal: AbortSignal) {
+    let done!: () => void;
+    const mine = new Promise<void>(resolve => { done = resolve; }), before = this.queue;
+    this.queue = before.then(() => mine);
+    await this.ready(before, signal);
+    return done;
   }
 
   /** Lets the connector catch up before the start. What it says if it fails could hold words of a note, so that is not kept. */
@@ -389,16 +425,32 @@ export class AgentRuns implements Agents {
     clearTimeout(due);
     // The next start calls it interrupted.
     if (this.around.closed()) return;
-    const end = (stage: SavedRun['stage'], message = '') => { Object.assign(run, { stage, message }); this.active = undefined; this.keepLog(); this.emit(); };
+    const end = (stage: SavedRun['stage'], message = '') => { Object.assign(run, { stage, message }); this.live.delete(run.id); this.keepLog(); this.emit(); };
     if (control.signal.aborted) return end('stopped', `You stopped this run. ${UNCHANGED}.`);
     if (outcome.status !== 'answered') return end('failed', `${outcome.message.replace(/[^.!?]$/, '$&.')} ${UNCHANGED}.`);
     if (!this.allowed(agent)) return end('failed', `The agent or its settings changed while it worked, so its answer was not used. ${UNCHANGED}.`);
     // Without a sound reply nothing in the answer is used. With one, the gate still decides on the changes alone, from the same answer.
+    let reply: string;
+    try { reply = visible(parseReply(outcome.text)); }
+    catch (error) { return end('failed', `${why(error)} ${UNCHANGED}.`); }
+    // Until it is its turn, the record still says 'working': a crash now changed nothing.
+    active.activity = 'Waiting for another agent to finish writing';
+    if (this.writing) this.emit();
+    const done = await this.turnToWrite(control.signal);
     try {
-      const reply = visible(parseReply(outcome.text));
-      run.reply = cut(reply, LONGEST_REPLY);
-      if (run.reply !== reply) run.replyLength = reply.length;
-    } catch (error) { return end('failed', `${why(error)} ${UNCHANGED}.`); }
+      if (this.around.closed()) return;
+      if (control.signal.aborted) return end('stopped', `You stopped this run. ${UNCHANGED}.`);
+      if (!this.allowed(agent)) return end('failed', `The agent or its settings changed while it worked, so its answer was not used. ${UNCHANGED}.`);
+      this.writing = true;
+      try { await this.write(active, gate, outcome.text, reply, end); }
+      finally { this.writing = false; }
+    } finally { done(); }
+  }
+
+  private async write(active: Active, gate: FileGate, raw: string, reply: string, end: (stage: SavedRun['stage'], message?: string) => void) {
+    const { run, job, control } = active, { agent, preview } = job;
+    run.reply = cut(reply, LONGEST_REPLY);
+    if (run.reply !== reply) run.replyLength = reply.length;
     run.stage = 'changing';
     active.activity = '';
     // Without this record a run cut off now would be taken for one that changed nothing.
@@ -409,7 +461,7 @@ export class AgentRuns implements Agents {
     }
     this.emit();
     try {
-      const receipt = await gate.apply(preview, outcome.text, {
+      const receipt = await gate.apply(preview, raw, {
         ...this.control(agent, control.signal), runId: run.id, changed: path => { active.written.push(path); this.emit(); },
       });
       if (this.around.closed()) return;
@@ -467,7 +519,7 @@ export class AgentRuns implements Agents {
   private omitted(agent: Agent, asked: string[], look: Look): EarlierMessage[] {
     const omitted: EarlierMessage[] = [];
     let good = 0;
-    for (const run of this.runs.filter(r => r.agentId === agent.id && r !== this.active?.run && !keptOut(r)).sort((a, b) => b.started - a.started)) {
+    for (const run of this.runs.filter(r => r.agentId === agent.id && !this.live.has(r.id) && !keptOut(r)).sort((a, b) => b.started - a.started)) {
       const { problem, changed } = this.outcome(agent, run, look);
       if (!problem) good++;
       else if (!asked.includes(run.id)) omitted.push({ ...leftOut(run, problem, changed), at: null });
@@ -495,7 +547,7 @@ export class AgentRuns implements Agents {
       }
       return seen;
     };
-    const runs = this.runs.filter(r => r.agentId === agent.id && r !== this.active?.run);
+    const runs = this.runs.filter(r => r.agentId === agent.id && !this.live.has(r.id));
     const seen = (path: string) => { const now = note(path); return !now || 'refused' in now ? NOWHERE : now; };
     return { gone: new Set(), folders: new Map(), names: new Map(), watched, note, own, fresh: new Freshness(runs, this.receipts, seen, own, run => unclear(run, this.receipts.get(run.id))) };
   }
@@ -518,7 +570,7 @@ export class AgentRuns implements Agents {
 
   /** Why a run may not go into a new task of its agent now, whatever the user says. Empty if it may: then every folder and note behind it is known, still the same, and open to this agent and the AI. */
   private mayNotGo(agent: Agent, run: SavedRun, look: Look): string {
-    if (this.active?.run === run) return 'this run is still working.';
+    if (this.live.has(run.id)) return 'this run is still working.';
     if (keptOut(run)) return 'you keep this message out.';
     if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
     const closed = run.from.find(folder => !this.reads(agent, folder, look.folders));
@@ -653,7 +705,7 @@ export class AgentRuns implements Agents {
     const { gate } = this, receipt = this.receipts.get(id);
     if (this.around.closed()) return no(CLOSED);
     if (!this.on || !gate) return no(OFF);
-    if (this.active || this.acting) return no('Notes are being changed. Try again in a moment.');
+    if (this.live.size || this.acting) return no('Notes are being changed. Try again in a moment.');
     if (!receipt) return no('There is no record of changes for this run.');
     if (versionOf(receipt) !== version || (change !== undefined && !receipt.entries[change])) return no('This run changed just now. Look at it again.');
     const { signal } = this.acting = new AbortController();
@@ -696,7 +748,7 @@ export class AgentRuns implements Agents {
     this.view = {
       on: this.on, problem: this.problem,
       historyProblems: [...new Set([...gate?.historyProblems ?? [], gate?.propertyProblem ?? '', this.logProblem])].filter(Boolean),
-      adds: codex.adds, where: codex.where, seconds: RUN_SECONDS,
+      adds: codex.adds, where: codex.where, seconds: RUN_SECONDS, most: MOST_AT_ONCE,
       agents: this.agents.map(({ id, name, job, instructions, model, enabled, grants, ...agent }) => ({
         id, version: this.saves.get(id) ?? 0, name, job, instructions, model, enabled, folders: grants.map(({ path, edit, create, scope }) => ({ path, edit, create, ...(scope && { whole: true as const }) })),
         problem: this.cannot({ id, name, job, instructions, model, enabled, grants, ...agent }),
@@ -706,7 +758,7 @@ export class AgentRuns implements Agents {
   }
 
   private show(run: SavedRun): AgentRun {
-    const active = this.active?.run.id === run.id ? this.active : undefined;
+    const active = this.live.get(run.id);
     const receipt = active ? undefined : this.receipts.get(run.id), entries = receipt?.entries ?? [];
     const waits = entries.some(e => e.state === 'held'), noteChanges = active ? run.stage === 'changing' ? 'unknown' : 'none' : changed(run, receipt);
     const spoke = run.reply || lost(run);

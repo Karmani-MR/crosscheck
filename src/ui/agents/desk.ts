@@ -6,7 +6,7 @@ import type { Voice } from '../../voice/voice';
 import type { Owned } from './owned';
 
 /** What is open beside the list. `id` is an agent, or a run. */
-export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run' | 'archive'; id: string }
+export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run' | 'archive'; id: string; /** For a task: go to the box for the next one. */ compose?: boolean }
 
 /** Typed but not used yet. Kept when the tab closes, until Obsidian does. */
 export interface TaskDraft {

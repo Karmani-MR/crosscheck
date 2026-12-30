@@ -1,4 +1,4 @@
-import type { AgentRun, AgentsView } from '../../app/agents-contract';
+import type { AgentRun, AgentsView, AgentView } from '../../app/agents-contract';
 import { Row, Rows, button, fill, named } from '../dom';
 import { Pane, type Desk, type Place } from './desk';
 import { BLOCKED, Progress, RUN_STATES, icon, live, owner, runDetails, section, statusOf, taskTitle, when } from './progress';
@@ -34,7 +34,7 @@ function page<T extends Past | Shown>(desk: Desk, group: ReturnType<typeof secti
 export class Overview extends Pane {
   private title: HTMLElement;
   private running: HTMLElement;
-  private progress: Progress;
+  private lines: Rows<{ run: AgentRun; seconds: number }>;
   private notice: HTMLElement;
   private people;
   private empty: HTMLElement;
@@ -69,8 +69,9 @@ export class Overview extends Pane {
     this.empty = this.el.createDiv({ cls: 'crosscheck-section' });
     this.empty.createEl('h2', { text: 'Give a job once, then run it when you need it' });
     this.empty.createDiv({ text: 'Choose New agent to get started. An agent gets a task and the notes you choose. It changes them without asking about each step. You see every line it changed and can undo it. Moves, deletions and removed lines wait for you.' });
-    this.running = section(this.el, 'Running now').el;
-    this.progress = this.addChild(new Progress(this.running, desk, true));
+    const running = section(this.el, 'Running now');
+    this.running = running.el;
+    this.lines = this.addChild(new Rows<{ run: AgentRun; seconds: number }>(running.body, item => item.run.id, () => new Running(desk)));
     const needs = section(this.el, 'Needs you');
     const waiting = this.addChild(new Rows<Shown>(needs.body, item => item.run.id + ':' + item.index, () => new Waiting(desk, this.actions)));
     this.waiting = page(desk, needs, waiting, 4, 'more-waiting');
@@ -98,7 +99,7 @@ export class Overview extends Pane {
     window.clearTimeout(this.settle);
     this.settle = undefined;
     this.pending = false;
-    this.progress.pause();
+    this.lines.set([]);
     this.actions.cards.clear();
   }
 
@@ -133,7 +134,7 @@ export class Overview extends Pane {
   private rememberFocus() {
     const { doc } = this.el, focused = doc.activeElement;
     if (!focused || !this.el.contains(focused)) return;
-    const row = focused.closest<HTMLElement>('.crosscheck-pending, .crosscheck-past, .crosscheck-running, .crosscheck-person');
+    const row = focused.closest<HTMLElement>('.crosscheck-pending, .crosscheck-past, .crosscheck-live-row, .crosscheck-person');
     const place = row?.find('[data-place]')?.dataset.place;
     const group = row?.parentElement, slot = group && row ? Array.from(group.children).indexOf(row) : -1;
     return () => {
@@ -148,7 +149,7 @@ export class Overview extends Pane {
   draw(view: AgentsView) {
     if (this.release || this.settle !== undefined) { this.pending = true; return true; }
     const restore = this.rememberFocus();
-    const active = view.runs.find(live), blocked = !!active;
+    const working = view.runs.filter(live), blocked = !!working.length;
     const held: Shown[] = [], finished: Past[] = [];
     for (const run of view.runs) {
       if (live(run)) continue;
@@ -160,13 +161,14 @@ export class Overview extends Pane {
     }
     this.empty.toggle(!view.agents.length);
     this.running.toggle(blocked);
-    this.progress.draw(active, view.seconds);
+    // The one that started first stays on top, so a new run does not move the Stop under the pointer.
+    this.lines.set([...working].reverse().map(run => ({ run, seconds: view.seconds })));
     this.waiting(held);
     this.notice.toggle(blocked && !!(held.length || finished.some(r => r.run.changes.some(c => c.canUndo))));
     this.history(finished);
     this.people.show(view.agents.length);
     const agents = new Map<string, PersonInfo>(view.agents.map(a => [a.id, {
-      id: a.id, name: a.name, job: a.problem || a.job, status: statusOf(a), archived: false,
+      id: a.id, name: a.name, job: a.problem || a.job, status: statusOf(a), archived: false, agent: a,
     }]));
     for (const run of view.runs) {
       const id = owner(run);
@@ -180,8 +182,13 @@ export class Overview extends Pane {
     const past: PersonInfo[] = [], people: PersonInfo[] = [];
     for (const person of agents.values()) {
       const count = counts.get(person.id);
-      const states = [active && owner(active) === person.id && RUN_STATES[active.state], count && 'Needs you ' + count];
-      person.status = states.filter(Boolean).join(' · ') || person.status;
+      const run = working.find(r => owner(r) === person.id);
+      // Newest first, so this is how the last one ended. Turned off and unavailable say more than that.
+      const last = view.runs.find(r => owner(r) === person.id);
+      const states = [run && (run.stopping ? 'Stopping' : [RUN_STATES[run.state], run.activity].filter(Boolean).join(': ')), count && 'Needs you ' + count];
+      person.status = states.filter(Boolean).join(' · ')
+        || (last && person.status === 'Idle' ? (last.state === 'done' ? 'Finished' : RUN_STATES[last.state]) + ' · ' + when(last.startedAt, true) : person.status);
+      person.run = run;
       (person.archived ? past : people).push(person);
     }
     this.agents.set(people);
@@ -264,21 +271,39 @@ class Finished extends Row<Past> {
     });
     if (this.undo) {
       lock(this.undo, blocked);
-      this.undo.setAttr('aria-description', blocked ? 'Available when the current run ends.' : '');
-      this.undo.lastElementChild!.setText(blocked ? 'Undo after the current run' : 'Undo run');
+      this.undo.setAttr('aria-description', blocked ? 'Available when no agent is working.' : '');
+      this.undo.lastElementChild!.setText(blocked ? 'Undo when no agent works' : 'Undo run');
     }
   }
 }
 
-interface PersonInfo { id: string; name: string; job: string; status: string; archived: boolean }
+class Running extends Row<{ run: AgentRun; seconds: number }> {
+  readonly el = createDiv({ cls: 'crosscheck-live-row' });
+  private progress?: Progress;
+  constructor(private desk: Desk) { super(); }
 
+  draw({ run, seconds }: { run: AgentRun; seconds: number }) {
+    this.progress ??= this.addChild(new Progress(this.el, this.desk, true));
+    this.progress.draw(run, seconds);
+  }
+}
+
+interface PersonInfo { id: string; name: string; job: string; status: string; archived: boolean; agent?: AgentView; run?: AgentRun }
+
+/** One agent: what it is doing, and the ways to open it, give it a task or stop it. Nothing here sends anything. */
 class Person extends Row<PersonInfo> {
   readonly el = createDiv({ cls: 'crosscheck-agent-line crosscheck-person' });
   private link = button(this.el, { text: '', cls: 'crosscheck-row-link', action: 'prepare', run: () => this.desk.go(this.place) });
+  private task = button(this.el, { text: 'New task', cls: 'crosscheck-quiet', action: 'compose', run: () => this.desk.go({ ...this.place, compose: true }) });
+  private stop = button(this.el, { text: 'Stop', cls: 'crosscheck-quiet', action: 'stop-agent', run: () => {
+    if (this.run && !this.run.stopping) this.desk.agents.stop(this.run.id);
+  } });
   private place!: Place;
+  private run?: AgentRun;
   constructor(private desk: Desk) { super(); }
-  draw({ id, name, job, status, archived }: PersonInfo) {
+  draw({ id, name, job, status, archived, agent, run }: PersonInfo) {
     this.place = { kind: archived ? 'archive' : 'task', id };
+    this.run = run;
     this.link.dataset.place = this.place.kind + ':' + id;
     fill(this.link, [name, job, status], () => {
       icon(this.link, archived ? 'archive' : 'bot');
@@ -288,5 +313,10 @@ class Person extends Row<PersonInfo> {
       this.link.createSpan({ cls: 'crosscheck-agent-time', text: status });
       icon(this.link, 'chevron-right');
     });
+    this.task.toggle(!run && !!agent && !agent.problem);
+    named(this.task, 'New task for ' + name);
+    this.stop.toggle(!!run);
+    this.stop.setAttr('aria-disabled', String(!!run?.stopping));
+    named(this.stop, 'Stop ' + name);
   }
 }

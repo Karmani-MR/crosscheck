@@ -545,8 +545,9 @@
 .crosscheck-running .crosscheck-icon { color: var(--text-accent); }
 .crosscheck-running .crosscheck-elapsed { color: var(--text-normal); margin-inline-end: 8px; font-size: var(--font-ui-small); }
 .crosscheck-blocked { margin: 6px 0 0 26px; }
+.crosscheck-live-row + .crosscheck-live-row { margin-top: 8px; }
 .crosscheck-past > .crosscheck-button { min-width: 78px; }
-.crosscheck-person .crosscheck-agent-time { max-width: 35%; }
+.crosscheck-person .crosscheck-agent-time { max-width: 45%; overflow-wrap: anywhere; text-align: end; }
 .crosscheck-person .crosscheck-row-link > .crosscheck-icon { color: var(--text-muted); }
 .crosscheck-clean .lucide-circle-alert { color: var(--color-orange); }
 @container crosscheck (max-width: 560px) {

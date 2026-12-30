@@ -94,8 +94,15 @@ export class ThreadPane extends Pane {
 
   focus() { this.title.focus({ preventScroll: true }); }
 
-  open(target?: string) {
+  /** With `compose`, at the box for the next task, where its text is checked before it can run. */
+  open(target?: string, compose = false) {
     this.task?.shown();
+    if (compose && this.task) {
+      this.task.focus();
+      this.task.el.scrollIntoView({ block: 'start' });
+      this.desk.hold();
+      return;
+    }
     const turns = this.list.findAll('[data-turn]');
     const last = target ?? turns.at(-1)?.dataset.turn;
     if (last) this.jump(last);
