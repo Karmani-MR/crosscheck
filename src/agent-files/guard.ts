@@ -41,16 +41,27 @@ function stamp(s: BigIntStats) {
 /** The part of a stamp that stays when the file is written to. A copy or a file saved in its place has another. */
 export const fileOf = (stamp: string) => stamp.split(':').slice(0, 3).join(':');
 
+/** Crosscheck's saved answers, and instruction files for AI tools. */
+export function reserved(name: string) {
+  const key = fold(name);
+  return key === 'crosscheck answers' ||
+    /^(?:agents?|claude|gemini|skills?|copilot|codex|cursor|windsurf|clinerules)(?:\..+|[ _-]+(?:instructions?|guide|rules|override|local|final|v\d+))?(?:[ _-]+(?:\(?copy\)?|\(?\d+\)?))*\.md$/.test(key) ||
+    /\.(?:instructions?|agent|prompt|chatmode)(?:\..+)?\.md$/.test(key);
+}
+
+/** A protected folder from the settings, in the form paths are compared in. */
+export function protectedKey(raw: string) {
+  const parts = raw.replace(/\\/g, '/').split('/').map(s => s.trim()).filter(Boolean);
+  check(parts.every(s => s !== '.' && s !== '..'), 'Check the protected folder settings.');
+  return fold(parts.join('/'));
+}
+
 function component(name: string) {
   check(typeof name === 'string' && name.length > 0 && Buffer.byteLength(name) <= 200 &&
     /^[\p{L}\p{N}\p{Sc}\p{Extended_Pictographic}()_¿¡-][\p{L}\p{M}\p{N}\p{Sc}\p{Extended_Pictographic} &!,()'’+%_.=;@–—“”，。、¿¡-]*$/u.test(name) && !/[ .]$/.test(name) &&
     !name.includes('..') && !/%[a-f0-9]{2}/i.test(name) && name.normalize('NFKC') === name.replace(/，/g, ','),
     'Use an unambiguous visible name.');
-  const key = fold(name);
-  check(key !== 'crosscheck answers' &&
-    !/^(?:agents?|claude|gemini|skills?|copilot|codex|cursor|windsurf|clinerules)(?:\..+|[ _-]+(?:instructions?|guide|rules|override|local|final|v\d+))?(?:[ _-]+(?:\(?copy\)?|\(?\d+\)?))*\.md$/.test(key) &&
-    !/\.(?:instructions?|agent|prompt|chatmode)(?:\..+)?\.md$/.test(key),
-    'This name is reserved for configuration or instructions.');
+  check(!reserved(name), 'This name is reserved for configuration or instructions.');
 }
 
 export function noteName(name: string) {
@@ -89,9 +100,7 @@ export class Guard {
   private allowed(path: string) {
     const key = fold(path);
     for (const raw of this.excluded()) {
-      const parts = raw.replace(/\\/g, '/').split('/').map(s => s.trim()).filter(Boolean);
-      check(parts.every(s => s !== '.' && s !== '..'), 'Check the protected folder settings.');
-      const prefix = fold(parts.join('/'));
+      const prefix = protectedKey(raw);
       check(prefix && key !== prefix && !key.startsWith(prefix + '/'), 'That path is protected.');
     }
   }
