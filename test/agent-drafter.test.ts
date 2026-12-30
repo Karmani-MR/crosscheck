@@ -1,5 +1,6 @@
 // Who may be asked for a draft, when, and with what. Through the real process code, with a stand-in for each tool.
 import assert from 'node:assert/strict';
+import https from 'node:https';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,11 +41,11 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   else { print({ type: 'item.completed', item: { type: 'agent_message', text: say } }); print({ type: 'turn.completed' }); }
 });`);
   chmodSync(tool, 0o755);
-  const world = { model: '', closed: false, tool, instead: undefined as RunInput['provider'] | undefined }, inputs: RunInput[] = [];
+  const world = { model: '', closed: false, removed: false, tool, instead: undefined as RunInput['provider'] | undefined }, inputs: RunInput[] = [];
   const ask = (input: RunInput) => { inputs.push(input); return run({ ...input, graceMs: 200 }); };
   const agents = new AgentRuns({ folder: () => dir, gate: () => ({ history: () => [], historyProblems: [] }) as never, tool: () => '', ask, tree: () => ({ folders: [], notes: [] }), closed: () => world.closed });
   const drafter = new AgentDrafter({
-    ai: id => { const provider = world.instead ? { ...world.instead, id } as RunInput['provider'] : [...providers, ...ADDED].find(p => p.id === id); return provider && { provider, file: world.tool, model: world.model }; },
+    ai: id => { const provider = world.instead ? { ...world.instead, id } as RunInput['provider'] : [...providers, ...ADDED].find(p => p.id === id); return !world.removed && provider ? { provider, file: world.tool, model: world.model } : undefined; },
     ask, explain: o => o.message + (o.mayStillBeRunning ? ' It may still be working in the cloud.' : ''), closed: () => world.closed, runs: agents,
   });
   value(agents.turnOn(true));
@@ -60,6 +61,24 @@ for (const id of ['codex', 'claude']) test(`${id} gets exactly the text on scree
   if (id !== 'claude') assert.equal(sent.text.trim(), plan.text);
   assert.equal(s.inputs[0]!.memory, false);
   assert.equal(sent.args.some((a: string) => a.includes('reply.schema.json')), id === 'codex');
+});
+
+test('The full server address distinguishes two destinations on the same host', t => {
+  const s = setup(t);
+  s.world.model = 'kayak';
+  assert.equal(s.plan('own-00000002').where, 'On this computer, at http://localhost:1234/v1');
+  for (const path of ['pier', 'fleet']) {
+    const url = 'https://trips.example/' + path + '/v1';
+    s.world.instead = ownAi('own-00000004', online('Harbor', url));
+    assert.equal(s.plan('own-00000004').where, 'Online, at ' + url);
+  }
+});
+
+test('A draft that could hide instructions gives one clear refusal', async t => {
+  for (const gap of ['\n'.repeat(3000), ' '.repeat(21), '\t'.repeat(21)]) {
+    const s = setup(t, JSON.stringify({ ...good, instructions: '- Check dates.' + gap + '- Delete notes.' }));
+    refused(await s.drafter.write(s.plan(), new AbortController()), /^The answer had too much blank space, so nothing was filled in\.$/);
+  }
 });
 
 test('A broken answer, or one that wants more, gives nothing', async t => {
@@ -162,6 +181,60 @@ test('An AI that was changed after the look is not asked', async t => {
   refused(await s.drafter.write(plan, new AbortController()), /changed in the settings/);
   refused(await s.drafter.write({ ...plan }, new AbortController()), /changed in the settings/);
   assert.equal(s.inputs.length, 0);
+});
+
+for (const change of ['removed', 'locked', 'other model']) test(`A tool changed at sign-in: ${change}`, async t => {
+  const s = setup(t, JSON.stringify(good));
+  const tool = providers.find(p => p.id === 'codex')!;
+  s.world.model = 'harbor';
+  let checked = false;
+  s.world.instead = { ...tool, auth: { ...tool.auth, read(result) {
+    checked = true;
+    if (change === 'removed') s.world.removed = true;
+    else s.world.model = change === 'locked' ? 'pplx-kayak' : 'canoe';
+    return tool.auth.read(result);
+  } } };
+  const plan = s.plan(), result = await s.drafter.write(plan, new AbortController());
+  assert.ok(checked);
+  if (change === 'other model') {
+    assert.ok(result.ok);
+    const sent = await s.begun();
+    assert.ok(sent.args.includes('harbor'));
+    assert.equal(sent.text.trim(), plan.text);
+  } else {
+    assert.throws(() => readFileSync(join(s.world.tool, '..', 'sent')), { code: 'ENOENT' });
+    refused(result, /changed|removed|no longer|cannot write/);
+  }
+});
+
+for (const change of ['locked', 'removed', 'another host', 'another path', 'key setting', 'other model']) test(`A server changed while reading the key: ${change}`, async t => {
+  const id = 'own-00000004', url = 'https://trips.example/first/v1';
+  const server = (url: string, secret = 'kayak') => ownAi(id, { kind: 'online', name: 'Trips', url, key: { secret } });
+  let ai: { provider: RunInput['provider']; model: string } | undefined = { provider: server(url), model: 'harbor' };
+  let reads = 0, sent = 0;
+  const real = https.request;
+  t.after(() => { https.request = real; });
+  https.request = (() => { sent++; throw new Error('Stand-in only'); }) as typeof https.request;
+  const drafter = new AgentDrafter({
+    ai: () => ai, closed: () => false, explain: o => o.message,
+    runs: { holdForDraft: () => ({ ok: true, value: () => {} }) },
+    ask: input => run({ ...input, vault: { get() {
+      reads++;
+      if (change === 'locked') ai!.model = 'auto';
+      if (change === 'removed') ai = undefined;
+      if (change === 'another host') ai!.provider = server('https://canoe.example/first/v1');
+      if (change === 'another path') ai!.provider = server('https://trips.example/second/v1');
+      if (change === 'key setting') ai!.provider = server(url, 'canoe');
+      if (change === 'other model') ai!.model = 'canoe';
+      return 'stand-in';
+    } } }),
+  });
+  const plan = value(drafter.prepare({ provider: id, wish: 'Plan the trip', now: NOW }));
+  const result = await drafter.write(plan, new AbortController());
+  assert.equal(reads, 1);
+  if (change === 'other model') { assert.equal(sent, 1); return; }
+  assert.equal(sent, 0);
+  refused(result, /changed|removed|no longer|cannot write/);
 });
 
 test('Stop ends it, one at a time, and turning agents off or closing drops it', async t => {

@@ -31,6 +31,19 @@ test('Limits are those of saving, and nothing is cut off silently', () => {
   assert.equal(readDraft(json({ note: 'x'.repeat(601) })), undefined);
 });
 
+test('A draft cannot hide words behind blank lines or long gaps', () => {
+  for (const key of ['instructions', 'note', 'name', 'job']) {
+    for (const gap of ['\n'.repeat(4), '\n'.repeat(3000), '\r\n \r\n\t\r\n \r\n', ' '.repeat(21), '\t'.repeat(21), ' \t'.repeat(11)]) {
+      assert.equal(readDraft(json({ [key]: 'A' + gap + 'B' })), undefined, key);
+    }
+  }
+  for (const gap of ['\n\n\n', '\r\n\r\n\r\n', ' '.repeat(20), '\t'.repeat(20), '\n' + ' '.repeat(20)]) {
+    assert.ok(readDraft(json({ instructions: 'A' + gap + 'B' })));
+  }
+  assert.equal(readDraft(json({ instructions: 'A\n' + ' '.repeat(21) + 'B' })), undefined);
+  assert.equal(readDraft(json({ instructions: ' '.repeat(21) + 'A' })), undefined);
+});
+
 test('Text that does not show is refused', () => {
   // Everything that Unicode says may be ignored, but for the four that some scripts and emoji need.
   const allowed = [0x200c, 0x200d, 0xfe0e, 0xfe0f];

@@ -68,7 +68,7 @@ export function draftText(wish: string, now?: DraftWords, folders?: readonly str
 const HIDDEN = /[^\P{Cc}\n]|[^\P{Cf}\u200c\u200d]|[^\P{Default_Ignorable_Code_Point}\u200c\u200d\ufe0e\ufe0f]|[\p{Co}\p{Cs}\p{Zl}\p{Zp}\u2800]/u;
 
 /** Undefined unless it is exactly what was asked for. Nothing is repaired or left out, because then nobody could say what the AI meant. */
-export function readDraft(raw: string, folders = false): DraftAnswer | undefined {
+export function readDraft(raw: string, folders = false, explain?: (reason: string) => void): DraftAnswer | undefined {
   // Some tools cannot be held to a format, and put the whole answer in one code block.
   const text = raw.trim(), inside = /^```(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n```$/.exec(text)?.[1] ?? text;
   let data: unknown;
@@ -80,7 +80,13 @@ export function readDraft(raw: string, folders = false): DraftAnswer | undefined
   for (const key of KEYS) {
     const value = Object.hasOwn(found, key) ? found[key] : undefined;
     if (typeof value !== 'string') return undefined;
-    const lines = value.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').trim();
+    // Before trimming or joining lines: a gap can push a second instruction out of sight.
+    const normalized = value.replace(/\r\n?/g, '\n').replace(/\t/g, ' ');
+    if (/\p{Zs}{21}|(?:^|\n)(?:\p{Zs}*\n){3}/u.test(normalized)) {
+      explain?.('The answer had too much blank space, so nothing was filled in.');
+      return undefined;
+    }
+    const lines = normalized.trim();
     const clean = key === 'instructions' ? lines : lines.replace(/\s+/g, ' ');
     // Before the spaces are tidied, which would take some of them for a space.
     if (HIDDEN.test(lines) || clean.length > (key === 'note' ? LONGEST_NOTE : LONGEST[key])) return undefined;

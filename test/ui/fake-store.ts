@@ -301,7 +301,7 @@ export class FakeStore implements Store {
   async saveOwn(setup: OwnSetup, model: string, id = 'own-00000001'): Promise<Result<string>> {
     this.calls.push(['saveOwn', setup, model, id]);
     if (this.refuse) return no(this.refuse);
-    const made = provider(id, `${setup.name} (added)`, 'unknown', 'Found. Not tested with a question yet.', { signInCommand: '', installUrl: '', where: setup.kind === 'online' ? `Online, at ${new URL(setup.url).host}` : 'On this computer', limits: 'Crosscheck cannot limit it.', modelUse: 'needed', memory: undefined, model, own: setup });
+    const made = provider(id, `${setup.name} (added)`, 'unknown', 'Found. Not tested with a question yet.', { signInCommand: '', installUrl: '', where: setup.kind === 'program' ? 'On this computer' : `${setup.kind === 'online' ? 'Online' : 'On this computer'}, at ${setup.url}`, limits: 'Crosscheck cannot limit it.', modelUse: 'needed', memory: undefined, model, own: setup });
     this.providers = this.providers.some(p => p.id === id) ? this.providers.map(p => p.id === id ? made : p) : [...this.providers, made];
     this.emit();
     return ok(id);

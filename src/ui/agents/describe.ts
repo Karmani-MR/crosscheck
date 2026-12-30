@@ -110,6 +110,8 @@ export class Describe extends Component {
   private missing = '';
   /** The ID of the AI named on Ask, or empty. Undefined before it was drawn. */
   private onAsk?: string;
+  /** A press can last longer than the pause after a change. */
+  private revision = 0;
   private control?: AbortController;
   private closed = false;
   private pending?: Entry;
@@ -164,7 +166,7 @@ export class Describe extends Component {
     this.asked = field.createSpan();
     this.text = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'wish' } });
     this.text.value = wish.text;
-    this.text.addEventListener('input', () => { this.wrong(''); this.draw(); });
+    this.text.addEventListener('input', () => { this.wrong(''); this.draw('edit'); });
     this.examples = el.createDiv({ cls: 'crosscheck-describe-examples' });
     this.examples.createDiv({ cls: 'crosscheck-faint', text: 'Or start from an example and change it:' });
     for (const [name, words] of EXAMPLES) {
@@ -174,13 +176,13 @@ export class Describe extends Component {
     const who = el.createEl('label', { cls: 'crosscheck-field crosscheck-describe-ai' });
     who.createSpan({ text: 'AI that writes the draft' });
     this.ai = who.createEl('select', { cls: 'dropdown', attr: { 'data-field': 'draft-ai' } });
-    this.ai.addEventListener('change', () => { wish.provider = this.onAsk = this.ai.value; this.wrong(''); this.draw(); });
+    this.ai.addEventListener('change', () => { wish.provider = this.ai.value; this.wrong(''); this.draw('choose'); });
     this.others = el.createDiv({ cls: 'crosscheck-faint', attr: { 'data-others': '' } });
     this.fix = el.createDiv();
     const tick = el.createEl('label', { cls: 'crosscheck-tick' });
     // Off in every new tab. It is a choice about this one conversation, not a setting.
     this.names = tick.createEl('input', { type: 'checkbox', attr: { 'data-field': 'folder-names' } });
-    this.names.addEventListener('change', () => { this.look(); this.wrong(''); this.draw(); });
+    this.names.addEventListener('change', () => { this.look(); this.wrong(''); this.draw('edit'); });
     const about = tick.createDiv();
     about.createDiv({ text: 'Let the AI see folder names' });
     about.createDiv({ cls: 'crosscheck-faint', text: 'It sees where each one is in this vault, such as Bookings/Archive, and can suggest some. You add each one yourself.' });
@@ -190,13 +192,25 @@ export class Describe extends Component {
       this.openText(this.showText.getAttribute('aria-expanded') !== 'true');
       this.draw();
     } });
-    this.openText(false);
+    this.openText(true);
     // Not a text field, which could not mark a character that does not show.
     this.exact = el.createDiv({ cls: 'crosscheck-exact-text', attr: { role: 'region', tabindex: '0' } });
     named(this.exact, 'The exact text');
     this.error = el.createDiv({ cls: 'crosscheck-error' });
     const actions = el.createDiv({ cls: 'crosscheck-actions' });
     this.ask = button(actions, { text: 'Ask', cls: 'crosscheck-main', action: 'ask-draft', run: () => { void this.send(); } });
+    let down = -1, pointer = -1, space = -1;
+    const begin = () => performance.now() - (this.since.get(this.ask) ?? -SETTLE) < SETTLE ? -1 : this.revision;
+    this.ask.addEventListener('pointerdown', e => { down = begin(); pointer = e.pointerId; });
+    this.ask.addEventListener('pointercancel', () => { down = -1; });
+    this.ask.addEventListener('click', e => {
+      if (!e.detail) return; // Keyboard and assistive technology.
+      const valid = e.detail === 1 && down === this.revision && (!('pointerId' in e) || e.pointerId === pointer);
+      down = -1;
+      if (!valid) { e.preventDefault(); e.stopImmediatePropagation(); }
+    }, true);
+    this.ask.addEventListener('keydown', e => { if (e.key === ' ' && !e.repeat) space = begin(); });
+    this.ask.addEventListener('keyup', e => { if (e.key === ' ' && space !== this.revision) e.preventDefault(); });
     this.mic = this.addChild(new Mic({ voice: help.voice, say: message => desk.say(message), isReading: () => false }, actions, {
       about: this, began: () => this.wrong(''), visible: () => this.mic.visible(), words: text => this.said(text),
     }));
@@ -246,14 +260,14 @@ export class Describe extends Component {
   focus() { this.text.focus(); }
 
   /** For the form to call when anything in its draft changed: typed, a folder added by hand, or another draft loaded. */
-  changed() { if (!this.closed) this.draw(); }
+  changed() { if (!this.closed) this.draw('edit'); }
 
   private words(): DraftWords { const { name, job, instructions } = this.form.draft(); return { name, job, instructions }; }
 
-  private write(text: string) {
+  private write(text: string, from: 'edit' | 'speech' = 'edit') {
     this.text.value = text;
     this.wrong('');
-    this.draw();
+    this.draw(from);
   }
 
   private hold(...buttons: Element[]) { for (const b of buttons) this.since.set(b, performance.now()); }
@@ -272,14 +286,14 @@ export class Describe extends Component {
     if (was && text.doc.activeElement === text) {
       // The user may be in the middle of a word, so the cursor, a selection and every space stay as they are.
       const { scrollTop, selectionStart, selectionEnd, selectionDirection } = text;
-      this.write(`${was} ${words}`);
+      this.write(`${was} ${words}`, 'speech');
       text.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
       text.scrollTop = scrollTop;
       return;
     }
     // Cancel is gone by now, and leaves the focus nowhere.
     const { activeElement, body } = text.doc, free = activeElement === body || this.mic.button.parentElement!.contains(activeElement);
-    this.write(add(was));
+    this.write(add(was), 'speech');
     if (free && this.mic.visible() && inFront(this.el)) text.focus();
   }
 
@@ -315,7 +329,7 @@ export class Describe extends Component {
   }
   private foreign() { const words = this.words(); return [...new Set(PARTS.flatMap(p => namesIn(words[p], this.notHis)))]; }
   /** The same AI with another address or model is another one. */
-  private receiver(plan: DraftPlan) { return JSON.stringify([this.chosen()?.id, plan.where, plan.model]); }
+  private receiver(plan: DraftPlan) { return JSON.stringify([plan.destination, plan.model]); }
   /** Those in the form that this AI has not been sent before. */
   private news(plan: DraftPlan) { const seen = this.seen.get(this.receiver(plan)); return this.foreign().filter(name => !seen?.has(name)); }
 
@@ -336,16 +350,15 @@ export class Describe extends Component {
   }
 
   /** Runs at every key, so the text on screen is always the one that would go out. */
-  private draw() {
+  private draw(from?: 'edit' | 'choose' | 'speech') {
     const { providers } = this.help.store.get(), chosen = this.chosen();
     const words = this.words(), filled = PARTS.some(p => words[p].trim());
     const offered = this.offered(), missing = chosen ? '' : this.whyNone(), others = providers.map(p => this.help.drafter.noDrafts(p.id)).filter(Boolean).join(' ');
     // The button below moves.
     if (missing !== this.missing) { this.hold(this.ask); if (missing) this.desk.say(missing); }
     this.missing = missing;
-    // Not his own choice in the list, so a press may still be meant for the one before.
-    const id = chosen?.id ?? '';
-    if (this.onAsk !== undefined && this.onAsk !== id) this.hold(this.ask);
+    const id = chosen?.id ?? '', before = this.plan, drawn = this.onAsk !== undefined;
+    const other = drawn && this.onAsk !== id;
     this.onAsk = id;
     const { text, folders } = this, last = this.earlier();
     // Messages without an answer in the form come back to the box if the tab closes.
@@ -372,6 +385,13 @@ export class Describe extends Component {
     fill(this.unseen, unseen, () => { for (const [part, found] of unseen) this.unseen.createDiv({ text: `In the form, ${part} ${part.endsWith('s') ? 'have' : 'has'} characters that do not show: ${found}.` }); });
 
     const made = this.prepare(), plan = this.plan = made.ok ? made.value : undefined, problem = this.problem = made.ok ? '' : made.message, hidden = hiddenIn(plan?.text ?? '');
+    // Compare with the previous drawing, before a notification can erase the difference.
+    const moved = other || !!(before && plan && before.destination !== plan.destination);
+    const model = !!(before && plan && before.model !== plan.model);
+    const wordsChanged = before?.text !== plan?.text;
+    if (moved || model || wordsChanged) this.revision++;
+    const changed = from !== 'choose' && (moved || model || from === 'speech' || (!from && drawn && wordsChanged));
+    if (changed && plan) this.openText(true);
     const names = this.foreign(), notAll = !!plan && this.mayMiss(plan);
     fill(this.sent, [missing, notAll, plan && { ...plan, text: '' }, problem, filled, blank, folders?.length, !!last, hidden], () => {
       if (missing) return;
@@ -401,6 +421,14 @@ export class Describe extends Component {
     this.drawAsk();
     this.drawChoice();
     this.drawOffers();
+    if (changed) {
+      if (plan) {
+        const what = moved ? 'The AI or its settings changed.' : model ? 'The model changed.' : from === 'speech' ? 'What you said was added.' : 'What is sent changed just now.';
+        this.wrong(`${what} Check the exact text, then ask again.`);
+      }
+      this.hold(this.ask);
+    }
+    return changed;
   }
 
   private drawAsk() {
@@ -418,13 +446,11 @@ export class Describe extends Component {
   private async send() {
     if (this.control) return;
     if (this.mic.busy) { this.wrong('Finish talking first. What you said is still being written down.'); return; }
-    const shown = JSON.stringify(this.plan);
     this.look();
-    this.draw();
+    const changed = this.draw();
     const { plan, text } = this, chosen = this.chosen();
     if (this.missing) { this.desk.say(this.missing); return; }
     if (!plan) { this.wrong(this.problem); if (!text.value.trim()) text.focus(); return; }
-    if (JSON.stringify(plan) !== shown) { this.wrong('What is sent changed just now. Check it, then ask again.'); this.hold(this.ask); return; }
     if (chosen && !usable(chosen)) { this.wrong(chosen.message); return; }
     const news = this.news(plan), to = this.receiver(plan), key = JSON.stringify([to, news]);
     if (news.length && this.shown !== key) {
@@ -437,6 +463,7 @@ export class Describe extends Component {
       return;
     }
 
+    if (changed) return;
     if (this.held) {
       this.say(this.held, 'This answer was not used.');
       this.held = undefined;

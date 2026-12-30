@@ -475,7 +475,7 @@ try {
     await o.shot(`ui-add-online-${safe ? 'safe' : 'unsafe'}-${look}`, again);
     await field('env').fill('FAR_KEY');
     await form.getByRole('button', { name: 'Save' }).click();
-    await mine.getByText('Online, at api.openai.com').waitFor();
+    await mine.getByText('Online, at https://api.openai.com/v1').waitFor();
     assert.deepEqual((await calls('saveOwn')).at(-1)[1], { kind: 'online', name: 'OpenAI', url: 'https://api.openai.com/v1', key: { env: 'FAR_KEY' } });
     await mine.getByRole('button', { name: 'Remove' }).click();
     await mine.getByRole('button', { name: 'Remove it?' }).click();

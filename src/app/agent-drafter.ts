@@ -17,6 +17,8 @@ export interface Drafter {
 /** `folders` only if the user lets the AI see their names. Without it, an answer that names folders is refused. */
 export interface DraftAsk { provider: string; wish: string; now: DraftWords; folders?: readonly string[]; last?: Exchange }
 export interface DraftPlan {
+  /** A comparison key, not for display. Includes the address and key setting, never the key itself. */
+  readonly destination: string;
   /** The complete text that is sent. */
   readonly text: string;
   /** Who gets it, where that is, what is sent besides the text, and what Crosscheck cannot prevent. */
@@ -67,7 +69,8 @@ export class AgentDrafter implements Drafter {
     if (folders && tooManyFolders(folders)) return no(`This vault has too many folders to send all their names: ${folders.length.toLocaleString('en')}. At most ${MOST_FOLDER_NAMES.count} names and ${MOST_FOLDER_NAMES.characters.toLocaleString('en')} characters can go. Turn off "Let the AI see folder names", and choose the folders yourself.`);
     const { provider } = ai, model = provider.model === 'none' ? '' : ai.model, problem = modelProblem(provider, model);
     if (problem) return no(problem);
-    const { name, where, adds, limits } = provider, plan: DraftPlan = { text: draftText(wish, now, folders, last), name, where, adds, limits, model };
+    const destination = JSON.stringify([provider, ai.file]);
+    const { name, where, adds, limits } = provider, plan: DraftPlan = { text: draftText(wish, now, folders, last), name, where, adds, limits, model, destination };
     this.plans.set(plan, { id, ai: JSON.stringify(ai), folders: !!folders });
     return { ok: true, value: plan };
   }
@@ -83,12 +86,20 @@ export class AgentDrafter implements Drafter {
       const outcome = await around.ask({
         provider: ai.provider, prompt: plan.text, schema: draftSchema(made!.folders), model: plan.model || undefined, memory: false, file: ai.file,
         timeoutSeconds: DRAFT_SECONDS, signal: control.signal,
+        // Sign-in and reading a key can take time. Keep the approved model, not a new one.
+        stillAllowed: () => {
+          const now = around.ai(made!.id);
+          if (!now || JSON.stringify([now.provider, now.file]) !== plan.destination || noDrafts(now))
+            return 'This AI changed or can no longer write drafts. Nothing was sent. Check the settings before asking again.';
+        },
       });
       if (around.closed()) return no('Crosscheck is closing.');
       // An answer can win over a Stop that came just before it. It is dropped all the same.
       if (control.signal.aborted) return no(outcome.status !== 'answered' && outcome.mayStillBeRunning ? around.explain(outcome) : 'You stopped it. Nothing was filled in.');
-      if (outcome.status !== 'answered') return no(`${around.explain(outcome).replace(/[^.!?]$/, '$&.')} Nothing was filled in.`);
-      const reply = readDraft(outcome.text, made!.folders);
+      if (outcome.status !== 'answered') return no(outcome.notSent ? outcome.message : `${around.explain(outcome).replace(/[^.!?]$/, '$&.')} Nothing was filled in.`);
+      let reason = '';
+      const reply = readDraft(outcome.text, made!.folders, message => { reason = message; });
+      if (reason) return no(reason);
       return reply ? { ok: true, value: reply } : no(`${plan.name} did not answer in the form it was asked for, so nothing was filled in. What you wrote is still here. Ask again, or choose another AI.`);
     } finally { held.value(); }
   }

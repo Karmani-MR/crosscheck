@@ -45,7 +45,7 @@ const all = [
 /** The model of each added AI. Without one here, it is one that may write drafts. */
 const models: Record<string, string> = {};
 /** The same AI at another address, as after a change in the settings. The page hears of it only by `tell`. */
-const move = (id: `own-${string}`, url: string) => { all[all.findIndex(p => p.id === id)] = ownAi(id, { kind: 'online', name: 'Router', url, key: { env: 'KEY' } }); };
+const move = (id: `own-${string}`, url: string, env = 'KEY') => { all[all.findIndex(p => p.id === id)] = ownAi(id, { kind: 'online', name: 'Router', url, key: { env } }); };
 const providers = all.map(p => ({ ...p, state: 'signed-in', message: '', signInCommand: 'sign in', modelUse: p.model, model: '', file: '' }));
 const store = { get: () => ({ providers, settings }), subscribe, checkProvider: async () => {}, models: async () => [] };
 

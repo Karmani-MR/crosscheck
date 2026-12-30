@@ -8,7 +8,7 @@ import { isModelName, type FailureReason, type Model, type Outcome, type Provide
 import { RUN_FOLDER, type Leftovers } from './leftovers';
 import { NO_CONTACT, type Vault } from './key';
 import { envFor, host, locate, runnable, type Host } from './locate';
-import { exec, signalTree, start, unlessStopped } from './process';
+import { exec, refusal, signalTree, start, unlessStopped } from './process';
 import { askServer, reachServer } from './server';
 import { MAX_ANSWER, tidy } from './text';
 
@@ -25,6 +25,8 @@ export interface RunInput {
   timeoutSeconds: number;
   /** Aborting it stops the run. */
   signal?: AbortSignal;
+  /** Asked right before the text leaves, with nothing waited for in between. Undefined means go. A text is the sentence that says why not. */
+  stillAllowed?(): string | undefined;
   onEvent?(event: ProviderEvent): void;
   leftovers?: Leftovers;
   /** Where Obsidian keeps keys, if it does so safely. */
@@ -101,7 +103,7 @@ export async function run(input: RunInput): Promise<Outcome> {
 
   const problem = modelProblem(provider, input.model);
   if (problem) return early('failed', problem);
-  if (provider.kind === 'server') return askServer(provider, input.prompt, input.model!, input.timeoutSeconds, input.vault, signal);
+  if (provider.kind === 'server') return askServer(provider, input.prompt, input.model!, input.timeoutSeconds, input.vault, signal, input.stillAllowed);
   let file: string;
   if (provider.kind === 'program') {
     file = provider.file;
@@ -135,8 +137,10 @@ export async function run(input: RunInput): Promise<Outcome> {
       if (schemaFile) await writeFile(schemaFile, JSON.stringify(input.schema));
       args = provider.args({ model: input.model, timeoutSeconds: input.timeoutSeconds, memory: input.memory, schemaFile });
     }
-    // Nothing may be waited for between this check and the start.
+    // Nothing may be waited for between these checks and the start.
     if (signal?.aborted) return early('stopped', TOO_EARLY);
+    const refused = refusal(input.stillAllowed);
+    if (refused !== undefined) return { status: 'failed', message: refused, notSent: true, partial: '', mayStillBeRunning: false };
     return await supervise(input, { file, args, env, cwd, folder, out });
   }
   catch (error) { return early('failed', `${provider.name} could not start. ${tidy(String(error))}`); }
