@@ -113,6 +113,11 @@ test('an added AI is locked off by its address, its model or for being a program
   const id = 'own-1a2b3c4d', path = 'Shop/Rain policy.md', model = 'llama3', address = 'http://localhost:11434/v1';
   const cases: [string, ReturnType<Rules['about']>, string | undefined, boolean][] = [
     ['a local server', { address }, model, true],
+    ['an encoded provider host', { address: 'https://api.%70erplexity.ai/v1' }, model, false],
+    ['an encoded provider behind a gateway', { address: 'https://proxy.example/%2570erplexity/v1' }, model, false],
+    ['a normal encoded path', { address: 'https://example.invalid/a%20b' }, model, true],
+    ...['model-router', 'azure/model-router', 'auto-router', 'auto/x', 'auto@x'].map(name =>
+      [name, { address }, name, false] as [string, { address: string }, string, boolean]),
     ['a server that takes no model name', { address: 'http://127.0.0.1:1234' }, '', false],
     ...['openrouter/auto', ' OpenRouter/auto-beta', 'openrouter/fusion', '@preset/mine', 'openai/gpt-4@Preset/email-copywriter', 'openai/gpt-4:ONLINE', 'example/model:free:online', 'Auto', ' auto ', 'auto:free', 'x/auto', 'openrouter:auto', 'switchpoint/router', 'Switchpoint/Router:free', 'router', 'router:free', 'x:router'].map(name => [`the model name "${name}"`, { address: 'https://openrouter.ai/api/v1' }, name, false] as [string, { address: string }, string, boolean]),
     ['a name that only begins like it', { address: 'https://openrouter.ai/api/v1' }, 'example/autocoder', true],

@@ -113,6 +113,7 @@ const LOCKED: [string, string, string][] = [
   ['perplexity', '', TOOLS], ['own-00000001', '', 'limit what this program does'],
   ['own-00000003', 'example', TOOLS], ['own-00000005', 'example', TOOLS],
   ...['Sonar', 'example/pplx-7b', 'perplexity'].map((model): [string, string, string] => ['own-00000002', model, TOOLS]),
+  ...['model-router', 'azure/model-router', 'auto-router', 'auto/x', 'auto@x'].map((model): [string, string, string] => ['own-00000004', model, MODEL]),
   ...['perplexity/sonar-pro', 'r1-1776', 'r1_1776', 'r11776', 'perplexity/sonar:online'].map((model): [string, string, string] => ['own-00000004', model, TOOLS]),
   ...['', ' ', 'openrouter/auto', 'openrouter/auto-code', '@preset/x', 'openai/gpt-4@preset/x', 'openai/gpt-5:online', 'auto', 'Auto', 'auto:free', 'x/auto', 'openrouter:auto', 'switchpoint/router', 'router', 'router:free', 'x:router']
     .map((model): [string, string, string] => ['own-00000004', model, MODEL]),
