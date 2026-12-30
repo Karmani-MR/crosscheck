@@ -45,20 +45,26 @@ export type Look = 'stop' | 'talk';
 export type PressAction = 'finish' | 'start' | 'redraw' | 'ignore';
 
 /**
- * Decides a press by what the pointer or key went down on, never by what the button shows when it is let go.
- * A press that began on Stop can only stop. Any second press within `gap` ms of the last one does nothing, across state changes.
+ * Decides a press. A Stop of this chat's live recording always goes through at once, whatever came before.
+ * Starts are held back only when they are an accident: the second click of a double click, or a press that began on Stop.
+ * A start within `gap` ms after a Stop press is held back too, unless the recording has ended since (Cancel, or the words came back).
  */
 export function pressGate(gap = 300) {
-  let down: Look | undefined, last = -Infinity;
+  let down: Look | undefined, stopped = -Infinity;
   return {
     down(look: Look) { down = look; },
-    decide(now: number, shown: Look, listening: boolean): PressAction {
+    /** A pointer that was let go elsewhere or cancelled leaves nothing behind. */
+    abandon() { down = undefined; },
+    /** The recording ended, so the next deliberate start is not delayed. */
+    ended() { stopped = -Infinity; },
+    decide(now: number, shown: Look, listening: boolean, clicks = 1): PressAction {
       const look = down ?? shown;
       down = undefined;
-      if (now - last < gap) return 'ignore';
-      last = now;
-      if (look === 'stop') return listening ? 'finish' : 'redraw';
-      return listening ? 'redraw' : 'start';
+      if (listening && (look === 'stop' || shown === 'stop')) { stopped = now; return 'finish'; }
+      if (look === 'stop') { stopped = now; return 'redraw'; }
+      if (listening) return 'redraw';
+      if (clicks > 1 || now - stopped < gap) return 'ignore';
+      return 'start';
     },
   };
 }

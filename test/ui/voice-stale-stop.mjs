@@ -89,7 +89,7 @@ for (const mode of ['continuous']) {
       assert.equal(r.counts.closed,1);
       assert.equal(r.owner,false);
       assert.doesNotMatch(r.notices.join(' '),/Voice is off/);
-      assert.ok(r.notices.some(n=>n.includes('Crosscheck turned the microphone off because this chat could not show it. Nothing was written down.')||n.includes('Crosscheck could not update this microphone button. Try it again.')));
+      assert.ok(r.notices.some(n=>n.includes('Crosscheck could not update this microphone button. Try it again.')));
     }else{
       assert.match(r.problem,/could not be checked/);
       if(mode==='control')assert.equal(r.problemInBody,true);

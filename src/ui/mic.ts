@@ -19,15 +19,22 @@ export class Mic extends Component {
 
   constructor(private host: Host, bar: HTMLElement, private speech: Speech) {
     super();
-    this.button = button(bar, { text: '', icon: 'mic', cls: 'crosscheck-mic', run: () => this.press() });
+    this.button = button(bar, { text: '', icon: 'mic', cls: 'crosscheck-mic', run: event => this.press(event) });
     this.button.dataset.cc = 'mic';
     // The look is taken when the press begins, so a redraw between down and up can never turn a Stop into a start.
     const look = (): Look => this.button.hasClass('is-listening') ? 'stop' : 'talk';
     this.button.addEventListener('pointerdown', () => this.gate.down(look()));
-    this.button.addEventListener('keydown', event => { if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) this.gate.down(look()); });
+    this.button.addEventListener('pointercancel', () => this.gate.abandon());
+    this.button.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      // A held key never presses again.
+      if (event.repeat) { event.preventDefault(); return; }
+      this.gate.down(look());
+    });
   }
 
   private gate = pressGate();
+  private wasBusy = false;
 
   onload() {
     // If this chat cannot draw, Voice turns its recording off; the guard says so once, redraws once, then falls back to a plain state.
@@ -63,11 +70,11 @@ export class Mic extends Component {
   /** Every tab that shows this chat can stop or cancel it. */
   private get mine() { return this.host.voice.speech?.about === this.speech.about; }
 
-  private press() {
+  private press(event?: MouseEvent) {
     const { voice } = this.host;
     const listening = this.mine && voice.step === 'listening';
     const shown: Look = this.button.hasClass('is-listening') ? 'stop' : 'talk';
-    const action = this.gate.decide(this.line.win.performance.now(), shown, listening);
+    const action = this.gate.decide(this.line.win.performance.now(), shown, listening, event?.detail ?? 1);
     // A press that began on Stop never starts a recording. The stale look stays until a redraw succeeds; the guard handles a failed one.
     if (action === 'finish') void voice.finish();
     else if (action === 'start') void voice.start(this.speech);
@@ -76,6 +83,8 @@ export class Mic extends Component {
 
   private draw() {
     const { voice } = this.host, step = this.mine ? voice.step : 'idle', listening = step === 'listening';
+    if (this.wasBusy && step === 'idle') this.gate.ended();
+    this.wasBusy = step !== 'idle';
     const problem = this.mine ? voice.problem : undefined;
     const reading = !this.mine && this.host.isReading() ? 'reading' : '';
     fill(this.button, listening, () => { setIcon(this.button.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } }), listening ? 'square' : 'mic'); });
