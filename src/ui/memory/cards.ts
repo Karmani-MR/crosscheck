@@ -23,7 +23,7 @@ export class MemoryCardModal extends Modal {
     const warn = c.createDiv({ cls: 'crosscheck-faint' });
     const error = c.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
     const actions = c.createDiv({ cls: 'modal-button-container' });
-    const approve = button(actions, { text: 'Approve', cls: 'mod-cta', run: () => { void press(); } });
+    const approve = button(actions, { once: true, text: 'Approve', cls: 'mod-cta', run: () => { void press(); } });
     button(actions, { text: 'Cancel', run: () => this.close() });
     const draw = () => {
       const v = this.card.view();
@@ -70,7 +70,7 @@ export class ReapproveModal extends Modal {
         li.createDiv({ text: shownPlain(m.text), attr: { style: SHOWN_STYLE, dir: 'auto' } });
         li.createDiv({ cls: 'crosscheck-faint', text: shownPlain((m as { path?: string }).path ?? ''), attr: { style: SHOWN_STYLE, dir: 'ltr' } });
         li.createDiv({ cls: 'crosscheck-source', text: `Source: ${m.record.source.kind === 'typed' ? 'typed by you' : m.record.source.kind === 'chat' ? 'a chat' : 'a note'}` });
-        button(li, { text: 'Forget', run: () => void openForget(this.app, li, this.book, m.id, m.text, this.deleted, () => { li.remove(); this.done?.(); }) });
+        button(li, { once: true, text: 'Forget', run: () => void openForget(this.app, li, this.book, m.id, m.text, this.deleted, () => { li.remove(); this.done?.(); }) });
       }
     }
     if (!rows.length) return;
@@ -83,11 +83,11 @@ export class ReapproveModal extends Modal {
       if (row.source) li.createDiv({ cls: 'crosscheck-source', text: `Source: ${row.source}` });
       for (const w of row.warnings) li.createDiv({ cls: 'crosscheck-faint', text: w });
       const status = li.createDiv({ cls: 'crosscheck-faint', text: String(row.why ?? '') });
-      if (row.keep) { const keep = row.keep; const k = button(li, { text: 'Keep it', run: () => { k.disabled = true; void keep().then(p => { status.setText(p || 'Kept'); if (p) k.disabled = false; else this.done?.(); }, () => { status.setText('Something went wrong. Nothing was changed.'); k.disabled = false; }); } }); }
-      if (row.forgetId) { const id = row.forgetId; button(li, { text: 'Forget', run: () => void openForget(this.app, li, this.book, id, row.text ?? row.path, this.deleted, () => { li.remove(); this.done?.(); }) }); }
+      if (row.keep) { const keep = row.keep; const k = button(li, { once: true, text: 'Keep it', run: () => { k.disabled = true; void keep().then(p => { status.setText(p || 'Kept'); if (p) k.disabled = false; else this.done?.(); }, () => { status.setText('Something went wrong. Nothing was changed.'); k.disabled = false; }); } }); }
+      if (row.forgetId) { const id = row.forgetId; button(li, { once: true, text: 'Forget', run: () => void openForget(this.app, li, this.book, id, row.text ?? row.path, this.deleted, () => { li.remove(); this.done?.(); }) }); }
       if (!row.approve) continue;
       const run = row.approve;
-      const b = button(li, { text: 'Approve this one', run: () => { b.disabled = true; void run().then(p => { status.setText(p || 'Approved'); if (p) b.disabled = false; else this.done?.(); }, () => { status.setText('Something went wrong. Nothing was changed.'); b.disabled = false; }); } });
+      const b = button(li, { once: true, text: 'Approve this one', run: () => { b.disabled = true; void run().then(p => { status.setText(p || 'Approved'); if (p) b.disabled = false; else this.done?.(); }, () => { status.setText('Something went wrong. Nothing was changed.'); b.disabled = false; }); } });
     }
   }
   onClose() { this.contentEl.empty(); }

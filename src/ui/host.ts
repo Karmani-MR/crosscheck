@@ -20,6 +20,8 @@ export interface Host {
   goTo(id: string): void;
   /** Focus moves on once a proposal is settled, so the next key press works. */
   settled(id: ProposalId): void;
+  /** Opens or folds something without moving what was clicked, so that a second click lands on the same thing. */
+  holdStill(change: () => void): void;
   /** Puts a question back in the composer. Never sends it. */
   askAgain(question: string): void;
   /** Reads an answer aloud, for as long as this view can be seen. False if this computer has no voice. */

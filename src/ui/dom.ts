@@ -73,9 +73,9 @@ export class Markdown extends Component {
   }
 }
 
-interface ButtonOptions { text: string; icon?: string; key?: string; keyName?: string; action?: string; cls?: string; label?: string; run(event: MouseEvent): void }
+interface ButtonOptions { text: string; icon?: string; key?: string; keyName?: string; action?: string; cls?: string; label?: string; once?: boolean; run(event: MouseEvent): void }
 
-export function button(parent: HTMLElement, { text, icon, key, keyName, action, cls, label, run }: ButtonOptions) {
+export function button(parent: HTMLElement, { text, icon, key, keyName, action, cls, label, once, run }: ButtonOptions) {
   const el = parent.createEl('button', { cls: `crosscheck-button ${cls ?? ''}`, attr: { type: 'button' } });
   if (icon) setIcon(el.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } }), icon);
   if (text) el.createSpan({ text });
@@ -85,7 +85,8 @@ export function button(parent: HTMLElement, { text, icon, key, keyName, action, 
   }
   if (action) el.dataset.action = action;
   if (label) el.setAttr('aria-label', label);
-  el.addEventListener('click', run);
+  // `once`, for whatever settles or sends something: the second click of a double click belongs to what was under the first.
+  el.addEventListener('click', event => { if (!once || event.detail <= 1) run(event); });
   // A held Enter would press it again and again, also after it has come to mean something else.
   el.addEventListener('keydown', event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); });
   return el;

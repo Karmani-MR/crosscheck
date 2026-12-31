@@ -24,6 +24,9 @@ export class Thread extends PagePart<PageView> {
     this.empty.toggleClass('is-fresh', fresh);
     // Only rebuilt when it changes, so a focused starter stays focused.
     fill(this.empty, fresh, () => this.drawEmpty(fresh));
+    // The room kept under a folded answer is not needed once there is a newer one.
+    const turns = this.el.lastElementChild as HTMLElement;
+    if (turns.childElementCount !== page.turns.length) turns.style.removeProperty('padding-bottom');
     this.turns.set(page.turns.map(turn => ({ turn, page, running: run?.turn === turn.id, stopping: run?.turn === turn.id && run.stopping })));
   }
 
@@ -67,7 +70,7 @@ class TurnRow extends PagePart<TurnData> {
     this.reader = button(tools, { text: 'Read aloud', icon: 'volume-2', cls: 'crosscheck-quiet', run: event => { void this.read(event.currentTarget as HTMLElement); } });
     this.reader.dataset.cc = 'read';
     this.register(this.host.voice.subscribe(() => this.drawReader()));
-    this.head.addEventListener('click', () => { this.open = !this.open; if (this.data) this.draw(this.data); });
+    this.head.addEventListener('click', () => this.host.holdStill(() => { this.open = !this.open; if (this.data) this.draw(this.data); }));
   }
 
   gone() { this.proposals.gone(); }
@@ -231,14 +234,14 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
       const actions = this.body.createDiv({ cls: 'crosscheck-actions' });
       if (proposal.noDecision) {
         words.createDiv({ cls: 'crosscheck-meta', text: 'This decision is no longer standing.' });
-        button(actions, { text: 'Dismiss', action: 'dismiss', run: () => { void this.settle({ accept: false }); } });
+        button(actions, { once: true, text: 'Dismiss', action: 'dismiss', run: () => { void this.settle({ accept: false }); } });
       } else if (kind === 'challenge') {
-        button(actions, { text: 'Keep', key: 'k', action: 'keep', run: () => { void this.answer('keep'); } });
-        button(actions, { text: 'Reopen', key: 'o', action: 'reopen', run: () => { void this.answer('reopen'); } });
+        button(actions, { once: true, text: 'Keep', key: 'k', action: 'keep', run: () => { void this.answer('keep'); } });
+        button(actions, { once: true, text: 'Reopen', key: 'o', action: 'reopen', run: () => { void this.answer('reopen'); } });
       } else {
-        button(actions, { text: 'Accept', key: 'a', action: 'accept', cls: 'crosscheck-main', run: () => { void this.settle({ accept: true }); } });
-        button(actions, { text: 'Edit', key: 'e', action: 'edit', run: () => this.edit() });
-        button(actions, { text: 'Reject', key: 'r', action: 'reject', run: () => { void this.settle({ accept: false }); } });
+        button(actions, { once: true, text: 'Accept', key: 'a', action: 'accept', cls: 'crosscheck-main', run: () => { void this.settle({ accept: true }); } });
+        button(actions, { once: true, text: 'Edit', key: 'e', action: 'edit', run: () => this.edit() });
+        button(actions, { once: true, text: 'Reject', key: 'r', action: 'reject', run: () => { void this.settle({ accept: false }); } });
       }
     });
   }
@@ -268,8 +271,8 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
       const accept = () => { void this.settle({ accept: true, text: oneLine(input.value) }); };
       const cancel = () => { this.editing = undefined; this.error.hide(); this.show(); this.focus(); };
       const actions = this.body.createDiv({ cls: 'crosscheck-actions' });
-      button(actions, { text: 'Accept this wording', key: 'Enter', keyName: '↵', cls: 'crosscheck-main', run: accept });
-      button(actions, { text: 'Cancel', key: 'Escape', keyName: 'Esc', run: cancel });
+      button(actions, { once: true, text: 'Accept this wording', key: 'Enter', keyName: '↵', cls: 'crosscheck-main', run: accept });
+      button(actions, { once: true, text: 'Cancel', key: 'Escape', keyName: 'Esc', run: cancel });
       input.addEventListener('keydown', event => {
         if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
         event.preventDefault();

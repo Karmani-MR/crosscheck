@@ -239,8 +239,8 @@
 .crosscheck-time { margin-inline-start: auto; font-variant-numeric: tabular-nums; flex: none; }
 .crosscheck-question { align-self: flex-end; max-width: 85%; margin: 0 0 8px; padding: 8px 14px; border-radius: 18px; background: color-mix(in srgb, var(--text-normal) 7%, var(--background-primary)); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .crosscheck-question[hidden] { display: none; }
-.crosscheck-turn:not(.is-open) .crosscheck-question { flex: none; margin-bottom: 4px; padding-block: 4px; color: var(--text-muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
-.crosscheck-turn:not(.is-open) .crosscheck-question[hidden] { display: none; }
+/* Folding changes nothing above the heading, or the heading would move away from under the pointer. */
+.crosscheck-turn:not(.is-open) .crosscheck-question { color: var(--text-muted); }
 .crosscheck-reply { margin-top: 8px; line-height: 1.6; overflow-wrap: anywhere; }
 .crosscheck-reply-tools { display: flex; flex-wrap: wrap; gap: 2px; margin: 6px 0 0 -7px; }
 .crosscheck-view .crosscheck-reply-tools .crosscheck-button { height: 26px; font-size: var(--font-ui-smaller); }
