@@ -169,7 +169,7 @@ export class LiveStore implements Store {
         templateFolders(this.app);
         return obsidianFiles(this.app, history, true, () => [answers()]);
       },
-      tool: () => this.local<Prefs>('provider-codex')?.file ?? '',
+      tool: ai => this.local<Prefs>(`provider-${ai}`)?.file ?? '',
       ask: input => this.ask(input),
       tree: () => {
         const folders: string[] = [], notes: string[] = [];

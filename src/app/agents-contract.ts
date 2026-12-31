@@ -21,6 +21,13 @@ export interface Agents {
   notesOff(agent: string): string;
   /** Exactly the text a run sent. Empty when nothing was sent, or the run is from before Obsidian last started. */
   sentText(run: string): string;
+  /**
+   * Gives an agent another AI or model. Its folders, instructions and history stay, and nothing is run or sent.
+   * As after any change, what still waits in its earlier runs can only be left out, and a waiting handoff is dropped.
+   */
+  switchAi(agent: string, to: { ai: string; model: string }): Result;
+  /** Whether shared memory goes to this agent's AI, as memory words it. Empty when memory can't say. */
+  memoryNote(agent: string): string;
   /** Adds one, or changes the one with this ID. After any change but `enabled`, what still waits in its earlier runs can only be left out. Undo stays. To copy one, save its fields without an ID. */
   saveAgent(draft: AgentDraft, id?: string): Result<string>;
   /** Its runs stay in the history. */
@@ -74,13 +81,24 @@ export interface AgentDraft {
   /** What it is for, in a line. It is sent with the instructions. */
   job: string;
   instructions: string;
-  /** Empty: Codex's own default. */
+  /** Which AI it runs on, one of `AgentsView.ais`. Absent: Codex, or on a change the one it has. */
+  ai?: string;
+  /** Empty: the AI's own default. */
   model: string;
   /** Subfolders are included. `create` needs `edit`. The whole vault is `whole` with the path `.`, and neither counts without the other. */
   folders: { path: string; edit: boolean; create: boolean; whole?: true }[];
   enabled: boolean;
 }
+export interface AgentAi {
+  readonly id: string;
+  readonly name: string;
+  /** What is sent besides `Plan.text`, and where the text goes. Show both beside Run. */
+  readonly adds: string;
+  readonly where: string;
+}
+
 export interface AgentView extends AgentDraft {
+  ai: string;
   id: string;
   /** Counts successful saves while these tabs and drafts exist, including on/off changes. */
   version: number;
@@ -94,9 +112,8 @@ export interface AgentsView {
   problem: string;
   /** Local history that can't be verified. Show each one. */
   historyProblems: string[];
-  /** What is sent besides `Plan.text`, and where the text goes. Show both beside Run. */
-  adds: string;
-  where: string;
+  /** The AIs an agent can run on: only those that can be run with all their tools off. */
+  ais: readonly AgentAi[];
   /** The longest a run can take. */
   seconds: number;
   /** How many agents can work at once. */
@@ -180,6 +197,8 @@ export interface HiddenIn { part: 'task' | 'instructions' | 'role' | 'folder' | 
 
 export interface AgentRun {
   id: string;
+  /** The name of the AI it ran on. */
+  readonly by: string;
   /** Stable across renames. Empty when only a receipt survives. */
   readonly agentId: string;
   /** Names as they were when it ran. */

@@ -8,7 +8,7 @@ The kayak shop and the answers in these pictures are made up. No real AI was ask
 
 A challenge names one of your decisions and gives a reason. The decision turns amber until you keep it or reopen it. Reopening strikes it through, adds it to the open questions and flags whatever rested on it. Nothing is deleted.
 
-That is how chats work: an answer proposes changes, and none is made without your press. [Agents](#agents-pilot) are a separate pilot, off unless you turn it on, in which Codex may change notes in folders you choose.
+That is how chats work: an answer proposes changes, and none is made without your press. [Agents](#agents-pilot) are a separate pilot, off unless you turn it on, in which Codex or Claude may change notes in folders you choose.
 
 ![The same chat after reopening. The decision is struck through, it is listed under Open, and the step that rested on it asks whether it still holds.](images/reopened-dark.png)
 
@@ -123,7 +123,9 @@ Tested with a stand-in program and a stand-in server. `llm` 0.38 was also run on
 
 ## Agents (pilot)
 
-An agent is Codex with a job, instructions and folders you choose. You give it a task and pick notes. Codex sends back a short reply and a list of changes. Crosscheck shows the reply, checks the changes and makes them. Codex is the only AI that agents can use.
+An agent is an AI with a job, instructions and folders you choose. You give it a task and pick notes. The AI sends back a short reply and a list of changes. Crosscheck shows the reply, checks the changes and makes them. Each agent runs on Codex or Claude, the two AIs that Crosscheck can run with all their tools off. In the rest of this section, what is said of Codex holds for Claude too, except where it differs below.
+
+You can switch the AI or model of one agent in the middle of its thread, for example when one plan has run out of use: press the button under its name that says which AI and model it is on. Its thread, instructions and folders stay. A switch sends nothing and runs nothing. The next task is checked again for the new AI, with its own note permissions and memory, so allow it under **Notes for AIs** if it is to receive notes. Earlier messages can go along, and you see each one first; an earlier reply may quote a note or a memory that the first AI had. What still waits for your approval can only be left out after a switch, and a waiting handoff is dropped. A run that failed offers **Switch AI**; nothing is sent again by itself. An AI that is not held to a fixed reply format, such as Claude, is asked for one in words, and an answer that does not match changes nothing. Agents have not been run with a real Claude.
 
 This is a pilot:
 
@@ -150,7 +152,7 @@ An agent runs only when you press run, for up to ten minutes. Up to three agents
 
 A new agent starts with a conversation above the form. Say what the agent should do, typed or spoken, and press **Create with …** (the button names the AI, such as Codex or Claude). There is nothing to copy: the text under the button is what gets sent, and the AI writes the name, job and instructions into the form below. Say what should change, and it writes them again. Check them, change what you like and press **Save**. The AI only writes a draft: it cannot save, turn on or run an agent, or choose its model. An agent you already have is changed in its form, without a conversation.
 
-- Codex, Claude and most AIs you added can write the draft. The agent itself always runs on Codex.
+- Codex, Claude and most AIs you added can write the draft. The agent itself runs on the AI chosen in the form, Codex or Claude.
 - These cannot write drafts, and get nothing you write here: Perplexity, also if you added it by its address or by the name of one of its models, because Crosscheck cannot turn off all of its tools; a program you added, because Crosscheck cannot limit what it does; and an AI you added whose model is not set or is left to somebody else, such as `openrouter/auto`, `@preset/…` or a router, or that adds a web search with `:online`. The page names those you have, and why. Crosscheck cannot recognise Perplexity behind a server whose address and model name do not show it.
 - The AI you use in chats is chosen first or, before your first chat, one that is ready. If the one you use in chats cannot write drafts, or the AI of a draft you reopen cannot any more, no AI is chosen and the page asks you to choose one. Crosscheck never sends your words to another AI by itself.
 - Before you ask, the page names the AI and what it gets: your new message, the name, job and instructions now in the form, your last message with the note the AI wrote to it, and fixed directions. The exact text starts open below the summary and marks characters that do not show. You can scroll through it or close it. Your notes, older messages and other agents are not sent. The tool adds what it adds in a chat, but the memory of Codex and Claude is always off here. An AI you added may have a memory that Crosscheck does not know about.
@@ -218,7 +220,7 @@ Chats and answer files, hidden folders, your template folders, files that instru
 - If Obsidian closes during a run, the run is marked as cut off at the next start. Nothing is resumed or sent again.
 - **Undo** works only while the note has the text the agent left, and is closed in every tab. If you changed the text and put it back, Undo works again, unless Obsidian was cut off in the middle of an Undo of that note. Undo puts back the text. Finder tags and other extended attributes stay on a changed note, but not on a moved note, and a note that Undo has to make again, after a deletion or a move, does not get them back. Undoing a move removes the new copy only if the original is back in its place.
 - A note that an agent deletes, or that Undo removes because the agent made it, goes to your system's trash. If that fails, Obsidian puts it in the vault's `.trash` folder. Undo asks before it removes a note.
-- If you change an agent, or the path of Codex, what still waits in its earlier runs can only be left out. Undo keeps working.
+- If you change an agent, switch its AI, or change the path of that AI, what still waits in its earlier runs can only be left out. Undo keeps working.
 - While agents are off, you cannot see earlier runs or undo them.
 
 ### What agents keep on your computer

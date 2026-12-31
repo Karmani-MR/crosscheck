@@ -27,7 +27,7 @@ export interface FormDraft { version: number; fields: AgentDraft; own?: object }
 export interface Desk {
   app: App;
   agents: Agents;
-  models(): Promise<ModelChoice[]>;
+  models(ai: string): Promise<ModelChoice[]>;
   drafts: AgentDrafts;
   /** What it takes to let an AI write a draft of an agent. */
   help?: { store: Store; voice: Voice; drafter: Drafter };

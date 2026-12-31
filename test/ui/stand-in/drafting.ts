@@ -17,13 +17,13 @@ const state = { on: true, folders: ['Bookings', 'Bookings/Archive', 'Notes', 'Tr
 /** Every change that was asked of the engine, so a test can say that there was none. */
 const calls: string[] = [];
 const agents = {
-  get: () => ({ on: state.on, problem: '', historyProblems: [], adds: '', where: 'On this computer', seconds: 60, most: 3, agents: state.agents, runs: state.runs, handoffs: [] }) as AgentsView,
-  subscribe, folders: () => [...state.folders], notes: () => [], notesOff: () => '', sentText: () => undefined,
+  get: () => ({ on: state.on, problem: '', historyProblems: [], ais: [{ id: 'codex', name: 'Codex', adds: '', where: 'On this computer' }, { id: 'claude', name: 'Claude', adds: '', where: 'On this computer' }], seconds: 60, most: 3, agents: state.agents, runs: state.runs, handoffs: [] }) as AgentsView,
+  subscribe, folders: () => [...state.folders], notes: () => [], notesOff: () => '', sentText: () => undefined, memoryNote: () => '', switchAi: () => no(''),
   turnOn(on: boolean) { calls.push(`turnOn ${on}`); state.on = on; if (!on) state.holding?.abort(); tell(); return ok(undefined); },
   saveAgent(draft: AgentDraft, id?: string) {
     calls.push('saveAgent');
     if (!draft.folders.length) return no('Choose at least one folder.');
-    const old = state.agents.find(a => a.id === id), next: AgentView = { ...structuredClone(draft), id: id ?? `a${state.agents.length + 1}`, version: (old?.version ?? 0) + 1, problem: '' };
+    const old = state.agents.find(a => a.id === id), next: AgentView = { ...structuredClone(draft), ai: draft.ai ?? 'codex', id: id ?? `a${state.agents.length + 1}`, version: (old?.version ?? 0) + 1, problem: '' };
     state.agents = old ? state.agents.map(a => a === old ? next : a) : [...state.agents, next];
     tell();
     return ok(next.id);

@@ -1199,3 +1199,10 @@
   .crosscheck-team .crosscheck-roster .crosscheck-person { margin-bottom: 8px; padding: 9px; }
   .crosscheck-roster .crosscheck-person .crosscheck-job { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
 }
+
+/* Agents: the AI of one agent, in the head of its thread. */
+.crosscheck-switch { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 4px 0; }
+.crosscheck-switch-panel { display: flex; flex-direction: column; gap: 8px; align-self: stretch; padding: 12px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); }
+.crosscheck-switch-field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.crosscheck-switch-field > span { min-width: 3.5em; color: var(--text-muted); }
+.crosscheck-switch-panel > .crosscheck-error:empty { display: none; }
