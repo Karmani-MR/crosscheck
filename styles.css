@@ -999,7 +999,7 @@
 
 /* ===== Agents: the team (src/ui/agents). Roster, feed, handoffs and the box for the next task. ===== */
 
-.crosscheck-avatar {
+.crosscheck-avatar:where([data-colour]) {
   --crosscheck-face: var(--text-muted);
   display: inline-flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%;
   background: color-mix(in srgb, var(--crosscheck-face) 22%, var(--background-primary)); box-shadow: inset 0 0 0 1.5px var(--crosscheck-face);
