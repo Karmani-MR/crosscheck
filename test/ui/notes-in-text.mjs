@@ -72,17 +72,27 @@ try {
       if (await cc('packet').evaluate(el => el.scrollTop) === before) break;
     }
   };
+  /** The left press comes as pointermove here, not as pointerdown. */
+  const CHORD = 'the mouse, with the right button already down,';
   const holdOn = async (how, button, meanwhile) => {
     await cc(button).scrollIntoViewIfNeeded();
     const at = await cc(button).boundingBox(), x = at.x + at.width / 2, y = at.y + at.height / 2;
     if (how === 'Space') { await cc(button).focus(); await keys.down(' '); }
-    else { await page.mouse.move(x, y); await page.mouse.down(); }
+    else {
+      await page.mouse.move(x, y);
+      if (how === CHORD) await page.mouse.down({ button: 'right' });
+      await page.mouse.down();
+    }
     await meanwhile();
     if (how === 'Space') await keys.up(' ');
-    else { await page.mouse.move(x, y); await page.mouse.up(); }
+    else {
+      await page.mouse.move(x, y);
+      await page.mouse.up();
+      if (how === CHORD) await page.mouse.up({ button: 'right' });
+    }
     await wait(900);
   };
-  for (const how of ['the mouse', 'Space']) for (const soon of [true, false]) await test(`${how} holds Send from before the text was read, let go ${soon ? 'at once' : 'after all of it was read'}: nothing is sent`, async () => {
+  for (const how of ['the mouse', CHORD, 'Space']) for (const soon of [true, false]) await test(`${how} holds Send from before the text was read, let go ${soon ? 'at once' : 'after all of it was read'}: nothing is sent`, async () => {
     await openText();
     await holdOn(how, 'send', soon ? () => wait(100) : async () => { await wheelThrough(); await wait(1800); });
     assert.equal((await sent()).length, 0, 'the held press sent it');
@@ -94,7 +104,7 @@ try {
     await wait(500);
     assert.deepEqual(await sent(), [text]);
   }, { list: [DOCK] });
-  for (const how of ['the mouse', 'Space']) await test(`${how} holds "Send as edited" from before the edited text was read: nothing is sent`, async () => {
+  for (const how of ['the mouse', CHORD, 'Space']) await test(`${how} holds "Send as edited" from before the edited text was read: nothing is sent`, async () => {
     await openText();
     await cc('packet').evaluate(el => { el.value = `MINE\n${el.value}`; el.dispatchEvent(new Event('input', { bubbles: true })); el.scrollTop = 0; });
     await fake((f, path) => f.edit(path, p => { p.goal = 'Newer goal'; }), path);

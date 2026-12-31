@@ -106,7 +106,10 @@ function pressStart(el: HTMLElement, began?: () => unknown) {
   presses.set(el, at);
   const take = (): Press => ({ said: says(el), then: began?.() });
   let going: Press | undefined;
-  el.addEventListener('pointerdown', event => { if (event.button === 0) at.pointers.set(event.pointerId, take()); });
+  // While another button is held, pressing and releasing the left button both come as pointermove.
+  const down = (event: PointerEvent) => { if (event.button === 0 && (event.type === 'pointerdown' || event.buttons & 1)) at.pointers.set(event.pointerId, take()); };
+  el.addEventListener('pointerdown', down);
+  el.addEventListener('pointermove', down);
   el.addEventListener('pointercancel', event => { at.pointers.delete(event.pointerId); });
   el.addEventListener('keydown', event => {
     if (event.repeat) return;
