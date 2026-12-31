@@ -864,7 +864,6 @@
 .crosscheck-empty.is-fresh { align-content: safe center; font-size: var(--font-ui-medium); font-weight: var(--font-normal); }
 .crosscheck-hello { display: grid; justify-items: center; gap: 8px; max-width: 100%; }
 .crosscheck-hello-title { font-size: clamp(1.35em, 1em + 3cqw, 1.85em); font-weight: var(--font-semibold); letter-spacing: -0.02em; line-height: 1.25; }
-.crosscheck-hello-note { color: var(--text-muted); font-size: var(--font-ui-small); }
 .crosscheck-starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
 .crosscheck-view .crosscheck-starter { height: 34px; padding: 0 14px; border: 1px solid var(--background-modifier-border-hover); border-radius: 999px; background: none; box-shadow: none; color: var(--text-normal); }
 .crosscheck-view .crosscheck-starter:hover { background: var(--background-modifier-hover); }
@@ -896,6 +895,33 @@
 
 /* The chat list's search. */
 .crosscheck-list input.crosscheck-search { width: 100%; margin-bottom: 14px; border-radius: var(--radius-m); }
+
+/* What goes with the question: one quiet line of chips. Reasons, texts and Add wait behind a press. */
+.crosscheck-using { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 0 2px; }
+.crosscheck-using:empty { display: none; }
+.crosscheck-context:has(> .crosscheck-using) { flex: 0 1 auto; max-height: min(34cqh, 240px); margin-bottom: 4px; }
+.crosscheck-using-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; min-width: 0; padding: 1px 4px 1px 8px; border: 1px solid var(--background-modifier-border-hover); border-radius: 999px; background: var(--background-primary); }
+.crosscheck-view .crosscheck-using-chip > .crosscheck-button { min-width: 0; height: auto; min-height: 22px; padding: 0 3px; overflow: hidden; color: var(--text-normal); text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
+.crosscheck-view .crosscheck-using-chip > [data-cc='context-remove'] { flex: none; color: var(--text-muted); }
+.crosscheck-view .crosscheck-using > .crosscheck-button { height: auto; min-height: 24px; padding: 0 4px; color: var(--text-muted); }
+.crosscheck-using-memory { max-height: 9em; margin: 6px 0 0; padding: 6px 8px; overflow: auto; border-radius: var(--radius-s); background: var(--background-secondary); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--font-ui-smaller); user-select: text; }
+.crosscheck-view .crosscheck-using > .crosscheck-button { text-decoration: none; }
+.crosscheck-view .crosscheck-using .crosscheck-button:hover { text-decoration: underline; }
+/* A short pane keeps the greeting and the message box apart. */
+@container crosscheck (max-height: 520px) { .crosscheck-view .crosscheck-starters { display: none; } .crosscheck-view .crosscheck-hello-title { font-size: var(--font-ui-larger); } }
+.crosscheck-context ul.crosscheck-using-left { margin-top: 8px; }
+.crosscheck-composer details.crosscheck-offer { display: block; margin: 0 2px 4px; font-size: var(--font-ui-small); color: var(--text-muted); }
+.crosscheck-composer details.crosscheck-offer > summary { width: fit-content; max-width: 100%; cursor: pointer; }
+.crosscheck-composer details.crosscheck-offer[open] { max-height: min(30cqh, 220px); overflow-y: auto; }
+.crosscheck-turn-sent { margin-top: 6px; color: var(--text-muted); font-size: var(--font-ui-small); }
+.crosscheck-turn-sent > summary { width: fit-content; max-width: 100%; cursor: pointer; }
+.crosscheck-turn-sent > pre { max-height: 320px; margin: 6px 0 0; padding: 8px 10px; overflow: auto; border-radius: var(--radius-m); background: var(--background-secondary); color: var(--text-normal); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--font-ui-smaller); user-select: text; }
+/* With review on, the text he has to read keeps a usable height; the message box scrolls if the pane is short. */
+.crosscheck-composer > .crosscheck-packet > textarea, .crosscheck-composer:has(> .crosscheck-context) > .crosscheck-packet > textarea { min-height: max(9em, min(260px, 40cqh)); }
+.crosscheck-unread { margin-bottom: 8px; color: var(--crosscheck-amber); font-size: var(--font-ui-small); line-height: 1.5; }
+.crosscheck-view .crosscheck-unread .crosscheck-button { height: auto; margin-inline-start: 6px; padding: 0 2px; }
+/* While the text is open the greeting and its starters give it their place, so nothing lies over them. */
+.crosscheck-view:has(.crosscheck-composer.is-reading) .crosscheck-empty.is-fresh { display: none; }
 /* ===== CHAT: end ===== */
 
 /* Agents: the list. */

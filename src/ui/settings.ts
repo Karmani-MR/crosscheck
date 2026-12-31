@@ -59,6 +59,11 @@ export class CrosscheckSettings extends PluginSettingTab {
     el.empty();
     el.addClass('crosscheck-settings');
     this.rows.clear();
+    const review = new Setting(el).setName('Let me review the text before each send').setDesc('Off: one press sends your question with the notes and memories you allowed. It still stops for something that looks like a password, for characters that do not show, and when an AI may not get notes.').addToggle(toggle => {
+      toggle.setValue(!!store.get().settings.review).onChange(on => { void store.setSettings({ review: on }); });
+      named(toggle.toggleEl, 'Let me review the text before each send');
+    });
+    review.settingEl.dataset.cc = 'review-setting';
     new Setting(el).setName('AI tools').setDesc('Use an app you already have or add a service. Test shows the question before you send it.').setHeading();
     this.formEl = el.createDiv({ cls: 'crosscheck-own-form' });
     this.formEl.addEventListener('input', () => this.clearApproval());

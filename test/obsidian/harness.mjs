@@ -96,8 +96,9 @@ function keepCalls(page) {
 
 /** The plugin is built from `entry` into the throwaway vault, so parallel runs do not share main.js.
  * `env` is added to Obsidian's own environment. `vault` reopens an earlier copy, for restart tests.
- * `args` are more switches for the app, such as a made-up microphone. */
-export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts', size = '1440x900', args = [] } = {}) {
+ * `args` are more switches for the app, such as a made-up microphone.
+ * `review` turns on "Let me review the text before each send", which most tests of sending are written for. */
+export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts', size = '1440x900', args = [], review = true } = {}) {
   const port = await freePort();
   const box = vault ? path.dirname(vault) : mkdtempSync(path.join(tmpdir(), 'obsidian-test-'));
   const folder = vault ?? path.join(box, 'Demo');
@@ -146,6 +147,7 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
   };
   // Trusting the vault opens the settings, in a window of their own from 1.16 on.
   await closeSettings();
+  if (review) await page.evaluate(async id => { await window.app.plugins.plugins[id].store?.setSettings?.({ review: true }); }, manifest.id);
   const [w, h] = size.split('x').map(Number);
   await page.evaluate(([w, h]) => { window.resizeTo(w, h); window.moveTo(0, 0); }, [w, h]);
 

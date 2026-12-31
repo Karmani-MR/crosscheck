@@ -35,7 +35,6 @@ export class Thread extends PagePart<PageView> {
     if (!fresh) { this.empty.setText('No questions yet. Ask one below.'); return; }
     const box = this.empty.createDiv({ cls: 'crosscheck-hello' });
     box.createDiv({ cls: 'crosscheck-hello-title', text: 'What are you working on?' });
-    box.createDiv({ cls: 'crosscheck-hello-note', text: 'Your question is not sent until you press Send.' });
     const starters = box.createDiv({ cls: 'crosscheck-starters', attr: { role: 'group', 'aria-label': 'Ways to start' } });
     for (const [text, icon, words] of STARTERS) {
       button(starters, { text, icon, cls: 'crosscheck-starter', run: () => this.host.askAgain(words) }).dataset.cc = 'starter';
@@ -57,6 +56,7 @@ class TurnRow extends PagePart<TurnData> {
   private status = this.el.createDiv({ cls: 'crosscheck-status' });
   private reply = this.el.createDiv({ cls: 'crosscheck-reply' });
   private replyText = this.reply.createDiv();
+  private sentBox = this.el.createEl('details', { cls: 'crosscheck-turn-sent', attr: { 'data-cc': 'sent' } });
   private strip = this.el.createDiv({ cls: 'crosscheck-strip' });
   private proposals = this.addChild(new Rows<{ proposal: Proposal; page: Page }>(this.strip, p => p.proposal.id, () => new ProposalRow(this.host)));
   private reader!: HTMLElement;
@@ -65,6 +65,9 @@ class TurnRow extends PagePart<TurnData> {
   constructor(host: Host, private open: boolean) { super(host); }
 
   onload() {
+    this.sentBox.createEl('summary', { text: 'See exactly what was sent' });
+    // It can be long, so it is only put in when asked for.
+    this.sentBox.addEventListener('toggle', () => this.drawSent());
     const tools = this.reply.createDiv({ cls: 'crosscheck-reply-tools' });
     button(tools, { text: 'Copy text', icon: 'copy', cls: 'crosscheck-quiet', run: event => { void this.copy(event.currentTarget as HTMLElement); } });
     this.reader = button(tools, { text: 'Read aloud', icon: 'volume-2', cls: 'crosscheck-quiet', run: event => { void this.read(event.currentTarget as HTMLElement); } });
@@ -89,6 +92,17 @@ class TurnRow extends PagePart<TurnData> {
     // The microphone would hear it.
     else if (host.voice.step !== 'idle') tell(button, 'The microphone is on.');
     else if (!await host.read(turn)) tell(button, 'No voice.', NO_VOICE);
+  }
+
+  private drawSent() {
+    const turn = this.data?.turn;
+    const text = turn && turn.state !== 'pasted' && turn.question ? this.host.store.sentText?.(this.host.path, turn) : undefined;
+    this.sentBox.toggle(text !== undefined);
+    const shown = this.sentBox.open ? text ?? '' : '';
+    fill(this.sentBox, shown, () => {
+      this.sentBox.createEl('summary', { text: 'See exactly what was sent' });
+      if (shown) this.sentBox.createEl('pre', { text: shown, attr: { tabindex: '0' } });
+    });
   }
 
   private drawReader() {
@@ -132,6 +146,7 @@ class TurnRow extends PagePart<TurnData> {
       if (turn.reply && turn.state !== 'waiting') this.status.createDiv({ cls: 'crosscheck-faint', text: 'This part arrived before it ended:' });
     });
 
+    this.drawSent();
     // Drawing a long history costs time, so closed answers wait until they are opened.
     this.reply.toggle(this.open && !!turn.reply);
     if (this.open) drawText(this.replyText, turn.reply);

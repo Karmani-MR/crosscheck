@@ -31,7 +31,7 @@ async function chat(states: Record<string, string>, { chosen = '', draft = { que
   const composer = new Composer({ app, store, path: 'New chat.md', isReading: () => false, say() {}, voice: { asked: new WeakMap(), subscribe: () => () => {}, state: () => ({}), get: () => ({}) } }, null, draft, () => {});
   composer.load();
   open.push(composer);
-  if (turns.length) composer.set({ path: 'New chat.md', status: 'ready', why: '', run: null, page: { title: 'Chat', goal: '', sample: false, decisions: [], questions: [], next: [], turns } });
+  composer.set({ path: 'New chat.md', status: 'ready', why: '', run: null, page: { title: 'Chat', goal: '', sample: false, decisions: [], questions: [], next: [], turns } });
   await tick();
   const el = composer.el as HTMLElement;
   return {
@@ -73,10 +73,20 @@ test('With none ready there is a way to Settings, and a new AI takes over the em
   assert.equal(it.link(), null);
 });
 
-test('A chosen AI is never switched, ready or not', async () => {
-  const it = await chat({ perplexity: 'missing', codex: 'answered' }, { chosen: 'perplexity' });
+test('A chosen AI that cannot answer stays while no other one is ready', async () => {
+  const it = await chat({ perplexity: 'missing', codex: 'missing' }, { chosen: 'perplexity' });
   it.to('perplexity');
   await it.add();
+  it.to('perplexity');
+});
+
+test('An empty chat opens on a ready AI rather than on a chosen one that cannot answer', async () => {
+  const it = await chat({ perplexity: 'signed-out', codex: 'answered' }, { chosen: 'perplexity' });
+  it.to('codex');
+});
+
+test('A chat with history keeps the chosen AI even if it cannot answer', async () => {
+  const it = await chat({ perplexity: 'missing', codex: 'answered' }, { chosen: 'perplexity', turns: [{}] });
   it.to('perplexity');
 });
 

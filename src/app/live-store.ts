@@ -39,7 +39,7 @@ const SAMPLE = 'Sample: pick a booking system';
 const NOTE_LIMIT = 20000;
 /** Changes the plugin may make to one page by itself before the user asks something there again. */
 const MAX_AUTOMATIC = 10;
-const DEFAULTS: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: '', mute: false };
+const DEFAULTS: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: '', mute: false, review: false };
 const UNREAD = 'The note could not be read. Try again.';
 const CHANGED = 'The note changed at the same moment. Try again.';
 const NOT_REVOKED = 'The AI setting was not changed. Check your note permissions and save them again first.';
@@ -353,6 +353,13 @@ export class LiveStore implements Store {
 
   // Asking
 
+  /** What was handed over, by chat and turn, for as long as Obsidian runs. It holds note text, so it is never saved. */
+  private handed = new WeakMap<TFile, Map<TurnId, { at: string; question: string; text: string }>>();
+  sentText(path: string, { id, at, question }: { id: TurnId; at: string; question: string }) {
+    const file = this.file(path), sent = file && this.handed.get(file)?.get(id);
+    return sent && sent.at === at && sent.question === question ? sent.text : undefined;
+  }
+
   async preview(ask: Ask): Promise<Result<Packet>> {
     const file = this.file(ask.path), provider = this.provider(ask.provider);
     if (!file) return no('This chat no longer exists.');
@@ -467,6 +474,9 @@ export class LiveStore implements Store {
     }
     // The question is in the note by now, so the note says that it was not sent.
     if (why) { await this.finishRun(active, provider, to, turn, ask, () => why, why); return no(why); }
+    const handed = this.handed.get(file) ?? new Map<TurnId, { at: string; question: string; text: string }>();
+    // As it reads back from the note, which trims it.
+    this.handed.set(file, handed.set(begun.value, { at: turn.at, question: turn.question, text: ask.packet }));
     void this.finishRun(active, provider, to, turn, ask, stopped);
     return begun;
   }

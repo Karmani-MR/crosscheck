@@ -14,7 +14,7 @@ function fixture() {
   const text = 'line\n'.repeat(500) + '\u200b', note = { from: 0, to: text.length, name: 'Example', version: '1' };
   const to = { provider: 'local', model: 'one' }, packet = { text, notes: [note], invisible: [] };
   const sent: string[] = [], warnings: string[] = [];
-  const store = { recipient: () => to, preview: async () => ({ ok: true, value: packet }),
+  const store = { get: () => ({ settings: { review: true } }), recipient: () => to, preview: async () => ({ ok: true, value: packet }),
     send: async ({ packet }: { packet: string }) => { sent.push(packet); return { ok: false, message: 'refused' }; } };
   const view = Object.create(Composer.prototype);
   let visible = { top: 0, bottom: 100 };

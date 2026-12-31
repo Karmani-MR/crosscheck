@@ -34,6 +34,8 @@ export interface Store {
   recipient(ask: Pick<Ask, 'provider' | 'model'>): Recipient | undefined;
   /** Builds exactly what `send` would send. Free: nothing runs. */
   preview(ask: Ask): Promise<Result<Packet>>;
+  /** The exact text handed to the AI for this turn. Kept only while Obsidian runs, never written to disk. */
+  sentText?(path: string, turn: { id: TurnId; at: string; question: string }): string | undefined;
   /**
    * Resolves once the question is saved and the run has begun, not when it ends.
    * `seen` says this exact packet was on screen. Without it, a packet marked `mustShow` is refused.
@@ -95,6 +97,8 @@ export interface Settings {
   provider: string;
   /** Answers to spoken questions are read aloud unless this is on. */
   mute: boolean;
+  /** Stop before each send until the text was looked at. Off: one press sends what he has permitted. */
+  review: boolean;
 }
 
 export interface ProviderView {
