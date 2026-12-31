@@ -920,6 +920,7 @@
 /* In a wide pane the box never gets smaller than a few notes' lines. */
 @container crosscheck (min-width: 740px) { .crosscheck-composer.is-reading > .crosscheck-packet > textarea { min-height: max(9em, min(220px, 36cqh)); } }
 .crosscheck-unread { margin-bottom: 8px; color: var(--crosscheck-amber); font-size: var(--font-ui-small); line-height: 1.5; }
+.crosscheck-unread.is-read { visibility: hidden; }
 .crosscheck-view .crosscheck-unread .crosscheck-button { height: auto; margin-inline-start: 6px; padding: 0 2px; }
 /* While the text is open the greeting and its starters give it their place, so nothing lies over them. */
 .crosscheck-view:has(.crosscheck-composer.is-reading) .crosscheck-empty.is-fresh { display: none; }

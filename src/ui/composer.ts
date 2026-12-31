@@ -226,6 +226,7 @@ export class Composer extends Component {
       this.el.win.setTimeout(() => { if (this.packetText.scrollTop === at) this.lookNow(); }, SHOWN);
     }, true);
     this.unreadLine.createSpan();
+    this.unreadLine.hide();
     button(this.unreadLine, { text: 'Show the next part', cls: 'crosscheck-text', run: () => { const [next] = this.unread(); if (next) this.inSight.showUnseen(next); this.lookSoon(); } }).dataset.cc = 'show-unread';
     // Whoever comes back to this view has to look again.
     const size = new ResizeObserver(() => { if (!this.onScreen) { this.looked = this.heard = undefined; this.confirmed = ''; } this.lookSoon(); });
@@ -642,8 +643,11 @@ export class Composer extends Component {
   private drawUnread() {
     if (!this.unreadLine) return;
     const parts = this.unread();
-    this.unreadLine.toggle(parts.length > 0);
-    const words = parts.length ? `Not all of ${list(parts.map(part => part.name))} has been on screen yet. Send waits for that.` : '';
+    // Read to the end, the line keeps its room: the buttons must not move under a pointer that is about to press one.
+    this.unreadLine.toggleClass('is-read', !parts.length);
+    if (!this.previewOpen) this.unreadLine.hide(); else if (parts.length) this.unreadLine.show();
+    if (!parts.length) return;
+    const words = `Not all of ${list(parts.map(part => part.name))} has been on screen yet. Send waits for that.`;
     const line = this.unreadLine.firstElementChild!;
     if (line.textContent !== words) line.textContent = words;
   }
