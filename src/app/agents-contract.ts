@@ -198,7 +198,7 @@ export interface AgentRun {
   readonly leftOut: boolean;
   /** IDs of the earlier runs whose messages were sent along with its task, so its reply can quote them. Only these, not the ones behind them. Empty also in runs from before this was recorded. */
   readonly took: readonly string[];
-  /** Set when a handoff started this run: the run it came from, and that run's agent. `task` is then the question, or else the reply that was passed. */
+  /** Set when a handoff started this run: the run it came from, and that run's agent. `task` is then the question, or else the reply that was passed, which is empty if it can't be read any more. */
   readonly handoff: { readonly run: string; readonly agent: string; readonly step: number } | null;
   /** What Codex last reported, if anything. */
   activity: string;

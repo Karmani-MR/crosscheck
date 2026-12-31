@@ -10,7 +10,7 @@ import { codex } from '../providers/codex';
 import { isModelName, type Outcome } from '../providers/types';
 import type { RunInput } from '../runtime/run';
 import { fingerprint, Freshness, type Seen } from './agent-fresh';
-import { AgentLog, readFile, saveFile, type SavedRun } from './agent-log';
+import { AgentLog, digest, readFile, saveFile, type SavedRun } from './agent-log';
 import { agentText, mayChange, type Earlier } from './agent-packet';
 import type { AgentChange, AgentDraft, AgentRun, Agents, AgentsView, EarlierMessage, HiddenIn, Plan } from './agents-contract';
 import { folderLabel } from './agents-contract';
@@ -59,7 +59,7 @@ export interface Around {
 /** `revision` is new after every change but turning it on or off. `tool` is the path set for Codex when it was saved. */
 interface Agent { id: string; revision: string; name: string; job: string; instructions: string; model: string; enabled: boolean; tool: string; grants: Grant[] }
 /** `unusable` says that notes were chosen and none of them is in the text. */
-interface Job { agent: Agent; task: string; text: string; memory: string; memoryStill: () => string; preview: Preview; expected: ReturnType<typeof expectedFor>; earlier: string[]; addBack: AddBack; unusable: string; passed?: { run: string; question: string } }
+interface Job { agent: Agent; task: string; text: string; memory: string; memoryStill: () => string; preview: Preview; expected: ReturnType<typeof expectedFor>; earlier: string[]; addBack: AddBack; unusable: string; passed?: { run: string; question: string; /** Both agents as they were at the press. */ agents?: string } }
 /** A handoff that waits. In memory only, so none is still there after a restart. */
 interface Waiting { id: string; madeAt: number; from: string; to: string; question: string; step: number; plan: Plan; problem: string }
 /** Runs that are out of date and that the user added back, each as it was on screen. */
@@ -326,6 +326,14 @@ export class AgentRuns implements Agents {
 
   private step(source: SavedRun) { return (source.handoff?.step ?? 0) + 1; }
 
+  /** The agent that gets the passed reply, and the one that gave it. */
+  private bothOf({ agent, passed }: Job) { return [agent.id, this.runs.find(r => r.id === passed!.run)!.agentId]; }
+
+  private handedBy({ run, question }: { run: string; question: string }) {
+    const source = this.runs.find(r => r.id === run)!;
+    return { run, step: this.step(source), hash: digest(source.reply!), ...question && { own: true } };
+  }
+
   /** Why the reply of `source` may not be passed to `agent`, as a sentence. Empty if it may. */
   private mayNotPass(agent: Agent, source: SavedRun | undefined, look: Look): string {
     if (!source) return 'That run is not in the list of runs any more.';
@@ -334,22 +342,30 @@ export class AgentRuns implements Agents {
     if (source.stage !== 'answered' || !source.reply) return `${source.agent} gave no reply to pass on.`;
     if (this.step(source) > MOST_HANDOFFS) return `This work was already passed on ${MOST_HANDOFFS} times, which is the most. To go on, give an agent a new task yourself.`;
     const cannot = `The reply of ${source.agent} can't go to ${agent.name}:`;
+    if (!this.log!.holds(source, digest(source.reply))) return `${cannot} it can no longer be read or was changed.`;
     const closed = source.from?.find(folder => !this.reads(agent, folder, look.folders));
     if (closed) return `${cannot} ${agent.name} may not read ${folderLabel(safePath(closed.path))}, and the reply can draw on it.`;
     const { problem } = this.outcome(agent, source, look);
     return problem && `${cannot} ${problem}`;
   }
 
-  /** Why a run can't be used for what went into it: a message behind it, at any distance, is kept out or gone. Empty if none is. */
-  private behindKeptOut(id: string) {
+  /**
+   * Why a run can't be used for what went into it, at any distance: a message behind it is kept out or gone,
+   * or a reply that was passed on can't be read any more or is not the one that was passed. Empty if neither.
+   */
+  private behindProblem(id: string) {
     for (const at of this.lineage([id])) {
-      if (at === id) continue;
-      const before = this.runs.find(r => r.id === at);
-      if (!before) return 'it draws on a message that is not in the list of runs any more.';
-      if (keptOut(before)) return 'it draws on a message you keep out.';
+      const run = this.runs.find(r => r.id === at);
+      if (!run) return 'it draws on a message that is not in the list of runs any more.';
+      if (at !== id && keptOut(run)) return 'it draws on a message you keep out.';
+      const source = run.handoff && this.runs.find(r => r.id === run.handoff!.run);
+      if (source && !this.log!.holds(source, run.handoff!.hash)) return `it draws on a reply of ${source.agent} that can no longer be read or was changed.`;
     }
     return '';
   }
+
+  /** New after every save of one of these agents, and after it is removed. */
+  private asSaved(...ids: string[]) { return ids.map(id => `${!!this.agent(id)} ${this.saves.get(id) ?? 0}`).join(); }
 
   run(plan: Plan): Result<string> {
     const result = this.launch(plan);
@@ -374,6 +390,8 @@ export class AgentRuns implements Agents {
     // Room for the records of the running ones too, which are not written yet.
     const all = { ...job.preview, files: [...[...this.live.values()].flatMap(a => a.job.preview.files), ...job.preview.files] };
     this.plans.delete(plan);
+    // What was on the screen is what goes, or nothing does.
+    if (plan.text !== job.text) return no('The text on the screen is not the one that was made. Look at the text again.');
     const { agent } = job, control = new AbortController();
     if (!this.allowed(agent)) return no(`${CHANGED} Look at the text again.`);
     if (job.unusable) return no(job.unusable);
@@ -392,12 +410,13 @@ export class AgentRuns implements Agents {
     if (!gate.takeAdditions(job.preview)) return no('Check the left-out notes again.');
     const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '', from, notes,
       sent: job.preview.files.map(({ path, text }) => ({ path, print: fingerprint(text) })), took,
-      ...job.passed && { handoff: { run: job.passed.run, step: this.step(this.runs.find(r => r.id === job.passed!.run)!), ...job.passed.question && { own: true } } } };
+      ...job.passed && { handoff: this.handedBy(job.passed) } };
     try { log.ready(); log.save([...this.runs, run]); }
     catch (error) { return no(`The run could not be recorded, so it was not started. ${why(error)}`); }
     this.runs = [...this.runs, run];
     const active: Active = { run, job, control, activity: '', written: [] };
     this.live.set(run.id, active);
+    if (job.passed) job.passed.agents = this.asSaved(...this.bothOf(job));
     this.cancel(w => w.plan === plan);
     this.emit();
     void this.work(active, gate, watched, gone);
@@ -447,8 +466,10 @@ export class AgentRuns implements Agents {
     const { agent } = job, folders = new Map<string, string>(), since = changedSince(job);
     return [
       () => gate === this.gate && this.allowed(agent) || `${CHANGED} Look at the text again.`,
+      // The same rule as for a handoff that still waits: neither agent was saved or removed.
+      () => !job.passed || job.passed.agents === this.asSaved(...this.bothOf(job)) || `${CHANGED} Look at the text again.`,
       // A note that is back was never asked about, and could not be watched.
-      () => !this.behindKeptOut(run.id) && run.from!.every(folder => this.reads(agent, folder, folders)) && [...gone].every(path => gate.absent(agent.grants, path)) || since,
+      () => !this.behindProblem(run.id) && run.from!.every(folder => this.reads(agent, folder, folders)) && [...gone].every(path => gate.absent(agent.grants, path)) || since,
       // What the watch says stays out of the record: it could tell what was found in a note.
       () => watched.changed(gone) === undefined || since,
       // A memory forgotten, paused or changed since Run.
@@ -690,7 +711,7 @@ export class AgentRuns implements Agents {
     if (this.live.has(run.id)) return 'this run is still working.';
     if (keptOut(run)) return 'you keep this message out.';
     // Its words can repeat what went into it, so keeping a message out holds for all that came of it.
-    const behind = this.behindKeptOut(run.id);
+    const behind = this.behindProblem(run.id);
     if (behind) return behind;
     if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
     const closed = run.from.find(folder => !this.reads(agent, folder, look.folders));
@@ -891,6 +912,7 @@ export class AgentRuns implements Agents {
   private stale(plan: Plan, from: string) {
     const job = this.plans.get(plan), { gate } = this;
     if (!job || !gate) return '';
+    if (plan.text !== job.text) return 'The text is not the one that was made.';
     try {
       return this.mayNotPass(job.agent, this.runs.find(r => r.id === from), this.look(job.agent, undefined, [from]))
         || (this.allowed(job.agent) && this.recheck(job, gate) ? '' : changedSince(job));
@@ -916,6 +938,7 @@ export class AgentRuns implements Agents {
         (refused || (receipt && !entries.length && spoke)) && `${UNCHANGED}.`,
         // Runs of 0.3.0 and before have no `from`: those agents were never asked to say it.
         run.stage === 'answered' && run.from && run.agentId && !spoke && !refused && UNSAID,
+        run.handoff && !run.handoff.own && !run.task && `The message of ${this.passedBy(run.handoff.run)?.agent ?? 'another agent'} that it was given cannot be read.`,
         lost(run) ? 'The reply could not be read.' : run.replyLength && `The reply had ${run.replyLength.toLocaleString('en')} characters, so only its beginning was kept.`,
       ].filter(Boolean).join(' '),
       reply: active ? '' : run.reply ?? '', noteChanges, leftOut: keptOut(run), took: [...run.took ?? []],
