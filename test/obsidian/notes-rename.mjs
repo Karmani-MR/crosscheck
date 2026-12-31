@@ -49,14 +49,17 @@ assert.doesNotMatch(await preview(chat), /MARK-THUNDER/);
 const state = path.join(box, 'state');
 const kept = path.dirname(path.join(state, readdirSync(state, { recursive: true }).find(name => path.basename(name) === 'notes.json')));
 const moved = chat.replace(/[^/]+\.md$/, 'Kayak talk.md');
+// Obsidian is closed while nothing can be saved yet. Were the folder writable again before that, any late
+// save in the same session could write the pending choices, and the restart would prove nothing.
 chmodSync(kept, 0o500);
 try {
   for (const [from, to] of [['Shop', 'Store'], ['Store/Thunder.md', 'Store/Thunder prices.md'], [chat, moved]]) {
     await o.page.evaluate(([from, to]) => window.app.vault.rename(window.app.vault.getAbstractFileByPath(from), to), [from, to]);
     await wait(500);
   }
+  await until('the plugin says it could not save', () => inPlugin(store => store.notes.get().pendingAis !== undefined));
+  await o.close({ keep: true });
 } finally { chmodSync(kept, 0o700); }
-await o.close({ keep: true });
 o = await open({ vault: demo, env });
 
 const settings = await o.openSettings();

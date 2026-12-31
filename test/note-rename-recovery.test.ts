@@ -97,7 +97,7 @@ test('another window that saves does not settle a rename that it does not follow
   assert.throws(() => first.renamed('Shop/Left.md', 'Shop/Moved.md'), /Restart Obsidian/);
   renameSync(file + '.kept', file);
   state.marker = null;
-  other.choose({ leftOut: true });
+  assert.throws(() => other.choose({ leftOut: true }), /Restart Obsidian/);
   assert.ok(open().removed('Chats/Chat.md').includes('Shop/Moved.md'));
 });
 
@@ -109,7 +109,7 @@ test('a rename that cannot be recorded or saved leaves notes off, also after Sav
   assert.match(first.recoveryWarning, /"Shop\/Left.md" is now "Shop\/Moved.md"/);
   state.movesFail = state.noWrite = false;
   const later = open();
-  assert.match(later.recoveryWarning, /lost track of renamed notes/);
+  assert.match(later.recoveryWarning, /lost track of a rename or of something you took away/);
   later.saveAgain();
   assert.equal(later.choice.scope, 'off');
   assert.equal(later.allowed('codex'), false);
