@@ -247,7 +247,7 @@ try {
   await press('edit');
   await shots('edit');
   await desk.locator('details[data-more] summary:visible').click();
-  await desk.locator('textarea:visible').fill('Keep the headings and use short sentences.');
+  await desk.locator('[data-field="instructions"]:visible').fill('Keep the headings and use short sentences.');
   await shots('more');
   await press('save');
   assert.equal(await desk.locator('[data-chosen]:visible').count(), 2);

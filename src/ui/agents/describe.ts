@@ -19,7 +19,7 @@ export interface DraftForm {
   /** What Save would use now. */
   draft(): Readonly<AgentDraft>;
   /** The only way into the form. `folders` comes only from a press on one folder. */
-  fill(change: Partial<Pick<AgentDraft, DraftPart | 'folders'>>): void;
+  fill(change: Partial<Pick<AgentDraft, DraftPart | 'folders' | 'ask'>>): void;
   /** The user is in one of its fields, so it must not change under him. */
   inUse(): boolean;
   /** Saved or cancelled. */
@@ -33,7 +33,7 @@ const EXAMPLES = [
   ['Prepare booking replies', 'Write a short, friendly reply under each customer question about bookings, using only what is in the notes I give you. If the answer is not there, write "ask the shop".'],
 ] as const;
 
-const WORDS: Record<DraftPart, string> = { name: 'the name', job: 'the job', instructions: 'the instructions' };
+const WORDS: Record<DraftPart, string> = { name: 'the name', job: 'the role', instructions: 'the instructions' };
 const listed = (parts: DraftPart[]) => list(parts.map(p => WORDS[p]));
 const RIGHTS: Record<Access, string> = { read: 'read only', edit: 'read and edit', create: 'read, edit and make new notes' };
 const rightOf = ({ edit, create }: { edit: boolean; create: boolean }): Access => create ? 'create' : edit ? 'edit' : 'read';
@@ -488,7 +488,7 @@ export class Describe extends Component {
     fill(this.sent, [missing, notAll, plan && { ...plan, text: '' }, problem, filled, blank, folders?.length, !!last, plan?.note, hidden], () => {
       if (missing) return;
       if (!plan) { this.sent.createDiv({ cls: blank ? 'crosscheck-faint' : '', text: blank ? 'What is sent, and to whom, shows here once you write something.' : problem }); return; }
-      const parts = ['what you wrote here', filled && 'the name, job and instructions now in the form', last && `your last message${plan.note ? ' with the note it got' : ''}`, folders && `the ${plural(plan.folders?.length ?? 0, 'folder name')} in this vault that an agent may use`, 'fixed directions from Crosscheck'];
+      const parts = ['what you wrote here', filled && 'the name, role and instructions now in the form', last && `your last message${plan.note ? ' with the note it got' : ''}`, folders && `the ${plural(plan.folders?.length ?? 0, 'folder name')} in this vault that an agent may use`, 'fixed directions from Crosscheck'];
       const { provider: chat } = this.help.store.get().settings, used = providers.find(p => p.id === chat);
       if (used && !this.wish.provider && used.id !== id) this.sent.createDiv({ text: `${used.name}, which you use in chats, ${this.help.drafter.noDrafts(used.id) ? 'cannot write drafts' : 'is not ready'}. ${plan.name} is chosen here instead.` });
       this.sent.createDiv({ text: `${plan.name} gets ${list(parts.filter(p => typeof p === 'string'))}.` });

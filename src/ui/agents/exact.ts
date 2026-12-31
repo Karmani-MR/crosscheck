@@ -8,7 +8,7 @@ import { Seen } from './seen';
 
 export function explainMarks(parent: HTMLElement, { invisible, earlier }: Plan) {
   if (!invisible.length) return;
-  const part = { task: 'the task', instructions: 'the instructions', role: 'the agent’s name or job', folder: 'a folder', note: 'a note', earlier: 'an earlier message' };
+  const part = { task: 'the task', instructions: 'the instructions', role: 'the agent’s name or role', folder: 'a folder', note: 'a note', earlier: 'an earlier message' };
   const row = parent.createDiv({ cls: 'crosscheck-marks' });
   row.createEl('strong', { text: 'Also sent: ' + hiddenWords(invisible) + '. ' });
   const places = new Set(invisible.map(e => {
@@ -49,7 +49,7 @@ export class ExactText {
     this.seen.watch(this.text);
     const row = byRun.createDiv();
     this.reminder = row.createSpan({ text: 'Check the exact text before you run. ' });
-    this.toggle = button(row, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-text', run: () => {
+    this.toggle = button(row, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-text', once: true, run: () => {
       const open = this.toggle.getAttribute('aria-expanded') !== 'true';
       if (open) this.open();
       else { this.show(false); this.hold(); }
