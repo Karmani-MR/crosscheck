@@ -40,7 +40,7 @@ abstract class FormModal extends Modal {
     this.error = this.contentEl.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
     this.error.hide();
     const actions = this.contentEl.createDiv({ cls: 'modal-button-container' });
-    button(actions, { text, cls: 'mod-cta', run: () => { void this.submit(); } });
+    button(actions, { text, cls: 'mod-cta', once: true, run: () => { void this.submit(); } });
     button(actions, { text: 'Cancel', run: () => this.close() });
   }
 

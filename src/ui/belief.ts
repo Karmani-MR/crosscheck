@@ -117,7 +117,7 @@ class ItemRow extends PagePart<ItemData> {
     fill(this.notice, [item.checkAgain, item.shaky], () => {
       if (item.checkAgain.length) {
         this.notice.createSpan({ text: `${list(item.checkAgain.map(name))} was reopened. Does this still hold?` });
-        button(this.notice, { text: 'Still holds', action: 'still-holds', run: () => { void this.still(); } });
+        button(this.notice, { once: true, text: 'Still holds', action: 'still-holds', run: () => { void this.still(); } });
       } else if (item.shaky.length) this.notice.createSpan({ text: `Rests on ${list(item.shaky.map(name))}, which is challenged` });
     });
 
@@ -136,8 +136,8 @@ class ItemRow extends PagePart<ItemData> {
     box.createDiv({ cls: 'crosscheck-challenge-text', text: challenge.text });
     if (challenge.source) source(box, challenge.source);
     const actions = box.createDiv({ cls: 'crosscheck-actions' });
-    button(actions, { text: 'Keep', key: 'k', action: 'keep', run: () => { void this.answer(challenge, 'keep'); } });
-    button(actions, { text: 'Reopen', key: 'o', action: 'reopen', run: () => { void this.answer(challenge, 'reopen'); } });
+    button(actions, { once: true, text: 'Keep', key: 'k', action: 'keep', run: () => { void this.answer(challenge, 'keep'); } });
+    button(actions, { once: true, text: 'Reopen', key: 'o', action: 'reopen', run: () => { void this.answer(challenge, 'reopen'); } });
   }
 
   private answer(challenge: Challenge, answer: 'keep' | 'reopen') {

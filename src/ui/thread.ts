@@ -22,15 +22,38 @@ export class Thread extends PagePart<PageView> {
     this.empty.toggle(!page.turns.length);
     const fresh = untouched(page);
     this.empty.toggleClass('is-fresh', fresh);
-    this.empty.setText(fresh ? 'What are you working on?' : 'No questions yet. Ask one below.');
+    // Only rebuilt when it changes, so a focused starter stays focused.
+    fill(this.empty, fresh, () => this.drawEmpty(fresh));
+    // The room kept under a folded answer is not needed once there is a newer one.
+    const turns = this.el.lastElementChild as HTMLElement;
+    if (turns.childElementCount !== page.turns.length) turns.style.removeProperty('padding-bottom');
     this.turns.set(page.turns.map(turn => ({ turn, page, running: run?.turn === turn.id, stopping: run?.turn === turn.id && run.stopping })));
+  }
+
+  /** A starter only puts words in the question field, to be finished and sent by the user. */
+  private drawEmpty(fresh: boolean) {
+    if (!fresh) { this.empty.setText('No questions yet. Ask one below.'); return; }
+    const box = this.empty.createDiv({ cls: 'crosscheck-hello' });
+    box.createDiv({ cls: 'crosscheck-hello-title', text: 'What are you working on?' });
+    box.createDiv({ cls: 'crosscheck-hello-note', text: 'Your question is not sent until you press Send.' });
+    const starters = box.createDiv({ cls: 'crosscheck-starters', attr: { role: 'group', 'aria-label': 'Ways to start' } });
+    for (const [text, icon, words] of STARTERS) {
+      button(starters, { text, icon, cls: 'crosscheck-starter', run: () => this.host.askAgain(words) }).dataset.cc = 'starter';
+    }
   }
 }
 
+const STARTERS = [
+  ['Plan something', 'list-checks', 'Help me plan '],
+  ['Test an idea', 'lightbulb', 'Find the weak spots in this idea: '],
+  ['Make a decision', 'scale', 'Help me decide between '],
+] as const;
+
 class TurnRow extends PagePart<TurnData> {
   readonly el = createEl('article', { cls: 'crosscheck-turn', attr: { tabindex: '-1' } });
-  private head = this.el.createEl('button', { cls: 'crosscheck-turn-head', attr: { type: 'button' } });
+  // The question first, then who answers it, as in any chat.
   private question = this.el.createDiv({ cls: 'crosscheck-question' });
+  private head = this.el.createEl('button', { cls: 'crosscheck-turn-head', attr: { type: 'button' } });
   private status = this.el.createDiv({ cls: 'crosscheck-status' });
   private reply = this.el.createDiv({ cls: 'crosscheck-reply' });
   private replyText = this.reply.createDiv();
@@ -47,7 +70,7 @@ class TurnRow extends PagePart<TurnData> {
     this.reader = button(tools, { text: 'Read aloud', icon: 'volume-2', cls: 'crosscheck-quiet', run: event => { void this.read(event.currentTarget as HTMLElement); } });
     this.reader.dataset.cc = 'read';
     this.register(this.host.voice.subscribe(() => this.drawReader()));
-    this.head.addEventListener('click', () => { this.open = !this.open; if (this.data) this.draw(this.data); });
+    this.head.addEventListener('click', () => this.host.holdStill(() => { this.open = !this.open; if (this.data) this.draw(this.data); }));
   }
 
   gone() { this.proposals.gone(); }
@@ -68,7 +91,12 @@ class TurnRow extends PagePart<TurnData> {
     else if (!await host.read(turn)) tell(button, 'No voice.', NO_VOICE);
   }
 
-  private drawReader() { this.reader.find('span:last-child').setText(this.data && this.host.isReading(this.data.turn.id) ? 'Stop reading' : 'Read aloud'); }
+  private drawReader() {
+    const reading = !!this.data && this.host.isReading(this.data.turn.id);
+    this.reader.find('span:last-child').setText(reading ? 'Stop reading' : 'Read aloud');
+    // The way to stop it stays in sight.
+    this.reader.parentElement!.toggleClass('is-reading', reading);
+  }
 
   draw(data: TurnData) {
     this.data = data;
@@ -79,9 +107,10 @@ class TurnRow extends PagePart<TurnData> {
     this.el.toggleClass('is-open', this.open);
     this.head.setAttr('aria-expanded', String(this.open));
     fill(this.head, [turn.by, turn.model, turn.at, turn.state === 'pasted'], () => {
-      setIcon(this.head.createSpan({ cls: 'crosscheck-fold', attr: { 'aria-hidden': 'true' } }), 'chevron-right');
+      setIcon(this.head.createSpan({ cls: 'crosscheck-avatar', attr: { 'aria-hidden': 'true' } }), turn.state === 'pasted' ? 'clipboard-paste' : 'sparkles');
       this.head.createSpan({ cls: 'crosscheck-by', text: turn.state === 'pasted' ? `Pasted from ${turn.by}` : turn.by });
       if (turn.model) this.head.createSpan({ cls: 'crosscheck-model', text: turn.model });
+      setIcon(this.head.createSpan({ cls: 'crosscheck-fold', attr: { 'aria-hidden': 'true' } }), 'chevron-right');
       this.head.createEl('time', { cls: 'crosscheck-time', text: shortTime(turn.at) });
     });
     this.question.toggle(!!turn.question);
@@ -205,14 +234,14 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
       const actions = this.body.createDiv({ cls: 'crosscheck-actions' });
       if (proposal.noDecision) {
         words.createDiv({ cls: 'crosscheck-meta', text: 'This decision is no longer standing.' });
-        button(actions, { text: 'Dismiss', action: 'dismiss', run: () => { void this.settle({ accept: false }); } });
+        button(actions, { once: true, text: 'Dismiss', action: 'dismiss', run: () => { void this.settle({ accept: false }); } });
       } else if (kind === 'challenge') {
-        button(actions, { text: 'Keep', key: 'k', action: 'keep', run: () => { void this.answer('keep'); } });
-        button(actions, { text: 'Reopen', key: 'o', action: 'reopen', run: () => { void this.answer('reopen'); } });
+        button(actions, { once: true, text: 'Keep', key: 'k', action: 'keep', run: () => { void this.answer('keep'); } });
+        button(actions, { once: true, text: 'Reopen', key: 'o', action: 'reopen', run: () => { void this.answer('reopen'); } });
       } else {
-        button(actions, { text: 'Accept', key: 'a', action: 'accept', cls: 'crosscheck-main', run: () => { void this.settle({ accept: true }); } });
-        button(actions, { text: 'Edit', key: 'e', action: 'edit', run: () => this.edit() });
-        button(actions, { text: 'Reject', key: 'r', action: 'reject', run: () => { void this.settle({ accept: false }); } });
+        button(actions, { once: true, text: 'Accept', key: 'a', action: 'accept', cls: 'crosscheck-main', run: () => { void this.settle({ accept: true }); } });
+        button(actions, { once: true, text: 'Edit', key: 'e', action: 'edit', run: () => this.edit() });
+        button(actions, { once: true, text: 'Reject', key: 'r', action: 'reject', run: () => { void this.settle({ accept: false }); } });
       }
     });
   }
@@ -242,8 +271,8 @@ class ProposalRow extends PagePart<{ proposal: Proposal; page: Page }> {
       const accept = () => { void this.settle({ accept: true, text: oneLine(input.value) }); };
       const cancel = () => { this.editing = undefined; this.error.hide(); this.show(); this.focus(); };
       const actions = this.body.createDiv({ cls: 'crosscheck-actions' });
-      button(actions, { text: 'Accept this wording', key: 'Enter', keyName: '↵', cls: 'crosscheck-main', run: accept });
-      button(actions, { text: 'Cancel', key: 'Escape', keyName: 'Esc', run: cancel });
+      button(actions, { once: true, text: 'Accept this wording', key: 'Enter', keyName: '↵', cls: 'crosscheck-main', run: accept });
+      button(actions, { once: true, text: 'Cancel', key: 'Escape', keyName: 'Esc', run: cancel });
       input.addEventListener('keydown', event => {
         if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
         event.preventDefault();

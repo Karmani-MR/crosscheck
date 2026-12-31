@@ -44,7 +44,7 @@ export class ContextList {
 
   /** A click leaves the cursor in the question. */
   private press(parent: HTMLElement, text: string, run: () => void, label?: string) {
-    const el = button(parent, { text, label, cls: 'crosscheck-text', run });
+    const el = button(parent, { text, label, cls: 'crosscheck-text', once: true, run });
     el.addEventListener('mousedown', event => event.preventDefault());
     return el;
   }

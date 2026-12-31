@@ -71,7 +71,7 @@ export class Composer extends Component {
   private modelBox = this.bar.createDiv({ cls: 'crosscheck-model-box' });
   private mic: Mic;
   private above?: NotesAbove;
-  private send = button(this.bar, { text: 'Send', icon: 'arrow-up', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', run: () => { void this.submit(); } });
+  private send = button(this.bar, { text: 'Send', icon: 'arrow-up', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', once: true, run: () => { void this.submit(); } });
   /** What the text holds that does not show. It stands here also while the text is closed. */
   private hidden = this.el.createDiv({ cls: 'crosscheck-hidden', attr: { 'data-cc': 'hidden', role: 'status' } });
   private foot = this.el.createDiv({ cls: 'crosscheck-foot' });
@@ -223,7 +223,7 @@ export class Composer extends Component {
       words.createSpan({ cls: 'crosscheck-by', text: run.stopping ? `Stopping ${name}` : `${name} is working` });
       if (run.activity) words.createSpan({ cls: 'crosscheck-activity', text: run.activity });
       this.elapsed = this.run.createSpan({ cls: 'crosscheck-elapsed', attr: { 'data-cc': 'elapsed', 'aria-label': `Time so far. It gives up after ${plural(Math.round(run.timeoutSeconds / 60), 'minute')}.` } });
-      const stop = button(this.run, { text: 'Stop', run: () => { store.stop(this.path); this.question.focus(); } });
+      const stop = button(this.run, { text: 'Stop', icon: 'square', run: () => { store.stop(this.path); this.question.focus(); } });
       stop.dataset.cc = 'stop';
       stop.disabled = run.stopping;
     });
@@ -617,7 +617,7 @@ export class Composer extends Component {
       this.notice.createDiv({ text: words });
       if (!stale && !unknown) return;
       const actions = this.notice.createDiv({ cls: 'crosscheck-actions' });
-      if (stale) button(actions, { text: 'Send as edited', run: () => { void this.submit(true); } }).dataset.cc = 'as-edited';
+      if (stale) button(actions, { text: 'Send as edited', once: true, run: () => { void this.submit(true); } }).dataset.cc = 'as-edited';
       button(actions, { text: 'Start again from the chat', run: () => this.startAgain() }).dataset.cc = 'start-again';
     });
 
