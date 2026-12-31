@@ -269,7 +269,9 @@ for (const [what, change] of [
   await ui(change);
   await wait(1200);
   assert.equal(await presses(), 0, `${what}: sent without asking`);
-  assert.equal(await presses(), 1);
+  const asked = await cc('notice').innerText(), sent = await presses();
+  // A second press that sends nothing has a reason on screen: print both, so a failure here can be traced.
+  assert.equal(sent, 1, `${what}: the second press sent ${sent}. First notice: ${asked} Now: ${await cc('notice').innerText()}`);
 }
 
 await ui(notes => { notes.choose({ excluded: ['Private'] }); });

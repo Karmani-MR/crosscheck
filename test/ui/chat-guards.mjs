@@ -103,6 +103,22 @@ try {
   assert.equal(await row('Guards 1').isVisible(), true);
   assert.equal(await row('Quiet 3').isVisible(), false);
   await o.shot(`chat-guards-search-${theme}`);
+
+  step('the button to settle stays inside a narrow panel');
+  const NARROW = 'Crosscheck/Narrow.md';
+  await fake((f, path) => f.add(path, { title: 'Narrow', goal: '', sample: false, questions: [], next: [],
+    decisions: [{ id: 'd1', text: 'Close in winter', line: 9, restsOn: [], checkAgain: [], state: 'standing', challenges: [] }],
+    turns: [f.answer(1, 'Codex', '09:14', 'Go on?', 'It does not hold.', [f.proposal(4, 'challenge', 'Winter is busy', { target: 'd1' }), f.proposal(5, 'next', 'Ask two shops')])] }), NARROW);
+  await page.evaluate(async path => { const leaf = window.app.workspace.getLeaf(false); await leaf.setViewState({ type: 'crosscheck-page', state: { path }, active: true }); }, NARROW);
+  const way = page.locator('.workspace-leaf.mod-active .crosscheck-way-in');
+  await way.waitFor();
+  for (const width of [260, 280, 300]) {
+    await page.evaluate(width => Object.assign(window.app.workspace.activeLeaf.view.containerEl.style, { width: `${width}px`, flex: 'none' }), width);
+    await wait(500);
+    const over = await way.evaluate(el => Math.max(el.getBoundingClientRect().right - el.parentElement.getBoundingClientRect().right,
+      el.querySelector('.crosscheck-key').getBoundingClientRect().right - el.getBoundingClientRect().right));
+    assert.ok(over <= 0, `${width} px: the button runs ${over} px past its box`);
+  }
   console.log('chat guards: all passed');
 } finally {
   await o.close();

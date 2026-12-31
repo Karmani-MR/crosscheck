@@ -324,6 +324,9 @@
 .crosscheck-view .crosscheck-way-in { align-self: start; margin-bottom: 8px; color: var(--crosscheck-blue); }
 .crosscheck-way-in:not(.is-below) .crosscheck-icon { display: none; }
 .crosscheck-view .crosscheck-way-in.is-challenge { color: var(--crosscheck-amber); }
+.crosscheck-view .crosscheck-button.crosscheck-way-in { max-width: 100%; min-width: 0; height: auto; min-height: 28px; padding-block: 4px; white-space: normal; text-align: start; }
+.crosscheck-way-in > span:not(.crosscheck-icon) { min-width: 0; }
+.crosscheck-way-in > .crosscheck-key { flex: none; }
 .crosscheck-run { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: var(--font-ui-small); }
 .crosscheck-run-words { display: flex; gap: 8px; flex: 1; min-width: 0; }
 .crosscheck-run-words .crosscheck-by { flex: 0 1 auto; min-width: 0; }
