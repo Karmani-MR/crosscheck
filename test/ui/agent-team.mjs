@@ -1,5 +1,4 @@
 // The team page: feed, composer with @, handoffs that wait for one press, Stop on the right agent. A stand-in only.
-// Until the engine of handoffs is in, this gives the screen its own stand-in for `handoff`, built on `prepare`.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,29 +44,14 @@ try {
     await vault.createFolder('Trips');
     await vault.create('Trips/Launch.md', '# Launch\nKayaks at the pier.\nOld tide table.\n');
     await vault.create('Trips/Packing list.md', 'Bring a hat.\n');
+    await vault.create('Trips/Radio.md', 'Channel 16 at the pier.\n');
 
-    // The stand-in for the engine: a prepared plan for the other agent, kept until it is run or cancelled.
-    const handoffs = [], passed = new Map(), origin = { get: agents.get.bind(agents), run: agents.run.bind(agents) };
-    let count = 0;
-    window.handoffRuns = [];
-    agents.get = () => { const v = origin.get(); return { ...v, handoffs: [...handoffs], runs: v.runs.map(r => { const h = passed.get(r.id); return { ...r, handoff: h ?? null, task: h?.task ?? r.task }; }) }; };
-    agents.handoff = ({ from, to, question, notes = [] }) => {
-      const v = origin.get(), source = v.runs.find(r => r.id === from), target = v.agents.find(a => a.id === to);
-      const made = agents.prepare({ agent: to, task: question ? question + '\n\nReply of ' + source.agent + ':\n' + source.reply : source.reply, notes });
-      if (!made.ok) return made;
-      const item = { id: 'h' + ++count, madeAt: Date.now(), from, fromAgentId: source.agentId, fromAgent: source.agent, to, toAgent: target.name, question: question ?? '', step: 1, plan: made.value, problem: '' };
-      const old = handoffs.findIndex(h => h.from === from && h.to === to);
-      if (old >= 0) handoffs.splice(old, 1);
-      handoffs.unshift(item);
-      agents.changed?.();
-      return { ok: true, value: item.id };
-    };
-    agents.cancelHandoff = hid => { const at = handoffs.findIndex(h => h.id === hid); if (at >= 0) handoffs.splice(at, 1); agents.changed?.(); };
+    // Counts what really starts, without changing it.
+    const run = agents.run.bind(agents);
+    window.approved = [];
     agents.run = plan => {
-      const at = handoffs.findIndex(h => h.plan === plan), item = handoffs[at];
-      if (item) window.handoffRuns.push(item.id);
-      const done = origin.run(plan);
-      if (done.ok && item) { passed.set(done.value, { run: item.from, agent: item.fromAgent, step: 1, task: item.question || origin.get().runs.find(r => r.id === item.from).reply }); handoffs.splice(at, 1); agents.changed?.(); }
+      const item = agents.get().handoffs.find(h => h.plan === plan), done = run(plan);
+      if (item && done.ok) window.approved.push(item.toAgent);
       return done;
     };
 
@@ -140,16 +124,23 @@ try {
   await handOff('Writer', '');
   const cards = team.locator('.crosscheck-handoff');
   assert.equal(await cards.count(), 2);
-  assert.equal(await page.evaluate(() => window.handoffRuns.length), 0);
-  const exact = await page.evaluate(() => window.team.get().handoffs.at(-1).plan.text);
-  check(await cards.first().locator('.crosscheck-handoff-text').evaluate(e => e.textContent) === exact, 'the card does not show the exact text');
+  assert.equal(await page.evaluate(() => window.approved.length), 0);
+  for (const [i, item] of (await page.evaluate(() => window.team.get().handoffs.map(h => h.plan.text))).reverse().entries())
+    check(await cards.nth(i).locator('.crosscheck-handoff-text').evaluate(e => e.textContent) === item, 'the card does not hold the exact text ' + i);
+  check(await cards.first().locator('.crosscheck-passed').isVisible(), 'the passed-on message is not in sight');
+  await cards.first().locator('.crosscheck-everything > summary').click();
+  await wait(900);
+  await shots('everything', false);
+  await cards.first().locator('.crosscheck-everything > summary').click();
+  await wait(900);
   await shots('handoff');
 
   // A double click sends one handoff, and the card that moves up is not sent by it.
   answer({ reply: 'Nine is fine if everyone checks a life jacket first.', delayMs: 4000, operations: [] });
   await cards.first().locator('[data-action="send-handoff"]').dblclick();
   await wait(1500);
-  assert.deepEqual(await page.evaluate(() => window.handoffRuns), ['h1']);
+  assert.deepEqual(await page.evaluate(() => window.approved), ['Reviewer'], 'a double click sent more than the one handoff');
+  assert.equal(await cards.count(), 1);
   await wait(500);
   // Two more at work, so there are three; Stop must stop the one it stands for.
   answer({ reply: 'Draft ready.', delayMs: 60000, operations: [] });
@@ -169,6 +160,47 @@ try {
   await settled();
   await wait(1500);
   await shots('after');
+
+  // Stopping an agent takes its waiting handoffs with it.
+  check(await cards.count() === 0, 'a handoff to a stopped agent still waits');
+
+  // A handoff with a note: the note is in sight, a change makes the text stale, and renewing never sends.
+  const sent = () => page.evaluate(() => window.approved.length);
+  const reviewed = team.locator('.crosscheck-turn', { hasText: 'Nine is fine' });
+  await reviewed.locator('[data-action="hand-off"]').click();
+  await reviewed.locator('[data-action="handoff-to"]', { hasText: 'Writer' }).click();
+  await reviewed.locator('.crosscheck-handoff-notes > summary').click();
+  await reviewed.locator('.crosscheck-tick', { hasText: 'Trips/Radio.md' }).locator('input').check();
+  await wait(900);
+  await reviewed.locator('[data-action="preview-handoff"]').click();
+  await wait(1200);
+  check(await cards.locator('.crosscheck-passed-text').innerText().then(t => /Channel 16/.test(t)), 'the note that goes along is not shown');
+  await shots('note');
+  await page.evaluate(() => window.app.vault.adapter.append('Trips/Radio.md', 'Then channel 72 on the old pier.\n'));
+  await wait(1500);
+  answer({ reply: 'Handout written.', operations: [] });
+  const before = await sent();
+  await cards.locator('[data-action="send-handoff"]').click();
+  await wait(1200);
+  check(await sent() === before, 'a stale text was sent');
+  check(await cards.locator('.crosscheck-error').innerText().then(t => t.length > 10), 'no reason was given for not sending');
+  await shots('stale');
+  await cards.locator('[data-action="renew-handoff"]').dblclick();
+  await wait(1200);
+  check(await sent() === before, 'renewing the text sent it');
+  check(await cards.locator('.crosscheck-passed-text').innerText().then(t => /old pier/.test(t)), 'the new text does not show the changed note');
+  // Don't send takes it away, and a second click on the same spot sends nothing.
+  await handOff('Reviewer', '');
+  assert.equal(await cards.count(), 2);
+  await cards.first().locator('[data-action="cancel-handoff"]').dblclick();
+  await wait(1200);
+  assert.equal(await cards.count(), 1);
+  check(await sent() === before, 'a click after Don’t send sent something');
+  await cards.locator('[data-action="send-handoff"]').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(n => window.approved.length === n + 1, before);
+  await settled();
+  await wait(1500);
 
   // The held change: Review, then one press approves that one change.
   await team.locator('[data-action="waiting"]').click();

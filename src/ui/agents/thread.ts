@@ -1,9 +1,8 @@
-import type { AgentsView } from '../../app/agents-contract';
+import type { AgentsView, Handoff } from '../../app/agents-contract';
 import { Rows, button, fill } from '../dom';
 import { Pane, type Desk } from './desk';
 import { avatar, faceOf } from './avatar';
 import { HandoffCard } from './handoff';
-import { handoffsOf, type Handoff } from './handoffs';
 import { live, owner, Progress, statusOf } from './progress';
 import { RunTurn } from './run';
 import { TaskPane } from './task';
@@ -90,7 +89,7 @@ export class ThreadPane extends Pane {
     this.earlier.parentElement!.toggle(runs.length > shown.length);
     const blocked = view.runs.some(live);
     this.rows.set(shown.map(run => ({ run, blocked })));
-    this.passing.set(handoffsOf(view).filter(h => h.fromAgentId === this.id || h.to === this.id));
+    this.passing.set(view.handoffs.filter(h => h.fromAgentId === this.id || h.to === this.id));
     this.task?.draw(view);
     // Stop and Undo run stay connected when hidden. Their zero position is not a scroll target.
     if (anchor?.getClientRects().length && top !== undefined && this.el.isShown()) {

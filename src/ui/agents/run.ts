@@ -3,7 +3,6 @@ import { Row, Rows, button, fill, named } from '../dom';
 import { avatar, faceOf } from './avatar';
 import type { Desk } from './desk';
 import { handoffForm } from './handoff';
-import { cameFrom, handoffActions } from './handoffs';
 import { BLOCKED, Progress, RUN_STATES, icon, live, owner, when } from './progress';
 import { Waiting } from './waiting';
 import { ChangeCard, type Shown } from './review';
@@ -105,7 +104,7 @@ export class RunTurn extends Row<Turn> {
     const undoable = run.changes.some(c => c.canUndo);
     this.undo.toggle(undoable);
     lock(this.undo, blocked);
-    const passable = !!run.reply && !!handoffActions(this.desk.agents) && view.agents.some(a => a.id !== run.agentId && a.enabled && !a.problem);
+    const passable = !!run.reply && view.agents.some(a => a.id !== run.agentId && a.enabled && !a.problem);
     this.pass.toggle(passable);
     if (!passable) this.form.hide();
     this.notice.toggle(blocked && (run.changes.some(c => c.state === 'held') || undoable));
@@ -123,7 +122,7 @@ export class RunTurn extends Row<Turn> {
   }
 
   private drawAsked(run: AgentRun) {
-    const passed = cameFrom(run), view = this.desk.agents.get();
+    const passed = run.handoff, view = this.desk.agents.get();
     const source = passed && view.runs.find(r => r.id === passed.run);
     this.asked.toggle(!!run.task);
     this.asked.toggleClass('is-passed', !!passed);

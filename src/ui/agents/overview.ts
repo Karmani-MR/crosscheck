@@ -1,10 +1,9 @@
-import type { AgentRun, AgentsView, AgentView } from '../../app/agents-contract';
+import type { AgentRun, AgentsView, AgentView, Handoff } from '../../app/agents-contract';
 import { Row, Rows, button, fill, named } from '../dom';
 import { avatar, faceOf, type Face } from './avatar';
 import { Composer } from './composer';
 import { Pane, type Desk, type Place } from './desk';
 import { HandoffCard } from './handoff';
-import { handoffsOf, type Handoff } from './handoffs';
 import { type Badge, RUN_STATES, badge, live, owner, section, statusOf, when } from './progress';
 import { RunTurn } from './run';
 
@@ -92,14 +91,16 @@ export class Overview extends Pane {
 
     scroller.addEventListener('scroll', () => { this.pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60; });
     // The box below grows as a task is checked. Someone at the newest message stays there; its buttons move, so they hold.
-    const size = new ResizeObserver(() => {
-      if (!this.pinned || this.release || !scroller.clientHeight || this.feed.contains(this.el.doc.activeElement)) return;
-      const stops = this.stops();
-      this.desk.steady(() => { scroller.scrollTop = scroller.scrollHeight; });
-      this.watchStops(stops);
-    });
-    size.observe(scroller);
-    this.register(() => size.disconnect());
+    if (typeof ResizeObserver !== 'undefined') {
+      const size = new ResizeObserver(() => {
+        if (!this.pinned || this.release || !scroller.clientHeight || this.feed.contains(this.el.doc.activeElement)) return;
+        const stops = this.stops();
+        this.desk.steady(() => { scroller.scrollTop = scroller.scrollHeight; });
+        this.watchStops(stops);
+      });
+      size.observe(scroller);
+      this.register(() => size.disconnect());
+    }
 
     this.el.addEventListener('keydown', event => {
       const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
@@ -205,7 +206,7 @@ export class Overview extends Pane {
     // Follow the newest message only for someone who is already there and not busy with an older one.
     const atEnd = !this.seen || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 60;
     const reading = this.feed.contains(this.el.doc.activeElement);
-    const handoffs = handoffsOf(view);
+    const handoffs = view.handoffs;
     const working = view.runs.filter(live), blocked = !!working.length;
     this.empty.toggle(!view.agents.length);
 

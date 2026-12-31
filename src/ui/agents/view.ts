@@ -4,7 +4,6 @@ import { button, fill } from '../dom';
 import type { AgentDrafts, Desk, Pane, Place } from './desk';
 import { AgentForm } from './form';
 import { ActionGuard } from './guard';
-import { handoffsOf } from './handoffs';
 import { Overview } from './overview';
 import { ThreadPane } from './thread';
 import { live, owner, RUN_STATES } from './progress';
@@ -86,7 +85,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     // Not the activity, the clock or the notes written so far: those change all the time while an agent works.
     this.steady(() => this.paint(), () => {
       const view = this.agents.get(), { on, agents, runs, most } = view, before = this.stands;
-      this.stands = JSON.stringify([on, this.place, agents, most, runs.map(r => [r.id, r.state, r.version, r.leftOut]), handoffsOf(view).map(h => [h.id, h.problem])]);
+      this.stands = JSON.stringify([on, this.place, agents, most, runs.map(r => [r.id, r.state, r.version, r.leftOut]), view.handoffs.map(h => [h.id, h.problem])]);
       return this.stands !== before;
     });
   }

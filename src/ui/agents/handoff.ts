@@ -3,9 +3,8 @@ import { Row, button, fill, list, named, plural } from '../dom';
 import { avatar, faceOf } from './avatar';
 import type { Desk } from './desk';
 import { explainMarks } from './exact';
-import { handoffActions, type Handoff } from './handoffs';
 import { icon, live } from './progress';
-import type { AgentRun } from '../../app/agents-contract';
+import type { AgentRun, Handoff } from '../../app/agents-contract';
 
 /** The text of each note as it is in what goes out, in the order of the plan. */
 function notesSent(text: string) {
@@ -22,7 +21,7 @@ export class HandoffCard extends Row<Handoff> {
   private send = button(this.bar, { text: 'Send', icon: 'send-horizontal', cls: 'crosscheck-main', action: 'send-handoff', run: () => this.press() });
   private again = button(this.bar, { text: 'Show the new text', action: 'renew-handoff', run: () => this.renew() });
   private drop = button(this.bar, { text: 'Don’t send', cls: 'crosscheck-quiet', action: 'cancel-handoff', run: () => {
-    handoffActions(this.desk.agents)?.cancelHandoff(this.item.id);
+    this.desk.agents.cancelHandoff(this.item.id);
     this.desk.say('Not sent.');
   } });
   private item!: Handoff;
@@ -69,7 +68,7 @@ export class HandoffCard extends Row<Handoff> {
     plan.files.forEach((file, i) => {
       const box = body.createDiv({ cls: 'crosscheck-passed-note' });
       box.createDiv({ cls: 'crosscheck-faint', text: 'Note: ' + markedText(file.path) + (file.edit ? ' (it can change this)' : ' (read only)') });
-      if (sent.length === plan.files.length) box.createDiv({ cls: 'crosscheck-note-text', text: markedText(sent[i]!), attr: { tabindex: '0' } });
+      if (sent.length === plan.files.length) box.createDiv({ cls: 'crosscheck-passed-text', text: markedText(sent[i]!), attr: { tabindex: '0' } });
     });
     if (plan.memories.length) {
       body.createDiv({ cls: 'crosscheck-faint', text: plural(plan.memories.length, 'memory', 'memories') + ' also sent:' });
@@ -104,9 +103,11 @@ export class HandoffCard extends Row<Handoff> {
   }
 
   private renew() {
-    const { from, to, question } = this.item;
-    const made = handoffActions(this.desk.agents)?.handoff({ from, to, question: question || undefined });
-    if (made && !made.ok) { this.failed = made.message; this.problem.setText(made.message); this.problem.show(); this.desk.say(made.message); }
+    const { from, to, question, plan } = this.item;
+    // The notes he chose go along again. A handoff made in another tab has only the ones its text names.
+    const notes = chosen.get(this.desk)?.get(from + ' ' + to) ?? [...plan.files, ...plan.skipped].map(f => f.path);
+    const made = this.desk.agents.handoff({ from, to, question: question || undefined, notes });
+    if (!made.ok) { this.failed = made.message; this.problem.setText(made.message); this.problem.show(); this.desk.say(made.message); }
   }
 }
 
@@ -114,12 +115,13 @@ interface Draft { to: string; question: string; notes: Set<string> }
 /** Kept while the tab is open, so a redraw or a look elsewhere never loses a typed question. */
 const drafts = new WeakMap<Desk, Map<string, Draft>>();
 const NOTES = 50;
+/** The notes that went into each handoff, by run and agent. */
+const chosen = new WeakMap<Desk, Map<string, string[]>>();
 
 /** Under a reply: choose who gets it. This only makes the card above; nothing is sent here. */
 export function handoffForm(box: HTMLElement, desk: Desk, run: AgentRun, made: (id: string) => void) {
-  const actions = handoffActions(desk.agents);
   const others = desk.agents.get().agents.filter(a => a.id !== run.agentId && a.enabled && !a.problem);
-  if (!actions || !others.length) return;
+  if (!others.length) return;
   const all = drafts.get(desk) ?? new Map<string, Draft>();
   drafts.set(desk, all);
   const draft = all.get(run.id) ?? { to: '', question: '', notes: new Set<string>() };
@@ -158,8 +160,10 @@ export function handoffForm(box: HTMLElement, desk: Desk, run: AgentRun, made: (
   button(box, { text: 'Show what will be sent', cls: 'crosscheck-main', action: 'preview-handoff', run: () => {
     const show = (message: string) => { error.setText(message); error.show(); desk.say(message); };
     if (!draft.to) { show('Choose who gets it.'); return; }
-    const result = actions.handoff({ from: run.id, to: draft.to, question: draft.question.trim() || undefined, notes: [...draft.notes] });
+    const result = desk.agents.handoff({ from: run.id, to: draft.to, question: draft.question.trim() || undefined, notes: [...draft.notes] });
     if (!result.ok) { show(result.message); return; }
+    const kept = chosen.get(desk) ?? new Map<string, string[]>();
+    chosen.set(desk, kept.set(run.id + ' ' + draft.to, [...draft.notes]));
     all.delete(run.id);
     made(result.value);
   } });
