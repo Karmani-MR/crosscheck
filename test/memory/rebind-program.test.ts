@@ -178,7 +178,14 @@ test('a paused row (his on, AI changed) has no toggle and no follow-notes: only 
   rec = { ...rec, file: '/demo/C', resolvedFile: '/demo/C', moved: 2 };
   await row.buttons[0]!.click();
   assert.equal(memoryState(saver.get(), about, undefined, undefined, undefined, b)('own-1'), 'changed', 'never on for unseen C');
-  await row.buttons[1]!.click();
+  // The refusal redrew the row (Now: C). A second Allow right after, on the redrawn row or the old one, is quiet: C is never allowed.
+  const redrawn = made.filter(r => r.el.dataset.memoryAi === 'own-1').at(-1)!;
+  await redrawn.buttons.find(x => x.text === 'Allow this program')?.click(); await row.buttons[0]!.click();
+  assert.equal(memoryState(saver.get(), about, undefined, undefined, undefined, b)('own-1'), 'changed', 'second Allow 0 ms later: still not on for C');
+  // A quick Turn off is quiet too; after the moment it works.
+  await row.buttons[1]!.click(); assert.deepEqual(saved, []);
+  await new Promise(r => setTimeout(r, 900));
+  await made.filter(r => r.el.dataset.memoryAi === 'own-1').at(-1)!.buttons.find(x => x.text === 'Turn off')!.click();
   assert.deepEqual(saved, [false]); assert.equal(saver.get().memoryOn['own-1'], false);
   // A Turn on grant with another program: only Turn off, no Allow, no toggle.
   made.length = 0;
@@ -207,13 +214,17 @@ test('right after Turn off, the redrawn switch ignores input for a moment: a dou
   rec = { ...rec, file: '/demo/B', resolvedFile: '/demo/B', moved: 1 };
   const saved: unknown[] = [];
   const root = el();
-  drawSwitches({}, root, { get: () => ({ providers: [{ id: 'own-1', name: 'Mine' }] }), noteChoices: { about } }, saver.get, async (ai: string, v: unknown) => { saved.push(v); await saver.set(ai, v as never); }, () => false, undefined, undefined, b);
+  drawSwitches({}, root, { get: () => ({ providers: [{ id: 'own-1', name: 'Mine' }, { id: 'gemini', name: 'Gemini' }] }), noteChoices: { about } }, saver.get, async (ai: string, v: unknown) => { saved.push(v); await saver.set(ai, v as never); }, () => false, undefined, undefined, b);
   await made[0]!.buttons.find(x => x.text === 'Turn off')!.click();
-  const t = made[0]!.toggle!;
+  const t = made[0]!.toggle!, other = made[1]!.toggle!;
   assert.equal(t.disabled, true, 'the new switch starts disabled');
   await t.change(true); // the second click, forwarded anyway
-  assert.deepEqual(saved, [false]); assert.equal(saver.get().memoryOn['own-1'], false);
+  // The paused row got shorter, so another AI's switch may be under the pointer now: it is quiet too.
+  assert.equal(other.disabled, true); await other.change(true);
+  assert.deepEqual(saved, [false]); assert.equal(saver.get().memoryOn['own-1'], false); assert.equal(saver.get().memoryOn.gemini, undefined);
   await new Promise(r => setTimeout(r, 900));
   assert.equal(t.disabled, false, 'usable again after the moment');
   await t.change(true); assert.deepEqual(saved, [false, true], 'a later, separate click works');
+  await new Promise(r => setTimeout(r, 900));
+  await made[1]!.toggle!.change(true); assert.deepEqual(saved, [false, true, true], 'a deliberate click on another AI later works');
 });

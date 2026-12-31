@@ -48,7 +48,7 @@ const FACT = 'Sam likes made-up sencha tea.';
   assert.match(await row.innerText(), /turn it on again/);
   // Changed by the no-hidden-grant rule (Privacy, Dec 30): a paused row has no switch, only Turn off; then the plain off row can be turned on.
   assert.equal(await row.locator('.checkbox-container').count(), 0, 'no switch on a paused row');
-  for (const ai of ['codex', 'claude']) { await page.locator(`.modal .setting-item[data-memory-ai="${ai}"] button`, { hasText: 'Turn off' }).click(); await wait(300); }
+  for (const ai of ['codex', 'claude']) { await page.locator(`.modal .setting-item[data-memory-ai="${ai}"] button`, { hasText: 'Turn off' }).click(); await wait(1000); } // a second row right after is quiet (one-click rule), so a pause between
   await page.keyboard.press('Escape'); await wait(300);
 }
 await memorySwitch('Codex', true); await memorySwitch('Claude', true);
@@ -419,8 +419,20 @@ await check('Another program for Codex: memory pauses, the question names the pr
   await call('setProvider', 'codex', { file: third });
   await wait(300);
   const stale = page.locator('.modal .setting-item[data-memory-ai="codex"] button', { hasText: 'Allow this program' });
-  if (await stale.count()) { await stale.first().click(); await wait(500); }
+  // A pointer double click at its edge (vault lead, Dec 30): the first is refused and redraws Now: C; the second must not allow C.
+  const disk = () => readFileSync(path.join(memDir, 'memory-settings.json'), 'utf8'), before = disk();
+  for (const where of ['edge', 'center']) {
+    const s2 = page.locator('.modal .setting-item[data-memory-ai="codex"] button', { hasText: 'Allow this program' });
+    if (!(await s2.count())) break;
+    const bx = await s2.first().boundingBox();
+    const [x, y] = where === 'edge' ? [bx.x + bx.width - 15, bx.y + bx.height - 6] : [bx.x + bx.width / 2, bx.y + bx.height / 2];
+    await page.mouse.dblclick(x, y, { delay: 65 }); await wait(900);
+    assert.equal(disk(), before, `${where} double click: the saved file is unchanged`);
+    await wait(300);
+  }
+  await page.keyboard.press('Escape'); await wait(300);
   assert.equal(await ask(), undefined, 'the stale Allow for the shown program grants nothing for the unseen one');
+  await command('memory-ai-switches'); await page.locator('.modal .setting-item[data-memory-ai="codex"]').waitFor();
   await page.keyboard.press('Escape'); await wait(300);
   await call('setProvider', 'codex', { file: other });
   await until('back to the shown one, still paused', async () => (await ask()) === undefined);

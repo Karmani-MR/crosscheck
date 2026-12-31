@@ -46,7 +46,10 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
   /** After a row action, that row's new controls ignore input for a moment, so the second click of a double click never lands on them. */
   const quiet = new Map<string, number>(), QUIET_MS = 800;
   const hush = (ai: string) => quiet.set(ai, Date.now() + QUIET_MS);
-  const hushed = (ai: string) => (quiet.get(ai) ?? 0) > Date.now();
+  /** After Allow or Turn off a tall row gets shorter, so another AI's control can move under the pointer: then every row is quiet. */
+  const ALL = '\0all';
+  const hushAll = () => quiet.set(ALL, Date.now() + QUIET_MS);
+  const hushed = (ai: string) => Math.max(quiet.get(ai) ?? 0, quiet.get(ALL) ?? 0) > Date.now();
   const draw = () => {
     el.empty();
     for (const p of store.get().providers) {
@@ -74,9 +77,10 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
         setting.settingEl.dataset.memoryState = 'program-changed';
         setting.addButton(b => b.setButtonText('Allow this program').onClick(async () => {
           b.setDisabled(true);
-          hush(p.id);
+          if (hushed(p.id)) return;
+          hush(p.id); hushAll();
           try { await binding.allow!(p.id, shown); } catch (e) { new Notice(e instanceof Error ? e.message : 'Nothing changed.'); }
-          hush(p.id); draw();
+          hush(p.id); hushAll(); draw();
         }));
       }
       // His on, paused because the AI changed: only the guarded Allow above, and a plain Turn off. No toggle or follow-notes here,
@@ -84,9 +88,10 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
       if (state === 'changed' && own === true) {
         setting.addButton(b => b.setButtonText('Turn off').onClick(async () => {
           b.setDisabled(true);
-          hush(p.id);
+          if (hushed(p.id)) return;
+          hush(p.id); hushAll();
           try { await save(p.id, false); } catch { /* not saved: show what is saved */ }
-          hush(p.id); draw();
+          hush(p.id); hushAll(); draw();
         }));
         continue;
       }
