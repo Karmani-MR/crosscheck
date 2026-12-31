@@ -14,12 +14,13 @@ import { refused, setup, value } from './agents-setup';
 function many(t: TestContext) {
   const s = setup(t), box = s.dir;
   writeFileSync(s.tool, `#!${process.execPath}
-const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+const { existsSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 if (process.argv[2] === 'login') { console.log('Logged in'); process.exit(0); }
 let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   const name = [...text.matchAll(/\\[(\\w+)\\]/g)].at(-1)[1], box = ${JSON.stringify(box)};
-  writeFileSync(join(box, 'asked-' + name), text);
+  // Under another name first: a test reads this file as soon as it is there.
+  writeFileSync(join(box, 'part-' + name), text); renameSync(join(box, 'part-' + name), join(box, 'asked-' + name));
   const go = setInterval(() => { const file = join(box, 'say-' + name); if (!existsSync(file)) return; clearInterval(go);
     console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: readFileSync(file, 'utf8') } }));
     console.log(JSON.stringify({ type: 'turn.completed' })); }, 10); });`);
