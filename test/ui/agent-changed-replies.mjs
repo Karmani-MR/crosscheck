@@ -16,6 +16,8 @@ const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-acti
 const main = page.locator('.crosscheck-desk:visible :is(.crosscheck-desk-main, .crosscheck-team):visible');
 const task = main.locator('[data-field="task"]:visible'), preview = main.locator('.crosscheck-exact-text');
 const start = action('run'), sent = main.locator('.crosscheck-sent');
+/** The preview without its block markers, whose random letters and digits can hold the number looked for. */
+const said = async () => (await preview.inputValue()).replace(/earlier-[0-9a-f]{12}/g, 'earlier');
 const row = id => main.locator('[data-earlier="' + id + '"]');
 const out = id => main.locator('[data-omitted="' + id + '"]');
 const restore = id => out(id).locator('[data-action="restore-earlier"]');
@@ -195,7 +197,7 @@ try {
   assert.equal(await sent.locator('details[open]').count(), 0);
   for (const id of [source, later]) assert.match(await out(id).innerText(), /Map\.md was changed since\. This reply can quote words you removed\./);
   assert.ok((await preview.inputValue()).includes(neutral));
-  assert.doesNotMatch(await preview.inputValue(), /482/);
+  assert.doesNotMatch(await said(), /482/);
   const count = calls().length;
   assert.equal(count, 4);
   for (const dims of sizes) {
@@ -233,7 +235,7 @@ try {
     await row(source).locator('[data-action="omit-one"]').click();
     await out(source).waitFor();
     assert.equal((await runs()).find(r => r.id === source).leftOut, false);
-    assert.doesNotMatch(await preview.inputValue(), /482/);
+    assert.doesNotMatch(await said(), /482/);
     assert.equal(calls().length, count);
     console.log('Changed and dependent replies, explicit jumps, one-task choice, double-click', label);
   }
@@ -241,7 +243,7 @@ try {
   await reached(direct);
   await edit('The map was touched again.\n');
   await out(source).waitFor();
-  assert.doesNotMatch(await preview.inputValue(), /482/);
+  assert.doesNotMatch(await said(), /482/);
   assert.equal((await start.innerText()).trim(), 'Check the text');
   await restore(later).click();
   await reached(indirect);
@@ -256,7 +258,7 @@ try {
   assert.equal(calls().at(-1).prompt, expected);
   await task.fill('A new question.');
   await out(later).waitFor();
-  assert.doesNotMatch(await preview.inputValue(), /482/);
+  assert.doesNotMatch(await said(), /482/);
   console.log('Further edits cancel consent; deliberate Run sends exactly the checked reply once.');
 
   // Changed contents and loss of the original file or folder are different. The latter has no override.
@@ -267,7 +269,7 @@ try {
     assert.match(await summary.innerText(), /earlier messages left out:/);
     assert.equal(await sent.locator('[data-action="restore-earlier"]').count(), 0);
     assert.equal(await sent.locator('details[open]').count(), 0);
-    assert.doesNotMatch(await preview.inputValue(), /482/);
+    assert.doesNotMatch(await said(), /482/);
     await summary.evaluate(el => el.scrollIntoView({ block: 'center' }));
     await shot(label);
   };
