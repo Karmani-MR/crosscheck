@@ -916,8 +916,9 @@
 .crosscheck-turn-sent { margin-top: 6px; color: var(--text-muted); font-size: var(--font-ui-small); }
 .crosscheck-turn-sent > summary { width: fit-content; max-width: 100%; cursor: pointer; }
 .crosscheck-turn-sent > pre { max-height: 320px; margin: 6px 0 0; padding: 8px 10px; overflow: auto; border-radius: var(--radius-m); background: var(--background-secondary); color: var(--text-normal); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--font-ui-smaller); user-select: text; }
-/* With review on, the text he has to read keeps a usable height; the message box scrolls if the pane is short. */
-.crosscheck-composer > .crosscheck-packet > textarea, .crosscheck-composer:has(> .crosscheck-context) > .crosscheck-packet > textarea { min-height: max(9em, min(260px, 40cqh)); }
+/* With review on, the text to be read keeps a usable height where the pane has room for it. */
+/* In a wide pane the box never gets smaller than a few notes' lines. */
+@container crosscheck (min-width: 740px) { .crosscheck-composer.is-reading > .crosscheck-packet > textarea { min-height: max(9em, min(220px, 36cqh)); } }
 .crosscheck-unread { margin-bottom: 8px; color: var(--crosscheck-amber); font-size: var(--font-ui-small); line-height: 1.5; }
 .crosscheck-view .crosscheck-unread .crosscheck-button { height: auto; margin-inline-start: 6px; padding: 0 2px; }
 /* While the text is open the greeting and its starters give it their place, so nothing lies over them. */
