@@ -30,7 +30,23 @@ export interface MemoryHook {
   refresh(): Promise<void>;
   /** `ai` is the provider ID; `info` what decides a lock. Never for the drafter of an agent. */
   prepare(o: { question: string; ai: string; info?: AiInfo }): Prepared;
+  /** After a switch: whether this AI gets memories now, and why not, for Marc. */
+  explain?(ai: string, info?: AiInfo, name?: string): { gets: boolean; why: string };
+  /** Earlier thread text going again to `ai`: memory blocks cut out unless it may get them. */
+  forHistory?(ai: string, info: AiInfo | undefined, earlier: string): { text: string; removed: number };
 }
+
+/** For Marc, after a switch. Never sent to an AI. */
+export const SWITCH_NOT_READY = "Memories aren't ready yet, so none go with this question.";
+export const SWITCH_PERPLEXITY = 'Perplexity gets no memories until you read its memory warning and allow it.';
+export const SWITCH_MODEL = 'This model leaves it open which company gets the text, so it gets no memories. Choose a single model.';
+export const switchLocked = (name: string) => `Crosscheck shares no memories with ${name} in this version.`;
+export const switchOff = (name: string) => `Memory is turned off for ${name}.`;
+export const switchOn = (name: string) => `${name} gets your approved memories when they match the question.`;
+/** What stands where an earlier memory block was cut out for an AI that may not get it. */
+export const SWITCH_CUT = '[An earlier memory was left out for this AI.]';
+/** For the preview: how many were cut. */
+export const leftOut = (n: number, name: string) => n === 1 ? `1 earlier memory was left out for ${name}.` : `${n} earlier memories were left out for ${name}.`;
 
 const NONE: Prepared = { block: '', picked: [], lead: l => l, still: () => '' };
 
@@ -114,6 +130,43 @@ export class MemoryWire implements MemoryHook {
     if (!this.isReady()) { this.memories = []; this.prints = new Map(); this.read = false; return; }
     try { const u = await this.book.usable(this.ctx); this.memories = u.memories; this.prints = u.prints; this.read = true; }
     catch { this.memories = []; this.prints = new Map(); this.read = false; }
+  }
+
+  /**
+   * After a switch of AI or model: whether this AI gets memories now, and why not, in one plain sentence for Marc. No memory text, no path.
+   * The same checks as prepare(); prepare() still decides what goes.
+   */
+  explain(ai: string, info?: AiInfo, name = ai): { gets: boolean; why: string } {
+    try {
+      let known: AiInfo | undefined; try { known = this.infoNow(ai); } catch { known = undefined; }
+      const now: AiInfo = { ...known, ...info };
+      if (!this.isReady()) return { gets: false, why: SWITCH_NOT_READY };
+      if (this.locked(ai, now) !== false) {
+        if (ai === 'perplexity') return { gets: false, why: SWITCH_PERPLEXITY };
+        // Locked only with this model: the model is the reason.
+        let itself = true; try { itself = this.locked(ai, { ...now, model: 'any' }) !== false; } catch { itself = true; }
+        return { gets: false, why: itself ? switchLocked(name) : SWITCH_MODEL };
+      }
+      if (this.memoryOn(ai) !== true) return { gets: false, why: switchOff(name) };
+      return { gets: true, why: switchOn(name) };
+    } catch { return { gets: false, why: SWITCH_NOT_READY }; }
+  }
+
+  /**
+   * Earlier messages of a thread that go again, now to `ai`. If it may not get memories, every memory block (and any stray fence) is
+   * cut out and counted, so the preview can say so. If it may, unchanged: today's memories still come only from prepare(). Any doubt: cut.
+   */
+  forHistory(ai: string, info: AiInfo | undefined, earlier: string): { text: string; removed: number } {
+    const cut = () => {
+      try {
+        let removed = 0;
+        let text = earlier.replace(BLOCKS, () => { removed++; return SWITCH_CUT; });
+        // A fence left without its block (cut off, quoted): the line goes too.
+        if (hasMemoryText(text)) text = text.split('\n').map(l => hasMemoryText(l) ? (removed++, SWITCH_CUT) : l).join('\n');
+        return { text, removed };
+      } catch { return { text: '', removed: 1 }; }
+    };
+    try { return this.explain(ai, info).gets ? { text: earlier, removed: 0 } : cut(); } catch { return cut(); }
   }
 
   prepare({ question, ai, info: given }: { question: string; ai: string; info?: AiInfo }): Prepared {
