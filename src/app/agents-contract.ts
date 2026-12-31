@@ -50,6 +50,8 @@ export interface Agents {
    * Without `question` the reply becomes the other agent's task. With one, that is the task and the reply goes as information. `notes` and `added` are as in `prepare`.
    * Again for the same two makes a new text in its place. Refused if the other agent or its AI may not read every folder and note behind the reply, if it is out of date,
    * or if the work was passed on too often.
+   * That counts handoffs only: a task the user writes starts again, also with a handed run among its earlier messages.
+   * A reply that was too long to keep whole is passed cut, and the text says so.
    * Approving it is `run(handoff.plan)`: once, for exactly the text in it. Turning agents off and saving or removing either agent take it away. None survives a restart.
    */
   handoff(ask: { from: string; to: string; question?: string; notes?: string[]; added?: readonly Review[] }): Result<string>;

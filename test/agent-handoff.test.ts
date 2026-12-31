@@ -7,7 +7,7 @@ import { monday, says, op, reply, test as gated } from './agent-files/fixture';
 import { refused, setup, value } from './agents-setup';
 
 /**
- * A Codex that tells runs apart by their task: "[name]" in it. It waits for `answer(name, text)`.
+ * A Codex that tells runs apart by their task: the last "[name]" in it, which is in the task. It waits for `answer(name, text)`.
  * Everything else is real: the process code, the gate and the history.
  */
 function many(t: TestContext) {
@@ -17,7 +17,7 @@ const { existsSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 if (process.argv[2] === 'login') { console.log('Logged in'); process.exit(0); }
 let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
-  const name = /\\[(\\w+)\\]/.exec(text)[1], box = ${JSON.stringify(box)};
+  const name = [...text.matchAll(/\\[(\\w+)\\]/g)].at(-1)[1], box = ${JSON.stringify(box)};
   writeFileSync(join(box, 'asked-' + name), text);
   const go = setInterval(() => { const file = join(box, 'say-' + name); if (!existsSync(file)) return; clearInterval(go);
     console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: readFileSync(file, 'utf8') } }));
@@ -222,3 +222,71 @@ gated('A reply that draws on a note the AI may not get now is not passed on', as
   refused(s.agents.handoff({ from: s.from, to: b! }), /^The reply of A can't go to B: Shop\/Monday\.md is not shared with this AI now\./);
   assert.equal(s.sent(), 1);
 });
+
+for (const handed of [true, false]) {
+  gated(`Keeping out a message holds down the chain, ${handed ? 'after a handoff and a typed task' : 'through earlier messages alone'}`, async t => {
+    const s = await team(t, ['A', 'B', 'C']), [a, b, c] = s.ids;
+    const second = handed ? await s.pass(value(s.agents.handoff({ from: s.from, to: b! })), 'b', 'Copied [c].')
+      : value(s.agents.run(value(s.agents.prepare({ agent: a!, task: 'Again [b]', notes: [], earlier: [s.from] }))));
+    if (!handed) { await s.seen('b'); s.answer('b', says('Copied [c].')); await s.done(second); }
+    let last = second;
+    if (handed) {
+      last = value(s.agents.run(value(s.agents.prepare({ agent: b!, task: 'Once more [d]', notes: [], earlier: [second] }))));
+      await s.seen('d'); s.answer('d', says('Still copied.')); await s.done(last);
+    }
+    value(s.agents.keepOut(s.from, true));
+    refused(s.agents.handoff({ from: last, to: c! }), /goes back to is kept out or gone/);
+    if (handed) assert.deepEqual(s.agents.latest(b!), []);
+  });
+}
+
+gated('A message kept out during the sign-in check stops a handoff from further down the chain', async t => {
+  const s = setup(t);
+  s.next(() => says('Closures are on Tuesday.'));
+  const { runId: first } = await s.go([monday]);
+  const b = value(s.agents.saveAgent({ ...s.draft, name: 'B' })), c = value(s.agents.saveAgent({ ...s.draft, name: 'C' }));
+  value(s.agents.handoff({ from: first, to: b }));
+  s.next(() => says('Tuesday, I am told.'));
+  const second = value(s.agents.run(s.agents.get().handoffs[0]!.plan));
+  await s.begun(); s.release(); await s.over();
+  value(s.agents.handoff({ from: second, to: c }));
+  const sent = await s.duringSignIn(s.agents.get().handoffs[0]!.plan, () => value(s.agents.keepOut(first, true)));
+  assert.equal(sent, undefined);
+  assert.match(s.last().message, /Nothing was sent/);
+});
+
+gated('In later history the passed words are named as the other agent\'s, not as a task of the user', async t => {
+  const s = await team(t, ['A', 'B']), [, b] = s.ids;
+  const passed = await s.pass(value(s.agents.handoff({ from: s.from, to: b! })), 'b', 'Done.');
+  const asked = await s.pass(value(s.agents.handoff({ from: s.from, to: b!, question: 'Which day [c]?' })), 'c', 'Monday.');
+  const { text } = value(s.agents.prepare({ agent: b!, task: 'Go on [e]', notes: [], earlier: [passed] }));
+  assert.match(text, /Message from another agent, A, which the user passed on:\nPlease check the dates \[b\]\./);
+  assert.doesNotMatch(text, /Task:\nPlease check/);
+  assert.match(value(s.agents.prepare({ agent: b!, task: 'Go on [e]', notes: [], earlier: [asked] })).text, /Task:\nWhich day \[c\]\?/);
+});
+
+gated('A waiting handoff says why as soon as it can no longer be approved', async t => {
+  const s = await team(t, ['A', 'B']), [, b] = s.ids;
+  const id = value(s.agents.handoff({ from: s.from, to: b! }));
+  assert.equal(s.waiting(id).problem, '');
+  const read = s.options.policy.mayRead;
+  s.options.policy.mayRead = (path, who) => path === monday ? { use: 'no', why: 'ai' } : read(path, who);
+  s.agents.changed();
+  assert.match(s.waiting(id).problem, /not shared with this AI now/);
+  s.options.policy.mayRead = read;
+  s.agents.changed();
+  assert.equal(s.waiting(id).problem, '');
+  value(s.agents.keepOut(s.from, true));
+  assert.match(s.waiting(id).problem, /you keep this message out/);
+});
+
+for (const question of ['', 'Is it whole [b]?']) {
+  gated(`A reply that was kept only in part is passed with a word that it was cut${question && ', beside a question'}`, async t => {
+    const s = await team(t, ['A', 'B'], `[b] ${'x'.repeat(21000)}`), [, b] = s.ids;
+    const id = value(s.agents.handoff({ from: s.from, to: b!, question }));
+    assert.match(s.waiting(id).plan.text, /x\n\[Cut here\. Only the first 20,000 of 21,004 characters are included\.\]\n<\/handoff-\w+>/);
+    if (question) return;
+    const next = await s.pass(id, 'b', 'Done.');
+    assert.match(value(s.agents.prepare({ agent: b!, task: 'Go on', notes: [], earlier: [next] })).text, /only the first 4,000 of 21,004|Only the first 4,000 of 21,004/i);
+  });
+}

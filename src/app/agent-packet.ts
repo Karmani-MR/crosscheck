@@ -21,7 +21,7 @@ export interface Earlier { texts: EarlierText[]; left: number }
 export const mayChange = ({ files, folders }: { files: { edit: boolean }[]; folders: unknown[] }) => folders.length > 0 || files.some(f => f.edit);
 
 /** A reply of another agent that the user passes on. With `reply`, the task is the user's question about it. Without, the task is that reply itself. */
-export interface Passed { from: string; reply?: string }
+export interface Passed { from: string; reply?: string; /** Says that the reply was cut. It goes in the same block. */ note?: string }
 
 /** The complete text of a run, and where each earlier message is in it. It holds only what the gate allows out, IDs, names and texts, never paths, and the earlier messages the user chose. */
 export function agentText(agent: { name: string; job: string; instructions: string }, task: string, packet: Packet, earlier: Earlier, memory = '', passed?: Passed) {
@@ -29,7 +29,7 @@ export function agentText(agent: { name: string; job: string; instructions: stri
   // It depends on every text in it, so none of them can close its block early or open another.
   const blocksOf = [files, texts.map(({ run, date, body }) => ({ run, date, body }))];
   const mark = createHash('sha256').update(JSON.stringify(passed ? [...blocksOf, passed.reply ?? task] : blocksOf)).digest('hex').slice(0, 12);
-  const message = (text: string) => `<handoff-${mark}>\n${text}\n</handoff-${mark}>`;
+  const message = (text: string) => `<handoff-${mark}>\n${text}${passed?.note ?? ''}\n</handoff-${mark}>`;
   const opening = (e: EarlierText) => `<earlier-${mark} date="${e.date}">\n`, blocks = texts.map(e => `${opening(e)}${e.body}\n</earlier-${mark}>`);
   const parts = [
     'You work on Markdown notes for the user, and answer questions about them. You have no tools. Another program checks what you answer and makes the changes.',
