@@ -71,7 +71,8 @@ test('a question is in the file in the same turn, an answer too, and only entrie
   assert.equal(await saved, true);
   assert.deepEqual(it.app.lists(), { open: [], missing: ['Private'] });
   assert.deepEqual(it.app.names(), [path.basename(it.app.file())]);
-  assert.equal(fs.statSync(it.app.file()).mode & 0o077, 0);
+  // Windows has no owner-only file modes.
+  if (process.platform !== 'win32') assert.equal(fs.statSync(it.app.file()).mode & 0o077, 0);
   assert.doesNotMatch([...it.app.kept.values(), fs.readFileSync(it.app.file(), 'utf8')].join(), /MARKER|kayak|Diary|Old|Rain/);
   assert.deepEqual(start(it.app).asks(), []);
   // A folder goes to a new name while the program runs. Nothing is awaited here.

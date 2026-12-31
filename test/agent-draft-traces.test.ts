@@ -16,6 +16,9 @@ base.after(() => {
   rmSync(box, { recursive: true, force: true });
 });
 const test = (name: string, work: (t: TestContext) => unknown) => base(name, { timeout: 60000 }, async t => { await work(t); });
+/** For what has to start the stand-in AI. It is a script, and Windows starts only a real program there. */
+const noScript = process.platform === 'win32' && 'the stand-in AI is a script';
+const starts = (name: string, work: (t: TestContext) => unknown) => base(name, { timeout: 60000, skip: noScript }, async t => { await work(t); });
 const value = <T>(r: { ok: true; value: T } | { ok: false; message: string }): T => { assert.ok(r.ok, r.ok ? '' : r.message); return r.value; };
 
 /** Every name and text below a folder. */
@@ -71,7 +74,7 @@ const all = []; process.stdin.on('data', c => all.push(c)).on('end', () => {
   return { agents, drafter, plan, begun, saved, leftovers, listed, tool, record };
 }
 
-test('The very bytes on screen are sent, and the run folder holds only the format of the answer', async () => {
+starts('The very bytes on screen are sent, and the run folder holds only the format of the answer', async () => {
   const { drafter, plan, begun } = await setup('good'), { draftSchema } = await import('../src/app/agent-draft');
   value(await drafter.write(plan, new AbortController()));
   const { bytes, files: inFolder, args } = await begun();
@@ -80,7 +83,7 @@ test('The very bytes on screen are sent, and the run folder holds only the forma
   assert.ok(!args.join('\n').includes(MARKER), 'the text goes in on standard input only');
 });
 
-for (const mode of ['good', 'broken', 'failing', 'hang'] as const) test(`Nothing of a draft is left on the disk: ${mode === 'hang' ? 'stopped, as Stop and a closed tab do' : mode}`, async () => {
+for (const mode of ['good', 'broken', 'failing', 'hang'] as const) starts(`Nothing of a draft is left on the disk: ${mode === 'hang' ? 'stopped, as Stop and a closed tab do' : mode}`, async () => {
   const { agents, drafter, plan, begun, saved } = await setup(mode), before = saved(), control = new AbortController(), done = drafter.write(plan, control);
   await begun();
   if (mode === 'hang') control.abort();
@@ -92,7 +95,7 @@ for (const mode of ['good', 'broken', 'failing', 'hang'] as const) test(`Nothing
 });
 
 // The question is on the disk while the program runs. Whatever ends the run, or the app, it has to go.
-for (const end of ['Success', 'Error', 'Stop', 'Closed tab', 'Turning agents off', 'Unload'] as const) test(`${end}: the question is tracked while it runs, and gone afterwards`, async t => {
+for (const end of ['Success', 'Error', 'Stop', 'Closed tab', 'Turning agents off', 'Unload'] as const) starts(`${end}: the question is tracked while it runs, and gone afterwards`, async t => {
   // Unload is for good in a process, so it gets one of its own, below.
   if (end === 'Unload') return lifecycle('unload', t);
   let while_ = '';
@@ -109,7 +112,7 @@ for (const end of ['Success', 'Error', 'Stop', 'Closed tab', 'Turning agents off
   assert.deepEqual([traces(), readdirSync(temp)], [[], []], 'neither folder nor record is left');
 });
 
-test('Hard kill: the question stays private and on record, and the next start removes it', t => lifecycle('kill', t));
+starts('Hard kill: the question stays private and on record, and the next start removes it', t => lifecycle('kill', t));
 
 /**
  * The drafter's own run in another process, which ends the hard way with the question written. Self-contained: it writes its own tool,
@@ -181,7 +184,7 @@ base('A file that cannot be removed stays on record until a later start can remo
   assert.deepEqual([traces(), readdirSync(temp)], [[], []]);
 });
 
-for (const how of ['a folder is in its place', 'it is damaged', 'it cannot be written'] as const) base(`No record, no question: ${how}`, { skip: how === 'it cannot be written' && (process.platform === 'win32' || process.getuid?.() === 0) }, async () => {
+for (const how of ['a folder is in its place', 'it is damaged', 'it cannot be written'] as const) base(`No record, no question: ${how}`, { skip: noScript || (how === 'it cannot be written' && process.getuid?.() === 0) }, async () => {
   const { drafter, plan, listed, record } = await setup('good');
   if (how === 'a folder is in its place') mkdirSync(listed);
   if (how === 'it is damaged') writeFileSync(listed, '[{"pid":0,', { mode: 0o600 });

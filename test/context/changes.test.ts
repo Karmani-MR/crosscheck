@@ -806,7 +806,7 @@ test('real folders change again and again, and nobody answers', async () => {
         if (what < 0.7) {
           const from = pick(next() < 0.6 && named.length ? named : all), to = `${place()}${from.endsWith('.md') ? '.md' : ''}`, goal = vault.listed(to);
           // A disk that takes two spellings for one can already have it.
-          if (existsSync(join(vault.root, to)) || goal === from || inside(goal, from) || all.some(path => path === goal || inside(path, goal)) || above(to).some(part => { const at = walked.get(vault.listed(part)); return at !== undefined && at !== part; })) continue;
+          if (existsSync(join(vault.root, to)) || goal === from || inside(goal, from) || all.some(path => path === goal || inside(path, goal)) || (process.platform === 'win32' && to.toLowerCase().startsWith(`${from.toLowerCase()}/`)) || above(to).some(part => { const at = walked.get(vault.listed(part)); return at !== undefined && at !== part; })) continue;
           log.push(`${from} > ${to}`);
           if (what < 0.35) {
             follow(); vault.rename(walked.get(from)!, to); vault.sync();
