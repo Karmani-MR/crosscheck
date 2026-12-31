@@ -85,14 +85,18 @@ export interface MemoryDefaults { setupOffer(): string | undefined; enableDefaul
  */
 export function memoryBinding(store: LiveStore, recipientNow: (ai: string) => RecipientLike | undefined, about: (ai: string) => unknown, programs?: ReturnType<typeof memoryPrograms>): Binding {
   /** Only who the AI is: not whether it may get notes, so a notes change never turns his memory off. */
-  const who = (ai: string) => { const a = about(ai) as { address?: unknown; program?: unknown } | undefined; return a ? { address: a.address ?? null, program: a.program ?? null } : null; };
-  const print = (ai: string) => { try { const r = recipientNow(ai) as (RecipientLike & { own?: unknown }) | undefined; if (!r || r.provider !== ai) return undefined; return fingerprint(JSON.stringify(['memory-binding', r.provider, r.file ?? null, r.resolvedFile ?? null, r.moved ?? null, r.own ?? null, who(ai)])); } catch { return undefined; } };
+  const who = (a: unknown) => { const x = a as { address?: unknown; program?: unknown } | undefined; return x ? { address: x.address ?? null, program: x.program ?? null } : null; };
+  /** The fingerprint of one snapshot: the recipient and about read once, together. */
+  const printOf = (ai: string, r: (RecipientLike & { own?: unknown }) | undefined, a: unknown) => !r || r.provider !== ai ? undefined
+    : fingerprint(JSON.stringify(['memory-binding', r.provider, r.file ?? null, r.resolvedFile ?? null, r.moved ?? null, r.own ?? null, who(a)]));
+  const print = (ai: string) => { try { return printOf(ai, recipientNow(ai) as never, about(ai)); } catch { return undefined; } };
   return {
     print,
     defaultOk: ai => { try { return liveDefault(store as never, ai, false) !== undefined && (recipientNow(ai) as { file?: unknown } | undefined)?.file === ''; } catch { return false; } },
     program: ai => {
       try {
-        const r = recipientNow(ai), now = typeof r?.resolvedFile === 'string' && r.resolvedFile ? r.resolvedFile : typeof r?.file === 'string' ? r.file : '', p = print(ai);
+        // One read: the program shown and the fingerprint Allow checks are of the same snapshot.
+        const r = recipientNow(ai), a = about(ai), now = typeof r?.resolvedFile === 'string' && r.resolvedFile ? r.resolvedFile : typeof r?.file === 'string' ? r.file : '', p = printOf(ai, r as never, a);
         return now && p ? { was: programs?.was(ai), now, print: p } : undefined;
       } catch { return undefined; }
     },
@@ -172,7 +176,8 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       };
       const save = (ai: string, value: SwitchValue) => saver.set(ai, value).then(() => { if (value === true) remember(ai); }).then(after);
       // His one click after a program change: this AI only, for exactly the program he was shown, checked again in the queue.
-      binding.allow = (ai: string, shown: string) => saver.rebind(ai, shown).then(() => remember(ai)).then(after);
+      // Only the program he was shown is remembered, never one read again after the save.
+      binding.allow = (ai: string, shown: { now: string; print: string }) => saver.rebind(ai, shown.print).then(() => programs?.remember(ai, shown.now)).then(after);
       const accept = (t: Target) => saver.accept(t, () => sameTarget(t, current(t.provider))).then(after);
       // For the vault lead's one "Turn on" in New chat: an existing profile where Codex or Claude was never chosen.
       const locked = (ai: string) => { try { return memoryLocked(ai, itself(about(ai)), saver.get(), undefined, current); } catch { return true; } };

@@ -2,7 +2,7 @@
 import { ButtonComponent, Modal, Notice, Setting, type App } from 'obsidian';
 import type { LiveStore } from '../../app/live-store';
 import { ALLOW, CANCEL, needsWarning, WARNING_TITLE, WARNING_WORDS, warningChoice, type Current, type Target } from '../../memory/perplexity';
-import { itself, memoryState, type Binding, type MemorySettings, type MemoryState, type SwitchValue } from '../../memory/settings';
+import { DEFAULT_MARK, itself, memoryState, type Binding, type MemorySettings, type MemoryState, type SwitchValue } from '../../memory/settings';
 
 const SAYS: Record<MemoryState, string> = {
   changed: 'Off: this AI changed since you turned memory on (another program, address or model), or you turned it on before this was checked. It gets no memories until you turn it on again.',
@@ -58,7 +58,10 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
       const setting = new Setting(el).setName(p.name).setDesc(SAYS[state]);
       setting.settingEl.dataset.memoryAi = p.id; setting.settingEl.dataset.memoryState = state;
       // His on, for a program that is not the one now: the question, with the program shown here only, and one click for this AI only.
-      const shown = state === 'changed' && own === true && typeof settings().bound?.[p.id] === 'string' ? (() => { try { return binding?.program?.(p.id); } catch { return undefined; } })() : undefined;
+      const was = settings().bound?.[p.id];
+      // Asked only when Allow would work: a Turn on keeps its default rules, so with another program set it can't be allowed here.
+      const allowable = typeof was === 'string' && (!was.startsWith(DEFAULT_MARK) || (() => { try { return binding?.defaultOk(p.id) === true; } catch { return false; } })());
+      const shown = state === 'changed' && own === true && allowable ? (() => { try { return binding?.program?.(p.id); } catch { return undefined; } })() : undefined;
       if (shown && binding?.allow) {
         setting.setDesc('');
         setting.descEl.createDiv({ text: `The program used for ${p.name} changed. Allow this program to use approved memories?` });
@@ -67,10 +70,9 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
         setting.settingEl.dataset.memoryState = 'program-changed';
         setting.addButton(b => b.setButtonText('Allow this program').onClick(async () => {
           b.setDisabled(true);
-          try { await binding.allow!(p.id, shown.print); } catch (e) { new Notice(e instanceof Error ? e.message : 'Nothing changed.'); }
+          try { await binding.allow!(p.id, shown); } catch (e) { new Notice(e instanceof Error ? e.message : 'Nothing changed.'); }
           draw();
         }));
-        continue;
       }
       // Off from a file older than version 2, or set by him: he can let it follow notes again.
       if (!locked && own !== 'notes' && !(own === undefined && settings().absent === 'notes')) setting.addExtraButton(b => b.setIcon('rotate-ccw').setTooltip('Follow notes again').onClick(async () => {

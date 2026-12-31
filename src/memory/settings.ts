@@ -28,7 +28,7 @@ export interface Binding {
   /** Only on this computer, never saved in the settings file: the program last allowed and the one now, for the question after a change. */
   program?(ai: AiId): { was: string | undefined; now: string; print: string } | undefined;
   /** His one click on that question: memory for this AI only, for exactly the program shown (`print`). */
-  allow?(ai: AiId, print: string): Promise<void>;
+  allow?(ai: AiId, shown: { now: string; print: string }): Promise<void>;
 }
 /** The built-in AIs that are on in a fresh profile. Added AIs and programs are not among them. */
 export const BUILT_IN: readonly AiId[] = ['codex', 'claude'];

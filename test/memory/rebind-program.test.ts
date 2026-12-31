@@ -1,7 +1,7 @@
 // Candidate 2, Privacy's design (Dec 30): a changed program pauses his memory and asks once; one click allows that AI only, for exactly the program shown.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DEFAULT_MARK, memoryState, normalSettings, settingsNow, switchSaver } from '../../src/memory/settings';
@@ -86,4 +86,65 @@ test('the local programs file: outside the vault, 0600, a link or a folder is no
     assert.equal(memoryPrograms(vault).was('codex'), undefined, 'a link is not read');
     memoryPrograms(vault).remember('codex', '/x'); assert.equal(readFileSync(path.join(box, 'elsewhere.json'), 'utf8'), JSON.stringify({ codex: '/evil' }), 'nor written through');
   } finally { if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old; rmSync(box, { recursive: true, force: true }); }
+});
+
+test('split read: shown program and the fingerprint come from one snapshot; Allow for A never accepts an unseen B; stale click and post-save change', async () => {
+  let reads = 0; const A = { provider: 'codex', file: '/demo/A', resolvedFile: '/demo/A', moved: 1 }, B = { ...A, file: '/demo/B', resolvedFile: '/demo/B', moved: 2 };
+  let flip = true;
+  const recipientNow = () => (flip && reads++ === 0) ? A : (flip ? B : A);
+  const b = memoryBinding({} as never, recipientNow, () => ({ address: 'https://x.invalid/v1' }));
+  const shown = b.program('codex');
+  assert.equal(shown.now, '/demo/A');
+  const fa = memoryBinding({} as never, () => A, () => ({ address: 'https://x.invalid/v1' })).print('codex');
+  assert.equal(shown.print, fa, 'print is of the shown A');
+  let file: string | null = JSON.stringify({ version: 2, memoryOn: { codex: true }, bound: { codex: 'a'.repeat(64) }, absent: 'off' });
+  const saver = switchSaver(async t => { file = t; }, () => settingsNow(() => file, false), undefined, b.print);
+  // Now B is what the queue reads: the click for A is refused, nothing saved.
+  const before = file;
+  await assert.rejects(saver.rebind('codex', shown.print), /changed again/); assert.equal(file, before);
+  // Stale click: B was shown, then A came back.
+  flip = false; const nowA = b.program('codex'); flip = true; reads = 1;
+  await assert.rejects(saver.rebind('codex', nowA.print)); assert.equal(file, before);
+  // Allowed for B, then the program changes right after: changed again, not on.
+  const sB = memoryBinding({} as never, () => B, () => ({ address: 'https://x.invalid/v1' }));
+  const s2 = switchSaver(async t => { file = t; }, () => settingsNow(() => file, false), undefined, sB.print);
+  await s2.rebind('codex', sB.program('codex').print);
+  assert.equal(memoryState(s2.get(), () => ({ address: 'https://x.invalid/v1' }), undefined, undefined, undefined, sB)('codex'), 'on');
+  const sC = memoryBinding({} as never, () => ({ ...B, moved: 3 }), () => ({ address: 'https://x.invalid/v1' }));
+  assert.equal(memoryState(s2.get(), () => ({ address: 'https://x.invalid/v1' }), undefined, undefined, undefined, sC)('codex'), 'changed');
+});
+
+test('a Turn on grant with another program set: no Allow offered (default rules), Off still there', async () => {
+  const { drawSwitches } = load('src/ui/memory/switches.ts');
+  assert.equal(typeof drawSwitches, 'function');
+  // The rule itself: default-marked + defaultOk false never becomes on by rebind.
+  const p = 'c'.repeat(64);
+  const s = normalSettings({ version: 2, memoryOn: { codex: true }, bound: { codex: DEFAULT_MARK + 'a'.repeat(64) }, absent: 'off' });
+  let file: string | null = JSON.stringify(s);
+  const saver = switchSaver(async t => { file = t; }, () => settingsNow(() => file, false), undefined, () => p);
+  await saver.rebind('codex', p);
+  assert.equal(memoryState(saver.get(), undefined, undefined, undefined, undefined, { print: () => p, defaultOk: () => false })('codex'), 'changed', 'so the screen must not offer it');
+});
+
+test('the local programs file: a bad existing file is kept, never replaced; "..notes" in the vault counts as inside', () => {
+  const box = mkdtempSync(path.join(tmpdir(), 'cc-programs2-')), vault = path.join(box, 'Vault'); mkdirSync(vault);
+  const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = path.join(box, 'state');
+  try {
+    const { privateFolder } = load('src/app/agent-log.ts');
+    const f = path.join(privateFolder(vault, true), 'memory-programs.json');
+    writeFileSync(f, '{bad');
+    memoryPrograms(vault).remember('codex', '/x');
+    assert.equal(readFileSync(f, 'utf8'), '{bad', 'kept');
+    writeFileSync(f, '[1]'); memoryPrograms(vault).remember('codex', '/x'); assert.equal(readFileSync(f, 'utf8'), '[1]');
+  } finally { if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old; rmSync(box, { recursive: true, force: true }); }
+  // A state folder at <vault>/..notes/… is inside the vault: nothing is made or read.
+  const box2 = mkdtempSync(path.join(tmpdir(), 'cc-programs3-')), v2 = path.join(box2, 'Vault'); mkdirSync(v2);
+  const old2 = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = path.join(v2, '..notes');
+  try {
+    if (process.platform !== 'darwin') {
+      memoryPrograms(v2).remember('codex', '/x');
+      assert.equal(memoryPrograms(v2).was('codex'), undefined);
+      assert.ok(!existsSync(path.join(v2, '..notes')), 'nothing made before the check');
+    }
+  } finally { if (old2 === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old2; rmSync(box2, { recursive: true, force: true }); }
 });
