@@ -1,13 +1,12 @@
 import { FuzzySuggestModal, type App, type FuzzyMatch } from 'obsidian';
 import { WHOLE_VAULT, type AgentDraft, type AgentView } from '../../app/agents-contract';
-import type { ModelChoice } from '../../app/store';
 import { button, named } from '../dom';
-import { modelOptions, OTHER, showModel, typedModel } from '../model-menu';
+import { modelField } from '../model-menu';
 import { Describe, type DraftForm } from './describe';
 import { Pane, type Desk, type FormDraft, type Place } from './desk';
 import { disclosure, icon } from './progress';
 
-const EMPTY: AgentDraft = { name: '', job: '', instructions: '', model: '', folders: [], enabled: true };
+const EMPTY: AgentDraft = { name: '', job: '', instructions: '', ai: 'codex', model: '', folders: [], enabled: true };
 const ACCESS = [['read', 'Read only'], ['edit', 'Read and edit'], ['create', 'Read, edit and make new notes']] as const;
 
 function accessChanges(saved: AgentDraft, draft: AgentDraft) {
@@ -69,9 +68,9 @@ export class AgentForm extends Pane {
   private current() { return this.desk.agents.get().agents.find(a => a.id === this.place.id); }
 
   private loadSaved(from?: AgentView) {
-    const { name, job, instructions, model, folders, enabled } = from ?? EMPTY;
+    const { name, job, instructions, ai, model, folders, enabled } = from ?? EMPTY;
     this.version = from?.version ?? 0;
-    this.draft = { name: this.place.kind === 'copy' ? `${name} copy` : name, job, instructions, model, folders: folders.map(f => ({ ...f })), enabled };
+    this.draft = { name: this.place.kind === 'copy' ? `${name} copy` : name, job, instructions, ai, model, folders: folders.map(f => ({ ...f })), enabled };
     this.start = JSON.stringify(this.draft);
   }
 
@@ -138,7 +137,7 @@ export class AgentForm extends Pane {
       box.createSpan({ text: 'This agent may be run' });
       if (kind === 'edit') form.createDiv({ cls: 'crosscheck-faint', text: 'If you save a change, what still waits in its earlier runs can only be left out.' });
     }
-    more.createDiv({ cls: 'crosscheck-faint', text: 'Agents run with Codex. Web search, commands and cloud are not available yet.' });
+    more.createDiv({ cls: 'crosscheck-faint', text: 'Agents run with Codex or Claude, with their tools off. Web search, commands and cloud are not available yet.' });
     this.describe();
     this.stale = form.createDiv({ cls: 'crosscheck-notice', attr: { 'data-stale': '', role: 'status' },
       text: 'This agent was changed in another tab. Choose Save to review folder access before replacing the saved version.' });
@@ -176,30 +175,19 @@ export class AgentForm extends Pane {
   }
 
   private model(form: HTMLElement) {
-    const box = this.field(form, 'Model'), attr = { 'data-field': 'model' };
-    const menu = box.createEl('select', { cls: 'dropdown', attr });
-    const choose = (value: string) => { this.draft.model = value; this.describe(); this.error.hide(); };
-    // Keep the draft usable even if Codex never answers. Refresh only the menu, not a field being typed in.
-    let found: ModelChoice[] = [];
+    const ais = this.desk.agents.get().ais, ai = this.field(form, 'AI').createEl('select', { cls: 'dropdown', attr: { 'data-field': 'ai' } });
+    for (const { id, name } of ais) ai.createEl('option', { value: id, text: name });
+    ai.value = this.draft.ai ?? 'codex';
+    const box = this.field(form, 'Model');
     const draw = () => {
-      modelOptions(menu, found, 'The default of Codex');
-      showModel(menu, this.draft.model);
+      box.find('select, input')?.remove();
+      const id = this.draft.ai ?? 'codex';
+      modelField(box, { 'data-field': 'model' }, () => this.draft.model, value => { this.draft.model = value; this.describe(); this.error.hide(); },
+        () => this.desk.models(id), 'The default of ' + (ais.find(it => it.id === id)?.name ?? 'the AI'));
     };
     draw();
-    void this.desk.models().then(models => { found = models; if (menu.isConnected) draw(); }, () => {});
-    menu.addEventListener('change', () => {
-      if (menu.value !== OTHER) { choose(menu.value); return; }
-      const previous = this.draft.model;
-      const input = createEl('input', { type: 'text', placeholder: 'Model name', attr: { ...attr, spellcheck: 'false' } });
-      menu.replaceWith(input);
-      input.addEventListener('input', () => choose(input.value.trim() || previous));
-      typedModel(input, choose, focus => {
-        draw();
-        input.replaceWith(menu);
-        if (focus) menu.focus();
-      });
-      input.focus();
-    });
+    // A model belongs to its AI, so another AI starts with its own default.
+    ai.addEventListener('change', () => { this.draft.ai = ai.value; this.draft.model = ''; draw(); this.describe(); this.error.hide(); });
   }
 
   private addFolder() {

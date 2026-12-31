@@ -6,7 +6,7 @@ import type { NoteBehind } from './earlier-notes';
 
 /** What is kept about a run besides the gate's receipt. `revision` is that of the agent when it ran. */
 export interface SavedRun {
-  id: string; agentId: string; revision: string; agent: string; task: string; model: string; started: number;
+  id: string; agentId: string; revision: string; agent: string; task: string; model: string; started: number; /** The AI it ran on. Absent for Codex. */ ai?: string;
   /** Written before each stage begins, so a run that was cut off can be told from one that ended. */
   stage: 'working' | 'changing' | 'answered' | 'stopped' | 'failed' | 'interrupted';
   message: string;
@@ -95,7 +95,7 @@ export class AgentLog {
   load(): SavedRun[] {
     const runs = readFile(this.file, UNREADABLE, []);
     if (!Array.isArray(runs) || !runs.every(r => r && [r.id, r.agentId, r.revision, r.agent, r.task, r.model, r.message].every(text)
-      && typeof r.started === 'number' && STAGES.includes(r.stage) && optional(r.reply, text) && optional(r.replyHash, text) && optional(r.replyLength, n => typeof n === 'number')
+      && typeof r.started === 'number' && STAGES.includes(r.stage) && optional(r.ai, text) && optional(r.reply, text) && optional(r.replyHash, text) && optional(r.replyLength, n => typeof n === 'number')
       && [r.from, r.notes].every(list => optional(list, l => Array.isArray(l) && l.every(it => it && [it.path, it.identity].every(text))))
       && optional(r.sent, l => Array.isArray(l) && l.every(it => it && [it.path, it.print].every(text))) && optional(r.took, l => Array.isArray(l) && l.every(text)) && optional(r.quoted, l => Array.isArray(l) && l.every(text))
       && optional(r.handoff, h => !!h && text((h as SavedRun['handoff'])!.run) && typeof (h as SavedRun['handoff'])!.step === 'number' && optional((h as SavedRun['handoff'])!.own, o => typeof o === 'boolean') && optional((h as SavedRun['handoff'])!.hash, text)))) throw new Error(UNREADABLE);

@@ -87,8 +87,8 @@ export class HandoffCard extends Row<Handoff> {
    * What one agent passes to the other is the message, unfolded: the question, the reply, each note and memory.
    * The fixed instructions and the IDs come with it in the whole text, one press away.
    */
-  private drawPlan({ plan, from, toAgent, question }: Handoff) {
-    const body = this.body, view = this.desk.agents.get();
+  private drawPlan({ plan, from, to, toAgent, question }: Handoff) {
+    const body = this.body, view = this.desk.agents.get(), ai = view.ais.find(it => it.id === view.agents.find(a => a.id === to)?.ai);
     const source = view.runs.find(r => r.id === from), reply = source?.reply;
     const passed = body.createDiv({ cls: 'crosscheck-bubble crosscheck-passed' });
     if (question) passed.createDiv({ cls: 'crosscheck-passed-question', text: markedText(question) });
@@ -115,7 +115,7 @@ export class HandoffCard extends Row<Handoff> {
     facts.createDiv({ text: (plan.files.length ? '' : 'No notes sent. ') + (plan.noChanges || (changes.length ? toAgent + ' may ' + changes.join(' and ') + '.' : 'It cannot make new notes.')) });
     const all = this.all = body.createEl('details', { cls: 'crosscheck-everything' });
     all.createEl('summary', { text: 'Show everything sent' });
-    all.createDiv({ cls: 'crosscheck-faint', text: 'Word for word, with the fixed instructions, the job of ' + toAgent + ' and ID numbers. ' + [view.adds, view.where].filter(Boolean).join(' ') });
+    all.createDiv({ cls: 'crosscheck-faint', text: 'Word for word, with the fixed instructions, the job of ' + toAgent + ' and ID numbers. ' + [ai?.adds, ai?.where].filter(Boolean).join(' ') });
     const exact = all.createDiv({ cls: 'crosscheck-handoff-text', attr: { tabindex: '0', role: 'document' } });
     exact.setText(plan.invisible.length ? markedText(plan.text) : plan.text);
     named(exact, 'The exact text for ' + toAgent);
