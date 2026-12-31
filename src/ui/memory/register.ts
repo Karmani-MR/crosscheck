@@ -6,8 +6,10 @@ import type { LiveStore } from '../../app/live-store';
 import { MemoryBook, NOT_MINE, type Context, type DeletedFiles, type PrivateIO, type VaultIO } from '../../memory';
 import { memoryReader } from '../../memory/disk';
 import { memoryContext } from '../../memory/context-adapter';
-import { memoryLocked, sameTarget, targetFrom, type RecipientLike } from '../../memory/perplexity';
-import { defaultsOffer, itself, notesUsable, memorySwitch, settingsNow, switchSaver, type SwitchValue } from '../../memory/settings';
+import { fingerprint, memoryLocked, sameTarget, targetFrom, type RecipientLike } from '../../memory/perplexity';
+import { defaultsOffer, itself, notesUsable, memorySwitch, memoryState, settingsNow, DEFAULT_MARK, type Binding, switchSaver, type SwitchValue } from '../../memory/settings';
+import { setupModel } from '../../context/locked';
+import { liveDefault } from '../../app/note-defaults';
 import type { Result } from '../../app/store';
 import type { Target } from '../../memory/perplexity';
 import { rememberSelection, writeMemory, type Card } from '../../memory/screens';
@@ -76,6 +78,17 @@ export const STALE_OFFER = 'Your memory settings changed since this was offered,
 /** On the store as `memoryDefaults`. `setupOffer`: an id while there is something to turn on; `enableDefaults` turns on only that. */
 export interface MemoryDefaults { setupOffer(): string | undefined; enableDefaults(offer: string): Promise<Result<void>> }
 
+/**
+ * What memory binds to. Only a one-way fingerprint is saved, never a path, address or name. `print`: the AI's program and address as saved now (an on is kept only for the same one). `defaultOk`: the fresh
+ * default only for a plain built-in Codex or Claude, as notes' own setup default checks it (no program of his own, no router model).
+ */
+export function memoryBinding(store: LiveStore, recipientNow: (ai: string) => RecipientLike | undefined, about: (ai: string) => unknown): Binding {
+  return {
+    print: ai => { try { const r = recipientNow(ai) as (RecipientLike & { own?: unknown }) | undefined; if (!r || r.provider !== ai) return undefined; return fingerprint(JSON.stringify(['memory-binding', r.provider, r.file ?? null, r.resolvedFile ?? null, r.moved ?? null, r.own ?? null, about(ai) ?? null])); } catch { return undefined; } },
+    defaultOk: ai => { try { return liveDefault(store as never, ai, false) !== undefined && (recipientNow(ai) as { file?: unknown } | undefined)?.file === ''; } catch { return false; } },
+  };
+}
+
 /** The one line in main. */
 export function registerMemory(plugin: Plugin, store: LiveStore) {
   const { app } = plugin;
@@ -99,18 +112,23 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       const fresh = hooks.freshProfile === true && atStart === null;
       const settingsNowRead = () => settingsNow(readText, fresh);
       const book = await MemoryBook.open({ vault: vaultFiles(app, readSync), priv, vaultPath: (app.vault.adapter as { getBasePath?: () => string }).getBasePath?.() ?? '', chatFolder: store.get().settings.folder, parseYaml });
-      const saver = switchSaver(text => priv.write(SETTINGS, text), settingsNowRead);
       const about = (ai: string) => { try { return store.noteChoices?.about(ai); } catch { return { program: true }; } };
       // The recipient as saved now, read fresh from this computer's preferences on every call, never kept from when this window opened.
       const recipientNow = (ai: string) => { try { return store.recipient({ provider: ai, model: '' }) as RecipientLike | undefined; } catch { return undefined; } };
       const current = (ai: string) => targetFrom(ai, recipientNow(ai));
-      const on = (ai: string) => memorySwitch(saver.get(), about, undefined, current, notesOn)(ai);
+      const binding = memoryBinding(store, recipientNow, about);
+      const saver = switchSaver(text => priv.write(SETTINGS, text), settingsNowRead, undefined, binding.print);
+      // A fresh profile is kept fresh across restarts: its defaults are written once, now, unless a file came meanwhile (the saver reads it first and keeps it).
+      if (fresh) await saver.change(saved => saved).catch(() => { /* this session still has the defaults; next start is all off */ });
+      const on = (ai: string) => memorySwitch(saver.get(), about, undefined, current, notesOn, binding)(ai);
+      const automatic = (ai: string) => memoryState(saver.get(), about, undefined, current, notesOn, binding)(ai) === 'default-on';
       const live = () => { const n = sharedNotes(app); return !!n && n.ensureQuestionsCurrent() === true; };
       // Memory notes are read from disk at the last check, like vault context reads notes (no symbolic or hard links), so an edit or a deletion that Obsidian hasn't reported yet still counts.
       if (gone) return;
       // The memory lock with what is saved now, so a yes or a switch takes effect at the next preview and last check.
-      const identity = (ai: string) => { const r = recipientNow(ai) as (RecipientLike & { set?: unknown }) | undefined; return JSON.stringify([r?.provider, r?.file, r?.resolvedFile, r?.moved, r?.set, about(ai), saver.get().perplexityMemoryAccepted?.nonce]); };
-      const wire = new MemoryWire(book, ctx, on, live, about, readSync, (ai, info) => memoryLocked(ai, info, saver.get(), undefined, current), identity);
+      const identity = (ai: string) => { const r = recipientNow(ai) as (RecipientLike & { set?: unknown }) | undefined; return JSON.stringify([r?.provider, r?.file, r?.resolvedFile, r?.moved, r?.set, about(ai), saver.get().perplexityMemoryAccepted?.nonce, binding.print(ai), binding.defaultOk(ai)]); };
+      // The fresh default also needs the model actually asked to be a direct built-in one (no router), as notes' setup default does.
+      const wire = new MemoryWire(book, ctx, on, live, about, readSync, (ai, info) => memoryLocked(ai, info, saver.get(), undefined, current) || (automatic(ai) && !setupModel(info?.model)), identity);
       store.memory = wire; store.agents.memory = wire;
       wire.changed = () => store.agents.memoryChanged();
       // Unloaded: nobody keeps asking an old book.
@@ -135,6 +153,10 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
         new ForgetPicker(app, book, () => items, () => void wire.refresh(), trashWhere(app)).open();
       } });
       const after = () => wire.refresh().then(() => { store.agents.memoryChanged(); try { hooks.defaultsChanged?.(); } catch { /* their notice only */ } });
+      // For the vault lead's endpoint and removal changes: his on for this AI is turned off for good before the change. True only once saved.
+      (store as LiveStore & { revokeOwnMemory?: (id: string) => Promise<boolean> }).revokeOwnMemory = async (id: string) => {
+        try { await saver.set(id, false); await after(); return saver.get().memoryOn[id] === false; } catch { return false; }
+      };
       const save = (ai: string, value: SwitchValue) => saver.set(ai, value).then(after);
       const accept = (t: Target) => saver.accept(t, () => sameTarget(t, current(t.provider))).then(after);
       // For the vault lead's one "Turn on" in New chat: an existing profile where Codex or Claude was never chosen.
@@ -149,8 +171,14 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
               const o = offerNow();
               if (!o || o.id !== offer) return STALE_OFFER;
               const memoryOn = { ...saved.memoryOn };
-              for (const ai of o.ais) if (!Object.prototype.hasOwnProperty.call(memoryOn, ai)) memoryOn[ai] = true;
-              return { ...saved, memoryOn };
+              const bound = { ...saved.bound };
+              // Only a plain built-in, and bound as a default: a later other program or a router model turns it off again.
+              for (const ai of o.ais) if (!Object.prototype.hasOwnProperty.call(memoryOn, ai)) {
+                const now = binding.print(ai);
+                if (now === undefined || !binding.defaultOk(ai)) continue;
+                memoryOn[ai] = true; bound[ai] = DEFAULT_MARK + now;
+              }
+              return { ...saved, memoryOn, bound };
             });
             await after();
             return { ok: true, value: undefined };
@@ -161,11 +189,11 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       try { hooks.defaultsChanged?.(); } catch { /* their notice only */ }
       plugin.addCommand({ id: 'memory-ai-switches', name: 'Memory: choose which AIs may get memories', callback: async () => {
         const { MemorySwitchesModal } = await import('./switches');
-        new MemorySwitchesModal(app, store, saver.get, save, notesOn, accept, current).open();
+        new MemorySwitchesModal(app, store, saver.get, save, notesOn, accept, current, binding).open();
       } });
       // For the Settings part: the same switches and the same commands.
       const run = (id: string) => (app as unknown as { commands?: { executeCommandById(id: string): boolean } }).commands?.executeCommandById(`${plugin.manifest.id}:${id}`);
-      setMemoryControls(app, { store, settings: saver.get, save, notesOn, accept, current, run, subscribe: changed => store.notes?.subscribe(changed) ?? (() => {}) });
+      setMemoryControls(app, { store, settings: saver.get, save, notesOn, accept, current, binding, run, subscribe: changed => store.notes?.subscribe(changed) ?? (() => {}) });
       plugin.register(() => setMemoryControls(app, undefined));
       // A change of who may get notes changes whom memories follow to: screens make their text again.
       const stopNotes = store.notes?.subscribe(() => { if (!gone) void wire.refresh().then(() => store.agents.memoryChanged()); });

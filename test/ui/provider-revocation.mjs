@@ -80,7 +80,7 @@ try {
   await o.closeSettings();
   assert.deepEqual(await state(), off);
   assert.ok(await grant());
-  assert.ok(await o.page.evaluate(id => app.plugins.plugins.crosscheck.store.removeOwn(id).ok, id));
+  assert.ok(await o.page.evaluate(async id => (await app.plugins.plugins.crosscheck.store.removeOwn(id)).ok, id));
   assert.deepEqual(stored(), ['codex']);
   const old = id;
   id = undefined;

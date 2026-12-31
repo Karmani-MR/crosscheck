@@ -37,6 +37,7 @@ function protect(field: HTMLInputElement | HTMLTextAreaElement) {
 /** One row per AI, then the agents, what may be used from notes, and the folders. Everything it shows comes from the store. */
 export class CrosscheckSettings extends PluginSettingTab {
   private rows = new Map<string, Setting>();
+  private removing = new Set<string>();
   private found!: HTMLElement;
   private absent!: ReturnType<typeof tucked>;
   private preview?: HTMLElement;
@@ -217,6 +218,7 @@ export class CrosscheckSettings extends PluginSettingTab {
 
   private addOwnButtons(setting: Setting, p: ProviderView) {
     this.action(setting, 'Edit', () => {
+      if (this.removing.has(p.id)) return;
       this.clearApproval();
       if (this.draft && this.draft.id !== p.id) {
         tell(undefined, 'Save or cancel the open setup before editing another AI.');
@@ -229,14 +231,23 @@ export class CrosscheckSettings extends PluginSettingTab {
       this.drawForm(true);
     });
     this.action(setting, 'Remove', b => {
+      if (this.removing.has(p.id)) return;
+      if (this.draft?.id === p.id) { tell(b.buttonEl, 'Save or cancel your edits before removing this AI.'); return; }
       const current = this.store.get().providers.find(view => view.id === p.id);
       if (!current?.own) return;
-      this.confirm(current, b.buttonEl, 'remove', () => {
-        const removed = this.store.removeOwn(p.id);
-        if (!removed.ok) { tell(b.buttonEl, removed.message); return; }
-        if (this.draft?.id === p.id) this.draft = undefined;
-        this.drawForm();
-        this.formEl.find('button')?.focus();
+      this.confirm(current, b.buttonEl, 'remove', async () => {
+        if (this.removing.has(p.id) || this.draft?.id === p.id) return;
+        this.removing.add(p.id);
+        this.draw();
+        try {
+          const removed = await this.store.removeOwn(p.id);
+          if (!removed.ok) tell(b.buttonEl, removed.message);
+        } catch { tell(b.buttonEl, 'Could not verify removal. Check your saved AIs.'); }
+        finally {
+          // Only update the rows. A different form may now have unsaved edits and focus.
+          this.removing.delete(p.id);
+          if (this.stopListening) this.draw();
+        }
       });
     });
   }
@@ -482,7 +493,7 @@ export class CrosscheckSettings extends PluginSettingTab {
       if (!setting) continue;
       const { settingEl, descEl } = setting;
       settingEl.dataset.state = p.state;
-      setting.controlEl.findAll('button').forEach(el => { (el as HTMLButtonElement).disabled = p.state === 'testing'; });
+      setting.controlEl.findAll('button').forEach(el => { (el as HTMLButtonElement).disabled = p.state === 'testing' || this.removing.has(p.id); });
       fill(descEl, [p.state, p.message, p.where, p.limits, p.own], () => {
         descEl.createDiv({ cls: 'crosscheck-provider-state', text: p.message });
         if (p.state === 'signed-out') descEl.createEl('code', { cls: 'crosscheck-command', text: p.signInCommand });

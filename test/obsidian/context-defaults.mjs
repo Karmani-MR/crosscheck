@@ -14,6 +14,14 @@ const until = async (name, test) => {
   for (let i = 0; i < 120; i++) { if (await test()) return; await wait(100); }
   throw new Error('Timed out: ' + name);
 };
+// Claude's model list is read by starting it with one fixed 84-byte line, before any question. Only exactly that
+// run is not counted as a request: the same flags and the same bytes, with nothing of the user's in either.
+const modelArgs = ['--print', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--tools', '',
+  '--strict-mcp-config', '--disallowedTools', 'mcp__*', '--disable-slash-commands', '--no-session-persistence',
+  '--input-format', 'stream-json'];
+const modelHello = '{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}\n';
+const isModelList = call => call.flavor === 'claude' && call.prompt === modelHello
+  && JSON.stringify(call.args) === JSON.stringify(modelArgs);
 function fixture(profile) {
   const box = mkdtempSync(path.join(tmpdir(), 'cc-first-chat-'));
   const at = file => path.join(box, file), vault = at('Vault');
@@ -74,7 +82,7 @@ function fixture(profile) {
       }
     }`);
   return { vault, env, notes, choices, entry: path.relative(root, probe), calls: () => existsSync(log)
-    ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [] };
+    ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(call => !isModelList(call)) : [] };
 }
 
 async function test(profile) {

@@ -32,7 +32,7 @@ const press = async action => {
   const tools = pane('[data-action="agent-tools"][aria-expanded="false"]');
   if (['copy', 'remove', 'edit'].includes(action) && await tools.count()) await tools.click();
   await pane(`[data-action="${action}"]:visible`).last().click();
-  const more = pane('.crosscheck-agent-form details:not([open]) summary');
+  const more = pane('.crosscheck-agent-form details[data-more]:not([open]) summary');
   if (['edit', 'copy'].includes(action) && await more.count()) await more.click();
 };
 const launch = async () => {
@@ -181,6 +181,7 @@ try {
   await keys.type('Keep the shop notes up to date');
   await press('save');
   assert.match(await pane('[role="alert"]').innerText(), /at least one folder/);
+  await pane('details[data-some] summary').click();
   for (const [folder, access] of [['Harbor', 'create'], ['Notes', 'edit']]) {
     await pane('[data-action="add-folder"]').focus();
     await keys.press('Enter');
@@ -191,12 +192,12 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement.value), 'read', 'a new folder is read only');
     await page.locator(`[data-folder="${folder}"] select`).selectOption(access);
   }
-  await pane('summary').click();
+  await pane('details[data-more] summary').click();
   assert.match(await text(), /Web search, commands and cloud are not available yet/);
-  assert.equal(await pane('.crosscheck-agent-form :is(input[type="checkbox"], .checkbox-container)').count(), 0, 'no switches for what is not there');
+  assert.equal(await pane('.crosscheck-agent-form :is(input[type="checkbox"]:not([data-field="whole-vault"]), .checkbox-container)').count(), 0, 'no switches for what is not there');
   step('choose a Codex model for this agent only');
   await model().locator('option[value="stand-in-small"]').waitFor({ state: 'attached' });
-  assert.deepEqual(await model().locator('option').allTextContents(), ['The default of Codex', 'Stand-in large', 'Stand-in small', 'Another model…']);
+  assert.deepEqual(await model().locator('option').allTextContents(), ['The default of Codex', 'Stand-in large (stand-in-large)', 'Stand-in small (stand-in-small)', 'Another model…']);
   assert.equal(await model().inputValue(), '');
   await model().selectOption('stand-in-small');
   await noOverflow();
@@ -502,7 +503,7 @@ try {
   const moved = 'run:' + (await engine('get')).runs[0].id;
   await place(`task:${agent.id}`);
   await press('edit');
-  assert.equal(await pane('input[type="checkbox"]').isChecked(), true);
+  assert.equal(await pane('input[type="checkbox"]:not([data-field="whole-vault"])').isChecked(), true);
   await pane('[data-field="job"]').fill('Keep the harbor notes up to date');
   await press('save');
   await place(moved);
@@ -570,7 +571,7 @@ try {
   await pane('[data-field="name"]').fill('Other reader');
   await pane('[data-field="job"]').fill('Read the plans');
   await instructions().fill('Group the notes by topic.');
-  await pane('input[type="checkbox"]').uncheck();
+  await pane('input[type="checkbox"]:not([data-field="whole-vault"])').uncheck();
   const tabModel = () => pane('[data-field="model"]');
   if (await pane('select[data-field="model"]').count()) await tabModel().selectOption('stand-in-large');
   else await tabModel().fill('stand-in-large');
@@ -606,7 +607,7 @@ try {
   assert.equal(await level('Harbor').inputValue(), 'edit');
   assert.equal(await pane('[data-field="name"]').inputValue(), 'Other reader');
   assert.equal(await pane('[data-field="job"]').inputValue(), 'Read the plans');
-  assert.equal(await pane('input[type="checkbox"]').isChecked(), false);
+  assert.equal(await pane('input[type="checkbox"]:not([data-field="whole-vault"])').isChecked(), false);
   await press('cancel');
   await closeOther();
 

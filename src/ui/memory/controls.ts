@@ -1,7 +1,7 @@
 // What the Settings part needs from shared memory, set once memory has started. Until then Settings says memory isn't ready.
 import type { App } from 'obsidian';
 import type { LiveStore } from '../../app/live-store';
-import type { MemorySettings, SwitchValue } from '../../memory/settings';
+import type { Binding, MemorySettings, SwitchValue } from '../../memory/settings';
 import type { Current, Target } from '../../memory/perplexity';
 
 export interface MemoryControls {
@@ -15,6 +15,7 @@ export interface MemoryControls {
   accept: (t: Target) => Promise<void>;
   /** The Perplexity program as saved now. */
   current: Current;
+  binding?: Binding;
   /** Runs one of memory's own commands by its id, such as 'memory-write'. */
   run: (id: string) => void;
   /** Told when who may get notes changes. Returns how to stop. */

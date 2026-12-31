@@ -58,8 +58,13 @@ async function form(chat = 'codex', states: Record<string, string> = {}) {
   const fire = (el: any, type: string) => { for (const l of el.listeners) if (l.type === type) l.run({ target: el }); };
   const set = (field: string, value: string) => { const el = found(`[data-field="${field}"]`); el.value = value; fire(el, field === 'wish' ? 'input' : 'change'); };
   const names = (on: boolean) => { const el = found('[data-field="folder-names"]'); el.checked = on; fire(el, 'change'); };
+  // The stand-in lays nothing out, so what is not hidden counts as in view: the point asked about is in the exact-text box.
+  (document as any).elementFromPoint = () => found('.crosscheck-exact-text');
+  /** Create sends only text he could see, so these presses are made with the exact text open. */
+  const open = () => { const show = found('[data-action="show-draft-text"]'); if (show.getAttribute('aria-expanded') !== 'true') show.click(); };
   const ask = async (words: string) => {
     set('wish', words);
+    open();
     await rest();
     const before = asked.length, shown = found('.crosscheck-exact-text').textContent;
     found('[data-action="ask-draft"]').click();
@@ -72,6 +77,7 @@ async function form(chat = 'codex', states: Record<string, string> = {}) {
   /** A press that must send nothing: what would go out is not what was on screen. */
   const held = async (words: string) => {
     set('wish', words);
+    open();
     await rest();
     const before = asked.length;
     found('[data-action="ask-draft"]').click();
@@ -136,4 +142,17 @@ test('The whole vault is one tick, never ticked for him, and starts as read only
   assert.equal(f.found('.crosscheck-folders select').value, 'read');
   tick.checked = false; f.fire(tick, 'change');
   assert.ok(!(f.found('.crosscheck-folders').textContent as string).includes('Whole vault'));
+});
+
+test('A press with the exact text closed sends nothing; it opens the text, and the next press sends exactly that', async () => {
+  const f = await form(), show = f.found('[data-action="show-draft-text"]');
+  f.set('wish', 'Summarize my week');
+  if (show.getAttribute('aria-expanded') === 'true') show.click();
+  await rest();
+  f.found('[data-action="ask-draft"]').click();
+  await wait();
+  assert.equal(f.asked.length, 0);
+  assert.equal(show.getAttribute('aria-expanded'), 'true');
+  const shown = f.found('.crosscheck-exact-text').textContent;
+  assert.equal((await f.ask('Summarize my week')).prompt, shown);
 });

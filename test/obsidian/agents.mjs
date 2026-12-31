@@ -1,7 +1,7 @@
 // An agent run in a real Obsidian with a stand-in for Codex: the switch in the settings, what is sent,
 // changes, Stop, a crash in the middle and Undo after a restart. The private folder is a throwaway one.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ATTRIBUTES, canMark, mark, marks } from '../fixtures/attributes.mjs';
@@ -15,7 +15,13 @@ const tool = value => { rmSync(gate, { force: true }); writeFileSync(script, JSO
 const asked = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1).map(l => JSON.parse(l)) : [];
 const ended = pid => { try { return / Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return true; } };
 
-let o = await open({ env });
+// Existing install with no choices: fresh profiles now start with whole-vault notes.
+const demo = path.join(mkdtempSync(path.join(tmpdir(), 'obsidian-test-')), 'Demo');
+cpSync(path.join(root, 'test/obsidian/vault'), demo, { recursive: true });
+const pluginDir = path.join(demo, '.obsidian/plugins', manifest.id);
+mkdirSync(pluginDir, { recursive: true });
+writeFileSync(path.join(pluginDir, 'data.json'), '{}');
+let o = await open({ vault: demo, env });
 console.log('Obsidian', o.version);
 const agents = (name, ...args) => o.page.evaluate(([id, name, args]) => window.app.plugins.plugins[id].store.agents[name](...args), [manifest.id, name, args]);
 const good = async (name, ...args) => { const r = await agents(name, ...args); assert.ok(r.ok, `${name}: ${r.message}`); return r.value; };
@@ -36,6 +42,7 @@ try {
   step('off, and nothing outside the vault, until the switch in the settings is pressed');
   await o.page.evaluate(([id, file]) => window.app.plugins.plugins[id].store.setProvider('codex', { file }), [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
   assert.equal((await agents('get')).on, false);
+  assert.equal(await o.page.evaluate(id => window.app.plugins.plugins[id].store.freshProfile, manifest.id), false);
   assert.equal(existsSync(state), false);
   const settings = await o.openSettings();
   const toggle = settings.locator('[data-agents="switch"] .checkbox-container'), problem = settings.locator('[data-agents="switch"] [role="alert"]');

@@ -40,8 +40,13 @@ async function cancel(name, checked = false) {
     await action(form).evaluate(el => el.click());
     const point = await action('cancel').evaluate((el, b) => {
       // A long form lets us scroll Cancel over the button that comes back.
-      el.closest('.crosscheck-agent-form').querySelector('details').open = true;
+      el.closest('.crosscheck-agent-form').querySelector('details[data-more]').open = true;
       el.scrollIntoView({ block: 'start' });
+      // Where the two no longer stand in the same column, a press cannot fall on both. Move Cancel over it for the test,
+      // so that the guard against the second press is still what is tried.
+      el.style.transform = '';
+      const own = el.getBoundingClientRect(), shift = Math.min(b.x + b.width, own.right) - Math.max(b.x, own.x) < 8 ? b.x + b.width / 2 - own.x - own.width / 2 : 0;
+      if (shift) el.style.transform = `translateX(${shift}px)`;
       const c = el.getBoundingClientRect();
       const x = Math.floor((Math.max(b.x, c.x) + Math.min(b.x + b.width, c.right)) / 2);
       const y = Math.floor((Math.max(b.y, c.y) + Math.min(b.y + b.height, c.bottom)) / 2);

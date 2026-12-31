@@ -51,9 +51,11 @@ test('an existing profile is offered setup once; Turn on enables notes and Codex
   assert.equal(s.settings(), undefined, 'looking writes nothing');
   assert.equal((await s.store.enableContext(shown)).ok, true);
   assert.equal(s.turnedOn(), 1);
-  assert.equal(s.settings().memoryOn.codex, true);
-  assert.equal(s.settings().memoryOn.claude, true);
-  assert.equal(s.settings().memoryOn.perplexity, undefined);
+  // Changed by the default-recipient rule (Privacy, Dec 30): this stand-in store has no verified plain built-in Codex or Claude
+  // (recipient() is undefined), so Turn on writes no memory on for them. The positive case is in test/obsidian/memory.mjs.
+  assert.equal(s.settings()?.memoryOn?.codex, undefined);
+  assert.equal(s.settings()?.memoryOn?.claude, undefined);
+  assert.equal(s.settings()?.memoryOn?.perplexity, undefined);
   assert.equal(s.store.contextOffer(), undefined);
   assert.equal((await s.store.enableContext(shown)).ok, false, 'the same press again does nothing');
   assert.equal(s.turnedOn(), 1);
@@ -66,4 +68,26 @@ test('a memory choice made elsewhere after the offer was shown is kept, and noth
   assert.equal((await s.store.enableContext(shown)).ok, false);
   assert.equal(s.turnedOn(), 0);
   assert.deepEqual(s.settings().memoryOn, { codex: false });
+});
+
+test('removing an added AI turns its memory off through the real saver; if that is not saved, the AI stays', async t => {
+  for (const mode of ['saved', 'write fails']) {
+    const s = await setup(t);
+    const ai = { id: 'own-12345678', name: 'Added', setup: { name: 'Added', url: 'https://example.invalid/v1' } };
+    const local = new Map<string, unknown>([['crosscheck-own-ais', [{ id: ai.id, setup: ai.setup }]]]);
+    Object.assign(s.store.plugin.app, {
+      loadLocalStorage: (key: string) => local.get(key) ?? null,
+      saveLocalStorage: (key: string, value: unknown) => { if (value === null) local.delete(key); else local.set(key, value); },
+    });
+    Object.assign(s.store, { own: [ai], runs: new Set(), views: new Map(), modelLists: new Map(), probes: new Map(), probe() {} });
+    s.store.notes.beforeProvider = () => true;
+    s.store.notes.touch = () => {};
+    s.choose({ version: 2, memoryOn: { [ai.id]: true }, bound: { [ai.id]: 'demo-binding' }, absent: 'off' });
+    if (mode === 'write fails') s.store.plugin.app.vault.adapter.write = async () => { throw new Error('disk'); };
+    const removed = await s.store.removeOwn(ai.id);
+    assert.equal(removed.ok, mode === 'saved', mode);
+    assert.equal(s.settings().memoryOn[ai.id], mode !== 'saved', mode);
+    assert.equal(s.store.own.length, mode === 'saved' ? 0 : 1, mode);
+    if (mode === 'saved') assert.equal(s.settings().bound, undefined);
+  }
 });

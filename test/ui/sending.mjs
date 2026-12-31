@@ -1342,8 +1342,12 @@ try {
         await fake(f => { f.calls = []; });
         await put(`Keep the kayaks dry (${at}).`);
         await cc('question').fill(ask);
-        if (open) { await clickPreview(); await cc('packet').waitFor(); }
+        // The previous double click can land on Show the text after Send moves.
+        // Set this row's starting state rather than toggling an open preview shut.
+        if (await cc('packet').isVisible() !== open) await clickPreview();
+        await cc('packet').waitFor({ state: open ? 'visible' : 'hidden' });
         await read();
+        assert.equal((await sent()).length, 0, at);
         await scroll('start');
         await put(`Keep the kayaks dry (${at}).${tags}`);
         await wait(1200);
@@ -1374,6 +1378,7 @@ try {
         await fake((f, path) => f.update(path, { run: undefined }), path);
         await fake((f, path) => f.edit(path, p => { p.turns = []; }), path);
         await cc('send').waitFor();
+        assert.deepEqual((await sent()).map(ask => ask.packet), [text], at);
       }
     } finally { await set(was); await page.evaluate(() => { document.body.classList.remove('theme-light'); document.body.classList.add('theme-dark'); }); }
   });

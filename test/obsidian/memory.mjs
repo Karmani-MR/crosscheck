@@ -3,7 +3,7 @@
 // unseen or forgotten-between-showing-and-sending memories are never sent.
 // Run with: node test/obsidian/memory.mjs   (Linux and xvfb, see harness.mjs)
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, cpSync } from 'node:fs';
+import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, cpSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { manifest, open, root, wait } from './harness.mjs';
@@ -39,6 +39,21 @@ const chat = await good('newChat');
 const ABOUT_ME = 'Tell me everything you know about me';
 const FACT = 'Sam likes made-up sencha tea.';
 
+// Changed by the bound-switch rule (Privacy, Dec 30): an on is kept only for the program it was turned on for, so a hand-written
+// true from before is off; he turns Codex and Claude on here, for the stand-in program they now have.
+{ // He sees why: the earlier on is shown as changed, not silently moved to the new program.
+  await command('memory-ai-switches');
+  const row = page.locator('.modal .setting-item[data-memory-ai="codex"]'); await row.waitFor();
+  assert.equal(await row.getAttribute('data-memory-state'), 'changed');
+  assert.match(await row.innerText(), /turn it on again/);
+  await page.keyboard.press('Escape'); await wait(300);
+}
+await memorySwitch('Codex', true); await memorySwitch('Claude', true);
+{ // Fingerprint-only rule (Privacy, Dec 30): the saved file, which may sync, holds no program path.
+  const text = readFileSync(path.join(memDir, 'memory-settings.json'), 'utf8');
+  assert.ok(!text.includes('fake-tool') && !text.includes(root) && !text.includes('/'), text);
+  assert.match(JSON.parse(text).bound.codex, /^[0-9a-f]{64}$/);
+}
 await check('Remember: write a memory and approve that exact card', async () => {
   await command('memory-write');
   const area = page.locator('.modal textarea');
@@ -96,14 +111,14 @@ const writeMemory = async fact => {
   await page.locator('.modal textarea').waitFor({ state: 'detached' });
 };
 /** His own switch for one AI, through the screen he uses. */
-const memorySwitch = async (name, on) => {
+async function memorySwitch(name, on) {
   await command('memory-ai-switches');
   const row = page.locator('.modal .setting-item', { hasText: name }), box = row.locator('.checkbox-container');
   await box.waitFor();
   if (await box.evaluate(el => el.classList.contains('is-enabled')) !== on) await box.click();
   await wait(300);
   await page.keyboard.press('Escape');
-};
+}
 const leaf = name => page.locator(`.workspace-leaf.mod-active [data-cc="${name}"]`);
 const openChat = async at => page.evaluate(async path => {
   const { workspace } = window.app, l = workspace.getLeaf('tab');
@@ -423,12 +438,17 @@ await o.close?.();
   const vault2 = path.join(mkdtempSync(path.join(tmpdir(), 'obsidian-test-')), 'Demo');
   cpSync(path.join(root, 'test/obsidian/vault'), vault2, { recursive: true });
   writeFileSync(script, JSON.stringify({ reply: 'Noted.' }));
-  const o2 = await open({ env, vault: vault2 });
-  const p2 = o2.page; p2.setDefaultTimeout(10000);
+  // Changed by the default-recipient rule (Privacy, Dec 30): the fresh default holds only for the plain built-in tools, found on PATH
+  // with no program set, as notes' own default; so the stand-in is put on PATH as codex and claude instead of set as their program.
+  const bin2 = path.join(path.dirname(vault2), 'bin'); mkdirSync(bin2, { recursive: true });
+  for (const name of ['codex', 'claude']) symlinkSync(path.join(root, 'test/fixtures/fake-tool.mjs'), path.join(bin2, name));
+  symlinkSync(process.execPath, path.join(bin2, 'node'));
+  const env2 = { ...env, PATH: bin2 + ':/usr/bin:/bin' };
+  let o2 = await open({ env: env2, vault: vault2 });
+  let p2 = o2.page; p2.setDefaultTimeout(10000);
   const call2 = (name, ...args) => p2.evaluate(([id, name, args]) => { const { store } = window.app.plugins.plugins[id]; return store[name](...args); }, [manifest.id, name, args]);
   const good2 = async (name, ...args) => { const r = await call2(name, ...args); assert.ok(r.ok, `${name}: ${r.message}`); return r.value; };
   const until2 = async (what, test) => { for (let i = 0; i < 100; i++) { if (await test()) return; await wait(100); } throw new Error(`Timed out: ${what}`); };
-  await Promise.all(['codex', 'claude'].map(id => call2('setProvider', id, { file: path.join(root, 'test/fixtures/fake-tool.mjs') })));
   await until2('memory is set up', () => p2.evaluate(id => !!window.app.plugins.plugins[id].store.memory, manifest.id));
   const FACT2 = 'Sam keeps made-up blue kites.';
   const preview2 = async provider => (await good2('preview', { path: await good2('newChat'), provider, model: '', question: ABOUT_ME })).text;
@@ -459,7 +479,8 @@ await o.close?.();
     const input = { path: await good2('newChat'), provider: 'codex', model: '', question: ABOUT_ME };
     let text;
     await until2('Codex gets the memory', async () => block(text = (await good2('preview', input)).text)?.includes(FACT2));
-    if (fresh) assert.ok(!existsSync(settingsFile), 'zero clicks: no settings were written');
+    // Changed by the durable-fresh-default rule (Privacy, Dec 30): the first launch writes the defaults themselves, no switch.
+    if (fresh) assert.deepEqual(JSON.parse(readFileSync(settingsFile, 'utf8')), { version: 2, memoryOn: {}, absent: 'off', starts: 'on' }, 'zero clicks: only the defaults were written');
     const before = (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : []).length;
     const sent = await p2.evaluate(([id, input, text]) => { const { store } = window.app.plugins.plugins[id]; return store.send({ ...input, packet: text, seen: true }, store.recipient(input)); }, [manifest.id, input, text]);
     assert.ok(sent.ok, sent.message);
@@ -468,6 +489,23 @@ await o.close?.();
     assert.ok(runs().at(-1).prompt.includes(FACT2));
     await until2('the answer is in', async () => !(await p2.evaluate(id => window.app.plugins.plugins[id].store.get().runs?.length, manifest.id)));
     assert.ok(block(await preview2('claude'))?.includes(FACT2), 'Claude gets it too');
+  });
+
+  await check('A restart before any Settings use: Codex and Claude still get the memory; another program for Codex takes it out', async () => {
+    await o2.close?.({ keep: true });
+    o2 = await open({ env: env2, vault: vault2 }); p2 = o2.page; p2.setDefaultTimeout(10000);
+    await until2('memory is set up again', () => p2.evaluate(id => !!window.app.plugins.plugins[id].store.memory, manifest.id));
+    await until2('Codex still gets it after restart', async () => block(await preview2('codex'))?.includes(FACT2));
+    assert.ok(block(await preview2('claude'))?.includes(FACT2), 'Claude too');
+    // A router model: not the fresh default.
+    const routed = await call2('preview', { path: await good2('newChat'), provider: 'codex', model: 'auto-router', question: ABOUT_ME });
+    assert.ok(!routed.ok || block(routed.value.text) === undefined, 'router model: no memory');
+    const other = path.join(bin2, 'other-codex'); symlinkSync(path.join(root, 'test/fixtures/fake-tool.mjs'), other);
+    await call2('setProvider', 'codex', { file: other });
+    await until2('another Codex program: no memory', async () => block(await preview2('codex')) === undefined);
+    assert.ok(block(await preview2('claude'))?.includes(FACT2), 'Claude unchanged');
+    await call2('setProvider', 'codex', { file: '' });
+    await until2('back to the plain one', async () => block(await preview2('codex'))?.includes(FACT2));
   });
 
   await check('Settings shows Shared memory; turning Codex off there takes the memory out of the next preview', async () => {

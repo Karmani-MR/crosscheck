@@ -65,7 +65,7 @@ export interface Store {
   readonly keysAreSafe: boolean;
   saveOwn(setup: OwnSetup, model: string, id?: string): Promise<Result<string>>;
   /** Old answers keep its name. Refused while it is answering. */
-  removeOwn(id: string): Result;
+  removeOwn(id: string): Result | Promise<Result>;
   setSettings(change: Partial<Settings>): Promise<void>;
 }
 

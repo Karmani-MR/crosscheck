@@ -43,7 +43,6 @@ const DEFAULTS: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers'
 const UNREAD = 'The note could not be read. Try again.';
 const CHANGED = 'The note changed at the same moment. Try again.';
 const NOT_REVOKED = 'The AI setting was not changed. Check your note permissions and save them again first.';
-const CONTEXT_SCOPE = 'When enabled, Codex and Claude use relevant notes from your whole vault and approved memories.';
 const needsVerifiedTool = (ask: Ask & { packet: string }) =>
   ask.provider === 'perplexity' && !!(ask.notes?.length || ask.memory || hasMemoryText(ask.packet));
 const EMPTY: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
@@ -93,14 +92,17 @@ export class LiveStore implements Store {
   noteChoices?: Choices;
   /** Shared memory, once it is set up. Chats and agents ask the same one. */
   memory?: MemoryHook;
+  /** True only once memory has verified that this added AI's permission is off on disk. */
+  revokeOwnMemory?: (id: string) => Promise<boolean>;
   freshProfile = false;
   memoryDefaults?: { setupOffer(): string | undefined; enableDefaults(offer: string): Result<void> | Promise<Result<void>> };
   defaultsChanged() { this.emit(); }
   contextNotice = '';
   private settingUp = false;
+  private contextSet = false;
 
   contextOffer() {
-    if (this.closed || this.freshProfile || this.settingUp || this.contextNotice || !this.ready) return;
+    if (this.closed || this.freshProfile || this.settingUp || this.contextSet || this.contextNotice || !this.ready) return;
     try {
       const notes = this.notes?.wholeVaultOffer?.(), memory = this.memoryDefaults?.setupOffer();
       if (notes && memory) return JSON.stringify([notes, memory]);
@@ -121,7 +123,8 @@ export class LiveStore implements Store {
       this.contextNotice = 'Notes setup finished. Check Settings to confirm memory access.';
       const enabled = await memory.enableDefaults(memoryOffer);
       if (!enabled.ok) return no(this.contextNotice);
-      this.contextNotice = CONTEXT_SCOPE;
+      this.contextSet = true;
+      this.contextNotice = '';
       return ok(undefined);
     } catch { return no('Setup could not be verified. Check notes and memory in Settings.'); }
     finally { this.settingUp = false; this.emit(); }
@@ -135,9 +138,8 @@ export class LiveStore implements Store {
       if (!this.get().ready || this.closed) return;
       stop();
       const offer = this.notes?.wholeVaultOffer?.();
-      this.contextNotice = offer && this.notes?.enableWholeVault?.(offer).ok
-        ? CONTEXT_SCOPE
-        : 'Whole-vault notes could not be enabled. Check Notes for AIs in Settings.';
+      if (!offer || !this.notes?.enableWholeVault?.(offer).ok)
+        this.contextNotice = 'Whole-vault notes could not be enabled. Check Notes for AIs in Settings.';
       this.emit();
     };
     const stop = this.subscribe(start);
@@ -746,7 +748,7 @@ export class LiveStore implements Store {
     if (name && modelProblem(ai, name)) return no(modelProblem(ai, name));
     // While the program was looked for, it may have been asked something, removed, or given a twin.
     if (this.closed || (before && (!this.own.includes(before) || this.busy(before))) || this.own.some(it => it !== before && it.name.toLowerCase() === ai.name.toLowerCase())) return no('Something changed at the same moment. Try again.');
-    const saved = this.writeOwn(ai, before, name);
+    const saved = await this.writeOwn(ai, before, name);
     if (!saved.ok) return saved;
     void this.look(ai);
     this.notes?.touch();
@@ -754,7 +756,7 @@ export class LiveStore implements Store {
   }
 
   /** A null model removes the AI. Both actions must account for every saved row, even ones readOwn rejected. */
-  private writeOwn(ai: OwnAi, before: OwnAi | undefined, name: string | null): Result {
+  private async writeOwn(ai: OwnAi, before: OwnAi | undefined, name: string | null): Promise<Result> {
     const prefsKey = `provider-${ai.id}`;
     const rows = (all: OwnAi[]) => all.map(({ id, setup }) => ({ id, setup }));
     let oldList: unknown, oldPrefs: Prefs | null;
@@ -766,6 +768,20 @@ export class LiveStore implements Store {
     } catch { return no('Could not read the saved AI settings. Nothing was changed.'); }
     if (before && (JSON.stringify(before.setup) !== JSON.stringify(ai.setup) || (oldPrefs?.model ?? '') !== name)) {
       const revoke = name === null || JSON.stringify(before.setup) !== JSON.stringify(ai.setup) || !!neverWhy({ id: ai.id, name: ai.name, own: ai.setup }, name);
+      if (revoke) {
+        const off = this.revokeOwnMemory;
+        const failed = 'Could not verify that memory access is off. The AI was not changed.';
+        try {
+          if (!off || await off(ai.id) !== true || this.revokeOwnMemory !== off) return no(failed);
+          // The settings dialog and other windows can still act while memory is saving.
+          // Never replace a later edit, or publish over a new run or a different plugin session.
+          if (this.closed || !this.own.includes(before) || this.busy(before)
+            || JSON.stringify(rows(this.own)) !== JSON.stringify(oldList)
+            || JSON.stringify(this.local('own-ais') ?? null) !== JSON.stringify(oldList)
+            || JSON.stringify(this.local(prefsKey) ?? null) !== JSON.stringify(oldPrefs))
+            return no('The AI changed while memory access was being turned off. Check its settings and try again.');
+        } catch { return no(failed); }
+      }
       if (this.notes?.beforeProvider(ai.id, revoke) === false) return no(NOT_REVOKED);
     }
     const next = name === null ? this.own.filter(it => it !== ai) :
@@ -807,11 +823,11 @@ export class LiveStore implements Store {
     return ok(undefined);
   }
 
-  removeOwn(id: string): Result {
+  async removeOwn(id: string): Promise<Result> {
     const ai = this.own.find(it => it.id === id);
     if (!ai) return ok(undefined);
     if (this.busy(ai)) return no(`${ai.name} is still answering. Wait, or stop it first.`);
-    const saved = this.writeOwn(ai, ai, null);
+    const saved = await this.writeOwn(ai, ai, null);
     if (!saved.ok) return saved;
     this.notes?.touch();
     // A check of it may still be under way.

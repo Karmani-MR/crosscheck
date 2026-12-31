@@ -58,8 +58,13 @@ async function form() {
   const fire = (el: any, type: string) => { for (const l of el.listeners) if (l.type === type) l.run({ target: el }); };
   const set = (field: string, value: string) => { const el = found(`[data-field="${field}"]`); el.value = value; fire(el, field === 'wish' ? 'input' : 'change'); };
   const names = (on: boolean) => { const el = found('[data-field="folder-names"]'); el.checked = on; fire(el, 'change'); };
+  // The stand-in lays nothing out, so what is not hidden counts as in view: the point asked about is in the exact-text box.
+  (document as any).elementFromPoint = () => found('.crosscheck-exact-text');
+  /** Create sends only text he could see, so these presses are made with the exact text open. */
+  const open = () => { const show = found('[data-action="show-draft-text"]'); if (show.getAttribute('aria-expanded') !== 'true') show.click(); };
   const ask = async (words: string) => {
     set('wish', words);
+    open();
     await rest();
     const before = asked.length, shown = found('.crosscheck-exact-text').textContent;
     found('[data-action="ask-draft"]').click();
@@ -72,6 +77,7 @@ async function form() {
   /** A press that must send nothing: what would go out is not what was on screen. */
   const held = async (words: string) => {
     set('wish', words);
+    open();
     await rest();
     const before = asked.length;
     found('[data-action="ask-draft"]').click();

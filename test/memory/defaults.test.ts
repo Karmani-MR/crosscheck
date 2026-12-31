@@ -74,7 +74,8 @@ test('normalSettings keeps true, false and notes in a version-2 file, and drops 
 
 test('legacy file (before version 2): only true is kept, every other AI stays off and does not follow notes', () => {
   const s = readSettings(JSON.stringify({ memoryOn: { codex: true, claude: false } }));
-  assert.deepEqual(s, v2({ codex: true }, 'off'));
+  // Changed by the legacy-explicit-false rule (Privacy, Dec 30): his explicit false is kept as false, so no offer can turn it on.
+  assert.deepEqual(s, v2({ codex: true, claude: false }, 'off'));
   const on = memorySwitch(s, () => undefined, undefined, undefined, () => true);
   assert.equal(on('codex'), true);
   assert.equal(on('claude'), false, 'notes on does not turn a legacy AI on');

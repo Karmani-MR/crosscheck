@@ -1,6 +1,6 @@
 // Notes for a question in a real Obsidian, with the real store and a stand-in tool that writes down exactly what it got. All notes are made up.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { manifest, open, root, wait } from './harness.mjs';
@@ -23,7 +23,13 @@ const NOTES = {
 };
 const MARKS = ['MARK-PERSONAL', 'MARK-NEVER', 'MARK-PRIVATE', 'MARK-ELSEWHERE', 'SECRETKEY'];
 
-let o = await open({ env, size: process.env.SIZE ?? '1440x900', dark: process.argv[2] !== 'light' });
+// Existing install with no choices: fresh profiles now start with whole-vault notes.
+const demo = path.join(mkdtempSync(path.join(tmpdir(), 'obsidian-test-')), 'Demo');
+cpSync(path.join(root, 'test/obsidian/vault'), demo, { recursive: true });
+const pluginDir = path.join(demo, '.obsidian/plugins', manifest.id);
+mkdirSync(pluginDir, { recursive: true });
+writeFileSync(path.join(pluginDir, 'data.json'), '{}');
+let o = await open({ vault: demo, env, size: process.env.SIZE ?? '1440x900', dark: process.argv[2] !== 'light' });
 const store = (work, arg) => o.page.evaluate(([id, source, arg]) => (0, eval)(`(${source})`)(window.app.plugins.plugins[id].store, arg), [manifest.id, String(work), arg]);
 for (const [name, text] of Object.entries(NOTES)) { mkdirSync(path.join(o.vault, path.dirname(name)), { recursive: true }); writeFileSync(path.join(o.vault, name), text); }
 await until('Obsidian lists the notes', () => o.page.evaluate(names => names.every(name => window.app.vault.getAbstractFileByPath(name)), Object.keys(NOTES)));
@@ -46,12 +52,18 @@ const idle = () => until('the answer is there', () => store((store, chat) => !st
 const question = cc('question'), RAIN = 'Shop/Rain.md', ASK = 'What does the kayak tour cost when there is thunder?';
 
 step('nothing is used until he has chosen');
+assert.equal(await o.page.evaluate(id => window.app.plugins.plugins[id].store.freshProfile, manifest.id), false);
 await cc('provider').selectOption('codex');
 await until('the list says so', async () => /None are used until you choose/.test((await shown()).text));
 await ui(notes => { if (!notes.choose({ scope: 'folders', folders: ['Shop'], excluded: ['Private'] }).ok) throw new Error('not saved'); });
 await cc('provider').selectOption('codex');
 await until('the list says that this AI may not get any', async () => /Codex may not get any yet/.test((await shown()).text));
 await cc('provider').selectOption('perplexity');
+await until('Perplexity has no consent', async () => /Perplexity may not get any yet/.test((await shown()).text));
+assert.equal(await ui(notes => notes.permission('perplexity')), 'off');
+await ui(notes => { if (notes.allow('perplexity', true).ok) throw new Error('Perplexity was allowed without consent'); });
+// A routing model stays locked even though direct models now have a consent flow.
+await store(store => store.setProvider('perplexity', { model: 'auto' }));
 await until('Perplexity says why', async () => /Perplexity gets no notes in this version/.test((await shown()).text));
 await ui(notes => { if (notes.allow('perplexity', true).ok) throw new Error('Perplexity was allowed'); });
 await cc('provider').selectOption('codex');

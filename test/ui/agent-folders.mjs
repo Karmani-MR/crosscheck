@@ -22,6 +22,8 @@ try {
   }, [manifest.id, keycap]);
   await o.allowNotes();
   await pane('[data-action="new-agent"]').click();
+  // The folders one by one are folded under the whole-vault tick.
+  await pane('details[data-some] summary').click();
   await add.click();
   await page.locator('.prompt-input').fill('AGENTS.md');
   await page.locator('.suggestion-note').filter({ hasText: /Unavailable:.*reserved/i }).first().waitFor();
@@ -32,6 +34,15 @@ try {
   await page.locator('.prompt-input').fill('Inbox');
   await page.keyboard.press('Enter');
   assert.equal(await pane('[data-folder="' + keycap + '"] select').inputValue(), 'read');
+  // Picking a folder while the whole vault is ticked takes the tick away.
+  await pane('[data-field="whole-vault"]').check();
+  await pane('details[data-some] summary').click();
+  await add.click();
+  await page.locator('.prompt-input').fill('Inbox');
+  await page.keyboard.press('Enter');
+  await pane('[data-folder="."]').waitFor({ state: 'detached' });
+  assert.equal(await pane('[data-field="whole-vault"]').isChecked(), false);
+  assert.equal(await pane('[data-folder]').count(), 1);
   assert.deepEqual(o.errors, []);
   console.log('Obsidian', o.version, 'explains a refused folder, does not add it, and adds a keycap folder as read only.');
 } finally {

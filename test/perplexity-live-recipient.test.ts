@@ -36,8 +36,9 @@ function setup() {
     let notify = () => {};
     const view = { id, name: 'Perplexity', file: state.file, model: '', state: starting ? 'checking' : 'signed-in',
       resolvedFile: starting ? undefined : state.resolvedFile };
+    const rows = [view];
     const notes = new VaultNotes(plugin, {
-      get: () => ({ providers: [view], settings: { folder: '', answers: '' } }),
+      get: () => ({ providers: rows, settings: { folder: '', answers: '' } }),
       subscribe(callback: () => void) { notify = callback; return () => {}; },
       recipient: () => {
         if (state.fail === 'missing') return;
@@ -48,6 +49,8 @@ function setup() {
       },
     });
     Object.assign(notes.rules.host, { folder: () => folder, questionsExist: () => false, checkQuestions: () => {} });
+    notes.rows = rows;
+    notes.notify = () => notify();
     notes.checked = (resolvedFile?: string) => {
       view.state = resolvedFile ? 'signed-in' : 'failed';
       state.resolvedFile = view.resolvedFile = resolvedFile;
@@ -63,6 +66,27 @@ function setup() {
   };
   return { a, b, state, move, window };
 }
+
+test('Finishing a check can reorder the AI menu without clearing a reviewed note; real target changes still notify', () => {
+  const { window } = setup(), notes = window(true);
+  notes.checked(path.resolve('synthetic-A'));
+  const codex = { id: 'codex', name: 'Codex', model: '', file: '', state: 'checking' };
+  notes.rows.push(codex);
+  notes.notify();
+  let changes = 0;
+  notes.subscribe(() => { changes++; });
+  codex.state = 'answered';
+  notes.rows.reverse();
+  notes.notify();
+  assert.equal(changes, 0);
+  assert.equal(notes.rows[0], codex);
+  codex.file = '/synthetic/alternate';
+  notes.notify();
+  assert.equal(changes, 1);
+  codex.model = 'another';
+  notes.notify();
+  assert.equal(changes, 2);
+});
 
 for (const outcome of ['same', 'different', 'failed']) test('startup with a saved grant: no access until verification, outcome ' + outcome, () => {
   const { a, state, window } = setup();

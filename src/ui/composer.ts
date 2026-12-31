@@ -12,6 +12,7 @@ import { NotesAbove } from './notes-above';
 import { modelOptions, OTHER, showModel, typedModel } from './model-menu';
 import { label, remedy, usable } from './providers';
 import { untouched } from '../page/title';
+import { contextNotice } from './context-notice';
 
 /** `notes`: where they stand in `from`. `kept`: every note whose text is in it, and without it nobody knows. */
 interface Edit { text: string; from: string; notes?: readonly NoteAt[]; kept?: Kept[]; /** The memory block in `from`, '' for none. */ memory?: string }
@@ -229,12 +230,11 @@ export class Composer extends Component {
     const { store } = this.host, page = this.view?.page;
     const fresh = !!page && !this.view?.run && untouched(page);
     const offer = fresh ? store.contextOffer?.() : undefined;
-    const notice = fresh ? store.contextNotice : '';
+    const notice = fresh ? contextNotice(store.notes, !!offer, store.contextNotice) : '';
     this.setup.toggle(!!offer || !!notice);
     fill(this.setup, [offer, notice], () => {
       if (!offer && !notice) return;
-      this.setup.createSpan({ text: (notice || 'Let Codex and Claude use relevant notes from your whole vault and approved memories?')
-        + ' Exclusions apply. Search stays local. Only the text you review and send goes to the chosen AI. ' });
+      this.setup.createSpan({ text: notice + ' ' });
       if (!offer) return;
       const turn = this.setup.createEl('button', { text: 'Turn on', attr: { 'data-cc': 'turn-on-context', type: 'button' } });
       turn.addEventListener('keydown', event => { if (event.repeat) event.preventDefault(); });

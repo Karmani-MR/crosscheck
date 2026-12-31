@@ -100,7 +100,15 @@ export class VaultNotes implements Notes {
     attempt(() => rules.reconcileProviders());
     plugin.register(rules.subscribe(() => this.emit()));
     // The store also speaks up for every step of a run, and each of ours starts a new search.
-    let last = '';
+    // A readiness check can reorder the menu without changing any recipient.
+    // Do not clear reviewed notes when the same AIs merely trade places.
+    const identity = () => {
+      const { providers, settings: { folder, answers } } = this.store.get();
+      const targets = [...providers].sort((a, b) => a.id.localeCompare(b.id))
+        .map(({ id, name, own, model, file, resolvedFile }) => [id, name, own, model, file, resolvedFile]);
+      return JSON.stringify([targets, folder, answers]);
+    };
+    let last = identity();
     plugin.register(this.store.subscribe(() => {
       const resolved = this.route.observed();
       if ((checking && !this.route.checking()) || verified !== resolved) {
@@ -109,7 +117,7 @@ export class VaultNotes implements Notes {
         attempt(() => rules.reconcileProviders());
         rules.touch();
       }
-      const { providers, settings: { folder, answers } } = this.store.get(), now = JSON.stringify([providers.map(({ id, name, own, model }) => [id, name, own, model]), folder, answers]);
+      const now = identity();
       if (now !== last) { last = now; rules.checkPending(); this.emit(); }
     }));
     workspace.onLayoutReady(() => {

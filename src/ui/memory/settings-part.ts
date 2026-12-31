@@ -11,7 +11,7 @@ export function drawMemorySettings(app: App, parent: HTMLElement) {
   new Setting(el).setName('Shared memory').setHeading().setDesc(MEMORY_EXPLAINED);
   const c = memoryControls(app);
   if (!c) { el.createEl('p', { cls: 'crosscheck-faint', text: "Memory isn't ready yet. Close and open Settings again in a moment." }); return; }
-  const redraw = drawSwitches(app, el.createDiv({ attr: { 'data-cc': 'memory-switches' } }), c.store, c.settings, c.save, c.notesOn, c.accept, c.current);
+  const redraw = drawSwitches(app, el.createDiv({ attr: { 'data-cc': 'memory-switches' } }), c.store, c.settings, c.save, c.notesOn, c.accept, c.current, c.binding);
   const actions = new Setting(el).setName('Memories').setDesc('Write a memory, review the ones in use, or forget one.');
   for (const [text, id] of [['Write', 'memory-write'], ['Review', 'memory-review'], ['Forget', 'memory-forget']] as const)
     actions.addButton(b => b.setButtonText(text).onClick(() => c.run(id)));

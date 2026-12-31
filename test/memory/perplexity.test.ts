@@ -12,7 +12,7 @@ import { buildPacket } from '../../src/app/packet';
 import { DEFAULT_MEMORY_SETTINGS, itself, memorySwitch, normalSettings, switchSaver, type MemorySettings } from '../../src/memory/settings';
 import {
   ACCEPT_VERSION, accepted, ALLOW, CANCEL, CONTEXT_LOCK, MEMORY_TURN_ON, memoryLocked as lockedWith, needsWarning as warnWith, NOT_NOTES, PERPLEXITY_CAUTION,
-  perplexityMemoryAllowed as allowedWith, sameTarget, targetFrom, WARNING_WORDS, warningChoice, type ContextLock, type Current, type Target,
+  perplexityMemoryAllowed as allowedWith, sameTarget, targetFrom, targetPrint, WARNING_WORDS, warningChoice, type ContextLock, type Current, type Target,
 } from '../../src/memory/perplexity';
 
 const AT = '2026-12-30T22:00:00.000Z';
@@ -22,7 +22,8 @@ const saved = { file: X, resolvedFile: X as string | undefined, moved: 0 as numb
 const recipient = (ai: string) => ({ provider: ai, name: 'Perplexity', file: saved.file, resolvedFile: saved.resolvedFile, set: '', model: '', memory: false, moved: saved.moved });
 const current: Current = ai => targetFrom(ai, recipient(ai));
 const TX: Target = { provider: 'perplexity', file: X, resolvedFile: X, moved: 0 };
-const YES = { version: ACCEPT_VERSION, at: AT, nonce: 'n-0000000001', target: TX };
+// Changed by the fingerprint-only rule (Privacy, Dec 30): the saved yes holds a one-way fingerprint of the target, never its path.
+const YES = { version: ACCEPT_VERSION, at: AT, nonce: 'n-0000000001', target: targetPrint(TX) };
 const memoryLocked = (ai: string, info: object | undefined, s: MemorySettings | undefined, lock?: ContextLock) => lockedWith(ai, info, s, lock, current);
 const perplexityMemoryAllowed = (ai: string, info: object | undefined, s: MemorySettings | undefined) => allowedWith(ai, info, s, undefined, current);
 const needsWarning = (ai: string, info: object | undefined, s: MemorySettings | undefined, lock?: ContextLock) => warnWith(ai, info, s, lock, current);
@@ -88,7 +89,7 @@ test('yes and switch on: allowed; yes without switch: no; switch without yes: no
 
 test('the yes counts only as this version with a real time', () => {
   reset();
-  for (const a of [{ ...YES, version: 0 }, { ...YES, version: 2 }, { ...YES, version: '1' }, { version: 1, at: AT }, { ...YES, at: 'soon' }, { ...YES, at: 5 }, { ...YES, nonce: '' }, { ...YES, nonce: undefined },
+  for (const a of [{ ...YES, version: 0 }, { ...YES, version: 1 }, { ...YES, version: 3 }, { ...YES, version: '2' }, { ...YES, target: TX }, { ...YES, target: { provider: 'perplexity', print: '/opt/made-up/perplexity' } }, { version: 1, at: AT }, { ...YES, at: 'soon' }, { ...YES, at: 5 }, { ...YES, nonce: '' }, { ...YES, nonce: undefined },
     { ...YES, target: undefined }, { ...YES, target: { ...TX, moved: -1 } }, { ...YES, target: { ...TX, moved: '0' } }, { ...YES, target: { ...TX, file: 5 } }, { ...YES, target: { ...TX, resolvedFile: undefined } }, { ...YES, target: { ...TX, file: '', resolvedFile: '' } }, { ...YES, target: { ...TX, provider: 'own-x' } }, true, 'yes', [YES]]) {
     // Changed by the memory-default-on rule (Marc, Dec 30): the file is version 2, so the yes itself is what gets checked (a file from before version 2 drops any yes).
     const s = normalSettings({ version: 2, memoryOn: { perplexity: true }, perplexityMemoryAccepted: a });
@@ -96,7 +97,7 @@ test('the yes counts only as this version with a real time', () => {
     assert.equal(accepted({ memoryOn: { perplexity: true }, perplexityMemoryAccepted: a as never }), false, 'also when not read through normalSettings');
   }
   // Changed by the memory-default-on rule (Marc, Dec 30): a version-2 file, read back in the version-2 shape; the yes is still kept as its exact shape.
-  assert.deepEqual(normalSettings({ version: 2, memoryOn: { perplexity: true }, perplexityMemoryAccepted: { ...YES, extra: 'x', target: { ...TX, more: 1 } } }), { version: 2, memoryOn: { perplexity: true }, absent: 'notes', perplexityMemoryAccepted: YES }, 'kept as its exact shape');
+  assert.deepEqual(normalSettings({ version: 2, memoryOn: { perplexity: true }, perplexityMemoryAccepted: { ...YES, extra: 'x', target: { ...targetPrint(TX), more: 1, file: X } } }), { version: 2, memoryOn: { perplexity: true }, absent: 'notes', perplexityMemoryAccepted: YES }, 'kept as its exact shape');
 });
 
 test('locked models, addresses, programs and aliases stay locked with a yes and the switch on', () => {
@@ -209,7 +210,7 @@ test('only Allow writes the versioned yes, once; Cancel, Escape and closing writ
   assert.equal(file.writes, 1);
   const written = JSON.parse(file.text!);
   // Changed by the memory-default-on rule (Marc, Dec 30): the saver writes version 2; the old file's AIs he never set stay off (absent: 'off').
-  assert.deepEqual({ ...written, perplexityMemoryAccepted: { ...written.perplexityMemoryAccepted, nonce: 'x' } }, { version: 2, memoryOn: { perplexity: true }, absent: 'off', perplexityMemoryAccepted: { version: ACCEPT_VERSION, at: AT, nonce: 'x', target: TX } });
+  assert.deepEqual({ ...written, perplexityMemoryAccepted: { ...written.perplexityMemoryAccepted, nonce: 'x' } }, { version: 2, memoryOn: { perplexity: true }, absent: 'off', perplexityMemoryAccepted: { version: ACCEPT_VERSION, at: AT, nonce: 'x', target: targetPrint(TX) } });
   assert.ok(written.perplexityMemoryAccepted.nonce.length >= 8, 'a fresh nonce');
   assert.equal(accepted(w.saver.get(), 'perplexity', current), true);
   // Switch saves keep the yes, and the yes keeps the switches.
@@ -260,7 +261,8 @@ test('two windows, (c): X → Y → X while A is open: the yes stays invalid unt
   assert.equal(w.prepare({ question: ABOUT_ME, ai: 'perplexity', info: { model: 'default' } }).block, '');
   // Control: allowed again for the program as it is now.
   assert.equal(await A.warning().allow(), true);
-  assert.deepEqual(A.saver.get().perplexityMemoryAccepted?.target, { provider: 'perplexity', file: X, resolvedFile: X, moved: 2 });
+  // Changed by the fingerprint-only rule (Privacy, Dec 30): the same target, saved as its fingerprint.
+  assert.deepEqual(A.saver.get().perplexityMemoryAccepted?.target, targetPrint({ provider: 'perplexity', file: X, resolvedFile: X, moved: 2 }));
   assert.equal(sw(A.saver.get())('perplexity'), true);
   assert.notEqual(w.prepare({ question: ABOUT_ME, ai: 'perplexity', info: { model: 'default' } }).block, '');
   reset();
@@ -270,7 +272,8 @@ test('a fresh recipient decides: no recipient, no counter yet, or no known progr
   reset();
   assert.deepEqual(targetFrom('perplexity', recipient('perplexity')), TX);
   assert.equal(targetFrom('perplexity', undefined), undefined, 'no recipient (malformed prefs)');
-  assert.deepEqual(targetFrom('perplexity', { provider: 'perplexity', file: X, moved: 0 }), { ...TX, resolvedFile: '' }, 'a saved program without a resolved one');
+  // Changed by the same-target rule (Privacy, Dec 30): the warning and the grant need a resolved program, as the send guard does.
+  assert.equal(targetFrom('perplexity', { provider: 'perplexity', file: X, moved: 0 }), undefined, 'a saved program without a resolved one: locked');
   assert.equal(targetFrom('perplexity', { provider: 'perplexity', file: X, resolvedFile: X }), undefined, 'Recipient.moved not there: locked');
   for (const moved of [-1, 1.5, '1', null, NaN]) assert.equal(targetFrom('perplexity', { provider: 'perplexity', file: X, moved }), undefined, String(moved));
   assert.equal(targetFrom('perplexity', { provider: 'perplexity', file: '', moved: 0 }), undefined, 'PATH, nothing resolved: locked');

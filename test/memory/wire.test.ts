@@ -167,7 +167,8 @@ test('10: switch saves run one at a time from what is saved, and a corrupt file 
   for (const raw of [{}, { memoryOn: null }, { memoryOn: { codex: 'yes', claude: 1 } }]) assert.deepEqual(normalSettings(raw), { version: 2, memoryOn: {}, absent: 'off' });
   for (const raw of [null, [], 'x']) assert.deepEqual(normalSettings(raw), { version: 2, memoryOn: {}, absent: 'off', broken: true });
   // Changed by the memory-default-on rule (Marc, Dec 30): same values, in the version-2 shape; a file from before version 2 follows nothing.
-  assert.deepEqual(normalSettings({ memoryOn: { codex: true, claude: false } }), { version: 2, memoryOn: { codex: true }, absent: 'off' });
+  // Changed by the legacy-explicit-false rule (Privacy, Dec 30): his explicit false is kept.
+  assert.deepEqual(normalSettings({ memoryOn: { codex: true, claude: false } }), { version: 2, memoryOn: { codex: true, claude: false }, absent: 'off' });
   const disk: string[] = []; const held: (() => void)[] = [];
   const s = switchSaver(t => new Promise<void>(ok => held.push(() => { disk.push(t); ok(); })), { memoryOn: { codex: true } });
   const a = s.set('codex', false), b = s.set('claude', true);

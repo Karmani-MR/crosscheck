@@ -2,9 +2,10 @@
 import { ButtonComponent, Modal, Notice, Setting, type App } from 'obsidian';
 import type { LiveStore } from '../../app/live-store';
 import { ALLOW, CANCEL, needsWarning, WARNING_TITLE, WARNING_WORDS, warningChoice, type Current, type Target } from '../../memory/perplexity';
-import { itself, memoryState, type MemorySettings, type MemoryState, type SwitchValue } from '../../memory/settings';
+import { itself, memoryState, type Binding, type MemorySettings, type MemoryState, type SwitchValue } from '../../memory/settings';
 
 const SAYS: Record<MemoryState, string> = {
+  changed: 'Off: this AI changed since you turned memory on (another program, address or model), or you turned it on before this was checked. It gets no memories until you turn it on again.',
   'on': 'On: you turned it on.',
   'off': 'Off.',
   'default-on': 'On from the start for this AI. Turn it off here if you like.',
@@ -40,7 +41,7 @@ export class PerplexityMemoryWarning extends Modal {
 
 /** Draws one row per AI into `el`, and draws them again after each change. */
 export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settings: () => MemorySettings, save: (ai: string, value: SwitchValue) => Promise<void>, notesOn: (ai: string) => boolean,
-  accept: (t: Target) => Promise<void> = async () => { throw new Error('no'); }, current: Current = () => undefined) {
+  accept: (t: Target) => Promise<void> = async () => { throw new Error('no'); }, current: Current = () => undefined, binding?: Binding) {
   const about = (ai: string) => { try { return store.noteChoices?.about(ai); } catch { return { program: true }; } };
   const draw = () => {
     el.empty();
@@ -52,7 +53,7 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
         w.settingEl.dataset.memoryAi = p.id; w.settingEl.dataset.memoryState = 'warning';
         continue;
       }
-      const state = memoryState(settings(), about, undefined, current, notesOn)(p.id), locked = state === 'locked';
+      const state = memoryState(settings(), about, undefined, current, notesOn, binding)(p.id), locked = state === 'locked';
       const own = settings().memoryOn?.[p.id];
       const setting = new Setting(el).setName(p.name).setDesc(SAYS[state]);
       setting.settingEl.dataset.memoryAi = p.id; setting.settingEl.dataset.memoryState = state;
@@ -74,12 +75,12 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
 export class MemorySwitchesModal extends Modal {
   /** `save` changes one switch; saves run one at a time from what is saved. */
   constructor(app: App, private store: LiveStore, private settings: () => MemorySettings, private save: (ai: string, value: SwitchValue) => Promise<void>, private notesOn: (ai: string) => boolean = () => false,
-    private accept: (t: Target) => Promise<void> = async () => { throw new Error('no'); }, private current: Current = () => undefined) { super(app); }
+    private accept: (t: Target) => Promise<void> = async () => { throw new Error('no'); }, private current: Current = () => undefined, private binding?: Binding) { super(app); }
   onOpen() {
     this.modalEl.addClass('crosscheck-modal');
     this.setTitle('Which AIs may get memories');
     this.contentEl.createEl('p', { cls: 'crosscheck-faint', text: 'Approved memories can go with your question to the AIs switched on here. In a new vault Codex and Claude start on; other AIs get them only when they may get notes. You still see every memory in the text before it is sent.' });
-    drawSwitches(this.app, this.contentEl.createDiv(), this.store, this.settings, this.save, this.notesOn, this.accept, this.current);
+    drawSwitches(this.app, this.contentEl.createDiv(), this.store, this.settings, this.save, this.notesOn, this.accept, this.current, this.binding);
   }
   onClose() { this.contentEl.empty(); }
 }

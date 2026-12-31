@@ -367,7 +367,7 @@ export class NotesConnector implements Connector {
     const { age } = this, room = ask.room === undefined || Number.isFinite(ask.room) ? ask.room : 0;
     // For an agent the finder is told so also without folders (the whole vault): then no always relevant notes either.
     const folders = only(who), agent = who.kind === 'agent' || folders ? { folders } : undefined;
-    const found = await this.finder.find({ ...ask, ...(room === undefined ? {} : { room }), ...(agent ? { agent } : {}) });
+    const found = await this.finder.find({ ...ask, profileRecall: who.kind === 'chat', ...(room === undefined ? {} : { room }), ...(agent ? { agent } : {}) });
     // It can be taken away while the notes are read.
     const after = this.closed(who);
     // The finder has already tried for a while.

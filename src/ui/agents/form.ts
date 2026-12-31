@@ -119,6 +119,7 @@ export class AgentForm extends Pane {
     this.wholeNote = form.createDiv({ cls: 'crosscheck-faint', attr: { 'data-whole-note': '' }, text: 'It may add to notes without asking first, and you can undo that. Moves, deletions and removed lines wait for you. New notes go to the top of the vault or beside a note you choose.' });
     const only = disclosure(form, 'Only some folders');
     this.some = only.details as HTMLDetailsElement;
+    this.some.setAttribute('data-some', '');
     this.some.toggleAttribute('open', draft.folders.some(f => !f.whole));
     button(only.details, { text: 'Add a folder', icon: 'folder-plus', cls: 'crosscheck-quiet crosscheck-add', action: 'add-folder', run: () => this.addFolder() });
     this.drawFolders();
@@ -209,8 +210,10 @@ export class AgentForm extends Pane {
     new FolderPicker(this.desk.app, free, refused, path => {
       const reason = refused.get(path);
       if (reason) { this.wrong('Cannot add ' + path + '. ' + reason); return; }
+      // One folder and the whole vault are not both a choice: picking a folder takes the tick away.
+      if (this.draft.folders.some(f => f.whole)) this.chooseWhole(false);
       // Not the list from before: an answer may have come while the picker was open.
-      this.draft.folders.push({ path, edit: false, create: false });
+      if (!this.draft.folders.some(f => f.path === path)) this.draft.folders.push({ path, edit: false, create: false });
       this.drawFolders();
       // The picker gives the focus back to the button when it closes.
       this.el.win.setTimeout(() => {

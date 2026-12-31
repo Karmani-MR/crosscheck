@@ -35,6 +35,7 @@ function fixture(fail = 0, mode = '') {
   };
   const store = Object.assign(Object.create(LiveStore.prototype), {
     plugin: { app, manifest: { id: 'pilot' } }, own: [existing], runs: new Set(), views: new Map([[existing.id, {}]]),
+    revokeOwnMemory: async () => true,
     notes: { beforeProvider(_id: string, revoke: boolean) { if (revoke) allowed = false; return true; }, touch() {} },
     look(ai: typeof existing) { looked.push(ai.id); }, modelLists: new Map(), probes: new Map(), emit() {},
   });
@@ -97,6 +98,51 @@ test('New chat setup never enables a missing, disabled or changed offer and one 
   assert.equal(store.contextOffer(), undefined);
 });
 
+for (const action of ['edit', 'remove']) test(action + ': memory must be off before committing any added-AI destination change', async () => {
+  for (const mode of ['missing', 'throws', 'false', 'replaced', 'busy', 'changed', 'closed', 'ok']) {
+    const f = fixture();
+    let finish!: () => void;
+    const wait = new Promise<void>(resolve => { finish = resolve; });
+    const calls: string[] = [];
+    f.store.revokeOwnMemory = mode === 'missing' ? undefined : async (id: string) => {
+      calls.push(id);
+      await wait;
+      if (mode === 'throws') throw new Error('private failure details');
+      return mode !== 'false';
+    };
+    const pending = action === 'edit' ? f.store.saveOwn({ ...setup, url: updated.url }, 'original', existing.id)
+      : f.store.removeOwn(existing.id);
+    assert.deepEqual(calls, mode === 'missing' ? [] : [existing.id]);
+    assert.deepEqual(f.data, f.previous);
+    assert.equal(f.store.provider(existing.id), existing);
+    if (mode === 'replaced') f.store.revokeOwnMemory = async () => true;
+    if (mode === 'busy') f.store.views.set(existing.id, { state: 'testing' });
+    if (mode === 'changed') f.data.set(prefs, { model: 'newer' });
+    if (mode === 'closed') f.store.closed = true;
+    const prior = structuredClone(f.data);
+    finish();
+    const result = await pending;
+    assert.equal(result.ok, mode === 'ok', mode);
+    if (result.ok) {
+      assert.equal(f.granted(), false);
+      assert.equal(f.store.provider(existing.id)?.setup.url, action === 'edit' ? updated.url : undefined);
+    } else {
+      assert.doesNotMatch(result.message, /private failure details/);
+      assert.deepEqual(f.data, prior);
+      assert.equal(f.store.provider(existing.id), existing);
+      assert.deepEqual(f.looked, []);
+    }
+  }
+});
+
+test('Changing an ordinary model on the same destination does not reset memory', async () => {
+  const f = fixture();
+  let calls = 0;
+  f.store.revokeOwnMemory = async () => { calls++; return false; };
+  assert.equal((await f.store.saveOwn(setup, 'other', existing.id)).ok, true);
+  assert.equal(calls, 0);
+});
+
 test('Both settings are verified before a new or edited AI can be used; a rollback never reopens note access', async () => {
   for (const id of [undefined, existing.id]) for (const fail of [1, 2]) for (const mode of ['throw', 'ignore', 'partial', 'late']) {
     const f = fixture(fail, mode);
@@ -121,7 +167,7 @@ test('Save and Remove never overwrite a stale, filtered or unreadable list', asy
     const f = fixture();
     f.data.set(list, newer);
     assert.equal((await f.store.saveOwn(updated, 'next')).ok, false);
-    assert.equal(f.store.removeOwn(existing.id).ok, false);
+    assert.equal((await f.store.removeOwn(existing.id)).ok, false);
     assert.deepEqual(f.data.get(list), newer);
     assert.deepEqual(f.data.get(prefs), f.previous.get(prefs));
     assert.equal(f.store.provider(existing.id), existing);
@@ -138,7 +184,7 @@ test('A competing write after permission revocation is not undone by rollback', 
       save(key, value);
       if (key === prefs) f.data.set(list, newer);
     };
-    const result = action === 'edit' ? await f.store.saveOwn(updated, 'next', existing.id) : f.store.removeOwn(existing.id);
+    const result = action === 'edit' ? await f.store.saveOwn(updated, 'next', existing.id) : await f.store.removeOwn(existing.id);
     assert.equal(result.ok, false);
     assert.deepEqual(f.data.get(list), newer);
     assert.deepEqual(f.data.get(prefs), f.previous.get(prefs));
@@ -158,7 +204,7 @@ test('Late writes to either slot survive rollback, including rows this version c
       save(key, value);
       if (key === list && once) { once = false; f.data.set(slot, newer); }
     };
-    const result = action === 'edit' ? await f.store.saveOwn(updated, 'next', existing.id) : f.store.removeOwn(existing.id);
+    const result = action === 'edit' ? await f.store.saveOwn(updated, 'next', existing.id) : await f.store.removeOwn(existing.id);
     assert.equal(result.ok, false);
     assert.deepEqual(f.data.get(slot), newer);
     const other = slot === list ? prefs : list;
@@ -169,10 +215,10 @@ test('Late writes to either slot survive rollback, including rows this version c
   }
 });
 
-test('Only verified removal changes the runtime list and rollback cannot restore access', () => {
+test('Only verified removal changes the runtime list and rollback cannot restore access', async () => {
   for (const fail of [1, 2]) for (const mode of ['throw', 'ignore', 'partial', 'late']) {
     const f = fixture(fail, mode);
-    const result = f.store.removeOwn(existing.id);
+    const result = await f.store.removeOwn(existing.id);
     assert.equal(result.ok, false, mode);
     assert.doesNotMatch(result.message, /private failure details/);
     assert.deepEqual(f.data, f.previous);
@@ -181,7 +227,7 @@ test('Only verified removal changes the runtime list and rollback cannot restore
     assert.equal(f.granted(), false);
   }
   const f = fixture();
-  assert.equal(f.store.removeOwn(existing.id).ok, true);
+  assert.equal((await f.store.removeOwn(existing.id)).ok, true);
   assert.equal(f.granted(), false);
   assert.equal(f.store.provider(existing.id), undefined);
   assert.equal(f.store.views.has(existing.id), false);

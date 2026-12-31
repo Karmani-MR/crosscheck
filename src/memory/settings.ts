@@ -1,6 +1,6 @@
 // Each AI's own shared-memory switch. Codex and Claude start on in a fresh profile; Perplexity also needs its own yes on the memory warning screen.
 import { randomUUID } from 'node:crypto';
-import { ACCEPT_VERSION, memoryLocked, validAccepted, type Accepted, type ContextLock, type Current, type Target } from './perplexity';
+import { ACCEPT_VERSION, targetPrint, memoryLocked, validAccepted, type Accepted, type ContextLock, type Current, type Target } from './perplexity';
 import type { AiInfo } from './picker';
 import type { AiId } from './types';
 /** `true`/`false`: Marc's own choice. `'notes'`: Marc chose "follow notes again". */
@@ -17,7 +17,13 @@ export interface MemorySettings {
   version?: 2; memoryOn: Record<AiId, SwitchValue>; absent?: 'notes' | 'off'; starts?: 'on'; broken?: true;
   /** Written only by the Perplexity memory warning screen's Allow button. A switch that is on never counts as this. Kept only in a version-2 file. */
   perplexityMemoryAccepted?: Accepted;
+  /** For each AI he turned on himself: a print of the program or address it was turned on for. Another one now: off until he turns it on again. */
+  bound?: Record<AiId, string>;
 }
+/** What memory checks of the AI as it is now. `print`: the program or address now (undefined: unknown, so off). `defaultOk`: may the fresh default use it (a plain built-in, no program of his own, no router). */
+/** Prefix of a binding written by the one-click default offer. */
+export const DEFAULT_MARK = 'default:';
+export interface Binding { print(ai: AiId): string | undefined; defaultOk(ai: AiId): boolean }
 /** The built-in AIs that are on in a fresh profile. Added AIs and programs are not among them. */
 export const BUILT_IN: readonly AiId[] = ['codex', 'claude'];
 /** A fresh profile, no settings file yet: Codex and Claude on; every other AI off until he turns it on or lets it follow notes. */
@@ -33,26 +39,37 @@ export const BROKEN_MEMORY_SETTINGS: MemorySettings = { version: 2, memoryOn: {}
  */
 export const itself = (info: AiInfo | undefined): AiInfo => ({ ...info, model: 'any' });
 
-export type MemoryState = 'on' | 'off' | 'default-on' | 'follows-notes-on' | 'follows-notes-off' | 'locked';
+/** `changed`: he turned it on, but for another program, address or model than this AI has now (or before this was kept): off until he turns it on again. */
+export type MemoryState = 'on' | 'off' | 'changed' | 'default-on' | 'follows-notes-on' | 'follows-notes-off' | 'locked';
 const asked = (notesOn: (ai: AiId) => boolean, ai: AiId) => { try { return notesOn(ai) === true; } catch { return false; } };
 /** What his switch says now, with the notes permission asked now. Any error: off. */
-export const memoryState = (s: MemorySettings | undefined, info: (ai: AiId) => AiInfo | undefined = () => undefined, lock?: ContextLock, current?: Current, notesOn: (ai: AiId) => boolean = () => false) => (ai: AiId): MemoryState => {
+export const memoryState = (s: MemorySettings | undefined, info: (ai: AiId) => AiInfo | undefined = () => undefined, lock?: ContextLock, current?: Current, notesOn: (ai: AiId) => boolean = () => false, binding?: Binding) => (ai: AiId): MemoryState => {
   try {
     if (memoryLocked(ai, itself(info(ai)), s, lock, current)) return 'locked';
     const map = s?.memoryOn, v = map && Object.prototype.hasOwnProperty.call(map, ai) ? map[ai] : undefined;
-    if (v === true) return 'on';
+    if (v === true) {
+      // Bound to what he turned it on for. Perplexity has its own warning and target instead.
+      if (binding && ai !== 'perplexity') {
+        const was = s?.bound?.[ai], now = binding.print(ai);
+        if (typeof was !== 'string' || now === undefined) return 'changed';
+        // Turned on by the one-click default offer: kept only under the same rules as the fresh default.
+        if (was.startsWith(DEFAULT_MARK)) { try { return was === DEFAULT_MARK + now && binding.defaultOk(ai) === true ? 'default-on' : 'changed'; } catch { return 'changed'; } }
+        if (was !== now) return 'changed';
+      }
+      return 'on';
+    }
     // Perplexity, past its own warning: only his own explicit on counts, never a default or notes.
     if (ai === 'perplexity') return 'off';
     if (v === false) return 'off';
-    if (v === undefined && s?.starts === 'on' && BUILT_IN.includes(ai)) return 'default-on';
+    if (v === undefined && s?.starts === 'on' && BUILT_IN.includes(ai)) { try { return !binding || binding.defaultOk(ai) === true ? 'default-on' : 'off'; } catch { return 'off'; } }
     const follows = v === 'notes' || (v === undefined && s?.absent === 'notes');
     if (!follows) return 'off';
     return asked(notesOn, ai) ? 'follows-notes-on' : 'follows-notes-off';
   } catch { return 'locked'; }
 };
 /** On: his explicit true, or following notes while that AI may get notes. An explicit false always wins. */
-export const memorySwitch = (s: MemorySettings | undefined, info: (ai: AiId) => AiInfo | undefined = () => undefined, lock?: ContextLock, current?: Current, notesOn: (ai: AiId) => boolean = () => false) => {
-  const state = memoryState(s, info, lock, current, notesOn);
+export const memorySwitch = (s: MemorySettings | undefined, info: (ai: AiId) => AiInfo | undefined = () => undefined, lock?: ContextLock, current?: Current, notesOn: (ai: AiId) => boolean = () => false, binding?: Binding) => {
+  const state = memoryState(s, info, lock, current, notesOn, binding);
   return (ai: AiId) => { const now = state(ai); return now === 'on' || now === 'default-on' || now === 'follows-notes-on'; };
 };
 
@@ -69,12 +86,14 @@ export function normalSettings(raw: unknown): MemorySettings {
     for (const [k, v] of Object.entries(on)) if (v === true || v === false || v === 'notes') out[k] = v;
     const absent = raw.absent === undefined || raw.absent === 'notes' ? 'notes' : 'off';
     const a = raw.perplexityMemoryAccepted;
-    const yes = validAccepted(a) ? { perplexityMemoryAccepted: { version: ACCEPT_VERSION, at: a.at, nonce: a.nonce, target: { provider: a.target.provider, file: a.target.file, resolvedFile: a.target.resolvedFile, moved: a.target.moved } } } : {};
-    return { version: 2, memoryOn: out, absent, ...(raw.starts === 'on' && { starts: 'on' as const }), ...yes };
+    const yes = validAccepted(a) ? { perplexityMemoryAccepted: { version: ACCEPT_VERSION, at: a.at, nonce: a.nonce, target: { provider: a.target.provider, print: a.target.print } } } : {};
+    const bound: Record<string, string> = {};
+    if (isMap(raw.bound)) for (const [k, v] of Object.entries(raw.bound)) if (out[k] === true && typeof v === 'string' && /^(default:)?[0-9a-f]{64}$/.test(v)) bound[k] = v;
+    return { version: 2, memoryOn: out, absent, ...(raw.starts === 'on' && { starts: 'on' as const }), ...yes, ...(Object.keys(bound).length > 0 && { bound }) };
   }
   if (raw.version !== undefined) return { ...BROKEN_MEMORY_SETTINGS, memoryOn: {} };
-  // A file from before version 2 carries no Perplexity yes: it is asked again.
-  if (isMap(on)) for (const [k, v] of Object.entries(on)) if (v === true) out[k] = true;
+  // A file from before version 2 carries no Perplexity yes: it is asked again. His explicit off is kept as off.
+  if (isMap(on)) for (const [k, v] of Object.entries(on)) if (v === true || v === false) out[k] = v;
   return { version: 2, memoryOn: out, absent: 'off' };
 }
 
@@ -131,7 +150,7 @@ export function defaultsOffer(text: string | null, s: MemorySettings, locked: (a
  * Saves one switch at a time. `start`: the settings, or how to read them from disk now; read again right before each save, so a change
  * made in another view is kept and a later click can't bring back an earlier value.
  */
-export function switchSaver(write: (text: string) => Promise<void>, start: MemorySettings | (() => MemorySettings), readAsync?: () => Promise<string | null>) {
+export function switchSaver(write: (text: string) => Promise<void>, start: MemorySettings | (() => MemorySettings), readAsync?: () => Promise<string | null>, print?: (ai: AiId) => string | undefined) {
   let now = typeof start === 'function' ? undefined : start.version === 2 ? normalSettings({ ...start, absent: start.absent ?? 'off' }) : normalSettings(start);
   const read = typeof start === 'function' ? start : () => now!;
   let queue: Promise<void> = Promise.resolve();
@@ -154,10 +173,15 @@ export function switchSaver(write: (text: string) => Promise<void>, start: Memor
   };
   return {
     get: () => read(),
-    set: (ai: AiId, on: SwitchValue) => change(saved => ({ ...saved, memoryOn: { ...saved.memoryOn, [ai]: on } })),
+    /** An on is bound to the program or address now; with none known, nothing is saved. Any other value drops the binding. */
+    set: (ai: AiId, on: SwitchValue) => change(saved => {
+      const bound = { ...saved.bound }; delete bound[ai];
+      if (on === true && print) { let p: string | undefined; try { p = print(ai); } catch { p = undefined; } if (p === undefined) return 'This AI\'s program or address could not be checked, so memory stays off.'; bound[ai] = p; }
+      return { ...saved, memoryOn: { ...saved.memoryOn, [ai]: on }, bound };
+    }),
     change,
     /** Only for the Perplexity memory warning screen's Allow button, for the target it warned about. `still`: asked again right before writing. It turns no switch on. */
     accept: (target: Target, still: () => boolean, at: Date = new Date()) => change(saved => still() !== true ? 'The program for Perplexity changed. Read the warning again.'
-      : { ...saved, perplexityMemoryAccepted: { version: ACCEPT_VERSION, at: at.toISOString(), nonce: randomUUID(), target } }),
+      : { ...saved, perplexityMemoryAccepted: { version: ACCEPT_VERSION, at: at.toISOString(), nonce: randomUUID(), target: targetPrint(target) } }),
   };
 }

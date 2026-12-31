@@ -37,6 +37,8 @@ export interface Picked { path: string; print?: string }
 export interface Ask {
   question: string;
   chat?: string;
+  /** Set by the connector for a chat, never a draft, agent or other caller. */
+  profileRecall?: boolean;
   /** Notes he marked as always relevant, with the text he saw then. */
   always: { path: string; print: string }[];
   last: Picked[];
@@ -104,6 +106,26 @@ const CENTRAL = 5, CENTRALS = 3, SOURCES = 100, OTHERS = 2;
 const LEAST = 300, SLICE = 8, NO_LIST = 'The list of notes in the vault could not be read.';
 const LINKED = 0.6, LINKING = 0.5, STEP = 0.2, HUB = 25;
 const WEAK_SHARE = 0.34, WEAK_SCORE = 0.5;
+
+/** A subject the user has tied directly to themselves, not every term in
+ * a question that happens to contain "I". Prefer missing an ambiguous phrase
+ * to using an adjective (such as "new" in "my new browser") as the topic. */
+function profileTopics(ask: Ask) {
+  const topics = new Set<string>();
+  if (ask.profileRecall !== true || ask.agent || !ask.chat || ask.question.length > 1000) return topics;
+  // Only a complete fact question qualifies, not an instruction, a fragment
+  // between commas, or a word in another clause. Normal search is unchanged.
+  for (const part of ask.question.split(/[?;!\n]+|,?\s+(?:and|und)\s+(?=what\b|which\b|where\b|wo\b|was\b)/iu)) {
+    const clause = part.trim().replace(/[.]+$/, '');
+    const topic = /^(?:where (?:do|did) i (?:keep|store|put|leave|park|save)|(?:where|what) (?:is|are|was|were)) my (.+)$/iu.exec(clause)?.[1]
+      ?? /^(?:what|which) (.+) (?:do|did) i (?:like|prefer|own|use|keep)$/iu.exec(clause)?.[1]
+      ?? /^(?:wo|was) (?:ist|sind) mein(?:e|en|em)? (.+)$/iu.exec(clause)?.[1];
+    if (!topic || !/^[\p{L}\p{M}\p{N}]+(?:\s+[\p{L}\p{M}\p{N}]+){0,2}$/u.test(topic)) continue;
+    const head = words(topic).at(-1);
+    if (head) for (const term of asked(head).keys()) topics.add(term);
+  }
+  return topics;
+}
 
 const reasons = (path: string, text: string) => { const { details: personal, ...password } = warnings(path, text); return { personal, ...password }; };
 interface Read { name: string; text: string; hidden: number }
@@ -595,7 +617,12 @@ export class Finder {
       for (const { path, from, reason, terms: found } of await this.candidates(ask, terms, may, gate)) {
         if (run !== this.run || taken >= LIMITS.suggested || notes.length >= LIMITS.notes) break;
         // The note may have changed since it was indexed. Then its reason may no longer hold.
-        const holds = ({ name, text }: Read) => from !== 'words' || (now => found.some(term => now.has(term)))(new Set(asked(`${name}\n${text}`).keys()));
+        const holds = ({ name, text }: Read) => {
+          if (from !== 'words' && from !== 'self') return true;
+          if (from === 'self' && (!whose(cardOf(path, text), ask.me)?.mine || originOf(text) !== 'unknown')) return false;
+          const now = asked(from === 'self' ? text : `${name}\n${text}`);
+          return found.some(term => now.has(term));
+        };
         if (await take(path, from, reason, undefined, holds)) taken++;
       }
     }
@@ -651,9 +678,20 @@ export class Finder {
     }
 
     const near = await this.linked(ask, usable, gate), matches = this.index.search(terms.keys(), may), best = matches[0]?.score ?? 1;
+    // A second topic may live only in memory. A clear personal question can
+    // still match the user's own profile on its first topic. Leave ordinary
+    // notes on the usual thresholds; recheck ownership and text in holds.
+    const topics = profileTopics(ask);
     for (const match of matches) {
       const link = near.get(match.path);
-      if (match.share < WEAK_SHARE || (((match.passing && match.share < 1) || match.score < best * WEAK_SCORE) && !link)) continue;
+      if (match.share < WEAK_SHARE || (((match.passing && match.share < 1) || match.score < best * WEAK_SCORE) && !link)) {
+        const card = topics.size && !found.has(match.path) && this.cards.get(match.path);
+        if (card && whose(card, ask.me)?.mine) {
+          const matched = match.terms.filter(term => topics.has(term));
+          if (matched.length) add(match.path, match.score / best, 'self', `your profile mentions ${matched.map(term => terms.get(term)).join(', ')}`, matched);
+        }
+        continue;
+      }
       add(match.path, match.score / best * Math.min(1, match.share + 0.3), 'words', `mentions ${match.terms.map(term => terms.get(term)).join(', ')}`, match.terms);
       if (link && link.score === STEP) add(match.path, STEP, 'words', link.reason);
     }

@@ -40,7 +40,7 @@ const css = appCss() + readFileSync(path.join(root, 'styles.css'), 'utf8')
 const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--mute-audio'] });
 const errors = [];
 let page;
-async function fresh(width = 900, look = 'light', height = 900, alone = false) {
+async function fresh(width = 900, look = 'light', height = 2400, alone = false) {
   await page?.close();
   page = await browser.newPage({ viewport: { width, height } });
   // Its clock can be moved on, so no check waits, and none depends on how busy the computer is.
@@ -56,7 +56,7 @@ const at = (selector, view = 0) => page.locator('.workspace-leaf').nth(view).loc
 const exactText = () => at('.crosscheck-exact-text').evaluate(e => e.textContent);
 /** Past the moment in which a button that just came ignores a press. */
 const rest = () => page.clock.fastForward(750);
-const press = async (action, view) => { if (['ask-draft', 'undo-draft', 'keep-mine', 'use-whole', 'place-draft'].includes(action)) await rest(); await at(`[data-action="${action}"]`, view).last().click(); };
+const press = async (action, view) => { if (['ask-draft', 'undo-draft', 'keep-mine', 'use-whole', 'place-draft'].includes(action)) await rest(); if (action === 'add-folder') await at('.crosscheck-agent-form details[data-some]', view).evaluate(e => { e.open = true; }); await at(`[data-action="${action}"]`, view).last().click(); };
 /** Pressed all the same, it sends nothing. */
 const blocked = async () => {
   const before = await page.evaluate(() => window.t.asked.length);
@@ -89,7 +89,7 @@ const ask = async (words, reply, view) => { await field('wish', view).fill(words
 let done = 0;
 const failed = [];
 const only = process.env.ONLY;
-async function check(name, work, alone) { if (only && !name.includes(only)) return; await fresh(900, 'light', 900, alone); try { await work(); } catch (error) { failed.push(name); console.log('not ok -', name, error); return; } done++; console.log('ok -', name); }
+async function check(name, work, alone) { if (only && !name.includes(only)) return; await fresh(900, 'light', 2400, alone); try { await work(); } catch (error) { failed.push(name); console.log('not ok -', name, error); return; } done++; console.log('ok -', name); }
 
 try {
   // The conversation alone, on a form that is nothing but its interface.
@@ -143,6 +143,125 @@ try {
   }, true);
 
   // Above the real form.
+  // Nothing goes that he could not see. Whether all of the box is on screen is worked out here without the page's own way of asking.
+  const inView = () => at('.crosscheck-exact-text').evaluate(el => {
+    const r = el.getBoundingClientRect();
+    let top = 0, bottom = innerHeight, left = 0, right = innerWidth;
+    for (let up = el.parentElement; up; up = up.parentElement) {
+      if (getComputedStyle(up).overflow === 'visible') continue;
+      const edge = up.getBoundingClientRect();
+      top = Math.max(top, edge.top); bottom = Math.min(bottom, edge.bottom); left = Math.max(left, edge.left); right = Math.min(right, edge.right);
+    }
+    return r.top >= top - 0.5 && r.bottom <= bottom + 0.5 && r.left >= left - 0.5 && r.right <= right + 0.5;
+  });
+  const asks = () => t(() => window.t.asked.map(a => a.prompt));
+  /** Puts Create on screen with the text below it out of view, or cut off by `cut` pixels. */
+  const below = async cut => {
+    await at('.crosscheck-exact-text').evaluate((el, cut) => {
+      let scroll = el.parentElement;
+      while (scroll && !(/auto|scroll/.test(getComputedStyle(scroll).overflowY) && scroll.scrollHeight > scroll.clientHeight)) scroll = scroll.parentElement;
+      if (cut === undefined) scroll.scrollTop = 0;
+      else scroll.scrollTop += el.getBoundingClientRect().bottom - scroll.getBoundingClientRect().bottom - cut;
+    }, cut);
+    assert.equal(await inView(), false, 'the text is not all on screen');
+  };
+  const start = async (width, height) => {
+    await page.setViewportSize({ width, height });
+    await make();
+    await field('wish').fill('Plan the trip');
+    await next(say());
+    await rest();
+  };
+  const create = () => at('[data-action="ask-draft"]');
+
+  for (const [width, height] of [[900, 1600], [300, 1800]]) await check(`A text all on screen goes at one press, ${width} wide`, async () => {
+    await start(width, height);
+    assert.equal(await inView(), true);
+    const shown = await exactText();
+    await create().click();
+    await has(/Filled in/);
+    assert.deepEqual(await asks(), [shown]);
+  });
+
+  for (const [width, height, cut] of [[900, 600, undefined], [900, 600, 6], [300, 520, undefined], [300, 520, 6], [216, 520, undefined]]) await check(`A text ${cut ? 'cut off' : 'out of view'} is shown first and sent at the next press, ${width} wide`, async () => {
+    await start(width, height);
+    await below(cut);
+    await create().click();
+    assert.deepEqual(await asks(), [], 'the first press only shows the text');
+    assert.equal(await inView(), true);
+    await has(/This press sent nothing\. Check the exact text below/);
+    await shot(`draft-shown-first-${width}-${cut ?? 'away'}`);
+    const shown = await exactText();
+    await rest();
+    await create().click();
+    await has(/Filled in/);
+    assert.deepEqual(await asks(), [shown]);
+  });
+
+  for (const [width, height] of [[900, 600], [300, 520]]) await check(`A double click and a held Enter show the text and send nothing, ${width} wide`, async () => {
+    await start(width, height);
+    await below();
+    await create().dblclick();
+    assert.deepEqual(await asks(), []);
+    // A slower second click, past the pause, still belongs to the double click.
+    await field('wish').fill('Plan the trip well');
+    await rest();
+    await below();
+    await create().scrollIntoViewIfNeeded();
+    const box = await create().boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.click(x, y);
+    await rest();
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    assert.deepEqual(await asks(), []);
+    await field('wish').fill('Plan the whole trip');
+    await rest();
+    await below();
+    await create().focus();
+    await page.keyboard.down('Enter');
+    for (let i = 0; i < 5; i++) { await rest(); await page.keyboard.down('Enter'); }
+    await page.keyboard.up('Enter');
+    assert.deepEqual(await asks(), []);
+    assert.equal(await inView(), true);
+    const shown = await exactText();
+    await rest();
+    await page.keyboard.press('Enter');
+    await has(/Filled in/);
+    assert.deepEqual(await asks(), [shown]);
+  });
+
+  for (const [what, change] of [['the words', () => field('wish').fill('Plan another trip')], ['the form', async () => { await at('.crosscheck-agent-form [data-field="job"]').fill('Sort the notes'); }], ['the AI', () => field('draft-ai').selectOption('claude')]]) await check(`A change to ${what} after the text was shown means it is shown again`, async () => {
+    await start(300, 520);
+    await below();
+    await create().click();
+    assert.deepEqual(await asks(), []);
+    await change();
+    await rest();
+    await below();
+    await create().click();
+    assert.deepEqual(await asks(), []);
+    assert.equal(await inView(), true);
+    const shown = await exactText();
+    await rest();
+    await create().click();
+    await has(/Filled in|Changed the name/);
+    assert.deepEqual(await asks(), [shown]);
+  });
+
+  await check('A closed text is opened by the first press, and nothing is sent', async () => {
+    await start(900, 1600);
+    await press('show-draft-text');
+    await rest();
+    await create().click();
+    assert.deepEqual(await asks(), []);
+    assert.equal(await inView(), true);
+    const shown = await exactText();
+    await rest();
+    await create().click();
+    await has(/Filled in/);
+    assert.deepEqual(await asks(), [shown]);
+  });
+
   await check('The exact text starts open and scrolls below the summary', async () => {
     await make();
     await field('draft-ai').selectOption('own-00000004');
@@ -332,7 +451,7 @@ try {
   };
   const askedOf = () => t(() => window.t.asked.map(a => a.provider));
   const chats = id => page.evaluate(id => { window.t.settings.provider = id; window.t.tell(); }, id);
-  const openForm = () => at('.crosscheck-agent-form details').evaluate(e => { e.open = true; });
+  const openForm = () => at('.crosscheck-agent-form details[data-more]').evaluate(e => { e.open = true; });
   const offered = () => field('draft-ai').locator('option').evaluateAll(all => all.map(o => o.value));
   const spoken = () => page.locator('.crosscheck-live').last().textContent();
 
@@ -581,7 +700,10 @@ try {
     await router();
     await page.evaluate(how => {
       const pane = document.querySelector('.crosscheck-describe'), ask = pane.querySelector('[data-action="ask-draft"]');
-      const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+      // Big enough to show the whole text, as the tab it stands for does.
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      frame.style.cssText = 'width: 900px; height: 2400px';
+      const other = frame.contentWindow;
       other.document.body.append(pane.closest('.workspace-leaf'));
       Object.defineProperties(pane, { doc: { value: other.document }, win: { value: other } });
       window.moved?.(other);
@@ -701,23 +823,18 @@ try {
     assert.equal(await field('draft-ai').inputValue(), 'own-00000004');
   });
 
-  await check('When his chat AI may not write drafts, he chooses another himself, by keyboard too', async () => {
+  await check('When his chat AI may not write drafts, a ready one is named from the start, and he can choose another by keyboard', async () => {
     await chats('perplexity');
     await make();
     await field('wish').fill('Sort it');
-    await has(/You use Perplexity in chats, but it cannot write drafts/);
-    assert.match(await field('draft-ai').getAttribute('aria-description'), /You use Perplexity in chats, .+ Perplexity cannot write drafts, because Crosscheck cannot turn off all of its tools\./);
-    assert.equal(await field('draft-ai').locator('option').first().innerText(), 'Choose an AI');
-    await has(/The agent itself runs on Codex, whichever AI writes the draft/);
-    await at('[data-action="ask-draft"]').focus();
-    await page.keyboard.press('Enter');
-    assert.match(await spoken(), /cannot write drafts\. Choose another AI/);
+    assert.equal(await field('draft-ai').inputValue(), 'codex', 'a ready one, named before anything is pressed');
+    assert.match(await at('[data-action="ask-draft"]').innerText(), /Create with Codex/);
+    await has(/The agent itself runs on Codex\./);
     await field('draft-ai').focus();
     await page.keyboard.type('Cl');
     await page.keyboard.press('Enter');
     assert.equal(await field('draft-ai').inputValue(), 'claude');
     assert.equal(await focused(), 'draft-ai');
-    assert.doesNotMatch(await text(), /in chats, but it cannot/);
     assert.deepEqual(await askedOf(), [], 'choosing sends nothing');
     assert.equal(await field('wish').inputValue(), 'Sort it');
     await next(say());
@@ -744,11 +861,13 @@ try {
     assert.deepEqual(await askedOf(), []);
   });
 
-  await check('The AI of the chats is gone: he chooses', async () => {
+  await check('The AI of the chats is gone from the start: a ready one is named and nothing is sent', async () => {
     await chats('own-00000009');
     await make();
-    await has(/The AI you use in chats is no longer set up\. Choose another one\./);
-    assert.equal(await field('draft-ai').inputValue(), '');
+    assert.equal(await field('draft-ai').inputValue(), 'codex');
+    await field('wish').fill('Sort it');
+    assert.match(await at('[data-action="ask-draft"]').innerText(), /Create with Codex/);
+    assert.deepEqual(await askedOf(), []);
   });
 
   await check('The AI chosen here before any chat is gone: the page does not say that he uses it in chats', async () => {
@@ -1406,7 +1525,7 @@ try {
 
   for (const [name, change, reason] of [
     ['a folder was added', async () => { await press('add-folder'); }, /because the folders changed since you asked/],
-    ['another model was chosen', async () => { await at('.crosscheck-agent-form summary').click(); await field('model').selectOption({ label: 'Another model…' }); await field('model').fill('my-model'); }, /because the model changed since you asked/],
+    ['another model was chosen', async () => { await at('.crosscheck-agent-form details[data-more] summary').click(); await field('model').selectOption({ label: 'Another model…' }); await field('model').fill('my-model'); }, /because the model changed since you asked/],
     ['the switch was turned', async () => { await t(() => { const form = window.t.views[0].panes.get('new:'); form.draft.enabled = false; form.talk.changed(); }); }, /because the on\/off switch changed since you asked/],
   ]) await check(`An answer waits when ${name} since, and one press puts it in`, async () => {
     await make();
@@ -1551,14 +1670,14 @@ try {
     await make();
     await ask('Look in Trips', say());
     await has(/Filled in/);
-    await at('.crosscheck-agent-form summary').click();
+    await at('.crosscheck-agent-form details[data-more] summary').click();
     await decide('Trips');
     assert.equal(await instructions().isVisible(), false);
   });
 
   await check('A chosen model survives an answer', async () => {
     await make();
-    await at('.crosscheck-agent-form summary').click();
+    await at('.crosscheck-agent-form details[data-more] summary').click();
     await field('model').selectOption({ label: 'Another model…' });
     await field('model').fill('my-model');
     await field('wish').click();

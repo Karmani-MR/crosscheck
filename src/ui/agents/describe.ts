@@ -56,6 +56,14 @@ const restOf = ({ folders, model, enabled }: Readonly<AgentDraft>) => ({ folders
 const SETTLE = 700;
 const RETRY = 'This press sent nothing. Press the button again.';
 
+/** Whether the whole box is on screen: none of it cut off by the pane or the window, or covered. A long text scrolls inside it, as on the run screen. */
+function boxInView(box: HTMLElement) {
+  const { left, right, top, bottom } = box.getBoundingClientRect(), x = (left + right) / 2, y = (top + bottom) / 2;
+  // The middle of each edge, and each corner inside its rounding.
+  return box.isShown() && [[x, top + 1], [x, bottom - 1], [left + 1, y], [right - 1, y], [left + 8, top + 8], [right - 8, top + 8], [left + 8, bottom - 8], [right - 8, bottom - 8]]
+    .every(([x, y]) => { const at = box.doc.elementFromPoint(x!, y!); return !!at && box.contains(at); });
+}
+
 /** The two tools built into Crosscheck that can write a draft. */
 const BUILT_IN = ['claude', 'codex'];
 const READY = ['answered', 'signed-in', 'testing'];
@@ -148,6 +156,8 @@ export class Describe extends Component {
   private seen: Map<string, Set<string>>;
   /** One confirmation for the next Ask, only for this recipient, these names and this text. */
   private shown = '';
+  /** The text, and who gets it, that a press brought into view. Only while both stay as they were. */
+  private reviewed = '';
   /** Suggested folders. Never part of the draft: each becomes a right only when the user presses it. */
   private ideas: Offer[] = [];
   private dropped = 0;
@@ -376,6 +386,8 @@ export class Describe extends Component {
     if (mine && (mine.state === 'checking' || this.shownChat === chat)) return chat;
     if (this.start && (!this.startFor || this.startFor === chat)) return this.start;
     if (mine && usable(mine) && mine.state !== 'broken') return this.shownChat = chat;
+    // Once one was named here, no other takes its place by itself. If the chats' AI can no longer be used, he chooses.
+    if (this.shownChat || this.start) return chat || this.start;
     const ready = offered.find(p => BUILT_IN.includes(p.id) && READY.includes(p.state))
       ?? (chat ? undefined : offered.find(p => READY.includes(p.state)));
     if (!ready) return chat || offered[0]?.id;
@@ -460,7 +472,7 @@ export class Describe extends Component {
     const moved = other || !!(before && plan && before.destination !== plan.destination);
     const model = !!(before && plan && before.model !== plan.model);
     const wordsChanged = before?.text !== plan?.text;
-    if (moved || model || wordsChanged) this.revision++;
+    if (moved || model || wordsChanged) { this.revision++; this.reviewed = ''; }
     if (moved || model || wordsChanged || from) {
       if (this.shown) this.clearAdvice();
       this.shown = '';
@@ -562,15 +574,18 @@ export class Describe extends Component {
     const news = this.news(plan), to = this.receiver(plan), key = JSON.stringify([to, news, plan.text]);
     if (news.length && confirmed !== key) {
       this.shown = key;
-      this.openText(true);
-      this.draw();
-      this.advise(`This press sent nothing. The form has folder names that an AI may have written and that ${plan.name} may not have seen: ${writtenNames(this.words(), news).join(', ')}. They are marked in the exact text. Other spellings are not marked. Press again to send them.`);
+      this.showFirst(to, plan, `This press sent nothing. The form has folder names that an AI may have written and that ${plan.name} may not have seen: ${writtenNames(this.words(), news).join(', ')}. They are marked in the exact text. Other spellings are not marked. Press again to send them.`);
       this.exact.find('mark')?.scrollIntoView({ block: 'nearest' });
-      this.hold(this.ask);
       return;
     }
 
     if (changed) { this.again(); return; }
+    // Nothing goes that he could not see: the box is in view now, or an earlier press brought this very text into view.
+    const open = this.showText.getAttribute('aria-expanded') === 'true';
+    if (!open || (this.reviewed !== JSON.stringify([to, plan.text]) && !boxInView(this.exact))) {
+      this.showFirst(to, plan, 'This press sent nothing. Check the exact text below, then press the button again.');
+      return;
+    }
     // Keep his selection even on failure. Only an answer makes it a conversation.
     const id = this.wish.provider = chosen!.id;
     const control = this.control = new AbortController(), entry = this.pending = this.entry(plan.name, to, text.value), { win } = this.el;
@@ -629,6 +644,17 @@ export class Describe extends Component {
       }
     });
     this.settle();
+  }
+
+  /** Opens the exact text and brings it into view, in place of sending it. */
+  private showFirst(to: string, plan: DraftPlan, why: string) {
+    this.openText(true);
+    this.draw();
+    // Said first: the line stands above the text and pushes it down.
+    this.advise(why);
+    this.exact.scrollIntoView({ block: 'center' });
+    if (boxInView(this.exact)) this.reviewed = JSON.stringify([to, plan.text]);
+    this.hold(this.ask);
   }
 
   private entry(ai: string, to: string, said: string): Entry {

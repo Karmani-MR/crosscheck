@@ -188,7 +188,7 @@ try {
   await press('agent-tools');
   await press('edit');
   await shots('edit');
-  await desk.locator('summary:visible').click();
+  await desk.locator('details[data-more] summary:visible').click();
   await desk.locator('textarea:visible').fill('Keep the headings and use short sentences.');
   await shots('more');
   await press('save');
@@ -234,8 +234,8 @@ try {
   await booking.locator('[data-action="prepare"]').click();
   await press('agent-tools');
   await press('edit');
-  const more = desk.locator('summary:visible');
-  const enabled = desk.locator('.crosscheck-agent-form input[type="checkbox"]:visible');
+  const more = desk.locator('details[data-more] summary:visible');
+  const enabled = desk.locator('.crosscheck-agent-form input[type="checkbox"]:not([data-field="whole-vault"]):visible');
   await more.click();
   await enabled.uncheck();
   await press('save');

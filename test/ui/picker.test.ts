@@ -234,3 +234,36 @@ test('Remove rejects rapid clicks, held Enter, stale, detached and reused approv
   deliberate.click();
   assert.deepEqual(removals(), [['removeOwn', id]]);
 });
+
+test('A slow removal locks its row across redraws and never clears or refocuses another edit', async () => {
+  const { tab, el, store, field } = open();
+  const one = 'own-00000001', two = 'own-00000002';
+  for (const id of [one, two]) await store.saveOwn({ kind: 'server', name: id, url: 'http://localhost:1234/v1' }, 'sample', id);
+  const row = (id: string) => el.find('[data-provider="' + id + '"]')!;
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const remove = store.removeOwn.bind(store);
+  store.removeOwn = async (id: string) => { await pending; return remove(id); };
+  button(row(one), 'Remove').click();
+  await tick(750);
+  button(row(one), 'Remove it?').click();
+  tab.display();
+  for (const action of ['Edit', 'Remove']) {
+    const control = button(row(one), action) as HTMLButtonElement;
+    assert.ok(control.disabled);
+    control.click();
+    assert.equal(field('name'), null);
+  }
+  button(row(two), 'Edit').click();
+  const name = field('name');
+  name.focus();
+  type(name, 'Still editing');
+  finish();
+  await tick();
+  assert.equal(row(one), null);
+  assert.ok(field('name') === name && document.activeElement === name);
+  assert.equal(name.value, 'Still editing');
+  button(row(two), 'Remove').click();
+  assert.equal(row(two).find('.crosscheck-remove'), null);
+  assert.equal(name.value, 'Still editing');
+});

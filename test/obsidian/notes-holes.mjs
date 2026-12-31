@@ -148,22 +148,35 @@ for (const [when, late] of [['before the list has followed', 0], ['later', 900]]
   if (slow === 'sign-in') says({ signInMs: 4000 });
   const chat = await store(async store => (await store.newChat()).value);
   const early = late ? undefined : await beforeList(chat);
+  let cleanup;
   try {
     const a = await show(chat);
     const file = await page.evaluate(chat => { window.chat = app.vault.getAbstractFileByPath(chat); return !!window.chat; }, chat);
     assert.ok(file);
     await a.type(ASK);
     await a.ready();
-    await page.evaluate(([id, late, slow, n]) => {
-      const { store } = app.plugins.plugins[id], out = () => { window.took = !!document.querySelector(`[data-hole="${n}"] [data-cc="context-remove"]`); document.querySelector(`[data-hole="${n}"] [data-cc="context-remove"]`)?.click(); };
+    cleanup = await page.evaluateHandle(([id, late, slow, n, rain]) => {
+      const { store } = app.plugins.plugins[id], chat = window.chat, view = window.views[n].view;
+      const out = () => {
+        const button = view.containerEl.querySelector(`li[data-key="${rain}"][data-state="included"] [data-cc="context-remove"]`);
+        window.took = view.file === chat && !!button?.isConnected && !button.disabled;
+        if (window.took) button.click();
+      };
       window.took = undefined;
+      let ref, timer;
       if (late) {
-        const ref = app.vault.on('rename', file => { if (file !== window.chat) return; app.vault.offref(ref); setTimeout(out, late); });
+        ref = app.vault.on('rename', file => { if (file !== chat) return; app.vault.offref(ref); ref = undefined; timer = setTimeout(out, late); });
       }
-      if (slow !== 'run') return;
       const real = store.ask, own = Object.hasOwn(store, 'ask');
-      store.ask = async function (...args) { if (own) store.ask = real; else delete store.ask; await new Promise(done => setTimeout(done, 2500)); return real.apply(store, args); };
-    }, [manifest.id, late, slow, 0]);
+      const restore = () => {
+        if (store.ask !== delayed) return;
+        if (own) store.ask = real; else delete store.ask;
+      };
+      async function delayed(...args) { restore(); await new Promise(done => setTimeout(done, 2500)); return real.apply(store, args); }
+      if (slow === 'run') store.ask = delayed;
+      // A failed send may never call ask or rename the chat. Do not delay or edit the next test.
+      return () => { restore(); if (ref) app.vault.offref(ref); clearTimeout(timer); };
+    }, [manifest.id, late, slow, 0, RAIN]);
     for (let i = 0; i < 3 && await page.evaluate(chat => window.chat.path === chat, chat); i++) await a.press(1);
     await until('the chat has its new name', () => page.evaluate(chat => window.chat.path !== chat, chat));
     await wait(late + 6500);
@@ -176,8 +189,13 @@ for (const [when, late] of [['before the list has followed', 0], ['later', 900]]
       const saved = JSON.parse(readFileSync(path.join(env.XDG_STATE_HOME, files[0]), 'utf8'));
       assert.deepEqual(saved.removed[result.name], [RAIN]);
     } else assert.equal(await page.evaluate(() => window.took), true, 'there was nothing to take out');
+    // A cancelled send runs a second sign-in check. Let it finish here, not while the
+    // next chat reviews its notes: a readiness change can reorder the provider list.
+    await until('the run and Codex recheck finished', () => store(s => !s.runs.size
+      && ['signed-in', 'answered'].includes(s.get().providers.find(p => p.id === 'codex')?.state)));
     assert.equal(got().length, 0, 'the question went out');
   } finally {
+    if (cleanup) { await cleanup.evaluate(stop => stop()); await cleanup.dispose(); }
     if (early) { await early.evaluate(state => state.stop()); await early.dispose(); }
   }
 });
@@ -192,7 +210,10 @@ await test('a note that was taken out before the chat was renamed stays out', as
   await a.type(`${ASK} Now?`);
   await wait(1500);
   await a.press(2);
+  await until('the renamed chat reached the tool', () => got().length > 0);
   assert.equal(got().length, 1);
+  assert.equal(got()[0].flavor, 'codex');
+  assert.ok(got()[0].prompt.includes(`${ASK} Now?`));
   nothing();
 });
 await test('the note of an edited text changes: no search without end', async chat => {
