@@ -31,6 +31,28 @@ try {
   await desk.waitFor();
   await desk.locator('[data-action="new-agent"]:visible').first().click();
 
+  // Name, role and the starters come first. The drafting help is one line until it is asked for.
+  const help = desk.locator('details[data-help]:visible');
+  assert.equal(await help.getAttribute('open'), null);
+  assert.equal(await field('wish').count(), 0);
+  assert.ok(await labelled('Name').evaluate(el => el === el.doc.activeElement), 'Name has the focus');
+  await shot('roles-closed');
+  await help.locator('> summary').focus();
+  await page.keyboard.press('Enter');
+  await field('wish').waitFor();
+  // Choosing a starter redraws the form and leaves the help open, with what was typed in it.
+  await field('wish').fill('Look after the guide');
+  await starter('Editor').click();
+  await wait(200);
+  assert.equal(await field('wish').inputValue(), 'Look after the guide');
+  assert.equal(await help.getAttribute('open'), '');
+  await shot('roles-help');
+  await field('wish').fill('');
+  await help.locator('> summary').click();
+  await field('name').fill('');
+  await field('job').fill('');
+  await field('ask').evaluate(el => { el.value = ''; el.dispatchEvent(new Event('input')); el.closest('details').querySelector('[data-field="instructions"]').value = ''; el.closest('details').querySelector('[data-field="instructions"]').dispatchEvent(new Event('input')); });
+
   // What was typed stays. A starter fills the rest, from the keyboard too.
   await labelled('Name').fill('Guide keeper');
   await starter('Reviewer').focus();

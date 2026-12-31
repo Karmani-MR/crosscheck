@@ -271,7 +271,7 @@ export class Describe extends Component {
     this.register(() => stop());
     this.register(this.help.store.subscribe(() => this.draw()));
     // What the first press changes can put something else under the pointer: here, or in the form below.
-    const pane = this.el.parentElement!, second = (event: MouseEvent) => {
+    const pane = this.el.closest<HTMLElement>('.crosscheck-pane') ?? this.el.parentElement!, second = (event: MouseEvent) => {
       const on = control(event.target as Element);
       if (event.detail > 1 && on !== this.first) { event.preventDefault(); event.stopPropagation(); }
       if (event.detail === 1 && event.type === 'mousedown') this.first = on;
@@ -339,6 +339,9 @@ export class Describe extends Component {
   }
 
   focus() { this.text.focus(); }
+
+  /** Whether this tab, or one closed before, already began here. */
+  get started() { return !!(this.wish.text || this.wish.provider || this.seen.size); }
 
   get own() { return this.wish.own; }
 

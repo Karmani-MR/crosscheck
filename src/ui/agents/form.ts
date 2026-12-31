@@ -46,6 +46,8 @@ export class AgentForm extends Pane {
   private error!: HTMLElement;
   private summary!: HTMLElement;
   private talk?: Describe;
+  /** Holds the drafting help, closed until it is asked for. */
+  private help?: HTMLDetailsElement;
 
   constructor(desk: Desk, private place: Place) {
     super(desk);
@@ -58,9 +60,16 @@ export class AgentForm extends Pane {
     if (closed?.version === this.version) this.draft = closed.fields;
     else this.older = closed;
     if (kind === 'new' && desk.help) {
-      const inUse = () => !!this.el.doc.activeElement?.closest('.modal-container') || !!this.el.find('.crosscheck-agent-form')?.contains(this.el.doc.activeElement);
+      const inUse = () => !!this.el.doc.activeElement?.closest('.modal-container') || this.el.findAll('.crosscheck-form-top, .crosscheck-agent-form').some(part => part.contains(this.el.doc.activeElement));
       this.talk = this.addChild(new Describe(desk, desk.help, { key, own: this.own, draft: () => this.draft, fill: change => this.fill(change), inUse, over: () => this.finished }));
-      this.el.append(this.talk.el);
+      const { details } = disclosure(this.el, 'Or describe it and let an AI write the draft');
+      details.addClass('crosscheck-help');
+      details.setAttribute('data-help', '');
+      details.append(this.talk.el);
+      this.help = details as HTMLDetailsElement;
+      this.help.toggleAttribute('open', this.talk.started);
+      // What it sends counts as shown only once it can be seen.
+      this.help.addEventListener('toggle', () => this.talk?.changed());
     }
     this.register(() => {
       if (this.older) this.waiting.push(this.older);
@@ -94,13 +103,15 @@ export class AgentForm extends Pane {
   private render() {
     const { el, draft, place: { kind } } = this;
     // The conversation stays where it is, or the user would lose his place in it.
-    for (const child of [...el.children]) if (child !== this.talk?.el) child.remove();
-    el.prepend(createEl('h1', { text: kind === 'edit' ? `Change ${draft.name}` : 'New teammate' }));
+    for (const child of [...el.children]) if (child !== this.help) child.remove();
+    // Name and role come first, then the drafting help, then the rest.
+    const top = createDiv({ cls: 'crosscheck-form-top' });
+    el.prepend(createEl('h1', { text: kind === 'edit' ? `Change ${draft.name}` : 'New teammate' }), top);
     const form = el.createDiv({ cls: 'crosscheck-agent-form' });
-    for (const event of ['input', 'change']) form.addEventListener(event, () => this.talk?.changed());
+    for (const part of [top, form]) for (const event of ['input', 'change']) part.addEventListener(event, () => this.talk?.changed());
     if (this.older) {
       const older = this.older;
-      const offer = form.createDiv({ cls: 'crosscheck-notice', text: 'An older draft was left in a closed tab. The saved version was loaded instead.' });
+      const offer = top.createDiv({ cls: 'crosscheck-notice', text: 'An older draft was left in a closed tab. The saved version was loaded instead.' });
       button(offer, { text: 'Open older draft', action: 'open-older', run: () => {
         this.keepEdits();
         this.older = undefined;
@@ -111,9 +122,9 @@ export class AgentForm extends Pane {
         this.focus();
       } });
     }
-    if (kind === 'new') this.starters(form);
-    this.name = this.text(form, 'Name', 'Editor', 'name');
-    this.text(form, 'Role', 'Keep the plans up to date', 'job');
+    if (kind === 'new') this.starters(top);
+    this.name = this.text(top, 'Name', 'Editor', 'name');
+    this.text(top, 'Role', 'Keep the plans up to date', 'job');
     form.createEl('h2', { cls: 'crosscheck-section', text: 'Folders' });
     form.createDiv({ cls: 'crosscheck-faint', text: 'It can use only these folders and what is inside them. For each task you still choose the notes it gets.' });
     const all = form.createEl('label', { cls: 'crosscheck-tick' });
@@ -163,7 +174,7 @@ export class AgentForm extends Pane {
 
   /** Fills in only what is empty or still as another starter left it, so nothing typed is lost. No folder, AI or right is touched. */
   private starters(form: HTMLElement) {
-    const row = form.createDiv({ cls: 'crosscheck-starters' });
+    const row = form.createDiv({ cls: 'crosscheck-roles' });
     named(row, 'Start from a role');
     row.setAttr('role', 'group');
     row.createSpan({ cls: 'crosscheck-faint', text: 'Start from a role:' });
@@ -184,7 +195,7 @@ export class AgentForm extends Pane {
     this.stale?.toggle(this.place.kind === 'edit' && !!saved && this.version !== saved.version);
     return !this.finished && (this.place.kind === 'new' || !!saved);
   }
-  focus() { (this.talk ?? this.name).focus(); }
+  focus() { (this.help?.open ? this.talk! : this.name).focus(); }
 
   private describe() {
     const { enabled, instructions, ask, model } = this.draft;
