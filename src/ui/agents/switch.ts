@@ -38,7 +38,7 @@ export class AiSwitch extends Pane {
     this.toggle.setAttr('aria-label', `AI of ${agent.name}: ${label}. Switch`);
     const busy = view.runs.some(r => r.agentId === this.id && live(r));
     this.toggle.disabled = busy;
-    this.toggle.title = busy ? 'It is working. Stop it first to switch.' : 'Switch the AI or model of this agent';
+    this.toggle.title = busy ? 'It is working. Stop it first to switch.' : 'Switch the AI or model of this teammate';
     if (busy) this.close();
     this.tell(view);
     return true;

@@ -575,7 +575,7 @@ try {
   assert.equal(asked().length, count + 1);
   await shot('cut-off');
   await overview();
-  assert.match(await page.locator('.crosscheck-desk-list').innerText(), /Keep the harbor notes up to date[\s\S]*Reader/, 'the agents are as they were left');
+  assert.match(await page.locator('.crosscheck-desk-list').innerText(), /Keep the harbor notes up to date[\s\S]*Reader/, 'the teammates are as they were left');
 
   step('Save uses only this tab’s form, including its model, folders and access');
   const otherTab = () => page.evaluate(async () => {
@@ -709,7 +709,7 @@ try {
   assert.ok((await engine('saveAgent', { ...beforeTabs, enabled: false }, reader.id)).ok);
   await press('save-anyway');
   assert.equal((await savedReader()).enabled, false);
-  assert.match(await conflict(), /turn the agent on/);
+  assert.match(await conflict(), /turn the teammate on/);
   await press('save-anyway');
   assert.deepEqual((await savedReader()).folders, full.folders);
   assert.equal((await savedReader()).instructions, 'Do not lose this wording.');
@@ -728,7 +728,7 @@ try {
   assert.equal(await stale().count(), 1);
   await press('save');
   assert.equal((await savedReader()).enabled, false);
-  assert.match(await conflict(), /turn the agent on/);
+  assert.match(await conflict(), /turn the teammate on/);
   await press('cancel');
 
   step('a model-only save warns the other tab, where listed and typed choices still work');

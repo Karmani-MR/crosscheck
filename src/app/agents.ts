@@ -42,11 +42,11 @@ const LATEST = 5;
 /** In every message of a run that changed nothing, and in no other. Runs of 0.3.0 have it too, so it tells them apart. */
 const UNCHANGED = 'No notes were changed';
 /** Nothing here compares the task with the changes, so without a reply only this is known. */
-const UNSAID = "The agent didn't say whether it finished everything.";
+const UNSAID = "The teammate didn't say whether it finished everything.";
 const CLOSED = 'Crosscheck is closing.';
 const NO_ROOM = 'The history of changes on this computer has no room for this run, so it cannot start. Nothing was sent. Pick fewer notes, or make room in the history first.';
-const OFF = 'Turn agents on in the settings first.';
-const CHANGED = 'The agent was changed or turned off.';
+const OFF = 'Turn teammates on in the settings first.';
+const CHANGED = 'The teammate was changed or turned off.';
 const NOT_SENT = 'Nothing was sent.';
 const NOWHERE: Seen = { identity: '', prints: [] };
 
@@ -141,7 +141,7 @@ export class AgentRuns implements Agents {
     else if (!this.gate) this.open();
     if (!this.problem && this.file) {
       try { this.keep(this.agents, on); this.on = on; }
-      catch (error) { this.problem = `${on ? 'Agents stay off, because this could not be saved.' : 'Agents are off now, but this could not be saved, so they can be on again after a restart.'} ${why(error)}`; }
+      catch (error) { this.problem = `${on ? 'Teammates stay off, because this could not be saved.' : 'Teammates are off now, but this could not be saved, so they can be on again after a restart.'} ${why(error)}`; }
     }
     this.emit();
     return this.problem ? no(this.problem) : ok(undefined);
@@ -214,21 +214,21 @@ export class AgentRuns implements Agents {
     const { gate } = this, before = id === undefined ? undefined : this.agent(id);
     if (this.around.closed()) return no(CLOSED);
     if (!this.on || !gate) return no(OFF);
-    if (id !== undefined && !before) return no('This agent was removed.');
-    if (before && this.working(before.id)) return no('This agent is working. Stop it first.');
+    if (id !== undefined && !before) return no('This teammate was removed.');
+    if (before && this.working(before.id)) return no('This teammate is working. Stop it first.');
     const name = draft.name.trim().replace(/\s+/g, ' '), job = draft.job.trim().replace(/\s+/g, ' '), instructions = draft.instructions.trim(), model = draft.model.trim(), ask = draft.ask?.trim() ?? before?.ask ?? '';
-    if (!name) return no('Give the agent a name.');
+    if (!name) return no('Give the teammate a name.');
     for (const [part, text] of Object.entries({ name, job, instructions, ask })) {
       if (text.length > LONGEST[part as keyof typeof LONGEST]) return no(`The ${part === 'ask' ? '“ask me first” text' : part === 'job' ? 'role' : part} is too long. It can have ${LONGEST[part as keyof typeof LONGEST].toLocaleString('en')} characters.`);
     }
     if (model && !isModelName(model)) return no('That model name has characters that are not allowed.');
     const ai = draft.ai ?? before?.ai ?? codex.id;
-    if (!AGENT_AIS.some(it => it.id === ai)) return no('Agents cannot run on that AI.');
-    if (this.agents.some(a => a.id !== id && a.name.toLowerCase() === name.toLowerCase())) return no('Another agent has this name.');
+    if (!AGENT_AIS.some(it => it.id === ai)) return no('Teammates cannot run on that AI.');
+    if (this.agents.some(a => a.id !== id && a.name.toLowerCase() === name.toLowerCase())) return no('Another teammate has this name.');
     if (!draft.folders.length) return no('Choose at least one folder.');
     if (draft.folders.length > 32) return no('Choose at most 32 folders.');
     // The whole vault needs both its field and its path. One without the other is a mistake, never a wider right.
-    if (draft.folders.some(f => f.whole !== undefined && f.whole !== true || (f.whole === true) !== (f.path === TOP))) return no('Check the folders of this agent.');
+    if (draft.folders.some(f => f.whole !== undefined && f.whole !== true || (f.whole === true) !== (f.path === TOP))) return no('Check the folders of this teammate.');
     let grants: Grant[];
     // Bound again only because the user pressed Save. A folder that was replaced is never taken over silently.
     try { grants = draft.folders.map(f => gate.bind(f.path, f.edit, f.create)); gate.preview(grants, [], []); }
@@ -237,7 +237,7 @@ export class AgentRuns implements Agents {
     const same = (a: Agent) => JSON.stringify({ ...a, revision: '', enabled: true });
     agent.revision = before && same(before) === same(agent) ? before.revision : randomUUID();
     const agents = before ? this.agents.map(a => a === before ? agent : a) : [...this.agents, agent];
-    try { this.keep(agents); } catch (error) { return no(`The agent could not be saved, so nothing about it changed. ${why(error)}`); }
+    try { this.keep(agents); } catch (error) { return no(`The teammate could not be saved, so nothing about it changed. ${why(error)}`); }
     this.saves.set(agent.id, (this.saves.get(agent.id) ?? 0) + 1);
     this.cancel(this.involves(agent.id));
     this.emit();
@@ -248,9 +248,9 @@ export class AgentRuns implements Agents {
     const before = this.agent(id), model = to.model.trim();
     if (this.around.closed()) return no(CLOSED);
     if (!this.on || !this.gate) return no(OFF);
-    if (!before) return no('This agent was removed.');
-    if (this.working(id)) return no('This agent is working. Stop it first.');
-    if (!AGENT_AIS.some(it => it.id === to.ai)) return no('Agents cannot run on that AI.');
+    if (!before) return no('This teammate was removed.');
+    if (this.working(id)) return no('This teammate is working. Stop it first.');
+    if (!AGENT_AIS.some(it => it.id === to.ai)) return no('Teammates cannot run on that AI.');
     if (model && !isModelName(model)) return no('That model name has characters that are not allowed.');
     if (aiOf(before).id === to.ai && before.model === model && before.tool === this.stamp(to.ai)) return ok(undefined);
     // Its folders are copied as they are. Nothing is bound again, so a replaced folder is not taken over here.
@@ -267,9 +267,9 @@ export class AgentRuns implements Agents {
 
   removeAgent(id: string): Result {
     if (this.around.closed()) return no(CLOSED);
-    if (this.working(id)) return no('This agent is working. Stop it first.');
+    if (this.working(id)) return no('This teammate is working. Stop it first.');
     if (!this.agent(id)) return ok(undefined);
-    try { this.keep(this.agents.filter(a => a.id !== id)); } catch (error) { return no(`The agent could not be removed. ${why(error)}`); }
+    try { this.keep(this.agents.filter(a => a.id !== id)); } catch (error) { return no(`The teammate could not be removed. ${why(error)}`); }
     this.saves.delete(id);
     this.cancel(this.involves(id));
     this.emit();
@@ -286,7 +286,7 @@ export class AgentRuns implements Agents {
     const agent = this.agent(ask.agent), { gate } = this, source = passed && this.runs.find(r => r.id === passed.run);
     const task = passed ? passed.question || source?.reply || '' : ask.task.trim();
     if (!this.on || !gate) return no(OFF);
-    if (!agent) return no('Choose an agent first.');
+    if (!agent) return no('Choose a teammate first.');
     const problem = this.cannot(agent);
     if (problem) return no(problem);
     if (!passed && !task) return no('Write a task first.');
@@ -301,7 +301,7 @@ export class AgentRuns implements Agents {
       if (!ask.notes.length && !preview.folders.length && preview.skipped?.length) return no(preview.skipped[0]!.message);
       if (!gate.hasRoom(preview)) return no(NO_ROOM);
       const ids = [...new Set(ask.earlier)], addBack = (ask.addBack ?? []).map(({ run, changed }) => ({ run, changed })), look = this.look(agent, undefined, passed && [passed.run]), earlier = this.earlier(agent, ids, addBack, look);
-      if (!earlier) return no('Choose only earlier messages of this agent.');
+      if (!earlier) return no('Choose only earlier messages of this teammate.');
       // The reply of the other agent draws on everything behind its run, so all of that is checked for this agent and carried on.
       if (passed) {
         const problem = this.mayNotPass(agent, source, look);
@@ -382,10 +382,10 @@ export class AgentRuns implements Agents {
   /** Why the reply of `source` may not be passed to `agent`, as a sentence. Empty if it may. */
   private mayNotPass(agent: Agent, source: SavedRun | undefined, look: Look): string {
     if (!source) return 'That run is not in the list of runs any more.';
-    if (source.agentId === agent.id) return 'Choose another agent. This one wrote the reply itself.';
+    if (source.agentId === agent.id) return 'Choose another teammate. This one wrote the reply itself.';
     if (this.live.has(source.id)) return `${source.agent} is still working.`;
     if (source.stage !== 'answered' || !source.reply) return `${source.agent} gave no reply to pass on.`;
-    if (this.step(source) > MOST_HANDOFFS) return `This work was already passed on ${MOST_HANDOFFS} times, which is the most. To go on, give an agent a new task yourself.`;
+    if (this.step(source) > MOST_HANDOFFS) return `This work was already passed on ${MOST_HANDOFFS} times, which is the most. To go on, give a teammate a new task yourself.`;
     const cannot = `The reply of ${source.agent} can't go to ${agent.name}:`;
     if (!this.log!.holds(source, digest(source.reply))) return `${cannot} it can no longer be read or was changed.`;
     const closed = source.from?.find(folder => !this.reads(agent, folder, look.folders));
@@ -437,11 +437,11 @@ export class AgentRuns implements Agents {
     if (this.around.closed()) return no(CLOSED);
     if (!this.on || !gate || !log) return no(OFF);
     if (this.acting || this.writing) return no('Notes are being changed. Try again in a moment.');
-    if (this.drafting) return no('An AI is writing a draft of an agent. Wait for it or stop it first.');
+    if (this.drafting) return no('An AI is writing a draft of a teammate. Wait for it or stop it first.');
     if (!job) return no('This text was already used. Look at the new one first.');
     // Refused before the plan is used up, so the same text can be run later.
-    if (this.live.size >= MOST_AT_ONCE) return no(`${MOST_AT_ONCE} agents are working, which is the most at once. Wait for one or stop one first.`);
-    if (this.working(job.agent.id)) return no('This agent is working. Wait for it or stop it first.');
+    if (this.live.size >= MOST_AT_ONCE) return no(`${MOST_AT_ONCE} teammates are working, which is the most at once. Wait for one or stop one first.`);
+    if (this.working(job.agent.id)) return no('This teammate is working. Wait for it or stop it first.');
     const clash = this.clash(job.agent, job.preview);
     if (clash) return no(clash);
     // Room for the records of the running ones too, which are not written yet.
@@ -539,7 +539,7 @@ export class AgentRuns implements Agents {
   holdForDraft(control: AbortController): Result<() => void> {
     if (this.around.closed()) return no(CLOSED);
     if (!this.on) return no(OFF);
-    if (this.live.size) return no('An agent is working. Wait for it or stop it first.');
+    if (this.live.size) return no('A teammate is working. Wait for it or stop it first.');
     if (this.drafting) return no('Another draft is being written. Wait for it or stop it first.');
     this.drafting = control;
     return ok(() => { if (this.drafting === control) this.drafting = undefined; });
@@ -568,7 +568,7 @@ export class AgentRuns implements Agents {
       if (!writes(job.preview)) continue;
       const same = job.preview.files.find(f => f.edit && mine.has(fold(f.path)));
       if (same) return `${run.agent} is working and may change ${safePath(same.path)}. Wait for it or stop it first.`;
-      if (anywhere(agent) || anywhere(job.agent)) return `${run.agent} is working. An agent that may edit the whole vault changes notes only by itself. Wait for ${run.agent} or stop it first.`;
+      if (anywhere(agent) || anywhere(job.agent)) return `${run.agent} is working. A teammate that may edit the whole vault changes notes only by itself. Wait for ${run.agent} or stop it first.`;
     }
     return '';
   }
@@ -615,20 +615,20 @@ export class AgentRuns implements Agents {
     const end = (stage: SavedRun['stage'], message = '') => { Object.assign(run, { stage, message }); this.live.delete(run.id); this.keepLog(); this.emit(); };
     if (control.signal.aborted) return end('stopped', `You stopped this run. ${UNCHANGED}.`);
     if (outcome.status !== 'answered') return end('failed', `${outcome.message.replace(/[^.!?]$/, '$&.')} ${UNCHANGED}.`);
-    if (!this.allowed(agent)) return end('failed', `The agent or its settings changed while it worked, so its answer was not used. ${UNCHANGED}.`);
+    if (!this.allowed(agent)) return end('failed', `The teammate or its settings changed while it worked, so its answer was not used. ${UNCHANGED}.`);
     const answer = ai.structure === 'schema' ? outcome.text : unfenced(outcome.text);
     // Without a sound reply nothing in the answer is used. With one, the gate still decides on the changes alone, from the same answer.
     let reply: string;
     try { reply = visible(parseReply(answer)); }
     catch (error) { return end('failed', `${why(error)} ${UNCHANGED}.`); }
     // Until it is its turn, the record still says 'working': a crash now changed nothing.
-    active.activity = 'Waiting for another agent to finish writing';
+    active.activity = 'Waiting for another teammate to finish writing';
     if (this.writing) this.emit();
     const done = await this.turnToWrite(control.signal);
     try {
       if (this.around.closed()) return;
       if (control.signal.aborted) return end('stopped', `You stopped this run. ${UNCHANGED}.`);
-      if (!this.allowed(agent)) return end('failed', `The agent or its settings changed while it worked, so its answer was not used. ${UNCHANGED}.`);
+      if (!this.allowed(agent)) return end('failed', `The teammate or its settings changed while it worked, so its answer was not used. ${UNCHANGED}.`);
       this.writing = true;
       try { await this.write(active, gate, answer, reply, end); }
       finally { this.writing = false; }
@@ -675,8 +675,8 @@ export class AgentRuns implements Agents {
 
   /** Without looking at the disk. The gate checks the folders each time it uses them. */
   private cannot(agent: Agent) {
-    return !agent.enabled ? 'This agent is turned off.'
-      : agent.tool !== this.stamp(aiOf(agent).id) ? `The path set for ${aiOf(agent).name} has changed. Open this agent, check it and save it again.` : '';
+    return !agent.enabled ? 'This teammate is turned off.'
+      : agent.tool !== this.stamp(aiOf(agent).id) ? `The path set for ${aiOf(agent).name} has changed. Open this teammate, check it and save it again.` : '';
   }
 
   // Earlier messages
@@ -776,7 +776,7 @@ export class AgentRuns implements Agents {
     if (behind) return behind;
     if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
     const closed = run.from.find(folder => !this.reads(agent, folder, look.folders));
-    if (closed) return `the agent may no longer read ${folderLabel(safePath(closed.path))}.`;
+    if (closed) return `the teammate may no longer read ${folderLabel(safePath(closed.path))}.`;
     const refusal = (why: string) => { if (vaultProblem(why)) look.blocked = why; return why; };
     const current = (path: string) => {
       const now = look.note(path);
@@ -863,7 +863,7 @@ export class AgentRuns implements Agents {
     if (gone) cuts.push('The reply could not be read, so it is not included.');
     // Words of another agent are never shown as a task the user wrote.
     const passer = run.handoff && this.passedBy(run.handoff.run), others = run.handoff && !run.handoff.own;
-    const task = others ? part(`Message from another agent, ${passer?.agent ?? 'Unknown agent'}, which the user passed on`, run.task, passer?.replyLength ?? run.task.length, 'message from another agent')
+    const task = others ? part(`Message from another agent, ${passer?.agent ?? 'Unknown teammate'}, which the user passed on`, run.task, passer?.replyLength ?? run.task.length, 'message from another agent')
       : part('Task', run.task), reply = said ? part('Reply', said, run.replyLength) : gone ? 'The reply could not be read.' : 'There was no reply.';
     const body = [`How it ended: ${ENDED[state]}`, changes, task, reply].join('\n\n');
     return { body, reply: said ? body.length - reply.length + 'Reply:\n'.length : body.length, quotes: !!said, notes: [...notes], cuts };
@@ -931,8 +931,8 @@ export class AgentRuns implements Agents {
 
   private noApproval(run?: SavedRun) {
     const agent = run && this.agent(run.agentId);
-    return !agent ? 'The agent of this run was removed, so what still waits can only be left out.'
-      : agent.revision !== run.revision ? 'The agent was changed after this run, so what still waits can only be left out.' : this.cannot(agent);
+    return !agent ? 'The teammate of this run was removed, so what still waits can only be left out.'
+      : agent.revision !== run.revision ? 'The teammate was changed after this run, so what still waits can only be left out.' : this.cannot(agent);
   }
 
   // Showing
@@ -952,7 +952,7 @@ export class AgentRuns implements Agents {
     const named = new Set(this.runs.map(r => r.id));
     // A receipt nobody remembers is still shown, with everything it changed.
     const lost = [...this.receipts.values()].filter(r => !named.has(r.id)).map((r): SavedRun =>
-      ({ id: r.id, agentId: '', revision: '', agent: 'Unknown agent', task: '', model: '', started: r.started, stage: 'answered', message: '' }));
+      ({ id: r.id, agentId: '', revision: '', agent: 'Unknown teammate', task: '', model: '', started: r.started, stage: 'answered', message: '' }));
     this.view = {
       on: this.on, problem: this.problem,
       historyProblems: [...new Set([...gate?.historyProblems ?? [], gate?.propertyProblem ?? '', this.logProblem])].filter(Boolean),
@@ -1001,11 +1001,11 @@ export class AgentRuns implements Agents {
         (refused || (receipt && !entries.length && spoke)) && `${UNCHANGED}.`,
         // Runs of 0.3.0 and before have no `from`: those agents were never asked to say it.
         run.stage === 'answered' && run.from && run.agentId && !spoke && !refused && UNSAID,
-        run.handoff && !run.handoff.own && !run.task && `The message of ${this.passedBy(run.handoff.run)?.agent ?? 'another agent'} that it was given cannot be read.`,
+        run.handoff && !run.handoff.own && !run.task && `The message of ${this.passedBy(run.handoff.run)?.agent ?? 'another teammate'} that it was given cannot be read.`,
         lost(run) ? 'The reply could not be read.' : run.replyLength && `The reply had ${run.replyLength.toLocaleString('en')} characters, so only its beginning was kept.`,
       ].filter(Boolean).join(' '),
       reply: active ? '' : run.reply ?? '', noteChanges, leftOut: keptOut(run), took: [...run.took ?? []],
-      handoff: run.handoff ? { run: run.handoff.run, step: run.handoff.step, agent: this.passedBy(run.handoff.run)?.agent ?? 'Unknown agent' } : null,
+      handoff: run.handoff ? { run: run.handoff.run, step: run.handoff.step, agent: this.passedBy(run.handoff.run)?.agent ?? 'Unknown teammate' } : null,
       activity: active?.activity ?? '', stopping: active?.control.signal.aborted ?? false, written: [...active?.written ?? []],
       version: receipt ? versionOf(receipt) : '', changes: entries.map(changeOf), noApproval: this.noApproval(run),
     };
@@ -1125,10 +1125,10 @@ function summary(receipt: Receipt, stopped: boolean) {
     say(count(e => e.state === 'conflict' || e.state === 'stopped'), '1 change was not finished. It says why below.', '# changes were not finished. Each says why below.'),
     say(count(e => e.state === 'interrupted' || e.steps.some(s => s.state === 'uncertain')), '1 change was cut off. Check its note.', '# changes were cut off. Check their notes.'),
   ].filter(Boolean);
-  return entries.length ? parts.join(' ') : 'The agent proposed no change.';
+  return entries.length ? parts.join(' ') : 'The teammate proposed no change.';
 }
 
-const UNREADABLE = 'The list of agents on this computer cannot be read, so agents stay off. Nothing in it was changed.';
+const UNREADABLE = 'The list of teammates on this computer cannot be read, so teammates stay off. Nothing in it was changed.';
 
 /** The file can be damaged or changed by hand. If one agent in it is not whole, none is used. The gate checks each folder again before use. */
 function isAgent(value: unknown): value is Agent {

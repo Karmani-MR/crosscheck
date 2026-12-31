@@ -300,7 +300,7 @@ try {
   const sent = desk.locator('.crosscheck-sent:visible');
   assert.match(await sent.innerText(), /Write a task/);
   await desk.locator('[data-field="task"]:visible').fill('List the bookings.');
-  await until(async () => /This agent is turned off/.test(await sent.innerText()));
+  await until(async () => /This teammate is turned off/.test(await sent.innerText()));
   assert.equal(await action('run').isDisabled(), true);
   await shots('turned-off', [300]);
   await press('agent-tools');

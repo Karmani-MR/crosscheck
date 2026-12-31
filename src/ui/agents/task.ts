@@ -112,7 +112,7 @@ export class TaskPane extends Pane {
     const field = input.createEl('label', { cls: 'crosscheck-field' });
     field.createSpan({ text: 'Next task', cls: this.team ? 'crosscheck-unseen' : '' });
     el.toggleClass('crosscheck-team-task', !!this.team);
-    this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: this.team ? 'Give a task. Type @ to pick an agent.' : 'Add an owner to each open point and make a handoff note.' } });
+    this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: this.team ? 'Give a task. Type @ to pick a teammate.' : 'Add an owner to each open point and make a handoff note.' } });
     this.task.value = draft.task;
     this.task.addEventListener('input', () => { draft.task = this.task.value; this.quiet(); this.added = []; this.unsay(); this.later(); });
     this.quiet();
@@ -180,8 +180,8 @@ export class TaskPane extends Pane {
     fill(this.busy, [working.map(r => r.id), own?.id, full], () => {
       if (!working.length) return;
       this.busy.createSpan({ text: own ? own.agent + ' is working. You can prepare its next task, and run it when this run ends.'
-        : full ? most + ' agents are working, the most at once. You can prepare this task and run it when one ends.'
-          : working.map(r => r.agent).join(', ') + (working.length === 1 ? ' is working.' : ' are working.') + ' This agent can run at the same time.' });
+        : full ? most + ' teammates are working, the most at once. You can prepare this task and run it when one ends.'
+          : working.map(r => r.agent).join(', ') + (working.length === 1 ? ' is working.' : ' are working.') + ' This teammate can run at the same time.' });
       const other = working.find(r => r !== own);
       if (!own && other) button(this.busy, { text: 'Open run', cls: 'crosscheck-text', action: 'open-live', run: () => this.desk.go({ kind: 'run', id: other.id }) });
     });
@@ -256,7 +256,7 @@ export class TaskPane extends Pane {
       if (open) tools.scrollIntoView({ block: 'nearest' });
       this.desk.hold();
     } });
-    named(toggle, 'Agent settings and folder access');
+    named(toggle, 'Teammate settings and folder access');
     toggle.setAttr('aria-expanded', 'false');
     tools.hide();
     for (const f of agent.folders) tools.createDiv({ cls: 'crosscheck-faint', text: (f.whole ? WHOLE_VAULT : f.path) + ': ' + (f.create ? 'read, edit and make new notes' : f.edit ? 'read and edit' : 'read only') });
@@ -316,7 +316,7 @@ export class TaskPane extends Pane {
         add.dataset.note = path;
         noteName(add, path);
       }
-      if (!shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: off || (!all.length ? 'There are no notes in the folders of this agent.' : query ? 'No other note has this in its name.' : 'All available notes are selected.') });
+      if (!shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: off || (!all.length ? 'There are no notes in the folders of this teammate.' : query ? 'No other note has this in its name.' : 'All available notes are selected.') });
       if (found.length > shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: plural(found.length - shown.length, 'more note') + '. Type a name to find them.' });
     });
   }
@@ -446,7 +446,7 @@ export class TaskPane extends Pane {
       const count = plan.earlier.filter(e => e.included).length;
       const sends = line('Sends', 'Your task, ' + (plan.files.length ? plural(plan.files.length, plan.files.some(f => f.reason) ? 'note' : 'whole note') : 'no notes') + ' and ' +
         (count ? plural(count, 'earlier message') : 'no earlier messages') + ' to ' + this.ai + '.',
-        'Also sent: the agent’s name, role, instructions and “ask me first” text' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
+        'Also sent: the teammate’s name, role, instructions and “ask me first” text' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
       explainMarks(sends, plan);
       // Every memory that goes, word for word, here in the summary: it is read before Run, not somewhere down in the text.
       if (plan.memories.length) {

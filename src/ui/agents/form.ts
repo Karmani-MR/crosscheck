@@ -95,7 +95,7 @@ export class AgentForm extends Pane {
     const { el, draft, place: { kind } } = this;
     // The conversation stays where it is, or the user would lose his place in it.
     for (const child of [...el.children]) if (child !== this.talk?.el) child.remove();
-    el.prepend(createEl('h1', { text: kind === 'edit' ? `Change ${draft.name}` : 'New agent' }));
+    el.prepend(createEl('h1', { text: kind === 'edit' ? `Change ${draft.name}` : 'New teammate' }));
     const form = el.createDiv({ cls: 'crosscheck-agent-form' });
     for (const event of ['input', 'change']) form.addEventListener(event, () => this.talk?.changed());
     if (this.older) {
@@ -146,13 +146,13 @@ export class AgentForm extends Pane {
       const box = more.createEl('label', { cls: 'crosscheck-tick' }), on = box.createEl('input', { type: 'checkbox' });
       on.checked = draft.enabled;
       on.addEventListener('change', () => { draft.enabled = on.checked; this.describe(); this.error.hide(); });
-      box.createSpan({ text: 'This agent may be run' });
+      box.createSpan({ text: 'This teammate may be run' });
       if (kind === 'edit') form.createDiv({ cls: 'crosscheck-faint', text: 'If you save a change, what still waits in its earlier runs can only be left out.' });
     }
-    more.createDiv({ cls: 'crosscheck-faint', text: 'Agents run with Codex or Claude, with their tools off. Web search, commands and cloud are not available yet.' });
+    more.createDiv({ cls: 'crosscheck-faint', text: 'Teammates run with Codex or Claude, with their tools off. Web search, commands and cloud are not available yet.' });
     this.describe();
     this.stale = form.createDiv({ cls: 'crosscheck-notice', attr: { 'data-stale': '', role: 'status' },
-      text: 'This agent was changed in another tab. Choose Save to review folder access before replacing the saved version.' });
+      text: 'This teammate was changed in another tab. Choose Save to review folder access before replacing the saved version.' });
     this.draw();
     this.error = form.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert', tabindex: '-1' } });
     this.error.hide();
@@ -224,7 +224,7 @@ export class AgentForm extends Pane {
     const { folders } = this.draft;
     const refused = new Map<string, string>();
     const free = this.desk.agents.folders((path, reason) => refused.set(path, reason)).filter(path => !folders.some(f => f.path === path));
-    if (!free.length && !refused.size) { this.wrong('There is no other folder an agent may use.'); return; }
+    if (!free.length && !refused.size) { this.wrong('There is no other folder a teammate may use.'); return; }
     new FolderPicker(this.desk.app, free, refused, path => {
       const reason = refused.get(path);
       if (reason) { this.wrong('Cannot add ' + path + '. ' + reason); return; }
@@ -301,7 +301,7 @@ export class AgentForm extends Pane {
       const list = box.createEl('ul');
       for (const text of changes) list.createEl('li', { text });
     }
-    if (saved.enabled !== this.draft.enabled) box.createDiv({ text: this.draft.enabled ? 'This would turn the agent on.' : 'This would turn the agent off.' });
+    if (saved.enabled !== this.draft.enabled) box.createDiv({ text: this.draft.enabled ? 'This would turn the teammate on.' : 'This would turn the teammate off.' });
     box.createDiv({ text: 'Loading the saved version replaces your edits in this tab.' });
     const actions = box.createDiv({ cls: 'crosscheck-actions' });
     button(actions, { text: 'Load the saved version', action: 'load-saved', run: () => {

@@ -173,4 +173,4 @@ export function saveFile(file: string, value: unknown) {
   }
 }
 
-const UNREADABLE = 'The list of earlier agent runs on this computer cannot be read, so agents stay off. Nothing in it was changed.';
+const UNREADABLE = 'The list of earlier teammate runs on this computer cannot be read, so teammates stay off. Nothing in it was changed.';

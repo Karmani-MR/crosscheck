@@ -15,7 +15,7 @@ import { ids, setup, value } from './agents-setup';
 const plan = 'Shop/April/Plan.md', quote = 'The code is SECRET4200.';
 const GENERIC = 'Left out: Shop/Monday.md is not shared with this AI now.';
 const TRASH = 'Left out: Shop/Monday.md was moved to the trash. Its reply can quote words from it.';
-const MOVED = 'Left out: Shop/Monday.md was moved or deleted, or the agent can no longer read it. Its reply can quote words from it.';
+const MOVED = 'Left out: Shop/Monday.md was moved or deleted, or the teammate can no longer read it. Its reply can quote words from it.';
 
 async function real(t: TestContext) {
   const s = setup(t, p => says(quote, ...remove ? [op('delete', { file: ids(p).file! })] : []));
@@ -112,10 +112,10 @@ test('Nothing is told about a note in an excluded folder, whether it was exclude
   }
 });
 
-test('A note whose whole folder is gone is only said to be in a folder the agent may no longer read', async t => {
+test('A note whose whole folder is gone is only said to be in a folder the teammate may no longer read', async t => {
   const r = await real(t), id = await r.run(false, [plan]);
   fs.rmSync(r.at('Shop/April'), { recursive: true });
-  assert.equal(await r.said(id, [monday]), 'Left out: the agent may no longer read Shop/April.');
+  assert.equal(await r.said(id, [monday]), 'Left out: the teammate may no longer read Shop/April.');
 });
 
 test('Nothing is told about a note that has a password in it now', async t => {

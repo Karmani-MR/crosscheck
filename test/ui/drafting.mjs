@@ -454,7 +454,7 @@ try {
     assert.equal(await focused(), 'wish', 'saying it comes first');
     assert.deepEqual(await page.evaluate(() => [...document.querySelector('.crosscheck-describe').parentElement.children].map(e => e.tagName + (e.className ? '.' + e.className : ''))), ['H1', 'DIV.crosscheck-describe', 'DIV.crosscheck-agent-form']);
     await page.keyboard.type(wish);
-    await has(/Codex gets what you wrote here and fixed directions from Crosscheck\.\s+Not sent: your notes, the list of your folders, older messages and other agents\./);
+    await has(/Codex gets what you wrote here and fixed directions from Crosscheck\.\s+Not sent: your notes, the list of your folders, older messages and other teammates\./);
     const exact = await exactText();
     assert.ok(exact.endsWith(wish) && !exact.includes('Bookings'));
     await next(say());
@@ -534,7 +534,7 @@ try {
     assert.equal(await field('folder-names').isChecked(), false);
     await field('wish').fill('Sort the trips');
     await field('folder-names').check();
-    await has(/the 4 folder names in this vault that an agent may use and fixed directions from Crosscheck\.\s+Not sent: your notes, older messages and other agents/);
+    await has(/the 4 folder names in this vault that a teammate may use and fixed directions from Crosscheck\.\s+Not sent: your notes, older messages and other teammates/);
     const exact = await exactText();
     assert.match(exact, /"Bookings\/Archive"/);
     await next(suggest(['Trips', 'edit'], ['Bookings', 'create'], ['Notes', 'read'], ['Secret', 'create'], ['../Outside', 'edit'], ['trips', 'read']));
@@ -989,7 +989,7 @@ try {
     await field('wish').fill('Sort it');
     assert.equal(await field('draft-ai').inputValue(), 'codex', 'a ready one, named before anything is pressed');
     assert.match(await at('[data-action="ask-draft"]').innerText(), /Create with Codex/);
-    await has(/The agent itself runs on the AI chosen in the form\./);
+    await has(/The teammate itself runs on the AI chosen in the form\./);
     await field('draft-ai').focus();
     await page.keyboard.type('Cl');
     await page.keyboard.press('Enter');
@@ -1287,7 +1287,7 @@ try {
     await field('folder-names').check();
     await t(() => { window.t.state.working = true; });
     await ask('Sort it');
-    await has(/An agent is working/);
+    await has(/A teammate is working/);
     await t(() => { window.t.state.working = false; });
     if (closed) await reopenAll(0);
     await field('draft-ai').selectOption('codex');
@@ -1311,7 +1311,7 @@ try {
       if (between === 'refusal') {
         await t(() => { window.t.state.working = true; });
         await press('ask-draft');
-        await has(/An agent is working/);
+        await has(/A teammate is working/);
         await t(() => { window.t.state.working = false; });
       } else if (between.startsWith('another')) {
         await field('draft-ai').selectOption('codex');
@@ -1339,7 +1339,7 @@ try {
     await has(/not in the form yet/);
     await t(() => { window.t.state.working = true; });
     await ask('Make it shorter');
-    await has(/An agent is working/);
+    await has(/A teammate is working/);
     assert.ok(await at('[data-action="keep-mine"]').isVisible());
     await press('keep-mine');
     assert.equal(await field('name').inputValue(), 'Mine');
@@ -1350,7 +1350,7 @@ try {
     await router();
     await t(() => { window.t.state.working = true; });
     await press('ask-draft');
-    await has(/An agent is working/);
+    await has(/A teammate is working/);
     await t(() => { window.t.providers.splice(window.t.providers.findIndex(p => p.id === 'own-00000004'), 1); window.t.tell(); });
     assert.doesNotMatch(await text(), /AI of this conversation/);
     await has(/The AI you chose here is no longer set up/);
@@ -1920,7 +1920,7 @@ try {
     await make();
     await t(() => { window.t.state.working = true; });
     await ask(wish);
-    await has(/An agent is working/);
+    await has(/A teammate is working/);
     assert.equal(await t(() => window.t.asked.length), 0);
     await t(() => { window.t.state.working = false; });
     await press('ask-draft');
@@ -1936,7 +1936,7 @@ try {
     await field('wish').fill(wish);
     await field('draft-ai').selectOption('claude');
     await has(/Claude gets what you wrote here/);
-    await has(/The agent itself runs on the AI chosen in the form/);
+    await has(/The teammate itself runs on the AI chosen in the form/);
     await next(say());
     await press('ask-draft');
     await has(/Filled in/);
@@ -2380,7 +2380,7 @@ try {
     await page.keyboard.press('Enter');
     assert.equal(await focused(), 'wish');
     assert.match(await field('wish').inputValue(), /kayak trip/);
-    for (const name of ['What should this agent do?', 'AI that writes the draft', 'Let the AI see folder names']) assert.equal(await page.getByLabel(name).count(), 1, name);
+    for (const name of ['What should this teammate do?', 'AI that writes the draft', 'Let the AI see folder names']) assert.equal(await page.getByLabel(name).count(), 1, name);
     await next(say());
     await at('[data-action="ask-draft"]').focus();
     await page.keyboard.press('Enter');
