@@ -1,6 +1,6 @@
 // As in chat, give the user time to read what just appeared under the pointer.
 const READING = 700;
-const actions = 'button:is([data-action="approve"], [data-action="leave-out"], [data-action="undo"], [data-action="undo-run"], [data-action="run"], .crosscheck-history-action, .mod-cta)';
+const actions = 'button:is([data-action="approve"], [data-action="leave-out"], [data-action="undo"], [data-action="undo-run"], [data-action="run"], [data-action="send-handoff"], .crosscheck-history-action, .mod-cta)';
 
 /** One gesture must belong to one button on one revision, even when a different tab settles a change. */
 export class ActionGuard {

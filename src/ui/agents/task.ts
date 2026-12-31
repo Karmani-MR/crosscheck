@@ -39,6 +39,9 @@ export class TaskPane extends Pane {
   private warning!: HTMLElement;
   private busy!: HTMLElement;
   private error!: HTMLElement;
+  /** In the team feed: what goes, in one line. The rest is under Details. */
+  private brief?: HTMLElement;
+  private fine = '';
   private readonly draft: TaskDraft;
   private history = '';
   /** Consent is local to this task and this open tab. Never save it with the draft. */
@@ -52,7 +55,8 @@ export class TaskPane extends Pane {
   /** Draws again, and so holds the buttons and asks for a new look at a changed text, as after typing. */
   private readonly behind = caughtUp(() => notesReading(this.desk.app), () => this.refresh());
 
-  constructor(desk: Desk, private id: string, private tools: HTMLElement, private menu: HTMLElement) {
+  /** `team`: the box at the bottom of the team feed, which stays there after a task is sent. */
+  constructor(desk: Desk, private id: string, private tools: HTMLElement, private menu: HTMLElement, private team?: { sent(): void }) {
     super(desk);
     this.el.removeClass('crosscheck-pane');
     this.el.addClass('crosscheck-next-task');
@@ -63,10 +67,12 @@ export class TaskPane extends Pane {
     const { el, draft } = this;
     const input = el.createDiv({ cls: 'crosscheck-task-input' });
     const field = input.createEl('label', { cls: 'crosscheck-field' });
-    field.createSpan({ text: 'Next task' });
-    this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: 'Add an owner to each open point and make a handoff note.' } });
+    field.createSpan({ text: 'Next task', cls: this.team ? 'crosscheck-unseen' : '' });
+    el.toggleClass('crosscheck-team-task', !!this.team);
+    this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: this.team ? 'Give a task. Type @ to pick an agent.' : 'Add an owner to each open point and make a handoff note.' } });
     this.task.value = draft.task;
-    this.task.addEventListener('input', () => { draft.task = this.task.value; this.added = []; this.error.setText(''); this.later(); });
+    this.task.addEventListener('input', () => { draft.task = this.task.value; this.quiet(); this.added = []; this.error.setText(''); this.later(); });
+    this.quiet();
 
     const files = input.createDiv({ cls: 'crosscheck-task-files' });
     this.chosen = files.createDiv({ cls: 'crosscheck-chosen' });
@@ -83,11 +89,17 @@ export class TaskPane extends Pane {
     });
 
     const box = el.createDiv({ cls: 'crosscheck-plan' });
+    if (this.team) {
+      const line = box.createDiv({ cls: 'crosscheck-brief' });
+      this.brief = line.createSpan({ cls: 'crosscheck-faint' });
+      const more = button(line, { text: 'Details', cls: 'crosscheck-text', action: 'details', run: () => this.details(more.getAttribute('aria-expanded') !== 'true') });
+      more.setAttr('aria-expanded', 'false');
+    }
     this.sent = box.createDiv({ cls: 'crosscheck-sent' });
     const bar = createDiv({ cls: 'crosscheck-run-bar' });
     const info = bar.createDiv({ cls: 'crosscheck-faint' });
-    this.where = info.createDiv();
-    this.warning = info.createDiv({ text: 'Earlier replies can quote notes you did not choose this time.' });
+    this.where = info.createDiv({ cls: 'crosscheck-fine' });
+    this.warning = info.createDiv({ cls: 'crosscheck-fine', text: 'Earlier replies can quote notes you did not choose this time.' });
     this.start = button(bar, { text: 'Check the text', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
     this.exact = new ExactText(box, info, this.start, () => this.desk.hold());
     const size = new ResizeObserver(() => this.exact.resized());
@@ -142,8 +154,25 @@ export class TaskPane extends Pane {
     return { working, own: working.find(r => r.agentId === this.id), full: working.length >= most };
   }
 
+  private details(open: boolean) {
+    this.el.toggleClass('show-details', open);
+    this.el.find('[data-action="details"]').setAttr('aria-expanded', String(open));
+    this.desk.hold();
+  }
+
   shown() { this.refresh(); }
   focus() { this.task.focus(); }
+  get text() { return this.draft.task; }
+  setText(text: string) {
+    if (text === this.draft.task && text === this.task.value) return;
+    this.task.value = this.draft.task = text;
+    this.quiet();
+    this.added = [];
+    this.error.setText('');
+    this.refresh();
+  }
+  /** In the team feed, nothing about what would be sent is shown until there is something to send. */
+  private quiet() { this.el.toggleClass('is-empty', !this.draft.task.trim()); }
 
   /** Never hide a missing-note warning on the strength of a reply, proposal or older deletion. */
   private settled(runs: AgentRun[]) {
@@ -324,10 +353,25 @@ export class TaskPane extends Pane {
     this.plan = made.ok ? made.value : undefined;
     this.problem = made.ok ? '' : made.message;
     const { plan, problem } = this, { adds, runs, most } = this.desk.agents.get(), { own, full } = this.others(runs, most);
+    this.quiet();
     this.start.disabled = !!own || full || !plan;
     // An added reply may be waiting for room. Never renew consent when the note changes again.
     this.addBack = this.addBack.filter(added => plan?.earlier.some(e => e.run === added.run && (!e.changed || e.changed === added.changed)));
     this.warning.toggle(!!plan?.earlier.some(e => e.reply));
+    if (this.brief) {
+      const count = plan?.earlier.filter(e => e.included).length;
+      this.brief.setText(plan ? 'Sends ' + list(['your task', ...plan.files.length ? [plural(plan.files.length, 'note')] : [],
+        ...plan.memories.length ? [plural(plan.memories.length, 'memory', 'memories')] : [],
+        ...count ? [plural(count, 'earlier message') + (plan.earlier.some(e => e.included && e.reply) ? ' (may quote other notes)' : '')] : []]) + ' to Codex.' : '');
+      this.brief.parentElement!.toggle(!!plan);
+      this.el.toggleClass('has-plan', !!plan);
+      // Memories, marks and a note that stays behind are read before Run, so they open the rest by themselves.
+      const fine = JSON.stringify([plan?.memories, plan?.invisible, plan?.skipped.map(s => s.path)]);
+      if (plan && fine !== this.fine) {
+        this.fine = fine;
+        if (plan.memories.length || plan.invisible.length || plan.skipped.length) this.details(true);
+      }
+    }
     fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped, plan.invisible, plan.earlier, plan.omitted, plan.noChanges, plan.memories], this.history, problem, adds, !task.trim()], () => {
       if (!plan) {
         const why = this.sent.createDiv({ text: task.trim() ? problem : 'Write a task. Choose the notes it needs, if any.' });
@@ -381,7 +425,9 @@ export class TaskPane extends Pane {
       this.addBack = [];
       this.exact.reset();
       this.error.setText('');
-      this.desk.go({ kind: 'run', id: done.value });
+      if (!this.team) { this.desk.go({ kind: 'run', id: done.value }); return; }
+      this.setText('');
+      this.team.sent();
       return;
     }
     // The plan may be used up or out of date, so what is on screen is made again.

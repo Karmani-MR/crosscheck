@@ -1,6 +1,9 @@
 import type { AgentsView } from '../../app/agents-contract';
 import { Rows, button, fill } from '../dom';
 import { Pane, type Desk } from './desk';
+import { avatar, faceOf } from './avatar';
+import { HandoffCard } from './handoff';
+import { handoffsOf, type Handoff } from './handoffs';
 import { live, owner, Progress, statusOf } from './progress';
 import { RunTurn } from './run';
 import { TaskPane } from './task';
@@ -14,6 +17,7 @@ export class ThreadPane extends Pane {
   private running = this.top.createDiv();
   private progress = this.addChild(new Progress(this.running, this.desk));
   private header = this.el.createDiv({ cls: 'crosscheck-pane-head' });
+  private face = this.header.createSpan();
   private title = this.header.createEl('h1', { attr: { tabindex: '-1' } });
   private status = this.header.createDiv({ cls: 'crosscheck-thread-status' });
   private job = this.el.createDiv({ cls: 'crosscheck-faint' });
@@ -25,6 +29,7 @@ export class ThreadPane extends Pane {
   private list = this.el.createDiv();
   private rows = this.addChild(new Rows<{ run: AgentsView['runs'][number]; blocked: boolean }>(
     this.list, item => item.run.id, () => new RunTurn(this.desk)));
+  private passing = this.addChild(new Rows<Handoff>(this.el.createDiv({ cls: 'crosscheck-handoffs' }), h => h.id, () => new HandoffCard(this.desk)));
   private task?: TaskPane;
   private limit = PAGE;
   private first?: string;
@@ -60,6 +65,8 @@ export class ThreadPane extends Pane {
     const anchor = active && this.task?.el.contains(active) ? active : this.el.find('button:hover');
     const top = anchor?.getBoundingClientRect().top;
     this.title.setText(agent?.name ?? runs[0]!.agent);
+    const face = faceOf(view, this.id, agent?.name ?? runs[0]!.agent);
+    fill(this.face, face, () => avatar(this.face, face));
     this.job.setText(agent?.job ?? (runs[0]!.agentId ? 'This agent was removed. Its earlier runs are still here.' : 'The task record is missing. Only the changes are available.'));
     this.problem.setText(agent?.problem ?? '');
     this.problem.toggle(!!agent?.problem);
@@ -83,6 +90,7 @@ export class ThreadPane extends Pane {
     this.earlier.parentElement!.toggle(runs.length > shown.length);
     const blocked = view.runs.some(live);
     this.rows.set(shown.map(run => ({ run, blocked })));
+    this.passing.set(handoffsOf(view).filter(h => h.fromAgentId === this.id || h.to === this.id));
     this.task?.draw(view);
     // Stop and Undo run stay connected when hidden. Their zero position is not a scroll target.
     if (anchor?.getClientRects().length && top !== undefined && this.el.isShown()) {

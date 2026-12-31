@@ -1,57 +1,96 @@
 import type { AgentRun } from '../../app/agents-contract';
-import { Row, Rows, button, fill } from '../dom';
+import { Row, Rows, button, fill, named } from '../dom';
+import { avatar, faceOf } from './avatar';
 import type { Desk } from './desk';
-import { BLOCKED, RUN_STATES, live, when } from './progress';
-import { Waiting } from './overview';
+import { handoffForm } from './handoff';
+import { cameFrom, handoffActions } from './handoffs';
+import { BLOCKED, Progress, RUN_STATES, icon, live, owner, when } from './progress';
+import { Waiting } from './waiting';
 import { ChangeCard, type Shown } from './review';
 import { RunActions, lock } from './run-actions';
 
-interface Turn { run: AgentRun; blocked: boolean }
+export interface Turn { run: AgentRun; blocked: boolean }
+/** A longer task or passed-on text starts folded. All of it is one press away. */
+const LONG = 600;
 
-/** This run's controls always act on the version shown, never the latest run by this agent. */
+/**
+ * One exchange, as messages: what was asked or passed on, what the agent answered, and what it changed.
+ * This run's controls always act on the version shown, never the latest run by this agent.
+ */
 export class RunTurn extends Row<Turn> {
   readonly el = createEl('article', { cls: 'crosscheck-turn', attr: { tabindex: '-1' } });
-  private task = this.el.createDiv({ cls: 'crosscheck-bubble' });
-  private by = this.el.createDiv({ cls: 'crosscheck-author' });
-  private reply = this.el.createDiv({ cls: 'crosscheck-agent-reply' });
-  private running = this.el.createDiv();
-  private bar = this.el.createDiv({ cls: 'crosscheck-outcome-bar' });
+  private asked = this.el.createDiv({ cls: 'crosscheck-asked' });
+  private from = this.asked.createDiv({ cls: 'crosscheck-asked-by' });
+  private task = this.asked.createDiv({ cls: 'crosscheck-bubble' });
+  private answer = this.el.createDiv({ cls: 'crosscheck-message' });
+  private face = this.answer.createSpan();
+  private said = this.answer.createDiv({ cls: 'crosscheck-said' });
+  private by = this.said.createDiv({ cls: 'crosscheck-author' });
+  private reply = this.said.createDiv({ cls: 'crosscheck-agent-reply' });
+  private running = this.said.createDiv({ cls: 'crosscheck-turn-running' });
+  private progress?: Progress;
+  private written?: HTMLElement;
+  private bar = this.said.createDiv({ cls: 'crosscheck-outcome-bar' });
   private result = this.bar.createDiv({ cls: 'crosscheck-outcome' });
+  private pass = button(this.bar, { text: 'Hand off', icon: 'forward', cls: 'crosscheck-quiet', action: 'hand-off', run: () => this.handOff() });
   private undo = button(this.bar, { text: 'Undo run', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo-run', run: e => {
     this.actions.undo(this.run, e.currentTarget as HTMLElement);
   } });
-  private notice = this.el.createDiv({ cls: 'crosscheck-faint', text: BLOCKED });
+  private form = this.said.createDiv({ cls: 'crosscheck-handoff-form' });
+  private notice = this.said.createDiv({ cls: 'crosscheck-faint', text: BLOCKED });
   private actions: RunActions;
-  private waits = this.el.createDiv();
-  private waiting = this.addChild(new Rows<Shown>(this.waits, s => String(s.index), () => new Waiting(this.desk, this.actions, true)));
-  private notes = this.addChild(new Rows<Shown>(this.el.createDiv(), s => String(s.index), () => new ChangeCard(this.desk, this.actions)));
+  private waits = this.said.createDiv({ cls: 'crosscheck-waits' });
+  private waiting = this.addChild(new Rows<Shown>(this.waits, s => String(s.index), () => new Waiting(this.desk, this.actions)));
+  private notes = this.addChild(new Rows<Shown>(this.said.createDiv({ cls: 'crosscheck-cards' }), s => String(s.index), () => new ChangeCard(this.desk, this.actions)));
   private run!: AgentRun;
 
-  constructor(private desk: Desk) {
+  /** `team`: in the feed of all agents, where each message has its own Stop and leads to the agent's own thread. */
+  constructor(private desk: Desk, private team = false) {
     super();
-    this.actions = new RunActions(desk, this.el, () => this.next());
+    this.actions = new RunActions(desk, this.said, () => this.next());
+    this.form.hide();
+    this.pass.setAttr('aria-expanded', 'false');
   }
+
+  /** A receipt keeps its room only until the page is left. */
+  forget() { this.actions.cards.clear(); }
 
   draw({ run, blocked }: Turn) {
     this.run = run;
     this.el.dataset.turn = run.id;
-    this.task.toggle(!!run.task);
-    fill(this.task, run.task, () => this.task.setText(run.task));
+    const view = this.desk.agents.get();
+    this.drawAsked(run);
+    fill(this.face, faceOf(view, run.agentId, run.agent), () => avatar(this.face, faceOf(view, run.agentId, run.agent)));
     fill(this.by, [run.agent, run.startedAt, run.model], () => {
-      this.by.createEl('strong', { text: run.agent });
-      this.by.createSpan({ cls: 'crosscheck-faint', text: [when(run.startedAt), run.model || 'Default model'].join(' · ') });
+      if (this.team) {
+        const name = button(this.by, { text: run.agent, cls: 'crosscheck-name', run: () => this.desk.go({ kind: 'run', id: run.id }) });
+        name.dataset.place = 'run:' + run.id;
+        name.setAttr('title', 'Open the thread of ' + run.agent);
+      } else this.by.createEl('strong', { text: run.agent });
+      this.by.createSpan({ cls: 'crosscheck-faint', text: [when(run.startedAt, this.team), run.model || 'Default model'].join(' · ') });
     });
     // An answer is not a receipt. Never render its links, or let it replace the recorded outcome.
     this.reply.toggle(!!run.reply);
     fill(this.reply, run.reply, () => this.reply.setText(run.reply));
-    this.running.toggle(live(run));
-    if (live(run)) {
+    const working = live(run);
+    this.running.toggle(working);
+    this.el.toggleClass('is-working', working);
+    if (this.team) {
+      this.progress ??= this.addChild(new Progress(this.running, this.desk));
+      this.progress.draw(working ? run : undefined, view.seconds);
+    }
+    if (working) {
       this.bar.hide();
-      fill(this.running, [run.written, run.stopping, run.state], () => {
-        for (const path of run.written) this.running.createDiv({ text: 'Written: ' + path });
-        if (run.stopping && run.state === 'changing') this.running.createDiv({ text: 'A change already under way may finish.' });
+      this.form.hide();
+      this.written ??= this.running.createDiv({ cls: 'crosscheck-faint' });
+      const written = this.written;
+      fill(written, [run.written, run.stopping, run.state], () => {
+        for (const path of run.written) written.createDiv({ text: 'Written: ' + path });
+        if (run.stopping && run.state === 'changing') written.createDiv({ text: 'A change already under way may finish.' });
       });
       this.notice.hide();
+      this.waiting.set([]);
+      this.notes.set([]);
       return;
     }
 
@@ -66,15 +105,73 @@ export class RunTurn extends Row<Turn> {
     const undoable = run.changes.some(c => c.canUndo);
     this.undo.toggle(undoable);
     lock(this.undo, blocked);
+    const passable = !!run.reply && !!handoffActions(this.desk.agents) && view.agents.some(a => a.id !== run.agentId && a.enabled && !a.problem);
+    this.pass.toggle(passable);
+    if (!passable) this.form.hide();
     this.notice.toggle(blocked && (run.changes.some(c => c.state === 'held') || undoable));
     const failed = run.state !== 'done' && run.state !== 'needs-you';
+    // He stopped it himself: a quiet line, not an alarm.
+    this.el.toggleClass('is-failed', failed && run.state !== 'stopped');
+    this.el.toggleClass('is-stopped', run.state === 'stopped');
     const message = run.message || 'No record of changes.';
     this.result.setText(failed ? RUN_STATES[run.state] + '. ' + message : message);
     // Move only the outcome in reading order. Undo stays with the notes, below the reply.
     const first = !!run.reply && (failed || run.changes.some(c => ['conflict', 'left-out', 'stopped', 'interrupted'].includes(c.state)));
-    if (first && this.result.parentElement !== this.el) this.by.before(this.result);
+    if (first && this.result.parentElement !== this.said) this.by.after(this.result);
     if (!first && this.result.parentElement !== this.bar) this.bar.prepend(this.result);
-    this.bar.toggle(!first || undoable);
+    this.bar.toggle(!first || undoable || passable);
+  }
+
+  private drawAsked(run: AgentRun) {
+    const passed = cameFrom(run), view = this.desk.agents.get();
+    const source = passed && view.runs.find(r => r.id === passed.run);
+    this.asked.toggle(!!run.task);
+    this.asked.toggleClass('is-passed', !!passed);
+    fill(this.from, [run.agent, source && owner(source), passed?.agent], () => {
+      if (passed) {
+        avatar(this.from.createSpan(), faceOf(view, source ? source.agentId : '', passed.agent));
+        this.from.createSpan({ text: passed.agent });
+        icon(this.from, 'arrow-right');
+        this.from.createSpan({ text: run.agent });
+      } else this.from.createSpan({ text: 'You to ' + run.agent });
+    });
+    // After a question, the reply that went along is part of the message too.
+    const along = source && source.reply && source.reply !== run.task ? source.reply : '';
+    fill(this.task, [run.task, along], () => {
+      const text = this.task.createDiv({ cls: 'crosscheck-bubble-text', text: along ? run.task + '\n\n' + along : run.task });
+      if ((run.task + along).length <= LONG) return;
+      text.addClass('is-folded');
+      const more = button(this.task, { text: 'Show all', cls: 'crosscheck-text', run: () => {
+        const open = more.getAttribute('aria-expanded') !== 'true';
+        more.setAttr('aria-expanded', String(open));
+        more.lastElementChild!.setText(open ? 'Show less' : 'Show all');
+        text.toggleClass('is-folded', !open);
+        this.desk.hold();
+      } });
+      more.setAttr('aria-expanded', 'false');
+    });
+  }
+
+  private handOff() {
+    const open = this.pass.getAttribute('aria-expanded') !== 'true';
+    this.pass.setAttr('aria-expanded', String(open));
+    this.form.empty();
+    this.form.toggle(open);
+    if (open) {
+      named(this.form.createDiv({ cls: 'crosscheck-faint', text: 'Nothing is sent until you press Send on the next card.' }), 'Hand off');
+      handoffForm(this.form, this.desk, this.run, id => {
+        this.pass.setAttr('aria-expanded', 'false');
+        this.form.empty();
+        this.form.hide();
+        this.desk.say('Ready below. Read it, then press Send.');
+        const card = this.el.closest('.crosscheck-desk')?.querySelectorAll<HTMLElement>(`[data-handoff="${id}"]`);
+        const shown = [...card ?? []].find(el => el.isShown());
+        shown?.focus({ preventScroll: true });
+        shown?.scrollIntoView({ block: 'start' });
+      });
+      this.form.find('button')?.focus();
+    }
+    this.desk.hold();
   }
 
   private next() {
