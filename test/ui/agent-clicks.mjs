@@ -80,7 +80,8 @@ try {
       const turn = desk.locator('[data-turn="' + run + '"]:visible');
       for (const b of await action('review', turn).all()) await b.click();
       await front(true);
-      const rows = desk.locator('.crosscheck-pending:visible').filter({has: page.locator('[data-place="run:' + run + '"]')});
+      // The other tab shows the team feed, where the same run has its own waiting rows.
+      const rows = desk.locator('[data-turn="' + run + '"]:visible .crosscheck-pending:visible');
       for (let i = 0; i < 3; i++) await action('review', rows.nth(i)).click();
       const inline = name !== 'undo' && sample % 2 === 1;
       await front(inline);

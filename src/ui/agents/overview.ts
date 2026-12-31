@@ -183,6 +183,10 @@ export class Overview extends Pane {
   private more() {
     const first = this.feed.firstElementChild as HTMLElement | null, top = first?.getBoundingClientRect().top;
     this.limit += PAGE * 2;
+    // Asked for, so it does not wait out the pause that follows a press.
+    window.clearTimeout(this.settle);
+    this.settle = undefined;
+    this.pending = false;
     this.desk.redraw();
     const scroll = this.scroller;
     if (first && top !== undefined) scroll.scrollTop += first.getBoundingClientRect().top - top;

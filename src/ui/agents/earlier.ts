@@ -58,7 +58,7 @@ export function earlierChoices(parent: HTMLElement, { earlier, omitted }: Plan, 
   }
   if (included.length) {
     button(box, { cls, text: 'Leave all out for this task', action: 'omit-all', run: () => choose() });
-    box.createDiv({ cls: 'crosscheck-faint', text: 'A message you leave out individually stays out until you add it back.' });
+    box.createDiv({ cls: 'crosscheck-faint', text: 'A message you leave out individually stays out until you add it back. Anything built on it is left out with it.' });
   }
   for (const entry of included) {
     const run = runs.find(r => r.id === entry.run);

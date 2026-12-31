@@ -23,6 +23,12 @@ function noteName(row: HTMLElement, path: string) {
   return name;
 }
 
+/**
+ * One draft for each agent in a tab, so the team box and the agent's thread show the same words and notes.
+ * As in draftFor, only a closed tab lends its draft to another.
+ */
+const inTab = new WeakMap<Desk, Map<string, { draft: TaskDraft; panes: number }>>();
+
 /** The draft and the exact plan are both local to this tab. */
 export class TaskPane extends Pane {
   private agent?: AgentView;
@@ -49,6 +55,8 @@ export class TaskPane extends Pane {
   private plan?: Plan;
   /** The text the last check came to. Another one must be read before it can be run. */
   private planned?: string;
+  /** The words and notes the last check was made of. */
+  private prepared?: string;
   private added: Review[] = [];
   private problem = '';
   private timer = 0;
@@ -60,7 +68,36 @@ export class TaskPane extends Pane {
     super(desk);
     this.el.removeClass('crosscheck-pane');
     this.el.addClass('crosscheck-next-task');
-    this.draft = this.draftFor(desk.drafts.tasks, id, { task: '', notes: [] }, () => desk.agents.get().agents.some(a => a.id === id));
+    this.draft = this.sharedDraft(desk, id);
+  }
+
+  private sharedDraft(desk: Desk, id: string) {
+    const here = inTab.get(desk) ?? new Map<string, { draft: TaskDraft; panes: number }>();
+    inTab.set(desk, here);
+    let held = here.get(id);
+    if (!held) here.set(id, held = { draft: desk.drafts.tasks.get(id)?.pop() ?? { task: '', notes: [] }, panes: 0 });
+    held.panes++;
+    this.register(() => {
+      if (--held.panes) return;
+      here.delete(id);
+      const { draft } = held;
+      if (!desk.agents.get().agents.some(a => a.id === id) || (!draft.task && !draft.notes.length && !draft.earlier && !draft.pending)) return;
+      desk.drafts.tasks.set(id, [...desk.drafts.tasks.get(id) ?? [], structuredClone(draft)]);
+    });
+    return held.draft;
+  }
+
+  private inputs() { return JSON.stringify([this.draft.task, this.draft.notes, this.draft.earlier]); }
+
+  /** Words or notes changed in the other box for this agent: show them here, and ask for a new look. */
+  private takeIn() {
+    if (this.timer || this.prepared === undefined || this.inputs() === this.prepared) return false;
+    if (this.task.value !== this.draft.task) {
+      this.task.value = this.draft.task;
+      this.added = [];
+      this.error.setText('');
+    }
+    return true;
   }
 
   onload() {
@@ -139,7 +176,8 @@ export class TaskPane extends Pane {
     });
     this.busy.toggle(!!working.length);
     const history = JSON.stringify(runs.filter(r => r.agentId === this.id).map(r => [r.id, r.state, r.version, r.leftOut]));
-    if (changed || history !== this.history) {
+    const elsewhere = this.takeIn();
+    if (changed || elsewhere || history !== this.history) {
       this.history = history;
       this.settled(runs);
       this.refresh();
@@ -348,6 +386,7 @@ export class TaskPane extends Pane {
     window.clearTimeout(this.timer);
     this.timer = 0;
     const { task, notes } = this.draft;
+    this.prepared = this.inputs();
     const earlier = this.draft.earlier ?? (task.trim() ? this.desk.agents.latest(this.id) : []);
     const made = this.desk.agents.prepare({ agent: this.id, task, notes, earlier, addBack: this.addBack, added: this.added });
     this.plan = made.ok ? made.value : undefined;
@@ -408,7 +447,8 @@ export class TaskPane extends Pane {
   }
 
   private run() {
-    if (this.timer) {
+    if (this.timer || this.inputs() !== this.prepared) {
+      this.takeIn();
       this.refresh();
       this.error.setText(this.problem || 'The text changed just now. Check it, then run it.');
       return;
@@ -422,6 +462,7 @@ export class TaskPane extends Pane {
       const notes = plan.files.filter(file => file.edit).map(file => file.path);
       if (notes.length) (this.draft.pending ??= []).push({ id: done.value, notes });
       delete this.draft.earlier;
+      this.prepared = this.inputs();
       this.addBack = [];
       this.exact.reset();
       this.error.setText('');

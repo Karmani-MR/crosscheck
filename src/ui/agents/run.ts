@@ -1,3 +1,4 @@
+import { markedText } from '../../hidden';
 import type { AgentRun } from '../../app/agents-contract';
 import { Row, Rows, button, fill, named } from '../dom';
 import { avatar, faceOf } from './avatar';
@@ -29,6 +30,9 @@ export class RunTurn extends Row<Turn> {
   private running = this.said.createDiv({ cls: 'crosscheck-turn-running' });
   private progress?: Progress;
   private written?: HTMLElement;
+  // Changes come before the outcome: its words can grow by a line after a press, and must not move the next Approve.
+  private waits = this.said.createDiv({ cls: 'crosscheck-waits' });
+  private cards = this.said.createDiv({ cls: 'crosscheck-cards' });
   private bar = this.said.createDiv({ cls: 'crosscheck-outcome-bar' });
   private result = this.bar.createDiv({ cls: 'crosscheck-outcome' });
   private pass = button(this.bar, { text: 'Hand off', icon: 'forward', cls: 'crosscheck-quiet', action: 'hand-off', run: () => this.handOff() });
@@ -38,9 +42,8 @@ export class RunTurn extends Row<Turn> {
   private form = this.said.createDiv({ cls: 'crosscheck-handoff-form' });
   private notice = this.said.createDiv({ cls: 'crosscheck-faint', text: BLOCKED });
   private actions: RunActions;
-  private waits = this.said.createDiv({ cls: 'crosscheck-waits' });
   private waiting = this.addChild(new Rows<Shown>(this.waits, s => String(s.index), () => new Waiting(this.desk, this.actions)));
-  private notes = this.addChild(new Rows<Shown>(this.said.createDiv({ cls: 'crosscheck-cards' }), s => String(s.index), () => new ChangeCard(this.desk, this.actions)));
+  private notes = this.addChild(new Rows<Shown>(this.cards, s => String(s.index), () => new ChangeCard(this.desk, this.actions)));
   private run!: AgentRun;
 
   /** `team`: in the feed of all agents, where each message has its own Stop and leads to the agent's own thread. */
@@ -115,7 +118,8 @@ export class RunTurn extends Row<Turn> {
     const message = run.message || 'No record of changes.';
     this.result.setText(failed ? RUN_STATES[run.state] + '. ' + message : message);
     // Move only the outcome in reading order. Undo stays with the notes, below the reply.
-    const first = !!run.reply && (failed || run.changes.some(c => ['conflict', 'left-out', 'stopped', 'interrupted'].includes(c.state)));
+    // Never above a change that waits, or its receipt: the words would move its buttons.
+    const first = !!run.reply && !this.waits.childElementCount && (failed || run.changes.some(c => ['conflict', 'left-out', 'stopped', 'interrupted'].includes(c.state)));
     if (first && this.result.parentElement !== this.said) this.by.after(this.result);
     if (!first && this.result.parentElement !== this.bar) this.bar.prepend(this.result);
     this.bar.toggle(!first || undoable || passable);
@@ -137,7 +141,9 @@ export class RunTurn extends Row<Turn> {
     // After a question, the reply that went along is part of the message too.
     const along = source && source.reply && source.reply !== run.task ? source.reply : '';
     fill(this.task, [run.task, along], () => {
-      const text = this.task.createDiv({ cls: 'crosscheck-bubble-text', text: along ? run.task + '\n\n' + along : run.task });
+      const whole = along ? run.task + '\n\n' + along : run.task;
+      // In the feed, marks that can't be seen are shown, as in every list of tasks.
+      const text = this.task.createDiv({ cls: 'crosscheck-bubble-text', text: this.team ? markedText(whole) : whole });
       if ((run.task + along).length <= LONG) return;
       text.addClass('is-folded');
       const more = button(this.task, { text: 'Show all', cls: 'crosscheck-text', run: () => {

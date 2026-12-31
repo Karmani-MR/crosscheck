@@ -168,7 +168,8 @@ try {
   await stopBtn.waitFor({ state: 'hidden' });
   const reviewMoved = (await review.boundingBox()).y - reviewBefore;
   console.log('Review moved by:', reviewMoved);
-  assert.equal(reviewMoved, 0);
+  // Half a pixel of scroll rounding moves no button from under a pointer.
+  assert.ok(Math.abs(reviewMoved) < 1, String(reviewMoved));
   assert.ok(await review.evaluate(el => el.matches(':hover')));
   await o.shot('anchor-review');
 

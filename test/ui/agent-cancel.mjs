@@ -10,6 +10,8 @@ const box = mkdtempSync(path.join(tmpdir(), 'crosscheck-cancel-')), script = pat
 const env = { FAKE_TOOL_SCRIPT: script, XDG_STATE_HOME: box };
 const o = await open({ env, dark: theme === 'dark', size: '1200x1650' }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible');
+// An agent's thread. The team page, with its own task box, is hidden beside it.
+const main = desk.locator('.crosscheck-desk-main');
 const action = name => desk.locator('[data-action="' + name + '"]:visible');
 const runs = () => page.evaluate(() => window.desk.agents.get().runs);
 const until = async test => {
@@ -27,11 +29,19 @@ const snapshot = async () => ({ runs: await runs(), files: files() });
 async function cancel(name, checked = false) {
   const target = action(name).first(), form = name === 'run' ? 'edit' : 'new-agent';
   const before = await snapshot();
-  await desk.evaluate(el => { el.style.height = '1420px'; el.style.overflowY = 'scroll'; el.scrollTop = 0; });
+  // The team page is a chat: only its feed scrolls, and it keeps its place. Bring the button into view there.
+  const team = await desk.evaluate(el => el.classList.contains('is-team'));
+  await desk.evaluate((el, team) => {
+    if (team) el.style.height = '';
+    else { el.style.height = '1420px'; el.style.overflowY = 'scroll'; el.scrollTop = 0; }
+  }, team);
   const top = (await desk.boundingBox()).y;
   for (let i = 0; i < 2; i++) {
-    const box = await target.boundingBox();
-    await desk.evaluate((el, height) => { el.style.height = height + 'px'; }, box.y + box.height / 2 - top + 30);
+    if (team) await target.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    else {
+      const box = await target.boundingBox();
+      await desk.evaluate((el, height) => { el.style.height = height + 'px'; }, box.y + box.height / 2 - top + 30);
+    }
     await action(form).evaluate(el => el.click());
     await action('cancel').evaluate(el => el.click());
   }
@@ -46,7 +56,9 @@ async function cancel(name, checked = false) {
       // so that the guard against the second press is still what is tried.
       el.style.transform = '';
       const own = el.getBoundingClientRect(), shift = Math.min(b.x + b.width, own.right) - Math.max(b.x, own.x) < 8 ? b.x + b.width / 2 - own.x - own.width / 2 : 0;
-      if (shift) el.style.transform = `translateX(${shift}px)`;
+      // The team page does not scroll as a whole, so Cancel can't be scrolled over a button in its feed either.
+      const drop = Math.min(b.y + b.height, own.bottom) - Math.max(b.y, own.y) < 8 ? b.y + b.height / 2 - own.y - own.height / 2 : 0;
+      if (shift || drop) el.style.transform = `translate(${shift}px, ${drop}px)`;
       const c = el.getBoundingClientRect();
       const x = Math.floor((Math.max(b.x, c.x) + Math.min(b.x + b.width, c.right)) / 2);
       const y = Math.floor((Math.max(b.y, c.y) + Math.min(b.y + b.height, c.bottom)) / 2);
@@ -81,7 +93,7 @@ async function cancel(name, checked = false) {
       assert.ok(detail === 2 || held === 'true');
       assert.equal(reached, false);
       assert.deepEqual(await snapshot(), before);
-      if (name === 'run') assert.equal(await desk.locator('.crosscheck-exact-text').isVisible(), false);
+      if (name === 'run') assert.equal(await main.locator('.crosscheck-exact-text').isVisible(), false);
       if (gap === 450 && detail === 1) await o.shot('agent-cancel-' + name + '-' + theme);
       continue;
     }

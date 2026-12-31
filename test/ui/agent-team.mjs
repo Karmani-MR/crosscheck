@@ -180,9 +180,8 @@ try {
   await wait(1500);
   answer({ reply: 'Handout written.', operations: [] });
   const before = await sent();
-  await cards.locator('[data-action="send-handoff"]').click();
-  await wait(1200);
-  check(await sent() === before, 'a stale text was sent');
+  // The card says so before any press, and its Send button is gone.
+  check(await cards.locator('[data-action="send-handoff"]').isHidden(), 'a stale text can still be sent');
   check(await cards.locator('.crosscheck-error').innerText().then(t => t.length > 10), 'no reason was given for not sending');
   await shots('stale');
   await cards.locator('[data-action="renew-handoff"]').dblclick();
