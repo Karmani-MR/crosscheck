@@ -115,8 +115,6 @@ export class NoteRules {
    * permission never writes a file or calls back into the UI. */
   private denied = new Set<string>();
   private written?: string;
-  /** The stale latch came from a file that could not be read, not from one that changed. */
-  private unread = false;
   private expectedMarker?: string;
   recoveryWarning = '';
   get pendingSave() { return !!this.wanted; }
@@ -137,7 +135,6 @@ export class NoteRules {
     this.problem = '';
     this.cut = false;
     this.saved = this.wanted = undefined;
-    this.unread = false;
     this.pins.clear();
     this.expectedMarker = undefined;
     this.recoveryWarning = '';
@@ -284,14 +281,22 @@ export class NoteRules {
     }
   }
 
-  private save(change: Partial<Saved>, retry?: readonly string[], granting?: string) {
+  /** `protects`: the change only keeps an exclusion in force, like following a renamed note. */
+  private save(change: Partial<Saved>, retry?: readonly string[], granting?: string, protects = false) {
     const { saved, wanted } = this;
     if (!saved) throw new Error(this.problem || UNREADABLE);
     // A later, unrelated save also writes the pending exclusions. While pending,
     // access is already closed. Ordinary revocations need no finder to take effect.
-    if (wanted || change.excluded !== undefined || widens(saved, change)) this.host.checkQuestions?.();
+    const narrows = protects || takesAway(saved, change);
+    if (wanted || change.excluded !== undefined || widens(saved, change)) {
+      try { this.host.checkQuestions?.(); }
+      catch (error) {
+        if (!wanted && (protects || !this.currentDisk())) this.refused(narrows);
+        throw error;
+      }
+    }
     if (wanted && !this.currentRecovery()) throw new Error(STALE);
-    if (!wanted && !this.currentDisk()) throw this.refused(takesAway(saved, change));
+    if (!wanted && !this.currentDisk()) throw this.refused(narrows);
     this.checkPending(false);
     if (granting) this.denied.delete(granting);
     const next = { ...wanted ?? saved, ...change }, counts = !!wanted || Object.keys(change).some(it => !UNCOUNTED.includes(it));
@@ -340,7 +345,7 @@ export class NoteRules {
       this.problem = '';
     } catch (error) {
       // This is not a failed save to queue. Keep the other window's marker.
-      if (error === stale) throw wanted ? stale : this.refused(takesAway(saved, change));
+      if (error === stale) throw wanted ? stale : this.refused(narrows);
       if (!wanted) {
         this.pin(saved);
         this.pin(next);
@@ -425,10 +430,7 @@ export class NoteRules {
     try {
       const folder = this.host.folder(false), value = folder ? readChoices(folder) : undefined;
       if ((value === undefined ? undefined : digest(JSON.stringify(value))) === this.written && !this.host.unsaved?.get()) return true;
-    } catch (error) {
-      // An unreadable file or marker cannot authorize access.
-      if ((error as Error).message !== UNREADABLE) this.unread = true;
-    }
+    } catch { /* An unreadable file or marker cannot authorize access. */ }
     // Latch even if an old file is later put back. Permission checks never
     // write or call listeners; invalidate outstanding previews synchronously.
     this.problem = STALE;
@@ -436,15 +438,27 @@ export class NoteRules {
     return false;
   }
 
-  /** A change that only takes away must not be undone by a restart. If the file could
-   * not be read, the old choices may still be in it, so leave the recovery lock. A file
-   * that another window changed keeps that window's choices and marker. */
+  /** A change that only takes away must not be undone by a restart, so a refused one
+   * leaves the recovery lock. Except where another window's marker is there to keep, or
+   * the file holds different, valid choices. A missing or damaged file is neither. */
   private refused(takesAway: boolean) {
-    if (takesAway && this.unread) {
-      try { if (!this.host.unsaved?.get()) this.host.unsaved?.set(true); }
+    if (takesAway) {
+      let marked = false;
+      try {
+        // get() reports an unreadable marker as a lock that is there. version() throws instead.
+        this.host.unsaved?.version?.();
+        marked = !!this.host.unsaved?.get();
+      } catch { /* It may not be there, so write it. */ }
+      try { if (!marked && !this.changedOnDisk()) this.host.unsaved?.set(true); }
       catch { this.recoveryWarning = MARKER_FAILED; }
     }
     return new Error(STALE);
+  }
+  private changedOnDisk() {
+    try {
+      const folder = this.host.folder(false), value = folder ? readChoices(folder) : undefined;
+      return valid(value) && digest(JSON.stringify(value)) !== this.written;
+    } catch { return false; }
   }
 
   private matches(choices: Saved | undefined, ai: string) {
@@ -529,7 +543,7 @@ export class NoteRules {
   renamed(before: string, after: string) {
     const all = Object.entries(this.shown.removed);
     if (!all.some(([chat, paths]) => chat === before || paths.includes(before))) return;
-    this.save({ removed: Object.fromEntries(all.map(([chat, paths]) => [chat === before ? after : chat, paths.map(it => it === before ? after : it)])) });
+    this.save({ removed: Object.fromEntries(all.map(([chat, paths]) => [chat === before ? after : chat, paths.map(it => it === before ? after : it)])) }, undefined, undefined, true);
   }
 }
 
