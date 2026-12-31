@@ -72,8 +72,18 @@ for (const action of ['correct', 'giveUp', 'correct-control', 'giveUp-control', 
       assert.equal(bytes,saved.toString('base64'));
       assert.ok(records.length >= 2);
       assert.deepEqual(after,records);
+      if (draft) {
+        // A half-typed exclusion stops the press before anything is checked, so the field says what to do.
+        // Leaving the field is not a choice and says nothing new. Enter is the next step either way.
+        assert.match(await s.locator('[data-cc="notes-typed"]').innerText(), /"Extra" is not excluded yet\. Press Enter/);
+        if (action !== 'blur') await s.getByText('Press Enter in the exclusion field first, or clear it. Then try again.').waitFor();
+        await field.press('Enter');
+        await wait(450);
+        assert.equal(await field.inputValue(),'Extra');
+        assert.equal(bytes,readFileSync(file).toString('base64'));
+        assert.deepEqual(readdirSync(dir).filter(f => /^note-questions-/.test(f)).sort().map(f => [f,readFileSync(path.join(dir,f),'base64')]),records);
+      }
       assert.equal(await s.locator('[data-cc="notes-problem"]').innerText(),guidance);
-      if (draft) assert.equal(await field.inputValue(),'Extra');
       assert.equal(await page.evaluate(() => {
         const {notes} = app.plugins.plugins.crosscheck.store;
         return notes.allow('codex',false).ok && notes.permission('codex') === 'off';
