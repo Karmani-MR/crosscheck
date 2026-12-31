@@ -73,7 +73,7 @@ try {
   await page.evaluate(() => { window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.containerEl.style.width = '300px'; });
   await wait(900);
   const pick = name => team.locator('[data-action="to"]', { hasText: name }).click();
-  const task = () => team.locator('[data-field="task"]:visible'), run = team.locator('.crosscheck-composer-box [data-action="run"]:visible');
+  const task = () => team.locator('[data-field="task"]:visible'), run = team.locator('.crosscheck-composer-box [data-run]:visible');
   const exact = team.locator('.crosscheck-composer-box .crosscheck-exact-text:visible');
 
   // A task for an agent with long saved instructions: the same rule as a handoff.
@@ -148,7 +148,7 @@ try {
 
   // A handoff: long instructions of the one who gets it, a long reply, and a question.
   const turn = team.locator('.crosscheck-turn', { hasText: 'Plan Saturday.' }).first();
-  const card = team.locator('.crosscheck-handoff'), send = card.locator('[data-action="send-handoff"]'), text = card.locator('.crosscheck-handoff-text');
+  const card = team.locator('.crosscheck-handoff'), send = card.locator('[data-send]'), text = card.locator('.crosscheck-handoff-text');
   const make = async (to, question, preview = true) => {
     await turn.locator('[data-action="hand-off"]').click();
     await turn.locator('[data-action="handoff-to"]', { hasText: to }).click();
@@ -208,6 +208,73 @@ try {
   await send.click();
   await page.waitForFunction(() => window.sent.length === 3);
   await settled();
+  await wait(1500);
+
+  // A button can turn into Run or Send while it is pressed, as the rest of the text passes by. That press does
+  // nothing, however late it is let go. Neither does one made the moment after, when the words had just changed.
+  // Only the box with the text moves, so the button stays under the pointer.
+  const readAlone = field => field.evaluate(async el => {
+    for (let y = 0; y <= el.scrollHeight; y += 40) { el.scrollTop = y; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); }
+  });
+  const hits = (button, x, y) => button.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [x, y]);
+  const PRESSES = [['mouse', 100], ['mouse', 1500], ['Space', 100], ['Space', 1500], ['click', 0], ['Enter', 0]];
+  async function turnsWhilePressed(what, unread, button, field) {
+    for (const [how, held] of PRESSES) {
+      const name = `${what}: ${how}, let go after ${held} ms`, before = await sent();
+      await unread(name);
+      await field.evaluate(el => { el.scrollTop = 0; });
+      await button.scrollIntoViewIfNeeded();
+      await wait(900);
+      assert.equal(await label(button), 'Check the text', name);
+      await page.evaluate(() => { for (const n of document.querySelectorAll('.notice')) n.remove(); });
+      const at = await button.boundingBox(), x = at.x + at.width / 2, y = at.y + at.height / 2;
+      assert.ok(await hits(button, x, y), name);
+      if (how === 'mouse') { await page.mouse.move(x, y); await page.mouse.down(); }
+      if (how === 'Space' || how === 'Enter') await button.focus();
+      if (how === 'Space') await page.keyboard.down(' ');
+      await readAlone(field);
+      await wait(held);
+      assert.match(await label(button), /^(Run|Send to) /, name + ': all of it passed by');
+      assert.ok(await hits(button, x, y), name + ': the button stayed where it was pressed');
+      if (how === 'mouse') await page.mouse.up();
+      if (how === 'Space') await page.keyboard.up(' ');
+      if (how === 'click') await page.mouse.click(x, y);
+      if (how === 'Enter') await page.keyboard.press('Enter');
+      await wait(900);
+      assert.equal(await sent(), before, name + ': it sent');
+      await page.locator('.notice', { hasText: 'That press did nothing' }).first().waitFor({ timeout: 2000 });
+      console.log(name, '- nothing sent');
+    }
+  }
+  // A double click on a text that fits shows it and turns the button into Run. Its second click never runs it.
+  const settledBefore = await sent();
+  await pick('Planner');
+  await task().fill('Plan Monday.');
+  await wait(900);
+  for (const gap of [0, 90, 250]) {
+    await task().fill('Plan Monday, ' + gap + '.');
+    await wait(900);
+    await run.dblclick({ delay: gap });
+    await wait(900);
+    assert.equal(await sent(), settledBefore, 'a double click ran it, ' + gap + ' ms between');
+  }
+  await task().fill('');
+  await wait(900);
+  await pick('Reviewer');
+  await turnsWhilePressed('A task', async name => {
+    await task().fill(name);
+    await wait(900);
+    await run.click();
+    await wait(900);
+  }, run, exact);
+  await task().fill('');
+  await wait(900);
+  await turnsWhilePressed('A handoff', async name => {
+    if (await card.count()) { await card.locator('[data-action="cancel-handoff"]').click(); await wait(900); }
+    await make('Reviewer', name);
+    await send.click();
+    await wait(900);
+  }, send, text);
   assert.deepEqual(o.errors, []);
   console.log('Passed: every private line on screen before a send');
 } finally {

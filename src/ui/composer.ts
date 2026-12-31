@@ -2,7 +2,7 @@ import { Component, Notice, type TFile } from 'obsidian';
 import type { Kept } from '../context/contract';
 import { CAN_MISS } from '../app/notes-words';
 import type { Ask, ModelChoice, NoteAt, Packet, PageView, ProviderView, Recipient, Result } from '../app/store';
-import { button, fill, inFront, list, named, plural } from './dom';
+import { button, fill, inFront, list, named, plural, cancelPress } from './dom';
 import { hiddenCharacters } from '../hidden';
 import { drawHidden, hiddenPlaces, hiddenWords } from './hidden';
 import type { Host } from './host';
@@ -529,6 +529,8 @@ export class Composer extends Component {
   private lookAgain(why: string) {
     this.why = why;
     this.reading = true;
+    // The same words on the button, for another text: a press that began before does not send it.
+    for (const el of [this.send, this.notice.querySelector<HTMLButtonElement>('[data-cc="as-edited"]')]) if (el) cancelPress(el);
     window.clearTimeout(this.wake);
     this.wake = window.setTimeout(() => { this.reading = false; this.drawSend(); }, READING);
   }

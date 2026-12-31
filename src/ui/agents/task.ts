@@ -137,7 +137,8 @@ export class TaskPane extends Pane {
     const info = bar.createDiv({ cls: 'crosscheck-faint' });
     this.where = info.createDiv({ cls: 'crosscheck-fine' });
     this.warning = info.createDiv({ cls: 'crosscheck-fine', text: 'Earlier replies can quote notes you did not choose this time.' });
-    this.start = button(bar, { text: 'Check the text', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
+    this.start = button(bar, { text: 'Check the text', icon: 'play', cls: 'crosscheck-main', action: 'check-run', run: () => this.run() });
+    this.start.dataset.run = '';
     this.exact = new ExactText(box, info, this.start, () => this.desk.hold());
     const size = new ResizeObserver(() => this.exact.resized());
     size.observe(el);

@@ -15,7 +15,7 @@ const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: box 
 const o = await open({ env, dark: theme === 'dark', size: '1400x1100' }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible');
 const main = page.locator('.crosscheck-desk:visible :is(.crosscheck-desk-main, .crosscheck-team):visible');
-const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible').first();
 const taskBox = main.locator('[data-field="task"]:visible');
 const preview = main.locator('.crosscheck-exact-text');
 const start = action('run');

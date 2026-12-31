@@ -146,6 +146,24 @@ try {
     await says('The chat changed');
   });
 
+  for (const [how, held] of [['the mouse', 100], ['the mouse', 1500], ['Space', 100], ['Space', 1500]]) await test(`2. the text changes while ${how} holds Send, let go after ${held} ms: nothing is sent`, async () => {
+    await cc('question').fill('Where do they go?');
+    await clickPreview();
+    await cc('packet').waitFor();
+    await read();
+    if (how === 'Space') { await cc('send').focus(); await keys.down(' '); }
+    else {
+      const { x, y, width, height } = await cc('send').boundingBox();
+      await page.mouse.move(x + width / 2, y + height / 2);
+      await page.mouse.down();
+    }
+    await goal('UNSEEN');
+    await page.waitForFunction(() => document.querySelector('.workspace-leaf.mod-active [data-cc="packet"]').value.includes('UNSEEN'));
+    await wait(held);
+    if (how === 'Space') await keys.up(' '); else await page.mouse.up();
+    await nothingSent();
+  });
+
   await test('3. after an edited message, the next text is shown first', async () => {
     await cc('question').fill('Where do they go?');
     await clickPreview();

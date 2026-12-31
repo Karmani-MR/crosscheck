@@ -10,7 +10,7 @@ const box = mkdtempSync(path.join(tmpdir(), 'agent-overview-')), script = path.j
 const env = { FAKE_TOOL_SCRIPT: script, XDG_STATE_HOME: box };
 const o = await open({ env, dark: theme === 'dark', size: '1540x1790' }), { page } = o;
 const desk = page.locator('.crosscheck-desk');
-const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible').first();
 const press = name => action(name).click();
 const status = () => page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().runs[0], manifest.id);
 const until = async predicate => {
@@ -124,7 +124,7 @@ try {
     agents.get = () => ({ ...data, runs: data.runs.map(r => r.state === 'working' ? { ...r, activity: [...r.activity, 'Reading a note'] } : r) });
     view.draw();
     agents.get = get;
-    const run = [...view.containerEl.querySelectorAll('[data-action="run"]')].find(b => b.checkVisibility());
+    const run = [...view.containerEl.querySelectorAll('[data-run]')].find(b => b.checkVisibility());
     return run.getAttribute('aria-disabled');
   }, manifest.id), null);
   await desk.locator('[data-field="task"]:visible').fill('');

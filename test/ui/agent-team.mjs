@@ -69,7 +69,7 @@ try {
   await shots('empty');
 
   const box1 = () => team.locator('[data-field="task"]:visible');
-  const run = team.locator('.crosscheck-composer-box [data-action="run"]:visible');
+  const run = team.locator('.crosscheck-composer-box [data-run]:visible');
   // Type, attach, check the text, send: nothing goes before the second press.
   const send = async (text, note) => {
     await box1().fill(text);
@@ -169,7 +169,7 @@ try {
   await shots('handoff');
 
   // One press with "Show everything sent" never opened only opens it. A double click sends nothing either.
-  const sendButton = card => card.locator('[data-action="send-handoff"]');
+  const sendButton = card => card.locator('[data-send]');
   const everything = card => card.locator('.crosscheck-everything').evaluate(e => e.open);
   assert.equal(await everything(cards.nth(1)), false);
   assert.equal((await sendButton(cards.nth(1)).innerText()).trim(), 'Check the text');
@@ -229,7 +229,7 @@ try {
   answer({ reply: 'Handout written.', operations: [] });
   const before = await sent();
   // The card says so before any press, and its Send button is gone.
-  check(await cards.locator('[data-action="send-handoff"]').isHidden(), 'a stale text can still be sent');
+  check(await cards.locator('[data-send]').isHidden(), 'a stale text can still be sent');
   check(await cards.locator('.crosscheck-error').innerText().then(t => t.length > 10), 'no reason was given for not sending');
   await shots('stale');
   await cards.locator('[data-action="renew-handoff"]').dblclick();

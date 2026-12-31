@@ -1,13 +1,28 @@
 import { Notice } from 'obsidian';
+import { REFUSED } from '../dom';
 
 // As in chat, give the user time to read what just appeared under the pointer.
 const READING = 700;
-const REFUSED = 'That press did nothing, because this had only just changed. Look again before you press.';
-const actions = 'button:is([data-action="approve"], [data-action="leave-out"], [data-action="undo"], [data-action="undo-run"], [data-action="run"], [data-action="send-handoff"], .crosscheck-history-action, .mod-cta)';
+const actions = 'button:is([data-action="approve"], [data-action="leave-out"], [data-action="undo"], [data-action="undo-run"], [data-action="run"], [data-action="check-run"], [data-action="send-handoff"], [data-action="check-handoff"], .crosscheck-history-action, .mod-cta)';
+
+/**
+ * A button that only shows the text says so in its action too: one that is `ready` runs or sends.
+ * A button that comes to say something else is a new button: held like one, so a press meant for what it said
+ * before does nothing. Also when nothing was pressed to change it, as after a resize or a scroll.
+ */
+export function relabel(button: HTMLButtonElement, text: string, action: string, hold: () => void) {
+  button.dataset.action = action;
+  const words = button.lastElementChild!;
+  if (words.textContent === text) return;
+  words.setText(text);
+  hold();
+}
 
 /** One gesture must belong to one button on one revision, even when a different tab settles a change. */
 export class ActionGuard {
   private down?: HTMLButtonElement;
+  /** Enter or Space still down. A held Space presses at the release, long after what it was pressed for may have gone. */
+  private key?: { button: HTMLButtonElement; good: boolean };
   private wake?: number;
   private readonly held = new Set<HTMLButtonElement>();
 
@@ -22,11 +37,16 @@ export class ActionGuard {
       this.down = button && !blocked(button) ? button : undefined;
     }, true);
     root.addEventListener('pointercancel', () => { this.down = undefined; }, true);
+    root.addEventListener('keydown', e => {
+      const button = action(e);
+      if (button && (e.key === 'Enter' || e.key === ' ') && !e.repeat) this.key = { button, good: !blocked(button) };
+    }, true);
+    root.addEventListener('focusout', () => { this.key = undefined; }, true);
     root.addEventListener('click', e => {
-      const button = action(e), down = this.down;
-      this.down = undefined;
+      const button = action(e), down = this.down, key = e.detail ? undefined : this.key;
+      this.down = this.key = undefined;
       // Keyboard and screen-reader activation have no pointerdown. button() already ignores repeated Enter.
-      if (button && (blocked(button) || e.detail > 1 || (e.detail === 1 && button !== down))) {
+      if (button && (blocked(button) || e.detail > 1 || (e.detail === 1 && button !== down) || (key?.button === button && !key.good))) {
         e.preventDefault();
         e.stopImmediatePropagation();
         // The rest of a double click is no press of its own, and saying anything about it would ask for one.
@@ -59,6 +79,7 @@ export class ActionGuard {
   /** Every change of version, position or plan cancels a press in progress. Stop stays immediately available. */
   hold() {
     this.down = undefined;
+    if (this.key) this.key.good = false;
     window.clearTimeout(this.wake);
     for (const button of this.root.findAll(actions) as HTMLButtonElement[]) {
       button.setAttr('aria-disabled', 'true');

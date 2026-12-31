@@ -12,7 +12,7 @@ const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: dir 
 const o = await open({ env, dark: theme === 'dark', size: '1540x1250' }), { page } = o;
 page.setDefaultTimeout(8000);
 const desk = page.locator('.crosscheck-desk:visible');
-const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible').first();
 const main = page.locator('.crosscheck-desk:visible :is(.crosscheck-desk-main, .crosscheck-team):visible');
 const task = main.locator('[data-field="task"]:visible'), preview = main.locator('.crosscheck-exact-text');
 const start = action('run'), sent = main.locator('.crosscheck-sent');

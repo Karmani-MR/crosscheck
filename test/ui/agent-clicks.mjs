@@ -10,7 +10,7 @@ const box = mkdtempSync(path.join(tmpdir(), 'crosscheck-clicks-')), script = pat
 const env = { FAKE_TOOL_SCRIPT: script, XDG_STATE_HOME: box };
 const o = await open({ env, dark: !light, size: '1540x1790' }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible');
-const action = (name, inBox = desk) => inBox.locator('[data-action="' + name + '"]:visible');
+const action = (name, inBox = desk) => inBox.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible');
 const front = second => page.evaluate(second => {
   const { workspace } = window.app;
   workspace.setActiveLeaf(window.agentTabs[Number(second)], { focus: true });

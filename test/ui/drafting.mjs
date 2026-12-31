@@ -267,6 +267,51 @@ try {
     await pressUntilSent();
   });
 
+  /** Scrolls every line of the text past, without touching the pointer, and then goes back to where it was. */
+  const readWhileHeld = async () => {
+    const steps = await page.evaluate(() => {
+      const box = [...document.querySelectorAll('.crosscheck-describe .crosscheck-exact-text')].find(e => e.querySelector('.crosscheck-yours'));
+      const around = [box];
+      for (let e = box.parentElement; e; e = e.parentElement) if (['auto', 'scroll'].includes(getComputedStyle(e).overflowY)) around.push(e);
+      window.was = around.map(e => [e, e.scrollTop]);
+      box.scrollIntoView({ block: 'start' });
+      return Math.ceil((box.scrollHeight + box.offsetHeight) / 30);
+    });
+    for (let i = 0; i <= steps; i++) {
+      await page.evaluate(i => {
+        const [[box], ...around] = window.was;
+        box.scrollTop = i * 30;
+        // A box taller than the window is also moved past it.
+        const pane = around.find(([e]) => e.scrollHeight > e.clientHeight)?.[0];
+        if (pane && box.getBoundingClientRect().bottom > innerHeight) pane.scrollTop += 30;
+      }, i);
+      await page.waitForTimeout(20);
+    }
+    await page.evaluate(() => { for (const [e, top] of window.was) e.scrollTop = top; });
+    await page.waitForTimeout(50);
+  };
+  for (const how of ['the mouse', 'Space']) for (const held of [100, 1500]) await check(`A press on Create sends nothing that was read only while ${how} was held for ${held} ms`, async () => {
+    await start(900, 600);
+    await below();
+    await retype('Plan the trip, and the way back');
+    await rest();
+    await create().scrollIntoViewIfNeeded();
+    assert.ok(await unseen() > 0);
+    if (how === 'Space') { await create().focus(); await page.keyboard.down(' '); }
+    else {
+      const at = await create().boundingBox();
+      await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+      await page.mouse.down();
+    }
+    await readWhileHeld();
+    assert.equal(await unseen(), 0, 'all of it has passed by');
+    await page.clock.fastForward(held);
+    if (how === 'Space') await page.keyboard.up(' '); else await page.mouse.up();
+    await settled();
+    assert.deepEqual(await asks(), [], 'the press began before the text had been read');
+    await pressUntilSent();
+  });
+
   // Privacy's two probes: a marker at the end of what Crosscheck adds, far below the fold.
   const MARKER = 'ZZ-BOTTOM-MARKER';
   const probes = {

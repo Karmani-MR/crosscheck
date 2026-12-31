@@ -11,7 +11,7 @@ const script = path.join(box, 'script.json'), log = path.join(box, 'log');
 const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: box };
 const o = await open({ env, dark: theme === 'dark', size: '1450x1350' }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible');
-const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible').first();
 const notes = ['Shop/Launch.md', 'Guide/Tides.md'];
 const append = (file, text) => ({ kind: 'append', file, text });
 const run = async (task, reply, operations) => {

@@ -12,7 +12,7 @@ const o = await open({ env, dark: theme === 'dark', size: '1200x1650' }), { page
 const desk = page.locator('.crosscheck-desk:visible');
 // An agent's thread. The team page, with its own task box, is hidden beside it.
 const main = desk.locator('.crosscheck-desk-main');
-const action = name => desk.locator('[data-action="' + name + '"]:visible');
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible');
 const runs = () => page.evaluate(() => window.desk.agents.get().runs);
 const until = async test => {
   for (let i = 0; i < 100; i++) { if (await test()) return; await wait(50); }
@@ -66,7 +66,7 @@ async function cancel(name, checked = false) {
       window.hits = [];
       const capture = e => {
         const button = document.elementFromPoint(e.clientX, e.clientY)?.closest('button');
-        const hit = [button?.dataset.action, e.detail, button?.innerText, e.timeStamp, button?.getAttribute('aria-disabled'), false];
+        const hit = [button?.dataset.run === undefined ? button?.dataset.action : 'run', e.detail, button?.innerText, e.timeStamp, button?.getAttribute('aria-disabled'), false];
         window.hits.push(hit);
         // This runs after the button's own listener, unless the guard stops the press.
         button?.addEventListener('click', () => { hit[5] = true; }, { once: true });

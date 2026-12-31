@@ -13,7 +13,7 @@ const o = await open({ env, dark: theme === 'dark', size: '1200x800' }), { page 
 const desk = page.locator('.crosscheck-desk:visible');
 // An agent's thread. The team page, with its own task box, is hidden beside it.
 const main = desk.locator('.crosscheck-desk-main');
-const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible').first();
 const task = desk.locator('[data-field="task"]:visible');
 const start = action('run'), preview = main.locator('.crosscheck-exact-text');
 try {

@@ -3,6 +3,7 @@ import { Row, button, fill, list, named, plural } from '../dom';
 import { avatar, faceOf } from './avatar';
 import type { Desk } from './desk';
 import { explainMarks } from './exact';
+import { relabel } from './guard';
 import { icon, live } from './progress';
 import { Seen } from './seen';
 import type { AgentRun, Handoff } from '../../app/agents-contract';
@@ -19,7 +20,7 @@ export class HandoffCard extends Row<Handoff> {
   private body = this.el.createDiv();
   private problem = this.el.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
   private bar = this.el.createDiv({ cls: 'crosscheck-actions' });
-  private send = button(this.bar, { text: 'Send', icon: 'send-horizontal', cls: 'crosscheck-main', action: 'send-handoff', run: () => this.press() });
+  private send = button(this.bar, { text: 'Check the text', icon: 'send-horizontal', cls: 'crosscheck-main', action: 'check-handoff', run: () => this.press() });
   private again = button(this.bar, { text: 'Show the new text', action: 'renew-handoff', run: () => this.renew() });
   private drop = button(this.bar, { text: 'Don’t send', cls: 'crosscheck-quiet', action: 'cancel-handoff', run: () => {
     this.desk.agents.cancelHandoff(this.item.id);
@@ -37,6 +38,7 @@ export class HandoffCard extends Row<Handoff> {
 
   constructor(private desk: Desk) {
     super();
+    this.send.dataset.send = '';
     this.register(() => this.seen.stop());
   }
 
@@ -65,7 +67,8 @@ export class HandoffCard extends Row<Handoff> {
   }
 
   private label() {
-    this.send.lastElementChild!.setText(this.seen.done ? 'Send to ' + this.item.toAgent : 'Check the text');
+    const { done } = this.seen;
+    relabel(this.send, done ? 'Send to ' + this.item.toAgent : 'Check the text', done ? 'send-handoff' : 'check-handoff', () => this.desk.hold());
     this.hint.toggle(!this.seen.done && !!this.all?.open && !this.item.problem);
   }
 

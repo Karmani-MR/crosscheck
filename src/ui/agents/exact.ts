@@ -2,6 +2,7 @@ import { hiddenCharacters, markedText } from '../../hidden';
 import type { AgentView, EarlierMessage, Plan } from '../../app/agents-contract';
 import { button, named, onScreen, plural } from '../dom';
 import { hiddenWords } from '../hidden';
+import { relabel } from './guard';
 import { when } from './progress';
 import { Seen } from './seen';
 
@@ -150,7 +151,7 @@ export class ExactText {
 
   private label() {
     const seen = this.seen.done, open = this.toggle.getAttribute('aria-expanded') === 'true';
-    this.start.lastElementChild!.setText(seen ? 'Run ' + this.name : 'Check the text');
+    relabel(this.start, seen ? 'Run ' + this.name : 'Check the text', seen ? 'run' : 'check-run', this.hold);
     this.reminder.setText(open ? 'Scroll through the whole exact text before you run. ' : 'Check the exact text before you run. ');
     this.reminder.toggle(!!this.current && !seen);
   }

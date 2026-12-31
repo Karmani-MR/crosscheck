@@ -126,7 +126,9 @@ export class Describe extends Component {
   private onAsk?: string;
   /** A press can last longer than the pause after a change. */
   private revision = 0;
-  private down?: { id: number; revision: number; blurred?: boolean };
+  private down?: { id: number; revision: number; read?: boolean; blurred?: boolean };
+  /** The press going through now began before everything had been shown. */
+  private early = false;
   private control?: AbortController;
   private closed = false;
   private pending?: Entry;
@@ -176,7 +178,7 @@ export class Describe extends Component {
     // Words from anywhere else: nobody knows who wrote them.
     if (PARTS.some(p => words[p].trim()) && names?.form !== JSON.stringify(words)) this.blame(words, namesOf(desk.agents.folders()));
 
-    let space = -1;
+    let space: { revision: number; read: boolean } | undefined;
     // Before the button hears of it. Enter and Space come as a click too. Without the mousedown, the focus stays where it is.
     for (const type of ['mousedown', 'click'] as const) el.addEventListener(type, event => {
       const pressed = (event.target as Element).closest('button'), since = pressed && this.since.get(pressed);
@@ -218,9 +220,11 @@ export class Describe extends Component {
     const actions = el.createDiv({ cls: 'crosscheck-actions' });
     this.ask = button(actions, { text: 'Create', cls: 'crosscheck-main', action: 'ask-draft', run: () => { void this.send(); } });
     const begin = () => performance.now() - (this.since.get(this.ask) ?? -SETTLE) < SETTLE ? -1 : this.revision;
+    // Whether everything had been shown when the press began. Reading on while the button is held is not enough.
+    const read = () => this.showText.getAttribute('aria-expanded') === 'true' && !this.unshown();
     // While another button is held, pressing and releasing the left button both come as pointermove.
     const down = (e: PointerEvent) => {
-      if (e.button === 0 && (e.type === 'pointerdown' || (e.buttons & 1))) this.down = { id: e.pointerId, revision: begin() };
+      if (e.button === 0 && (e.type === 'pointerdown' || (e.buttons & 1))) this.down = { id: e.pointerId, revision: begin(), read: read() };
     };
     this.ask.addEventListener('pointerdown', down);
     this.ask.addEventListener('pointermove', down);
@@ -231,6 +235,8 @@ export class Describe extends Component {
       const valid = !e.detail || (e.detail === 1 && (!down || !('pointerId' in e) ||
         (own ? !down.blurred && down.revision === this.revision : down.blurred)));
       if (own) this.down = undefined;
+      this.early = e.detail ? !!own && !down.read : space?.read === false;
+      space = undefined;
       if (!valid) { this.again(); e.preventDefault(); e.stopImmediatePropagation(); }
     }, true);
     // Ask moves focus to the message box while Enter may still be down.
@@ -241,8 +247,8 @@ export class Describe extends Component {
       else if (enter) e.preventDefault();
     }, true);
     el.addEventListener('keyup', e => { if (e.key === 'Enter') enter = false; });
-    this.ask.addEventListener('keydown', e => { if (e.key === ' ' && !e.repeat) space = begin(); });
-    this.ask.addEventListener('keyup', e => { if (e.key === ' ' && space !== this.revision) { this.again(); e.preventDefault(); } });
+    this.ask.addEventListener('keydown', e => { if (e.key === ' ' && !e.repeat) space = { revision: begin(), read: read() }; });
+    this.ask.addEventListener('keyup', e => { if (e.key === ' ' && space?.revision !== this.revision) { this.again(); e.preventDefault(); } });
     this.mic = this.addChild(new Mic({ voice: help.voice, say: message => desk.say(message), isReading: () => false }, actions, {
       about: this, began: () => this.wrong(''), visible: () => this.mic.visible(), words: text => this.said(text),
     }));
@@ -584,7 +590,7 @@ export class Describe extends Component {
     if (changed) { this.again(); return; }
     // Nothing of his goes that has not been on screen, line by line. The fixed directions need not be.
     const open = this.showText.getAttribute('aria-expanded') === 'true';
-    if (!open || this.unshown()) {
+    if (!open || this.unshown() || this.early) {
       this.showFirst(to, plan, 'This press sent nothing. Some of what would be sent has not been on screen yet. Read the exact text below to its end, then press the button again.');
       return;
     }

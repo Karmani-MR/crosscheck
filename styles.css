@@ -710,7 +710,7 @@
 .crosscheck-clean .crosscheck-section:not(:has([data-action="review"][aria-expanded="true"])) :nth-child(1 of .crosscheck-pending:not(.crosscheck-receipt)) [data-action="review"] { background: var(--crosscheck-primary); color: var(--text-on-accent); }
 .crosscheck-desk-list :nth-child(1 of .crosscheck-pending:has([data-action="review"][aria-expanded="true"])) [data-action="approve"]:enabled:not([aria-disabled="true"]),
 .crosscheck-agent-thread :nth-child(1 of .crosscheck-turn:has([data-action="review"][aria-expanded="true"])) :nth-child(1 of .crosscheck-pending:has([data-action="review"][aria-expanded="true"])) [data-action="approve"]:enabled:not([aria-disabled="true"]) { background: var(--crosscheck-primary); color: var(--text-on-accent); }
-.crosscheck-agent-thread:has([data-action="review"][aria-expanded="true"]) .crosscheck-main[data-action="run"]:enabled { background: var(--interactive-normal); color: var(--text-normal); }
+.crosscheck-agent-thread:has([data-action="review"][aria-expanded="true"]) .crosscheck-main[data-run]:enabled { background: var(--interactive-normal); color: var(--text-normal); }
 .crosscheck-result:not(:empty) { margin-top: 24px; }
 .crosscheck-change { scroll-margin-top: 12px; }
 .crosscheck-receipt { padding: 16px; color: var(--text-muted); overflow: auto; background: var(--background-secondary); border-radius: 9px; box-sizing: border-box; }
