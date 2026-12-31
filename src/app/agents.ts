@@ -21,7 +21,10 @@ import type { Result } from './store';
 const RUN_SECONDS = 600;
 /** Agents that can work at the same time. Each is a Codex of its own. */
 export const MOST_AT_ONCE = 3;
-/** How often one piece of work can be passed from agent to agent, so that no chain goes on without end. */
+/**
+ * How often one piece of work can be passed from agent to agent, so that no chain goes on without end.
+ * It counts handoffs only: a task the user writes starts at none, also with a handed run among its earlier messages. Every step still takes a press.
+ */
 export const MOST_HANDOFFS = 3;
 const LONGEST = { name: 60, job: 300, instructions: 20000, task: 20000 };
 /** A reply is asked to be short. A longer one is kept up to here. */
@@ -334,7 +337,20 @@ export class AgentRuns implements Agents {
     const closed = source.from?.find(folder => !this.reads(agent, folder, look.folders));
     if (closed) return `${cannot} ${agent.name} may not read ${folderLabel(safePath(closed.path))}, and the reply can draw on it.`;
     const { problem } = this.outcome(agent, source, look);
-    return problem && `${cannot} ${problem}`;
+    if (problem) return `${cannot} ${problem}`;
+    // Words travel on, also as earlier messages of a task the user wrote. So everything it goes back to counts.
+    return [...this.lineage([source.id])].some(id => this.out(id)) ? `${cannot} a message it goes back to is kept out or gone.` : '';
+  }
+
+  private out(id: string) {
+    const run = this.runs.find(r => r.id === id);
+    return !run || keptOut(run);
+  }
+
+  /** Whether a handoff is anywhere behind this run, and something behind it is kept out or gone. */
+  private brokenChain(id: string) {
+    const chain = [...this.lineage([id])];
+    return chain.some(at => this.runs.find(r => r.id === at)?.handoff) && chain.some(at => this.out(at));
   }
 
   run(plan: Plan): Result<string> {
@@ -378,7 +394,7 @@ export class AgentRuns implements Agents {
     if (!gate.takeAdditions(job.preview)) return no('Check the left-out notes again.');
     const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '', from, notes,
       sent: job.preview.files.map(({ path, text }) => ({ path, print: fingerprint(text) })), took,
-      ...job.passed && { handoff: { run: job.passed.run, step: this.step(this.runs.find(r => r.id === job.passed!.run)!) } } };
+      ...job.passed && { handoff: { run: job.passed.run, step: this.step(this.runs.find(r => r.id === job.passed!.run)!), ...job.passed.question && { own: true } } } };
     try { log.ready(); log.save([...this.runs, run]); }
     catch (error) { return no(`The run could not be recorded, so it was not started. ${why(error)}`); }
     this.runs = [...this.runs, run];
@@ -394,7 +410,7 @@ export class AgentRuns implements Agents {
    * At Run: whether everything is still as it was on screen, with every note read again and every permission asked again. What it reads is watched from here on.
    * Gives the earlier messages, or nothing if something changed. It can also throw.
    */
-  private recheck(job: Job, gate: FileGate, watched: Watched) {
+  private recheck(job: Job, gate: FileGate, watched?: Watched) {
     const { agent, task, text, preview, earlier: ids, addBack, memory, passed } = job;
     const source = passed && this.runs.find(r => r.id === passed.run);
     /** What the earlier messages draw on, and the passed reply too. Nothing if that reply may not go now. */
@@ -431,11 +447,10 @@ export class AgentRuns implements Agents {
 
   private lastChecks(job: Job, gate: FileGate, watched: Watched, gone: Set<string>, run: SavedRun): LastCheck[] {
     const { agent } = job, folders = new Map<string, string>(), since = changedSince(job);
-    const out = (id: string) => { const run = this.runs.find(r => r.id === id); return !run || keptOut(run); };
     return [
       () => gate === this.gate && this.allowed(agent) || `${CHANGED} Look at the text again.`,
       // A note that is back was never asked about, and could not be watched.
-      () => !run.took!.some(out) && !(run.handoff && out(run.handoff.run)) && run.from!.every(folder => this.reads(agent, folder, folders)) && [...gone].every(path => gate.absent(agent.grants, path)) || since,
+      () => !run.took!.some(id => this.out(id)) && !this.brokenChain(run.id) && run.from!.every(folder => this.reads(agent, folder, folders)) && [...gone].every(path => gate.absent(agent.grants, path)) || since,
       // What the watch says stays out of the record: it could tell what was found in a note.
       () => watched.changed(gone) === undefined || since,
       // A memory forgotten, paused or changed since Run.
@@ -676,7 +691,7 @@ export class AgentRuns implements Agents {
   private mayNotGo(agent: Agent, run: SavedRun, look: Look): string {
     if (this.live.has(run.id)) return 'this run is still working.';
     if (keptOut(run)) return 'you keep this message out.';
-    if (run.handoff && [...this.lineage([run.id])].some(id => { const before = this.runs.find(r => r.id === id); return !before || keptOut(before); })) return 'a message it goes back to is kept out or gone.';
+    if (this.brokenChain(run.id)) return 'a message it goes back to is kept out or gone.';
     if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
     const closed = run.from.find(folder => !this.reads(agent, folder, look.folders));
     if (closed) return `the agent may no longer read ${folderLabel(safePath(closed.path))}.`;
@@ -746,11 +761,12 @@ export class AgentRuns implements Agents {
   /** One run in words: Crosscheck's own record first, so nothing in a reply can pass for it. No text of a note, and no path. */
   private retell(run: SavedRun) {
     const { state, noteChanges } = this.show(run), entries = this.receipts.get(run.id)?.entries ?? [], cuts: string[] = [], notes = new Set<string>();
-    const part = (name: string, text: string, length = text.length) => {
+    const part = (name: string, text: string, length = text.length, noun = name.toLowerCase()) => {
       const kept = cut(text, EARLIER.part);
-      if (kept === text) return `${name}:\n${text}`;
-      const size = `${EARLIER.part.toLocaleString('en')} of ${length.toLocaleString('en')} characters`;
-      cuts.push(`Of its ${name.toLowerCase()}, only the first ${size} are included.`);
+      // It can have been cut before, when it was kept or passed on.
+      if (kept === text && length === text.length) return `${name}:\n${text}`;
+      const size = `${kept.length === text.length ? text.length.toLocaleString('en') : EARLIER.part.toLocaleString('en')} of ${length.toLocaleString('en')} characters`;
+      cuts.push(`Of its ${noun}, only the first ${size} are included.`);
       return `${name}:\n${kept}\n[Cut here. Only the first ${size} are included.]`;
     };
     const lines = entries.map(entry => {
@@ -761,7 +777,10 @@ export class AgentRuns implements Agents {
     });
     const changes = lines.length ? `Changes, from the record:\n${lines.join('\n')}` : noteChanges === 'none' ? 'No notes were changed.' : 'There is no record of its changes.';
     if (lost(run)) cuts.push('The reply could not be read, so it is not included.');
-    const task = part('Task', run.task), reply = run.reply ? part('Reply', run.reply, run.replyLength) : lost(run) ? 'The reply could not be read.' : 'There was no reply.';
+    // Words of another agent are never shown as a task the user wrote.
+    const passer = run.handoff && this.passedBy(run.handoff.run), others = run.handoff && !run.handoff.own;
+    const task = others ? part(`Message from another agent, ${passer?.agent ?? 'Unknown agent'}, which the user passed on`, run.task, passer?.replyLength ?? run.task.length, 'message from another agent')
+      : part('Task', run.task), reply = run.reply ? part('Reply', run.reply, run.replyLength) : lost(run) ? 'The reply could not be read.' : 'There was no reply.';
     const body = [`How it ended: ${ENDED[state]}`, changes, task, reply].join('\n\n');
     return { body, reply: run.reply ? body.length - reply.length + 'Reply:\n'.length : body.length, notes: [...notes], cuts };
   }
@@ -865,8 +884,20 @@ export class AgentRuns implements Agents {
 
   private showWaiting({ id, madeAt, from, to, question, step, plan, problem }: Waiting) {
     const source = this.runs.find(r => r.id === from)!;
-    return { id, madeAt, from, fromAgentId: source.agentId, fromAgent: source.agent, to, toAgent: this.agent(to)!.name, question, step, plan, problem };
+    return { id, madeAt, from, fromAgentId: source.agentId, fromAgent: source.agent, to, toAgent: this.agent(to)!.name, question, step, plan, problem: problem || this.stale(plan, from) };
   }
+
+  /** Why a waiting plan would be refused now: the checks of a press, with nothing watched or sent. */
+  private stale(plan: Plan, from: string) {
+    const job = this.plans.get(plan), { gate } = this;
+    if (!job || !gate) return '';
+    try {
+      return this.mayNotPass(job.agent, this.runs.find(r => r.id === from), this.look(job.agent, undefined, [from]))
+        || (this.allowed(job.agent) && this.recheck(job, gate) ? '' : changedSince(job));
+    } catch { return changedSince(job); }
+  }
+
+  private passedBy(id: string) { return this.runs.find(r => r.id === id); }
 
   private show(run: SavedRun): AgentRun {
     const active = this.live.get(run.id);
@@ -888,7 +919,7 @@ export class AgentRuns implements Agents {
         lost(run) ? 'The reply could not be read.' : run.replyLength && `The reply had ${run.replyLength.toLocaleString('en')} characters, so only its beginning was kept.`,
       ].filter(Boolean).join(' '),
       reply: active ? '' : run.reply ?? '', noteChanges, leftOut: keptOut(run), took: [...run.took ?? []],
-      handoff: run.handoff ? { ...run.handoff, agent: this.runs.find(r => r.id === run.handoff!.run)?.agent ?? 'Unknown agent' } : null,
+      handoff: run.handoff ? { run: run.handoff.run, step: run.handoff.step, agent: this.passedBy(run.handoff.run)?.agent ?? 'Unknown agent' } : null,
       activity: active?.activity ?? '', stopping: active?.control.signal.aborted ?? false, written: [...active?.written ?? []],
       version: receipt ? versionOf(receipt) : '', changes: entries.map(changeOf), noApproval: this.noApproval(run),
     };
@@ -896,7 +927,9 @@ export class AgentRuns implements Agents {
 }
 
 /** How a passed reply goes into the text: as information beside a question, or as the task itself. */
-const passedOn = (source: SavedRun, { question }: { question: string }) => ({ from: source.agent, ...question && { reply: source.reply! } });
+const passedOn = (source: SavedRun, { question }: { question: string }) => ({ from: source.agent, ...question && { reply: source.reply! },
+  // The AI that gets it, and the user who approves it, have to see that this is not the whole of it.
+  ...source.replyLength && { note: `\n[Cut here. Only the first ${source.reply!.length.toLocaleString('en')} of ${source.replyLength.toLocaleString('en')} characters are included.]` } });
 
 /** Kept for each receipt, as a long history is shown again several times a second. The gate gives a new object after every change. */
 const versions = new WeakMap<Receipt, string>();
