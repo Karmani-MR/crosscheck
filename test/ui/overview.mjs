@@ -113,10 +113,39 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'task');
   await desk.locator('[data-field="task"]:visible').fill('List the bookings.');
   await action('show-text').waitFor();
-  assert.equal(await action('run').isDisabled(), true);
+  // Two others at work leave room for this one, also after typing.
+  await until(async () => await action('run').isEnabled());
+  // What a working agent reports moves and changes no action here, so Run does not start waiting again.
+  assert.equal(await page.evaluate(id => {
+    const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view;
+    const agents = window.app.plugins.plugins[id].store.agents, get = agents.get, data = agents.get();
+    agents.get = () => ({ ...data, runs: data.runs.map(r => r.state === 'working' ? { ...r, activity: [...r.activity, 'Reading a note'] } : r) });
+    view.draw();
+    agents.get = get;
+    const run = [...view.containerEl.querySelectorAll('[data-action="run"]')].find(b => b.checkVisibility());
+    return run.getAttribute('aria-disabled');
+  }, manifest.id), null);
   await desk.locator('[data-field="task"]:visible').fill('');
   await press('back');
   assert.equal(await live.count(), 2);
+  // Another run ends, and the Editor's row slides up to where its Stop was. A press right then stops nothing.
+  await wait(800);
+  await page.evaluate(id => {
+    const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view;
+    const agents = window.app.plugins.plugins[id].store.agents, get = agents.get, data = agents.get();
+    agents.get = () => ({ ...data, runs: data.runs.map(r => r.task.startsWith('Plan a sunset') ? { ...r, state: 'done' } : r) });
+    view.draw();
+    window.restoreRuns = () => { agents.get = get; };
+  }, manifest.id);
+  assert.equal(await live.count(), 1);
+  await live.locator('[data-action="stop"]').click();
+  await page.evaluate(() => window.restoreRuns());
+  await wait(300);
+  assert.equal(await page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().runs.find(r => r.task === 'Draft a welcome note.').state, manifest.id), 'working');
+  assert.match((await page.locator('.crosscheck-live').allTextContents()).join(), /nothing was stopped/);
+  await page.evaluate(() => window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.draw());
+  // The list waits a moment after any press before it redraws, and its rows then count as moved.
+  await wait(1400);
   await person('Editor').locator('[data-action="stop-agent"]').click();
   await until(async () => await live.count() === 1);
   // Stopped for now; what still waits from an earlier run of this agent matters more.

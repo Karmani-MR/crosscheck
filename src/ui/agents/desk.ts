@@ -37,6 +37,10 @@ export interface Desk {
   say(message: string): void;
   /** An action has appeared or moved. */
   hold(): void;
+  /** Runs `work`, and holds only if it moved or changed an action, or `changed` then says so. */
+  steady(work: () => void, changed?: () => boolean): void;
+  /** Draws what there is now, and holds only if that moved or changed an action. */
+  redraw(): void;
 }
 
 /** One place. It stays while another is shown, so nothing typed or ticked is lost. */

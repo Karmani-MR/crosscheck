@@ -25,6 +25,8 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   private from?: HTMLElement;
   private scroll = 0;
   private running: string[] = [];
+  /** What the actions on screen stand for: a press begun for one state must not count for another. */
+  private stands = '';
 
   constructor(leaf: WorkspaceLeaf, readonly agents: Agents, readonly drafts: AgentDrafts, readonly models: Desk['models'], private chats: () => void, readonly help?: Desk['help']) { super(leaf); }
   getViewType() { return AGENTS_VIEW; }
@@ -50,6 +52,8 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
 
   say(message: string) { this.status.setText(message); }
   hold() { this.guard.hold(); }
+  steady(work: () => void, changed = () => false) { this.guard.steady(work, changed); }
+  redraw() { this.draw(); }
 
   go(place?: Place) {
     const target = place?.kind === 'run' ? place.id : undefined;
@@ -78,6 +82,15 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   }
 
   private draw() {
+    // Not the activity, the clock or the notes written so far: those change all the time while an agent works.
+    this.steady(() => this.paint(), () => {
+      const { on, agents, runs, most } = this.agents.get(), before = this.stands;
+      this.stands = JSON.stringify([on, this.place, agents, most, runs.map(r => [r.id, r.state, r.version, r.leftOut])]);
+      return this.stands !== before;
+    });
+  }
+
+  private paint() {
     const view = this.agents.get();
     this.offScreen.toggle(!view.on);
     this.frame.toggle(view.on);
@@ -94,7 +107,6 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     const problems = [view.problem, ...view.historyProblems].filter(Boolean);
     fill(this.problems, problems, () => { for (const text of problems) this.problems.createDiv({ cls: 'crosscheck-error crosscheck-desk-problem', text }); });
     this.arrange(view);
-    this.hold();
     if (over.length) this.say(over.map(r => `${r.agent}: ${RUN_STATES[r.state]}. ${r.message}`).join(' '));
   }
 

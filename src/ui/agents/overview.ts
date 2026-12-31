@@ -6,6 +6,9 @@ import { BLOCKED, Progress, RUN_STATES, badge, type Badge, icon, live, owner, ru
 import { RunActions, lock } from './run-actions';
 import { ChangeCard, labelOf, pathOf, receipt, type Shown } from './review';
 
+/** The Stop of a row, which can move to where the Stop of another row was. Turning agents off is in the settings and never waits. */
+const STOPS = 'button:is([data-action="stop"], [data-action="stop-agent"])', JUST_MOVED = 700;
+
 interface Past { run: AgentRun; blocked: boolean; space?: never }
 const summary = (run: AgentRun) => run.message.replace(/(?:It|Each) says why below\./g, 'Open the run to see why.');
 
@@ -49,6 +52,8 @@ export class Overview extends Pane {
   private release?: () => void;
   private settle?: number;
   private pending = false;
+  private places?: Map<Element, { x: number; y: number }>;
+  private moved = new WeakMap<Element, number>();
 
   constructor(desk: Desk, chats: () => void) {
     super(desk);
@@ -56,6 +61,14 @@ export class Overview extends Pane {
     // Even a disabled Undo can be under the pointer when a run ends.
     this.el.addEventListener('pointerdown', () => this.pressed(), true);
     this.el.addEventListener('click', event => {
+      const stop = (event.target as Element).closest<HTMLButtonElement>(STOPS);
+      // Another row can have slid under the pointer just as he pressed. A key press stays with the row that has the focus.
+      if (stop && event.detail && performance.now() - (this.moved.get(stop) ?? -JUST_MOVED) < JUST_MOVED) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        desk.say('The list just moved, so nothing was stopped. Press Stop again.');
+        return;
+      }
       if ((event.target as Element).closest('button')) this.waitForReading();
     }, true);
     this.register(() => this.pause());
@@ -102,8 +115,23 @@ export class Overview extends Pane {
     window.clearTimeout(this.settle);
     this.settle = undefined;
     this.pending = false;
+    this.places = undefined;
     this.lines.set([]);
     this.actions.cards.clear();
+  }
+
+  /** Notes which Stop buttons of rows are in another place than at the last draw, or new there. Not on the first draw of the list. */
+  private watchStops() {
+    if (!this.el.isShown()) { this.places = undefined; return; }
+    // From the top of the list, so that scrolling is not taken for a row that moved.
+    const top = (this.el.parentElement ?? this.el).getBoundingClientRect(), now = new Map<Element, { x: number; y: number }>();
+    for (const stop of this.el.findAll(STOPS).filter(b => b.isShown())) {
+      const box = stop.getBoundingClientRect(), at = { x: box.x - top.x, y: box.y - top.y }, was = this.places?.get(stop);
+      // A few points, as when the clock beside it grows a digit, leave it the same target.
+      if (this.places && (!was || Math.abs(was.x - at.x) > 8 || Math.abs(was.y - at.y) > 8)) this.moved.set(stop, performance.now());
+      now.set(stop, at);
+    }
+    this.places = now;
   }
 
   private pressed() {
@@ -128,8 +156,7 @@ export class Overview extends Pane {
       this.settle = undefined;
       if (!this.pending || this.release) return;
       this.pending = false;
-      this.draw(this.desk.agents.get());
-      this.desk.hold();
+      this.desk.redraw();
     }, 500);
   }
 
@@ -209,6 +236,7 @@ export class Overview extends Pane {
     this.archive.show(past.length);
     this.past.set(past);
     restore?.();
+    this.watchStops();
     return true;
   }
 }

@@ -44,6 +44,8 @@ export class TaskPane extends Pane {
   /** Consent is local to this task and this open tab. Never save it with the draft. */
   private addBack: { run: string; changed: string }[] = [];
   private plan?: Plan;
+  /** The text the last check came to. Another one must be read before it can be run. */
+  private planned?: string;
   private added: Review[] = [];
   private problem = '';
   private timer = 0;
@@ -114,7 +116,7 @@ export class TaskPane extends Pane {
     this.agent = agent;
     fill(this.tools, agent, () => this.drawTools(agent));
     this.where.setText(where + ' · Codex, ' + (agent.model || 'default model'));
-    const working = runs.filter(live), own = working.find(r => r.agentId === this.id), full = working.length >= most;
+    const { working, own, full } = this.others(runs, most);
     fill(this.busy, [working.map(r => r.id), own?.id, full], () => {
       if (!working.length) return;
       this.busy.createSpan({ text: own ? own.agent + ' is working. You can prepare its next task, and run it when this run ends.'
@@ -132,6 +134,12 @@ export class TaskPane extends Pane {
     }
     this.start.disabled = !!own || full || !this.plan;
     return true;
+  }
+
+  /** The runs going on, and whether they stop this agent from starting one. The same for every place that sets Run. */
+  private others(runs: AgentRun[], most: number) {
+    const working = runs.filter(live);
+    return { working, own: working.find(r => r.agentId === this.id), full: working.length >= most };
   }
 
   shown() { this.refresh(); }
@@ -265,9 +273,15 @@ export class TaskPane extends Pane {
   private refresh() {
     const { notes, chosen } = this, top = notes.scrollTop, held = notes.doc.activeElement as HTMLElement | null;
     const add = held?.dataset.note, remove = held?.closest<HTMLElement>('[data-chosen]')?.dataset.chosen;
-    this.prepare();
-    this.drawNotes();
-    notes.scrollTop = top;
+    this.desk.steady(() => {
+      this.prepare();
+      this.drawNotes();
+      notes.scrollTop = top;
+    }, () => {
+      const changed = this.plan?.text !== this.planned;
+      this.planned = this.plan?.text;
+      return changed && this.el.isShown();
+    });
     // Restore only a button that this refresh removed, never another tab's focus.
     if (!held || held.isConnected || notes.doc.activeElement !== notes.doc.body) return;
     if (add) (notes.findAll('button').find(b => b.dataset.note === add) ?? this.search).focus({ preventScroll: true });
@@ -309,8 +323,8 @@ export class TaskPane extends Pane {
     const made = this.desk.agents.prepare({ agent: this.id, task, notes, earlier, addBack: this.addBack, added: this.added });
     this.plan = made.ok ? made.value : undefined;
     this.problem = made.ok ? '' : made.message;
-    const { plan, problem } = this, { adds, runs } = this.desk.agents.get();
-    this.start.disabled = !plan || runs.some(live);
+    const { plan, problem } = this, { adds, runs, most } = this.desk.agents.get(), { own, full } = this.others(runs, most);
+    this.start.disabled = !!own || full || !plan;
     // An added reply may be waiting for room. Never renew consent when the note changes again.
     this.addBack = this.addBack.filter(added => plan?.earlier.some(e => e.run === added.run && (!e.changed || e.changed === added.changed)));
     this.warning.toggle(!!plan?.earlier.some(e => e.reply));
@@ -346,7 +360,6 @@ export class TaskPane extends Pane {
         changes.length ? 'It can do this without asking first. Moves, deletions, removed lines and anything unclear wait for you.' : 'It cannot make new notes.');
     });
     this.exact.draw(plan, this.agent!, task, notes);
-    if (this.el.isShown()) this.desk.hold();
     this.behind.check();
   }
 

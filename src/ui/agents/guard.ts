@@ -26,6 +26,23 @@ export class ActionGuard {
     }, true);
   }
 
+  /** Runs `work`, and holds only if it moved, renamed or replaced a control, or `changed` says that what a press would do is different.
+   * What an agent reports while it works changes neither, so it must not keep Run waiting. */
+  steady(work: () => void, changed: () => boolean) {
+    const before = this.seen();
+    work();
+    const after = this.seen(), other = changed();
+    if (other || before.size !== after.size || [...after].some(([button, at]) => before.get(button) !== at)) this.hold();
+  }
+
+  /** Where each guarded control is on screen, and what it says. */
+  private seen() {
+    return new Map(this.root.findAll(actions).filter(button => button.isShown()).map(button => {
+      const { x, y, width } = button.getBoundingClientRect();
+      return [button, [Math.round(x), Math.round(y), Math.round(width), button.textContent].join()];
+    }));
+  }
+
   /** Every change of version, position or plan cancels a press in progress. Stop stays immediately available. */
   hold() {
     this.down = undefined;
