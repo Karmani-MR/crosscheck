@@ -337,20 +337,18 @@ export class AgentRuns implements Agents {
     const closed = source.from?.find(folder => !this.reads(agent, folder, look.folders));
     if (closed) return `${cannot} ${agent.name} may not read ${folderLabel(safePath(closed.path))}, and the reply can draw on it.`;
     const { problem } = this.outcome(agent, source, look);
-    if (problem) return `${cannot} ${problem}`;
-    // Words travel on, also as earlier messages of a task the user wrote. So everything it goes back to counts.
-    return [...this.lineage([source.id])].some(id => this.out(id)) ? `${cannot} a message it goes back to is kept out or gone.` : '';
+    return problem && `${cannot} ${problem}`;
   }
 
-  private out(id: string) {
-    const run = this.runs.find(r => r.id === id);
-    return !run || keptOut(run);
-  }
-
-  /** Whether a handoff is anywhere behind this run, and something behind it is kept out or gone. */
-  private brokenChain(id: string) {
-    const chain = [...this.lineage([id])];
-    return chain.some(at => this.runs.find(r => r.id === at)?.handoff) && chain.some(at => this.out(at));
+  /** Why a run can't be used for what went into it: a message behind it, at any distance, is kept out or gone. Empty if none is. */
+  private behindKeptOut(id: string) {
+    for (const at of this.lineage([id])) {
+      if (at === id) continue;
+      const before = this.runs.find(r => r.id === at);
+      if (!before) return 'it draws on a message that is not in the list of runs any more.';
+      if (keptOut(before)) return 'it draws on a message you keep out.';
+    }
+    return '';
   }
 
   run(plan: Plan): Result<string> {
@@ -450,7 +448,7 @@ export class AgentRuns implements Agents {
     return [
       () => gate === this.gate && this.allowed(agent) || `${CHANGED} Look at the text again.`,
       // A note that is back was never asked about, and could not be watched.
-      () => !run.took!.some(id => this.out(id)) && !this.brokenChain(run.id) && run.from!.every(folder => this.reads(agent, folder, folders)) && [...gone].every(path => gate.absent(agent.grants, path)) || since,
+      () => !this.behindKeptOut(run.id) && run.from!.every(folder => this.reads(agent, folder, folders)) && [...gone].every(path => gate.absent(agent.grants, path)) || since,
       // What the watch says stays out of the record: it could tell what was found in a note.
       () => watched.changed(gone) === undefined || since,
       // A memory forgotten, paused or changed since Run.
@@ -691,7 +689,9 @@ export class AgentRuns implements Agents {
   private mayNotGo(agent: Agent, run: SavedRun, look: Look): string {
     if (this.live.has(run.id)) return 'this run is still working.';
     if (keptOut(run)) return 'you keep this message out.';
-    if (this.brokenChain(run.id)) return 'a message it goes back to is kept out or gone.';
+    // Its words can repeat what went into it, so keeping a message out holds for all that came of it.
+    const behind = this.behindKeptOut(run.id);
+    if (behind) return behind;
     if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
     const closed = run.from.find(folder => !this.reads(agent, folder, look.folders));
     if (closed) return `the agent may no longer read ${folderLabel(safePath(closed.path))}.`;

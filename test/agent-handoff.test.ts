@@ -142,7 +142,7 @@ gated('A message the user keeps out is not passed on, nor what came of it', asyn
   value(s.agents.keepOut(s.from, true));
   refused(s.agents.run(s.waiting(id).plan), /changed/);
   refused(s.agents.handoff({ from: s.from, to: b! }), /you keep this message out/);
-  refused(s.agents.handoff({ from: next, to: c! }), /goes back to is kept out/);
+  refused(s.agents.handoff({ from: next, to: c! }), /draws on a message you keep out/);
   assert.equal(s.sent(), 2);
 });
 
@@ -235,7 +235,7 @@ for (const handed of [true, false]) {
       await s.seen('d'); s.answer('d', says('Still copied.')); await s.done(last);
     }
     value(s.agents.keepOut(s.from, true));
-    refused(s.agents.handoff({ from: last, to: c! }), /goes back to is kept out or gone/);
+    refused(s.agents.handoff({ from: last, to: c! }), /draws on a message you keep out/);
     if (handed) assert.deepEqual(s.agents.latest(b!), []);
   });
 }
