@@ -188,6 +188,9 @@ export class VaultNotes implements Notes {
 
   async correct(shown: Question): Promise<Result<boolean>> {
     if (this.shared?.needsRestart()) return { ok: false, message: RESTART };
+    // A refused answer takes nothing away either: the question stays, and no notes are used while it does.
+    const current = attempt(() => this.rules.checkAnswer());
+    if (!current.ok) return current;
     const { entry, now, unknown } = shown, { excluded } = this.rules.choice, places = now.filter(it => it !== entry);
     // Something may have gone where Crosscheck cannot tell, or the entry comes from another plugin's setting. Then the old one stays.
     const keeps = unknown || !excluded.includes(entry), next = keeps ? [...excluded, ...places] : excluded.flatMap(it => it === entry ? now : [it]);

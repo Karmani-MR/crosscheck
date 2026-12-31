@@ -88,7 +88,7 @@ test('a saved rename keeps both names out, and a save does not empty the record'
   first.renamed('Shop/Left.md', 'Shop/Moved.md');
   // An older file may come back under the old name, so what was left out stays left out under both.
   assert.deepEqual(first.removed('Chats/Chat.md'), ['Shop/Moved.md', 'Shop/Left.md']);
-  assert.deepEqual((state.moves as unknown[]).at(-1), ['Shop/Left.md', 'Shop/Moved.md']);
+  assert.deepEqual((state.moves as unknown[]).at(-1), { removed: { 'Chats/Chat.md': ['Shop/Moved.md'] } });
 });
 
 test('another window that saves does not settle a rename that it does not follow', () => {
