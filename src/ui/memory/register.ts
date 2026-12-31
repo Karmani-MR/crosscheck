@@ -10,6 +10,7 @@ import { fingerprint, memoryLocked, sameTarget, targetFrom, type RecipientLike }
 import { defaultsOffer, itself, notesUsable, memorySwitch, memoryState, settingsNow, DEFAULT_MARK, type Binding, switchSaver, type SwitchValue } from '../../memory/settings';
 import { setupModel } from '../../context/locked';
 import { liveDefault } from '../../app/note-defaults';
+import { memoryPrograms } from './programs';
 import type { Result } from '../../app/store';
 import type { Target } from '../../memory/perplexity';
 import { rememberSelection, writeMemory, type Card } from '../../memory/screens';
@@ -82,10 +83,19 @@ export interface MemoryDefaults { setupOffer(): string | undefined; enableDefaul
  * What memory binds to. Only a one-way fingerprint is saved, never a path, address or name. `print`: the AI's program and address as saved now (an on is kept only for the same one). `defaultOk`: the fresh
  * default only for a plain built-in Codex or Claude, as notes' own setup default checks it (no program of his own, no router model).
  */
-export function memoryBinding(store: LiveStore, recipientNow: (ai: string) => RecipientLike | undefined, about: (ai: string) => unknown): Binding {
+export function memoryBinding(store: LiveStore, recipientNow: (ai: string) => RecipientLike | undefined, about: (ai: string) => unknown, programs?: ReturnType<typeof memoryPrograms>): Binding {
+  /** Only who the AI is: not whether it may get notes, so a notes change never turns his memory off. */
+  const who = (ai: string) => { const a = about(ai) as { address?: unknown; program?: unknown } | undefined; return a ? { address: a.address ?? null, program: a.program ?? null } : null; };
+  const print = (ai: string) => { try { const r = recipientNow(ai) as (RecipientLike & { own?: unknown }) | undefined; if (!r || r.provider !== ai) return undefined; return fingerprint(JSON.stringify(['memory-binding', r.provider, r.file ?? null, r.resolvedFile ?? null, r.moved ?? null, r.own ?? null, who(ai)])); } catch { return undefined; } };
   return {
-    print: ai => { try { const r = recipientNow(ai) as (RecipientLike & { own?: unknown }) | undefined; if (!r || r.provider !== ai) return undefined; return fingerprint(JSON.stringify(['memory-binding', r.provider, r.file ?? null, r.resolvedFile ?? null, r.moved ?? null, r.own ?? null, about(ai) ?? null])); } catch { return undefined; } },
+    print,
     defaultOk: ai => { try { return liveDefault(store as never, ai, false) !== undefined && (recipientNow(ai) as { file?: unknown } | undefined)?.file === ''; } catch { return false; } },
+    program: ai => {
+      try {
+        const r = recipientNow(ai), now = typeof r?.resolvedFile === 'string' && r.resolvedFile ? r.resolvedFile : typeof r?.file === 'string' ? r.file : '', p = print(ai);
+        return now && p ? { was: programs?.was(ai), now, print: p } : undefined;
+      } catch { return undefined; }
+    },
   };
 }
 
@@ -116,7 +126,10 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       // The recipient as saved now, read fresh from this computer's preferences on every call, never kept from when this window opened.
       const recipientNow = (ai: string) => { try { return store.recipient({ provider: ai, model: '' }) as RecipientLike | undefined; } catch { return undefined; } };
       const current = (ai: string) => targetFrom(ai, recipientNow(ai));
-      const binding = memoryBinding(store, recipientNow, about);
+      const programs = base ? memoryPrograms(base) : undefined;
+      const binding = memoryBinding(store, recipientNow, about, programs);
+      /** Locally, the program he allowed now; only to show "was" later. */
+      const remember = (ai: string) => { const n = binding.program?.(ai)?.now; if (n) programs?.remember(ai, n); };
       const saver = switchSaver(text => priv.write(SETTINGS, text), settingsNowRead, undefined, binding.print);
       // A fresh profile is kept fresh across restarts: its defaults are written once, now, unless a file came meanwhile (the saver reads it first and keeps it).
       if (fresh) await saver.change(saved => saved).catch(() => { /* this session still has the defaults; next start is all off */ });
@@ -157,7 +170,9 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
       (store as LiveStore & { revokeOwnMemory?: (id: string) => Promise<boolean> }).revokeOwnMemory = async (id: string) => {
         try { await saver.set(id, false); await after(); return saver.get().memoryOn[id] === false; } catch { return false; }
       };
-      const save = (ai: string, value: SwitchValue) => saver.set(ai, value).then(after);
+      const save = (ai: string, value: SwitchValue) => saver.set(ai, value).then(() => { if (value === true) remember(ai); }).then(after);
+      // His one click after a program change: this AI only, for exactly the program he was shown, checked again in the queue.
+      binding.allow = (ai: string, shown: string) => saver.rebind(ai, shown).then(() => remember(ai)).then(after);
       const accept = (t: Target) => saver.accept(t, () => sameTarget(t, current(t.provider))).then(after);
       // For the vault lead's one "Turn on" in New chat: an existing profile where Codex or Claude was never chosen.
       const locked = (ai: string) => { try { return memoryLocked(ai, itself(about(ai)), saver.get(), undefined, current); } catch { return true; } };
@@ -180,6 +195,7 @@ export function registerMemory(plugin: Plugin, store: LiveStore) {
               }
               return { ...saved, memoryOn, bound };
             });
+            for (const ai of ['codex', 'claude']) if (saver.get().bound?.[ai]) remember(ai);
             await after();
             return { ok: true, value: undefined };
           } catch (e) { return { ok: false, message: e instanceof Error && e.message === STALE_OFFER ? STALE_OFFER : 'Memory could not be turned on, so nothing changed.' }; }

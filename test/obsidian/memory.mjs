@@ -391,6 +391,34 @@ await check('Forget picker: same short first line, different second line: both r
   } finally { await unwatchTrash(); for (let i = 0; i < 3; i++) await page.keyboard.press('Escape'); }
 });
 
+// Candidate 2, Privacy's design (Dec 30): another program for Codex pauses his memory; Settings asks once, shows before and now here only; one click allows Codex only.
+await check('Another program for Codex: memory pauses, the question names the program, one click allows it for Codex only', async () => {
+  const other = path.join(path.dirname(vault), 'other-codex.mjs'); if (!existsSync(other)) symlinkSync(path.join(root, 'test/fixtures/fake-tool.mjs'), other);
+  const ask = async () => block((await good('preview', { path: await good('newChat'), provider: 'codex', model: '', question: ABOUT_ME })).text);
+  assert.ok(await ask(), 'on before');
+  await call('setProvider', 'codex', { file: other });
+  await until('paused', async () => (await ask()) === undefined);
+  assert.ok(block((await good('preview', { path: await good('newChat'), provider: 'claude', model: '', question: ABOUT_ME })).text), 'Claude unchanged');
+  await command('memory-ai-switches');
+  const row = page.locator('.modal .setting-item[data-memory-ai="codex"]'); await row.waitFor();
+  assert.equal(await row.getAttribute('data-memory-state'), 'program-changed');
+  const said = await row.innerText();
+  assert.match(said, /The program used for Codex changed\. Allow this program to use approved memories\?/);
+  assert.match(said, /Before: .*fake-tool\.mjs/); assert.ok(said.includes('Now: ' + other) || said.includes('other-codex.mjs'));
+  assert.ok(!readFileSync(path.join(memDir, 'memory-settings.json'), 'utf8').includes('/'), 'no path in the synced file');
+  await row.locator('button', { hasText: 'Allow this program' }).click();
+  await until('Codex on', async () => (await page.locator('.modal .setting-item[data-memory-ai="codex"]').getAttribute('data-memory-state')) === 'on');
+  await page.keyboard.press('Escape'); await wait(300);
+  assert.ok(await ask(), 'on again for the shown program');
+  assert.ok(!readFileSync(path.join(memDir, 'memory-settings.json'), 'utf8').includes('/'), 'still no path');
+  await call('setProvider', 'codex', { file: path.join(root, 'test/fixtures/fake-tool.mjs') });
+  await until('paused again for the first program (A→B→A)', async () => (await ask()) === undefined);
+  await command('memory-ai-switches');
+  await page.locator('.modal .setting-item[data-memory-ai="codex"] button', { hasText: 'Allow this program' }).click();
+  await wait(300); await page.keyboard.press('Escape'); await wait(300);
+  assert.ok(await ask());
+});
+
 // Last, because it moves the chat folder and reloads the plugin. Privacy review of 9c7c1e15: two identical copies, one confirmation, one file.
 await check('two identical copies after a chat-folder move: the picker and the review list each move only the one file they name', async () => {
   const facts = ['Sam likes made-up genmaicha.', 'Sam likes made-up matcha.'];

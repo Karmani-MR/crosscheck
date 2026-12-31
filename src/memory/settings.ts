@@ -23,7 +23,13 @@ export interface MemorySettings {
 /** What memory checks of the AI as it is now. `print`: the program or address now (undefined: unknown, so off). `defaultOk`: may the fresh default use it (a plain built-in, no program of his own, no router). */
 /** Prefix of a binding written by the one-click default offer. */
 export const DEFAULT_MARK = 'default:';
-export interface Binding { print(ai: AiId): string | undefined; defaultOk(ai: AiId): boolean }
+export interface Binding {
+  print(ai: AiId): string | undefined; defaultOk(ai: AiId): boolean;
+  /** Only on this computer, never saved in the settings file: the program last allowed and the one now, for the question after a change. */
+  program?(ai: AiId): { was: string | undefined; now: string; print: string } | undefined;
+  /** His one click on that question: memory for this AI only, for exactly the program shown (`print`). */
+  allow?(ai: AiId, print: string): Promise<void>;
+}
 /** The built-in AIs that are on in a fresh profile. Added AIs and programs are not among them. */
 export const BUILT_IN: readonly AiId[] = ['codex', 'claude'];
 /** A fresh profile, no settings file yet: Codex and Claude on; every other AI off until he turns it on or lets it follow notes. */
@@ -180,6 +186,13 @@ export function switchSaver(write: (text: string) => Promise<void>, start: Memor
       return { ...saved, memoryOn: { ...saved.memoryOn, [ai]: on }, bound };
     }),
     change,
+    /** Binds his earlier on to the program now, only if it is still the one he was shown (`shown`), and only if it is his on. Keeps a Turn on's default mark. */
+    rebind: (ai: AiId, shown: string) => change(saved => {
+      let now: string | undefined; try { now = print?.(ai); } catch { now = undefined; }
+      const was = saved.bound?.[ai];
+      if (saved.memoryOn[ai] !== true || now === undefined || now !== shown) return 'The program changed again, so nothing changed. Look again.';
+      return { ...saved, bound: { ...saved.bound, [ai]: (typeof was === 'string' && was.startsWith(DEFAULT_MARK) ? DEFAULT_MARK : '') + now } };
+    }),
     /** Only for the Perplexity memory warning screen's Allow button, for the target it warned about. `still`: asked again right before writing. It turns no switch on. */
     accept: (target: Target, still: () => boolean, at: Date = new Date()) => change(saved => still() !== true ? 'The program for Perplexity changed. Read the warning again.'
       : { ...saved, perplexityMemoryAccepted: { version: ACCEPT_VERSION, at: at.toISOString(), nonce: randomUUID(), target: targetPrint(target) } }),

@@ -57,6 +57,21 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
       const own = settings().memoryOn?.[p.id];
       const setting = new Setting(el).setName(p.name).setDesc(SAYS[state]);
       setting.settingEl.dataset.memoryAi = p.id; setting.settingEl.dataset.memoryState = state;
+      // His on, for a program that is not the one now: the question, with the program shown here only, and one click for this AI only.
+      const shown = state === 'changed' && own === true && typeof settings().bound?.[p.id] === 'string' ? (() => { try { return binding?.program?.(p.id); } catch { return undefined; } })() : undefined;
+      if (shown && binding?.allow) {
+        setting.setDesc('');
+        setting.descEl.createDiv({ text: `The program used for ${p.name} changed. Allow this program to use approved memories?` });
+        setting.descEl.createDiv({ text: `Before: ${shown.was ?? 'not known on this computer'}`, cls: 'cc-memory-was' });
+        setting.descEl.createDiv({ text: `Now: ${shown.now}`, cls: 'cc-memory-now' });
+        setting.settingEl.dataset.memoryState = 'program-changed';
+        setting.addButton(b => b.setButtonText('Allow this program').onClick(async () => {
+          b.setDisabled(true);
+          try { await binding.allow!(p.id, shown.print); } catch (e) { new Notice(e instanceof Error ? e.message : 'Nothing changed.'); }
+          draw();
+        }));
+        continue;
+      }
       // Off from a file older than version 2, or set by him: he can let it follow notes again.
       if (!locked && own !== 'notes' && !(own === undefined && settings().absent === 'notes')) setting.addExtraButton(b => b.setIcon('rotate-ccw').setTooltip('Follow notes again').onClick(async () => {
         try { await save(p.id, 'notes'); } catch { /* not saved: show what is saved */ }
