@@ -160,6 +160,26 @@ test('a move must be authorized in both directions before it is offered', () => 
   assert.equal(d.state.writes, 0);
 });
 
+test('a lookalike sibling blocks a move before review or if it arrives during approval', async () => {
+  const d = demo(), sibling = 'Shop/Kaya\u200bks.md';
+  writeFileSync(d.at(sibling), 'Another file');
+  assert.throws(() => d.org.preview(d.rename), /prevent Undo/);
+  const x = demo(), view = x.org.preview(x.move);
+  x.state.beforeWrite = () => writeFileSync(x.at(sibling), 'Another file');
+  await assert.rejects(x.org.approve(view));
+  assert.equal(x.state.writes, 0);
+  assert.equal(x.read(x.from), x.text);
+});
+
+test('a pinned read refuses a changed stamp before decoding the replacement', () => {
+  const d = demo(), dir = d.guard.bind('Shop', true, false);
+  const stamp = d.guard.noteStamp(dir, 'Kayaks.md')!;
+  renameSync(d.at(d.from), d.at('Old.md'));
+  writeFileSync(d.at(d.from), Buffer.from([255]));
+  assert.throws(() => d.guard.read(dir, 'Kayaks.md', stamp), /before it could be read/);
+  assert.throws(() => d.guard.read(dir, 'Kayaks.md'), /UTF-8/);
+});
+
 test('no post-write body read after revocation, and no rename if the old name cannot be restored', async () => {
   for (const close of [true, false]) {
     const d = demo(), view = d.org.preview(d.tag);

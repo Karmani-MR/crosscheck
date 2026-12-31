@@ -232,8 +232,19 @@ export class Guard {
       'A name in this folder looks the same. Choose another name.');
   }
 
-  read(grant: Grant, name: string): Image | null {
+  /** An existing source may already have a lookalike sibling. After moving
+   * the source away, that sibling would prevent restoring the original name. */
+  checkRestorable(grant: Grant, name: string) {
+    proposedName(name);
+    this.verify(grant);
+    const key = visibleFold(name);
+    check(!readdirSync(join(this.root, grant.path)).some(other => other !== name && visibleFold(other) === key),
+      'Another name would prevent Undo. Choose a different note.');
+  }
+
+  read(grant: Grant, name: string, expectedStamp?: string): Image | null {
     const { path, mark } = this.locate(grant, name);
+    if (expectedStamp !== undefined) check(mark === expectedStamp, 'The note changed before it could be read.');
     if (!mark) return null;
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {

@@ -104,10 +104,10 @@ export class Organization {
     return { path, name, dir: this.guard.bind(folder, true, false) };
   }
 
-  private read(at: Location, access: 'edit' | 'link'): Note {
+  private read(at: Location, access: 'edit' | 'link', expected: string): Note {
     this.active();
     check(this.host.allowed(at.path, access) === true && this.host.busy(at.path) === false, changed);
-    const image = this.guard.read(at.dir, at.name);
+    const image = this.guard.read(at.dir, at.name, expected);
     check(image && judge(opening(image.text), t => this.host.parseYaml(t)) === 'note' && clean(image.text), changed);
     return { ...at, image };
   }
@@ -117,7 +117,7 @@ export class Organization {
     check(at, invalid);
     const stamp = this.guard.noteStamp(at.dir, at.name);
     check(stamp && fileOf(stamp) === at.identity, changed);
-    const note = this.read(at, access);
+    const note = this.read(at, access, stamp);
     check(fileOf(note.image.stamp) === at.identity, changed);
     return note;
   }
@@ -143,7 +143,7 @@ export class Organization {
       check(dir, invalid);
       const name = op.kind === 'rename' ? op.name : source.name;
       // Undo must be able to use the old basename as a new destination.
-      proposedName(source.name);
+      this.guard.checkRestorable(source.dir, source.name);
       check(this.host.allowed(source.path, 'destination') === true, changed);
       proposedName(name);
       const path = joinPath(dir.path, name);
@@ -204,11 +204,12 @@ export class Organization {
   private async commit(plan: Plan): Promise<Plan> {
     const { source, destination, view, link } = plan, move = source.path !== destination.path;
     const verify = () => {
-      const current = this.read(source, 'edit');
+      const current = this.read(source, 'edit', source.image.stamp);
       check(current.image.stamp === source.image.stamp && current.image.text === view.before, changed);
-      if (link) check(this.read(link, 'link').image.stamp === link.image.stamp &&
+      if (link) check(this.read(link, 'link', link.image.stamp).image.stamp === link.image.stamp &&
         this.host.resolves(source.path, link.path) === link.path, changed);
       if (move) {
+        this.guard.checkRestorable(source.dir, source.name);
         check(this.host.allowed(source.path, 'destination') === true, changed);
         this.vacant(destination);
       }
@@ -232,7 +233,7 @@ export class Organization {
         await this.host.process(source.path, text => { check(text === view.before, changed); before(); return view.after; }, committed);
       }
       check(stamp, uncertain);
-      written = this.read(destination, 'edit');
+      written = this.read(destination, 'edit', stamp);
       check(written.image.stamp === stamp && written.image.text === view.after &&
         (!move || !this.guard.exists(source.dir, source.name)), uncertain);
     } catch {
