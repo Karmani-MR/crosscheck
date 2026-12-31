@@ -33,6 +33,8 @@ export class AgentForm extends Pane {
   private start!: string;
   private waiting: FormDraft[];
   private older?: FormDraft;
+  /** The AI and model this form started from. */
+  private base?: { ai?: string; model: string };
   private own?: object;
   private stale!: HTMLElement;
   private finished = false;
@@ -57,7 +59,7 @@ export class AgentForm extends Pane {
     this.loadSaved(this.current());
     const closed = this.waiting.pop();
     this.own = closed?.own;
-    if (closed?.version === this.version) this.draft = closed.fields;
+    if (closed?.version === this.version) [this.draft, this.base] = [closed.fields, closed.base];
     else this.older = closed;
     if (kind === 'new' && desk.help) {
       const inUse = () => !!this.el.doc.activeElement?.closest('.modal-container') || this.el.findAll('.crosscheck-form-top, .crosscheck-agent-form').some(part => part.contains(this.el.doc.activeElement));
@@ -78,7 +80,7 @@ export class AgentForm extends Pane {
   }
 
   private keepEdits() {
-    if (JSON.stringify(this.draft) !== this.start) this.waiting.push({ version: this.version, fields: structuredClone(this.draft), own: this.talk?.own ?? this.own });
+    if (JSON.stringify(this.draft) !== this.start) this.waiting.push({ version: this.version, fields: structuredClone(this.draft), base: this.base, own: this.talk?.own ?? this.own });
   }
 
   private current() { return this.desk.agents.get().agents.find(a => a.id === this.place.id); }
@@ -88,6 +90,7 @@ export class AgentForm extends Pane {
     this.version = from?.version ?? 0;
     this.draft = { name: this.place.kind === 'copy' ? `${name} copy` : name, job, instructions, ask, ai, model, folders: folders.map(f => ({ ...f })), enabled };
     this.start = JSON.stringify(this.draft);
+    this.base = { ai: this.draft.ai, model: this.draft.model };
   }
 
   onload() { this.render(); }
@@ -118,6 +121,7 @@ export class AgentForm extends Pane {
         this.version = older.version;
         this.draft = older.fields;
         this.start = '';
+        this.base = older.base;
         this.render();
         this.focus();
       } });
@@ -295,6 +299,16 @@ export class AgentForm extends Pane {
   private save(confirmed?: string) {
     const { kind, id } = this.place, saved = this.current();
     if (kind === 'edit' && saved && saved.version !== this.version) {
+      // A switch in the thread stays, unless the AI or model was also changed here. Saving must not undo it unseen.
+      const { base, draft } = this;
+      if (base && draft.ai === base.ai && draft.model === base.model && (saved.ai !== base.ai || saved.model !== base.model)) {
+        draft.ai = saved.ai;
+        draft.model = saved.model;
+        this.base = { ai: saved.ai, model: saved.model };
+        const more = () => this.el.find('.crosscheck-agent-form details[data-more]'), open = more().hasAttribute('open');
+        this.render();
+        more().toggleAttribute('open', open);
+      }
       // Another save or a change in this form invalidates the confirmation.
       const shown = JSON.stringify([saved.version, this.draft]);
       if (confirmed !== shown) { this.confirmSave(saved, shown); return; }
@@ -312,6 +326,8 @@ export class AgentForm extends Pane {
       const list = box.createEl('ul');
       for (const text of changes) list.createEl('li', { text });
     }
+    const ai = (a: { ai?: string; model: string }) => `${this.desk.agents.get().ais.find(it => it.id === (a.ai ?? 'codex'))?.name ?? a.ai}, ${a.model || 'default model'}`;
+    box.createDiv({ text: ai(saved) === ai(this.draft) ? `It would run on ${ai(saved)}, as saved now.` : `The AI would change: from ${ai(saved)} to ${ai(this.draft)}.` });
     if (saved.enabled !== this.draft.enabled) box.createDiv({ text: this.draft.enabled ? 'This would turn the teammate on.' : 'This would turn the teammate off.' });
     box.createDiv({ text: 'Loading the saved version replaces your edits in this tab.' });
     const actions = box.createDiv({ cls: 'crosscheck-actions' });

@@ -142,7 +142,7 @@ export class TaskPane extends Pane {
     const bar = createDiv({ cls: 'crosscheck-run-bar' });
     const info = bar.createDiv({ cls: 'crosscheck-faint' });
     this.where = info.createDiv({ cls: 'crosscheck-fine' });
-    this.warning = info.createDiv({ cls: 'crosscheck-fine', text: 'Earlier replies can quote notes you did not choose this time.' });
+    this.warning = info.createDiv({ cls: 'crosscheck-fine', text: 'Earlier replies can quote notes or memory you did not choose this time.' });
     this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
     this.start.dataset.run = '';
     this.exact = new ExactText(box, info, this.start, () => this.desk.hold(), () => !!this.desk.help?.store.get().settings.review);
@@ -171,6 +171,8 @@ export class TaskPane extends Pane {
     const agent = agents.find(a => a.id === this.id);
     if (!agent) return false;
     const changed = JSON.stringify(agent) !== JSON.stringify(this.agent);
+    // A warning was about one send to one AI. After a switch or a save the next press is a first press again.
+    if (this.agent && (agent.ai !== this.agent.ai || agent.model !== this.agent.model || agent.version !== this.agent.version)) this.unsay();
     this.agent = agent;
     fill(this.tools, agent, () => this.drawTools(agent));
     const ai = ais.find(it => it.id === agent.ai)!;
@@ -420,7 +422,7 @@ export class TaskPane extends Pane {
       const count = plan?.earlier.filter(e => e.included).length;
       this.brief.setText(plan ? 'Sends ' + list(['your task', ...plan.files.length ? [plural(plan.files.length, 'note')] : [],
         ...plan.memories.length ? [plural(plan.memories.length, 'memory', 'memories')] : [],
-        ...count ? [plural(count, 'earlier message') + (plan.earlier.some(e => e.included && e.reply) ? ' (may quote other notes)' : '')] : []]) + ' to ' + this.ai + '.' : '');
+        ...count ? [plural(count, 'earlier message') + (plan.earlier.some(e => e.included && e.reply) ? ' (may quote notes or memory)' : '')] : []]) + ' to ' + this.ai + '.' : '');
       this.brief.parentElement!.toggle(!!plan);
       this.el.toggleClass('has-plan', !!plan);
       // Memories, marks and a note that stays behind are read before Run, so they open the rest by themselves.

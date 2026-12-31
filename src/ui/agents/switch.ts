@@ -51,7 +51,7 @@ export class AiSwitch extends Pane {
     const agent = view.agents.find(a => a.id === this.id);
     if (this.switched !== view.runs.filter(r => r.agentId === this.id).length || !agent) this.switched = undefined;
     const name = view.ais.find(it => it.id === agent?.ai)?.name;
-    const text = this.switched === undefined ? '' : [`Now on ${name}. Nothing was sent. The next task is checked again for ${name}, and its preview lists any memory that goes to it.`,
+    const text = this.switched === undefined ? '' : [`Now on ${name}. Nothing was sent. The next task is checked again for ${name}, and its preview lists any memory that goes to it. An earlier reply that can quote memory stays out unless ${name} gets that memory too.`,
       this.desk.agents.notesOff(this.id), this.desk.agents.memoryNote(this.id)].filter(Boolean).join(' ');
     if (this.said.textContent !== text) this.said.setText(text);
   }
@@ -79,7 +79,7 @@ export class AiSwitch extends Pane {
       const name = view.ais.find(it => it.id === this.chosen.ai)!.name;
       const waits = view.runs.filter(r => r.agentId === this.id).flatMap(r => r.changes).filter(c => c.state === 'held').length;
       about.setText([
-        `The thread and its folders stay. ${name} gets only what it is allowed to. Nothing is sent until you press Run.`,
+        `The thread and its folders stay. ${name} gets only what it is allowed to. Earlier replies that go along can quote notes or memory. Nothing is sent until you press Run.`,
         waits ? `${waits === 1 ? '1 change still waits' : waits + ' changes still wait'} for you. After a switch ${waits === 1 ? 'it' : 'they'} can only be left out, so decide first.` : '',
         view.handoffs.some(h => h.to === this.id || h.fromAgentId === this.id) ? 'A handoff that waits is dropped.' : '',
       ].filter(Boolean).join(' '));
