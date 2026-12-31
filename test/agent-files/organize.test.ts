@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from './fixture';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,20 +15,22 @@ function demo(text = '# Kayaks\r\nA blue one.') {
   const from = 'Shop/Kayaks.md', target = 'Shop/Tours.md';
   writeFileSync(at(from), text);
   writeFileSync(at(target), 'Guided trips');
-  const state = { allow: true, busy: false, revision: 'one', target, beforeWrite: () => {}, writes: 0 };
+  const state = { allow: true, busy: false, revision: 'one', target, beforeWrite: () => {}, afterWrite: () => {}, writes: 0 };
   const host: OrganizationHost = {
     revision: () => state.revision, allowed: () => state.allow, busy: () => state.busy,
     resolves: () => state.target, parseYaml: () => ({}),
-    async process(path, compare) {
+    async process(path, compare, committed) {
       state.beforeWrite();
       const next = compare(read(path));
       writeFileSync(at(path), next); state.writes++;
+      committed(); state.afterWrite();
     },
-    async renameExclusive(old, next, verify) {
+    async renameExclusive(old, next, verify, committed) {
       state.beforeWrite();
       verify();
       assert.equal(existsSync(at(next)), false);
       renameSync(at(old), at(next)); state.writes++;
+      committed(); state.afterWrite();
     },
   };
   const guard = new Guard(root, () => ['Private']);
@@ -131,4 +133,46 @@ test('a second press cannot approve another change; Undo never erases a later ed
   await assert.rejects(d.org.undo(receipt));
   assert.equal(d.read(d.from), 'New wording');
   assert.equal(d.state.writes, 1);
+});
+
+test('selected IDs and post-write receipts never adopt a replacement with identical bytes', async () => {
+  const d = demo();
+  renameSync(d.at(d.from), d.at('Spare.md'));
+  writeFileSync(d.at(d.from), d.text);
+  assert.throws(() => d.org.preview(d.tag));
+  for (const op of ['move', 'tag'] as const) {
+    const x = demo(), view = x.org.preview(x[op]);
+    x.state.afterWrite = () => {
+      renameSync(x.at(view.to), x.at('Spare.md'));
+      writeFileSync(x.at(view.to), view.after);
+    };
+    await assert.rejects(x.org.approve(view), /may have been applied/);
+    assert.equal(x.state.writes, 1);
+  }
+});
+
+test('a move must be authorized in both directions before it is offered', () => {
+  const d = demo();
+  d.host.allowed = (path, action) => path !== d.from || action !== 'destination';
+  assert.throws(() => d.org.preview(d.move));
+  d.host.allowed = (path, action) => path !== 'Archive/Kayaks.md' || action !== 'edit';
+  assert.throws(() => d.org.preview(d.move));
+  assert.equal(d.state.writes, 0);
+});
+
+test('no post-write body read after revocation, and no rename if the old name cannot be restored', async () => {
+  for (const close of [true, false]) {
+    const d = demo(), view = d.org.preview(d.tag);
+    let reads = 0;
+    d.state.afterWrite = () => {
+      if (close) d.org.close(); else d.state.allow = false;
+      d.guard.read = () => { reads++; return null; };
+    };
+    await assert.rejects(d.org.approve(view), /may have been applied/);
+    assert.equal(reads, 0);
+  }
+  const d = demo(), name = 'Shop/Key#\uFE0F\u20E3.md';
+  writeFileSync(d.at(name), 'Temporary example');
+  const org = new Organization(d.guard, d.host, [name], []);
+  assert.throws(() => org.preview({ ...d.rename, note: org.choices().notes[0]!.id }));
 });
