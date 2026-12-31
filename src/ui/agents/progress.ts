@@ -64,7 +64,7 @@ export function section(parent: HTMLElement, text: string, state?: Badge) {
   } };
 }
 
-export const BLOCKED = 'Review now. Approve, leave out or undo when no agent is working.';
+export const BLOCKED = 'Review now. Approve, leave out or undo when no teammate is working.';
 
 export class Progress extends Component {
   private row: HTMLElement;

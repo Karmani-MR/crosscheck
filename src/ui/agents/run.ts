@@ -40,6 +40,10 @@ export class RunTurn extends Row<Turn> {
   private undo = button(this.bar, { text: 'Undo run', icon: 'undo-2', cls: 'crosscheck-quiet', action: 'undo-run', run: e => {
     this.actions.undo(this.run, e.currentTarget as HTMLElement);
   } });
+  /** After a failure, for example when an account has reached its limit. It opens the choice and sends nothing. */
+  private other = button(this.bar, { text: 'Switch AI', icon: 'repeat', cls: 'crosscheck-quiet', action: 'switch-after-failure', run: () => {
+    this.el.dispatchEvent(new CustomEvent('crosscheck-switch', { bubbles: true, detail: this.run }));
+  } });
   private form = this.said.createDiv({ cls: 'crosscheck-handoff-form' });
   private notice = this.said.createDiv({ cls: 'crosscheck-faint', text: BLOCKED });
   private actions: RunActions;
@@ -63,13 +67,13 @@ export class RunTurn extends Row<Turn> {
     const view = this.desk.agents.get();
     this.drawAsked(run);
     fill(this.face, faceOf(view, run.agentId, run.agent), () => avatar(this.face, faceOf(view, run.agentId, run.agent)));
-    fill(this.by, [run.agent, run.startedAt, run.model], () => {
+    fill(this.by, [run.agent, run.startedAt, run.by, run.model], () => {
       if (this.team) {
         const name = button(this.by, { text: run.agent, cls: 'crosscheck-name', run: () => this.desk.go({ kind: 'run', id: run.id }) });
         name.dataset.place = 'run:' + run.id;
         name.setAttr('title', 'Open the thread of ' + run.agent);
       } else this.by.createEl('strong', { text: run.agent });
-      this.by.createSpan({ cls: 'crosscheck-faint', text: [when(run.startedAt, this.team), run.model || 'Default model'].join(' · ') });
+      this.by.createSpan({ cls: 'crosscheck-faint', text: [when(run.startedAt, this.team), run.by, run.model || 'default model'].join(' · ') });
     });
     // An answer is not a receipt. Never render its links, or let it replace the recorded outcome.
     this.reply.toggle(!!run.reply);
@@ -121,6 +125,8 @@ export class RunTurn extends Row<Turn> {
     const passable = !!run.reply && view.agents.some(a => a.id !== run.agentId && a.enabled && !a.problem);
     this.pass.toggle(passable);
     if (!passable) this.closeForm();
+    const switchable = !this.team && run.state === 'failed' && view.agents.some(a => a.id === run.agentId);
+    this.other.toggle(switchable);
     this.notice.toggle(blocked && (run.changes.some(c => c.state === 'held') || undoable));
     const failed = run.state !== 'done' && run.state !== 'needs-you';
     // He stopped it himself: a quiet line, not an alarm.
@@ -133,7 +139,7 @@ export class RunTurn extends Row<Turn> {
     const first = !!run.reply && !this.waits.childElementCount && (failed || run.changes.some(c => ['conflict', 'left-out', 'stopped', 'interrupted'].includes(c.state)));
     if (first && this.result.parentElement !== this.said) this.by.after(this.result);
     if (!first && this.result.parentElement !== this.bar) this.bar.prepend(this.result);
-    this.bar.toggle(!first || undoable || passable);
+    this.bar.toggle(!first || undoable || passable || switchable);
   }
 
   private drawAsked(run: AgentRun) {

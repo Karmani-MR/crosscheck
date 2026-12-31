@@ -251,7 +251,7 @@ starts('Stop ends it, one at a time, and turning agents off or closing drops it'
   await wait(100);
   s.agents.turnOn(false);
   refused(await second, /Nothing was filled in/);
-  refused(await s.drafter.write(s.plan(), new AbortController()), /Turn agents on/);
+  refused(await s.drafter.write(s.plan(), new AbortController()), /Turn teammates on/);
   assert.equal(s.inputs.length, 2);
 });
 

@@ -32,7 +32,7 @@ const run = (id: string, over: object) => ({ id, agentId: id, agent: id.toUpperC
 for (const [name, source] of [['is gone', ''], ['was changed', 'Other words.']]) {
   test(`A handed run whose source reply ${name} still says who passed it, and shows nothing in its place`, async t => {
     const runs = [run('a', { task: 'Look', reply: source }), run('b', { reply: 'Noted.', handoff: { run: 'a', agent: 'A', step: 1 }, message: 'The message of A that it was given cannot be read.' })];
-    const agents = { get: () => ({ on: true, problem: '', historyProblems: [], adds: '', where: '', seconds: 60, most: 3, agents: [], runs, handoffs: [] }), subscribe: () => () => {}, folders: () => [], notes: () => [], sentText: () => undefined };
+    const agents = { get: () => ({ on: true, problem: '', historyProblems: [], ais: [{ id: 'codex', name: 'Codex', adds: '', where: '' }], seconds: 60, most: 3, agents: [], runs, handoffs: [] }), subscribe: () => () => {}, folders: () => [], notes: () => [], sentText: () => undefined };
     const app = { workspace: { on() {}, iterateAllLeaves() {}, getActiveViewOfType: () => null, getActiveFile: () => null }, vault: { on() {} } };
     const view = new CrosscheckAgentsView({ app }, agents, { tasks: new Map(), forms: new Map(), wishes: new Map() }, async () => [], () => {});
     const leaf = (document as any).body.createDiv({ cls: 'workspace-leaf' });

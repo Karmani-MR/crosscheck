@@ -222,5 +222,5 @@ test('An empty list of notes says that Codex is not allowed notes, not that ther
   await ready();
   assert.deepEqual(agents.notes(agent), []);
   assert.equal(agents.notesOff(agent), 'Codex isn’t allowed notes. Allow it in Settings, under Notes for AIs.');
-  assert.equal(agents.notesOff('no such agent'), '');
+  assert.equal(agents.notesOff('no such teammate'), '');
 });
