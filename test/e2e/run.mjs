@@ -14,7 +14,10 @@ const scriptFile = path.join(box, 'script.json'), logFile = path.join(box, 'log.
 const env = { FAKE_TOOL_SCRIPT: scriptFile, FAKE_TOOL_LOG: logFile, TMPDIR: box };
 const script = value => writeFileSync(scriptFile, JSON.stringify(value));
 // The last line can still be on its way into the file.
-const runs = () => existsSync(logFile) ? readFileSync(logFile, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [];
+const started = () => existsSync(logFile) ? readFileSync(logFile, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [];
+// Claude is also started to say which models it has. That run gets exactly this and nothing of the user's, and is no question.
+const MODELS = `${JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } })}\n`;
+const runs = () => started().filter(run => !(run.flavor === 'claude' && run.prompt === MODELS));
 const alive = pid => { try { return !/\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
 
 // Anything that loads from here was not made inert.
@@ -163,6 +166,10 @@ try {
   let settings = await o.openSettings();
   const point = async id => {
     const row = settings.locator(`[data-provider="${id}"]`);
+    // Open what a person would open: the line naming the tools that were not found, then Advanced, where the path is.
+    for (const fold of [settings.locator('details.crosscheck-absent', { has: settings.locator(`[data-provider="${id}"]`) }), row.locator('details.crosscheck-advanced')]) {
+      if (await fold.count() && !await fold.evaluate(el => el.open)) await fold.locator(':scope > summary').click();
+    }
     await row.locator('input').fill(tool);
     await row.getByRole('button', { name: 'Check' }).click();
     await settings.waitForSelector(`[data-provider="${id}"]:is([data-state="signed-in"], [data-state="answered"])`, { timeout: 20000 });
@@ -609,7 +616,7 @@ try {
   for (const [name, bytes] of original) assert.deepEqual(now.get(name), bytes, `${name} changed`);
   await o.close();
   o = undefined;
-  for (const { pid } of runs()) assert.ok(!alive(pid), `process ${pid} is still running`);
+  for (const { pid } of started()) assert.ok(!alive(pid), `process ${pid} is still running`);
   assert.deepEqual(readdirSync(box).filter(name => name.startsWith('crosscheck-')), [], 'temporary files remain');
   console.log('ok');
 } catch (error) {
@@ -622,7 +629,7 @@ try {
   process.exitCode = 1;
 } finally {
   await o?.close().catch(() => {});
-  for (const { pid } of runs()) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
+  for (const { pid } of started()) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
   server.close();
   rmSync(box, { recursive: true, force: true, maxRetries: 3 });
 }
