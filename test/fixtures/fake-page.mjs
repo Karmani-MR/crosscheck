@@ -134,7 +134,7 @@ export function installPage() {
   // As in a browser, the window is the global object itself, so what Obsidian puts on it is found by its name.
   const events = new Events();
   Object.assign(globalThis, {
-    window: globalThis, document, Node, Element, HTMLElement, HTMLSelectElement, innerHeight: 800, requestAnimationFrame: run => setTimeout(run, 0),
+    window: globalThis, document, Node, Element, HTMLElement, HTMLSelectElement, innerHeight: 800, getComputedStyle: () => ({}), requestAnimationFrame: run => setTimeout(run, 0),
     addEventListener: (type, run) => events.addEventListener(type, run), removeEventListener: (type, run) => events.removeEventListener(type, run),
     speechSynthesis: { getVoices: () => [], speak() {}, cancel() {} },
   });

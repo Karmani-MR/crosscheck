@@ -53,10 +53,10 @@ try {
   await action('add-notes').click();
   await desk.locator('[data-note="Trips/Guide.md"]:visible').click();
   await action('add-notes').click();
-  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('dock.'));
+  await page.waitForFunction(() => document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes('dock.'));
   // The new Trips folder is offered for new notes only once Crosscheck has read it. Until then the text says it may not
   // make new notes (fewer rights, never more), and the later, fuller text has to be checked again. So check the settled text.
-  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Folders where you may make new notes:\n- ') && document.querySelector('.crosscheck-exact-text').value.includes(': Trips'), null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes('Folders where you may make new notes:\n- ') && document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes(': Trips'), null, { timeout: 15000 });
   await recheck('Original note', 'dock.');
 
   const file = path.join(o.vault, 'Trips/Guide.md');

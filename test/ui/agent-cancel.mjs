@@ -91,6 +91,8 @@ async function cancel(name, checked = false) {
     console.log(checked ? 'Kept plan' : 'Natural', form, name, detail, gap, 'ms, hit at', point, Math.round(time - hits[0][3]), 'ms', { held, reached });
     if (gap < 700) {
       assert.ok(detail === 2 || held === 'true');
+      // A press of its own that the guard refuses is said on screen.
+      if (detail === 1) await page.locator('.notice', { hasText: 'That press did nothing' }).first().waitFor({ timeout: 2000 });
       assert.equal(reached, false);
       assert.deepEqual(await snapshot(), before);
       if (name === 'run') assert.equal(await main.locator('.crosscheck-exact-text').isVisible(), false);

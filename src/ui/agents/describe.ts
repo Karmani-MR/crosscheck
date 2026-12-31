@@ -8,6 +8,7 @@ import { label, remedy, usable } from '../providers';
 import type { Desk, NamesKept, Wish } from './desk';
 import { keepWords, takeOwn } from './owned';
 import { reveal } from './lines';
+import { layout } from './seen';
 
 /** All that this needs from the form it belongs to. It does not know where the fields are, or what they look like. */
 export interface DraftForm {
@@ -664,8 +665,8 @@ export class Describe extends Component {
     const { exact, yours, plan } = this;
     if (!plan || !yours) return undefined;
     const rects = [...yours.getClientRects()].filter(r => r.width >= 1), box = exact.getBoundingClientRect();
-    // Another width wraps the lines elsewhere.
-    const key = JSON.stringify([this.receiver(plan), plan.text, exact.clientWidth, rects.length]);
+    // Another font, size or width wraps the lines elsewhere.
+    const key = JSON.stringify([this.receiver(plan), plan.text, layout(exact, exact.clientWidth, rects)]);
     if (this.seenLines?.key !== key) this.seenLines = { key, lines: new Set() };
     const { lines } = this.seenLines, page = exact.ownerDocument, showing = exact.isShown() && page.visibilityState === 'visible';
     const on = (x: number, y: number) => { const at = page.elementFromPoint(x, y); return !!at && exact.contains(at); };

@@ -112,6 +112,40 @@ try {
   await task().fill('');
   await wait(900);
 
+  // Smaller letters put other words on each line: what was read in large ones gives the new lines no credit.
+  await page.evaluate(() => {
+    const agents = window.team, a = agents.get().agents.find(a => a.name === 'Writer');
+    const saved = agents.saveAgent({ ...a, instructions: Array.from({ length: 75 }, (_, i) => `LINE${i + 1} Sailing toward the island with the afternoon breeze.`).join('\n') }, a.id);
+    if (!saved.ok) throw Error(saved.message);
+  });
+  // As a theme or the font setting would: the preview keeps its width and only the letters change.
+  const size = px => page.evaluate(px => document.body.style.setProperty('--font-ui-smaller', px + 'px'), px);
+  await size(20);
+  await pick('Writer');
+  await task().fill('Check the lines.');
+  await wait(900);
+  await run.click();
+  await wait(900);
+  for (let i = 0; i < 80 && !await inSight(exact, 'LINE43 '); i++) { await run.click(); await wait(850); }
+  assert.ok(await inSight(exact, 'LINE43 '));
+  assert.equal(await label(run), 'Check the text');
+  assert.equal(await inSight(exact, 'LINE55 '), false);
+  const width = await exact.evaluate(el => el.getBoundingClientRect().width);
+  await size(10);
+  await wait(900);
+  assert.equal(await exact.evaluate(el => el.getBoundingClientRect().width), width, 'only the letters were to change');
+  assert.equal(parseFloat(await exact.evaluate(el => getComputedStyle(el).fontSize)), 10);
+  assert.equal(await inSight(exact, 'LINE55 '), false, 'the marker has to be one that was never shown');
+  console.log('Preview', width, 'px; after the smaller font:', await label(run));
+  assert.equal(await label(run), 'Check the text', 'lines read in large letters counted for other words in small ones');
+  await run.click();
+  await wait(1200);
+  assert.equal(await sent(), 1, 'ran with lines never shown');
+  await readThrough(run, exact, ['LINE55 ']);
+  await page.evaluate(() => document.body.style.removeProperty('--font-ui-smaller'));
+  await task().fill('');
+  await wait(900);
+
   // A handoff: long instructions of the one who gets it, a long reply, and a question.
   const turn = team.locator('.crosscheck-turn', { hasText: 'Plan Saturday.' }).first();
   const card = team.locator('.crosscheck-handoff'), send = card.locator('[data-action="send-handoff"]'), text = card.locator('.crosscheck-handoff-text');

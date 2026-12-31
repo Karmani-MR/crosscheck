@@ -4,12 +4,32 @@ import { onScreen } from '../dom';
 const PRIVATE = '\n\nYour role: ';
 
 /**
+ * How the lines of a text are drawn and where they break. Credit for line 5 holds only while this stays the same:
+ * another font, size or width puts other words on it.
+ */
+export function layout(el: HTMLElement, width: number, rects: DOMRect[]) {
+  const s = el.win.getComputedStyle(el), left = rects[0]?.left ?? 0;
+  return JSON.stringify([width, s.fontFamily, s.fontSize, s.fontWeight, s.fontStyle, s.letterSpacing, s.wordSpacing, s.tabSize, s.textTransform,
+    rects.map(r => [Math.round(r.left - left), Math.round(r.width), Math.round(r.height)])]);
+}
+
+/** The visual lines of the private part. */
+function linesOf(node: ChildNode | null, text: string) {
+  if (!node) return [];
+  const range = node.doc.createRange(), start = text.indexOf(PRIVATE);
+  range.setStart(node, start < 0 ? 0 : start + 2);
+  range.setEnd(node, text.length);
+  return [...range.getClientRects()].filter(r => r.width >= 1);
+}
+
+/**
  * Which lines of the private part of an exact text have been on screen, as for the preview of a new agent: a line
  * counts once it has stood where it can be read, and a jump past it does not count. Another text starts over.
  */
 export class Seen {
   private text = '';
-  private width = 0;
+  private drawn = '';
+  private cache?: { text: string; key: string; rects: DOMRect[] };
   private lines = new Set<number>();
   private all = false;
   private off?: () => void;
@@ -29,15 +49,15 @@ export class Seen {
     this.stop();
     this.field = field;
     this.size.observe(field);
-    const look = () => { this.look(); };
+    // Only scrolling the text, or something around it, can bring a line of it on screen.
+    const scrolled = (event: Event) => { const at = event.target as Node; if (at === field || at.contains(field)) this.look(); };
+    const fonts = () => { this.cache = undefined; this.look(); };
     let doc = field.doc;
-    doc.addEventListener('scroll', look, true);
-    const moved = field.onWindowMigrated(() => {
-      doc.removeEventListener('scroll', look, true);
-      doc = field.doc;
-      doc.addEventListener('scroll', look, true);
-    });
-    this.off = () => { doc.removeEventListener('scroll', look, true); moved(); };
+    const listen = () => { doc.addEventListener('scroll', scrolled, true); doc.fonts?.addEventListener('loadingdone', fonts); };
+    const leave = () => { doc.removeEventListener('scroll', scrolled, true); doc.fonts?.removeEventListener('loadingdone', fonts); };
+    listen();
+    const moved = field.onWindowMigrated(() => { leave(); doc = field.doc; this.cache = undefined; listen(); });
+    this.off = () => { leave(); moved(); };
   }
 
   stop() {
@@ -48,7 +68,7 @@ export class Seen {
 
   reset() {
     this.text = '';
-    this.width = 0;
+    this.drawn = '';
     this.lines.clear();
     this.set(false);
   }
@@ -63,42 +83,49 @@ export class Seen {
       this.reset();
       this.text = text;
     }
-    // Another width wraps the lines elsewhere. What was read to the end stays read.
-    if (!this.all && this.width !== field.clientWidth) {
-      this.width = field.clientWidth;
-      this.lines.clear();
-    }
     if (this.all || !text) return undefined;
     const doc = field.doc, box = field.getBoundingClientRect(), style = field.win.getComputedStyle(field);
-    // A text area gives no answer to where a line stands, so its text is laid out once more, out of sight.
-    const copy = area && createDiv({ cls: 'crosscheck-measure', attr: { 'aria-hidden': 'true' } });
-    let node = field.firstChild, dx = 0, dy = 0;
-    if (area && copy) {
-      const inner = copy.createDiv({ text });
-      inner.setCssStyles({ width: `${area.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)}px`, font: style.font, letterSpacing: style.letterSpacing, tabSize: style.tabSize });
-      area.after(copy);
-      const from = inner.getBoundingClientRect();
-      dx = box.left + area.clientLeft + parseFloat(style.paddingLeft) - from.left;
-      dy = box.top + area.clientTop + parseFloat(style.paddingTop) - area.scrollTop - from.top;
-      node = inner.firstChild;
+    const { rects, dx, dy } = area ? this.laid(area, box, style) : { rects: linesOf(field.firstChild, text), dx: 0, dy: 0 };
+    // Lines that break elsewhere now start over. What was read to the end stays read.
+    const drawn = layout(field, field.clientWidth, rects);
+    if (this.drawn !== drawn) {
+      this.drawn = drawn;
+      this.lines.clear();
     }
-    if (!node) { copy?.remove(); return undefined; }
-    const range = doc.createRange(), start = text.indexOf(PRIVATE);
-    range.setStart(node, start < 0 ? 0 : start + 2);
-    range.setEnd(node, text.length);
-    const rects = [...range.getClientRects()].filter(r => r.width >= 1);
-    copy?.remove();
     const edge = box.left + field.clientLeft + field.clientWidth - 1;
     const on = (x: number, y: number) => { const at = doc.elementFromPoint(x, y); return !!at && field.contains(at); };
     let first: number | undefined;
     rects.forEach((r, i) => {
       // Spaces at the end of a wrapped line can stick out of the box.
       const left = r.left + dx, right = Math.min(r.right + dx, edge), top = r.top + dy, bottom = r.bottom + dy;
-      if ([left + 1, (left + right) / 2, right - 1].every(x => on(x, top + 1) && on(x, bottom - 1))) this.lines.add(i);
+      // Only a line inside the box can be on screen, and asking about the others costs time on every scroll.
+      if (!this.lines.has(i) && bottom > box.top && top < box.bottom
+        && [left + 1, (left + right) / 2, right - 1].every(x => on(x, top + 1) && on(x, bottom - 1))) this.lines.add(i);
       if (!this.lines.has(i)) first ??= top;
     });
     this.set(!!rects.length && first === undefined);
     return first;
+  }
+
+  /**
+   * A text area gives no answer to where a line stands, so its text is laid out once more, out of sight. That is
+   * slow for a long text, so it is done only when the text, the width or the letters have changed, not on every scroll.
+   */
+  private laid(area: HTMLTextAreaElement, box: DOMRect, style: CSSStyleDeclaration) {
+    const width = area.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const key = JSON.stringify([width, area.scrollHeight, style.fontFamily, style.fontSize, style.fontWeight, style.fontStyle, style.lineHeight,
+      style.letterSpacing, style.wordSpacing, style.tabSize, style.textTransform]);
+    if (this.cache?.text !== area.value || this.cache.key !== key) {
+      const copy = createDiv({ cls: 'crosscheck-measure', attr: { 'aria-hidden': 'true' } }), inner = copy.createDiv({ text: area.value });
+      inner.setCssStyles({ width: `${width}px`, font: style.font, letterSpacing: style.letterSpacing, wordSpacing: style.wordSpacing, textTransform: style.textTransform, tabSize: style.tabSize });
+      area.after(copy);
+      const from = inner.getBoundingClientRect();
+      // Kept from the text's own corner, wherever that stands later.
+      const rects = linesOf(inner.firstChild, area.value).map(r => new DOMRect(r.left - from.left, r.top - from.top, r.width, r.height));
+      copy.remove();
+      this.cache = { text: area.value, key, rects };
+    }
+    return { rects: this.cache.rects, dx: box.left + area.clientLeft + parseFloat(style.paddingLeft), dy: box.top + area.clientTop + parseFloat(style.paddingTop) - area.scrollTop };
   }
 
   /** Brings the first line not seen yet to the top of the box and of what scrolls around it. Nothing else moves. */

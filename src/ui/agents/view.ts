@@ -38,7 +38,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     root.addClasses(['crosscheck-view', 'crosscheck-clean']);
     this.offScreen = root.createDiv({ cls: 'crosscheck-start' });
     this.frame = root.createDiv({ cls: 'crosscheck-desk' });
-    this.guard = new ActionGuard(this.frame);
+    this.guard = new ActionGuard(this.frame, message => this.say(message));
     const sheet = this.frame.createDiv({ cls: 'crosscheck-sheet' });
     this.problems = sheet.createDiv();
     this.overview = this.addChild(new Overview(this, this.chats));
