@@ -438,7 +438,8 @@ export class Composer extends Component {
     } else field = this.modelBox.createEl('input', { type: 'text', placeholder: found.length || p.modelUse === 'needed' ? 'Model name' : none, attr: { ...attr, spellcheck: 'false' } });
     this.modelField = field;
     named(field, `${p.name} model`);
-    if (!typing) this.showModel(this.draft.model ?? p.model);
+    // `p` can be from before a list was waited for, so the model is read now.
+    if (!typing) this.showModel(this.modelOf(p.id));
     const choose = (model: string) => {
       this.modelShown = this.draft.model = model;
       // Choosing its model is choosing this AI.
@@ -460,14 +461,19 @@ export class Composer extends Component {
 
   /** What is on screen must be what is sent, also when it was chosen in another tab. Half a typed name is left alone. */
   private followModel(p: ProviderView) {
-    const model = this.draft.model ?? p.model;
+    const model = this.modelOf(p.id);
     if (model !== this.modelShown) this.showModel(model);
+  }
+
+  /** The model that would be sent to this AI now. The box and Send both take it from here. */
+  private modelOf(id: string) {
+    return this.draft.model ?? this.host.store.get().providers.find(p => p.id === id)?.model ?? '';
   }
 
   /** The AI is the one shown, and the model is always that AI's own. */
   private ask(): Ask {
-    const provider = this.provider.value, { providers } = this.host.store.get();
-    return { path: this.path, provider, model: this.draft.model ?? providers.find(p => p.id === provider)?.model ?? '', question: this.question.value, ...this.above && { notes: this.above.kept() } };
+    const provider = this.provider.value;
+    return { path: this.path, provider, model: this.modelOf(provider), question: this.question.value, ...this.above && { notes: this.above.kept() } };
   }
 
   private changed(wait = 0) {
@@ -701,6 +707,12 @@ export class Composer extends Component {
   private async deliver(asEdited: boolean, again = false): Promise<void> {
     const { draft } = this, { store } = this.host, ask = this.ask(), known = this.above?.known ?? '';
     const shown = this.previewOpen ? this.packetText.value : undefined, unseen = this.looked === draft.unseen ? undefined : draft.unseen;
+    // Nothing goes to a model the box does not name.
+    if (this.modelField && this.modelField.value.trim() !== ask.model.trim()) {
+      this.showModel(ask.model);
+      this.refuse('The model shown was not the one that would be used, so nothing was sent. Check the model, then press Send again.');
+      return;
+    }
     const to = store.recipient(ask), news = this.above ? await this.above.settle(ask) : '', { seen, edit, spoken, given } = draft;
     // The notice says so already while the text is open.
     if (edit && !edit.kept) { if (this.previewOpen && this.onScreen) this.bringIntoSight(); else this.refuse(UNKNOWN); return; }
