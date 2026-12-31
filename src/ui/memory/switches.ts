@@ -74,6 +74,16 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
           draw();
         }));
       }
+      // His on, paused because the AI changed: only the guarded Allow above, and a plain Turn off. No toggle or follow-notes here,
+      // so nothing turns it on for a program he was not shown.
+      if (state === 'changed' && own === true) {
+        setting.addButton(b => b.setButtonText('Turn off').onClick(async () => {
+          b.setDisabled(true);
+          try { await save(p.id, false); } catch { /* not saved: show what is saved */ }
+          draw();
+        }));
+        continue;
+      }
       // Off from a file older than version 2, or set by him: he can let it follow notes again.
       if (!locked && own !== 'notes' && !(own === undefined && settings().absent === 'notes')) setting.addExtraButton(b => b.setIcon('rotate-ccw').setTooltip('Follow notes again').onClick(async () => {
         try { await save(p.id, 'notes'); } catch { /* not saved: show what is saved */ }

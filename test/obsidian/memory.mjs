@@ -46,6 +46,9 @@ const FACT = 'Sam likes made-up sencha tea.';
   const row = page.locator('.modal .setting-item[data-memory-ai="codex"]'); await row.waitFor();
   assert.equal(await row.getAttribute('data-memory-state'), 'changed');
   assert.match(await row.innerText(), /turn it on again/);
+  // Changed by the no-hidden-grant rule (Privacy, Dec 30): a paused row has no switch, only Turn off; then the plain off row can be turned on.
+  assert.equal(await row.locator('.checkbox-container').count(), 0, 'no switch on a paused row');
+  for (const ai of ['codex', 'claude']) { await page.locator(`.modal .setting-item[data-memory-ai="${ai}"] button`, { hasText: 'Turn off' }).click(); await wait(300); }
   await page.keyboard.press('Escape'); await wait(300);
 }
 await memorySwitch('Codex', true); await memorySwitch('Claude', true);
@@ -406,7 +409,22 @@ await check('Another program for Codex: memory pauses, the question names the pr
   assert.match(said, /The program used for Codex changed\. Allow this program to use approved memories\?/);
   assert.match(said, /Before: .*fake-tool\.mjs/); assert.ok(said.includes('Now: ' + other) || said.includes('other-codex.mjs'));
   assert.ok(!readFileSync(path.join(memDir, 'memory-settings.json'), 'utf8').includes('/'), 'no path in the synced file');
-  await row.locator('button', { hasText: 'Allow this program' }).click();
+  // No-hidden-grant rule (Privacy, Dec 30): the row has no switch; with the window still open the program changes again (C):
+  // every positive action on that row grants nothing.
+  assert.equal(await row.locator('.checkbox-container').count(), 0, 'no switch on the paused row');
+  assert.equal(await row.locator('.clickable-icon').count(), 0, 'no follow-notes shortcut');
+  const third = path.join(path.dirname(vault), 'third-codex.mjs'); if (!existsSync(third)) symlinkSync(path.join(root, 'test/fixtures/fake-tool.mjs'), third);
+  await call('setProvider', 'codex', { file: third });
+  await wait(300);
+  const stale = page.locator('.modal .setting-item[data-memory-ai="codex"] button', { hasText: 'Allow this program' });
+  if (await stale.count()) { await stale.first().click(); await wait(500); }
+  assert.equal(await ask(), undefined, 'the stale Allow for the shown program grants nothing for the unseen one');
+  await page.keyboard.press('Escape'); await wait(300);
+  await call('setProvider', 'codex', { file: other });
+  await until('back to the shown one, still paused', async () => (await ask()) === undefined);
+  await command('memory-ai-switches');
+  await page.locator('.modal .setting-item[data-memory-ai="codex"]').waitFor();
+  await page.locator('.modal .setting-item[data-memory-ai="codex"] button', { hasText: 'Allow this program' }).click();
   await until('Codex on', async () => (await page.locator('.modal .setting-item[data-memory-ai="codex"]').getAttribute('data-memory-state')) === 'on');
   await page.keyboard.press('Escape'); await wait(300);
   assert.ok(await ask(), 'on again for the shown program');

@@ -148,3 +148,42 @@ test('the local programs file: a bad existing file is kept, never replaced; "..n
     }
   } finally { if (old2 === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old2; rmSync(box2, { recursive: true, force: true }); }
 });
+
+test('a paused row (his on, AI changed) has no toggle and no follow-notes: only guarded Allow and Turn off, which saves false', async () => {
+  // Mock Obsidian Setting, enough for drawSwitches.
+  const made: { name: string; toggle?: unknown; extra?: boolean; buttons: { text: string; click: () => Promise<void> }[]; el: { dataset: Record<string, string> } }[] = [];
+  const el = () => ({ empty() {}, createDiv() { return el(); }, dataset: {} as Record<string, string> });
+  class Setting { r: typeof made[number]; settingEl = el(); descEl = el();
+    constructor() { this.r = { name: '', buttons: [], el: this.settingEl }; made.push(this.r); }
+    setName(n: string) { this.r.name = n; return this; } setDesc() { return this; }
+    addToggle() { this.r.toggle = true; return this; } addExtraButton() { this.r.extra = true; return this; }
+    addButton(f: (b: unknown) => void) { const b = { text: '', click: async () => {}, setButtonText(t: string) { this.text = t; return this; }, onClick(c: () => Promise<void>) { this.click = c; return this; }, setDisabled() { return this; } }; f(b); this.r.buttons.push(b); return this; } }
+  const code = buildSync({ entryPoints: ['src/ui/memory/switches.ts'], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['obsidian', 'electron'] }).outputFiles[0]!.text;
+  const { drawSwitches } = new Function('require', 'module', code + '\nreturn module.exports;')((n: string) => n === 'obsidian' ? { Setting, Modal: class {}, Notice: class {}, ButtonComponent: class {} } : node(n), {});
+  let rec = { provider: 'own-1', file: '/demo/A', resolvedFile: '/demo/A', moved: 0 };
+  const about = () => ({ address: 'https://x.invalid/v1' });
+  const b = memoryBinding({} as never, () => rec, about);
+  let file: string | null = JSON.stringify({ version: 2, memoryOn: {}, absent: 'off' });
+  const saver = switchSaver(async t => { file = t; }, () => settingsNow(() => file, false), undefined, b.print);
+  await saver.set('own-1', true);
+  b.allow = (ai: string, shown: { now: string; print: string }) => saver.rebind(ai, shown.print);
+  rec = { ...rec, file: '/demo/B', resolvedFile: '/demo/B', moved: 1 };
+  const saved: unknown[] = [];
+  const store = { get: () => ({ providers: [{ id: 'own-1', name: 'Mine' }] }), noteChoices: { about } };
+  drawSwitches({}, el(), store, saver.get, async (ai: string, v: unknown) => { saved.push(v); await saver.set(ai, v as never); }, () => false, undefined, undefined, b);
+  const row = made.find(r => r.el.dataset.memoryAi === 'own-1')!;
+  assert.equal(row.toggle, undefined, 'no toggle'); assert.equal(row.extra, undefined, 'no follow-notes');
+  assert.deepEqual(row.buttons.map(x => x.text), ['Allow this program', 'Turn off']);
+  // The program becomes C before a click: Allow (shown B) is refused; Turn off saves false.
+  rec = { ...rec, file: '/demo/C', resolvedFile: '/demo/C', moved: 2 };
+  await row.buttons[0]!.click();
+  assert.equal(memoryState(saver.get(), about, undefined, undefined, undefined, b)('own-1'), 'changed', 'never on for unseen C');
+  await row.buttons[1]!.click();
+  assert.deepEqual(saved, [false]); assert.equal(saver.get().memoryOn['own-1'], false);
+  // A Turn on grant with another program: only Turn off, no Allow, no toggle.
+  made.length = 0;
+  file = JSON.stringify({ version: 2, memoryOn: { 'own-1': true }, bound: { 'own-1': DEFAULT_MARK + 'a'.repeat(64) }, absent: 'off' });
+  drawSwitches({}, el(), store, saver.get, async () => { throw new Error('must not save'); }, () => false, undefined, undefined, b);
+  const r2 = made.find(r => r.el.dataset.memoryAi === 'own-1')!;
+  assert.deepEqual(r2.buttons.map(x => x.text), ['Turn off']); assert.equal(r2.toggle, undefined); assert.equal(r2.extra, undefined);
+});
