@@ -3,12 +3,15 @@
 ```
 src/ui  ->  src/app (Store)  ->  src/page (text in, text out)
                              ->  src/runtime  ->  src/providers
+        ->  src/app (Agents) ->  src/runtime, src/agent-files
 ```
 
 - **Page** (`src/page/`): pure functions from page text to page text. No Obsidian, no clock. The format is in [PAGE_FORMAT.md](PAGE_FORMAT.md).
 - **Providers** (`src/providers/`): data and parsers for each tool, and in `own.ts` what makes an AI the user added valid. See [ADDING_A_PROVIDER.md](ADDING_A_PROVIDER.md).
 - **Runtime** (`src/runtime/`): finds tools, starts them without a shell, stops them and cleans up after a crash. `server.ts` asks a server on this computer or a service online, with a key that `key.ts` reads for that one request.
-- **App** (`src/app/`): the store. The only code that touches the vault, builds the packet and starts runs.
+- **App** (`src/app/`): the store. It alone changes chats, builds the text to send and starts runs. `agents.ts` runs agents.
+- **File gate** (`src/agent-files/`): the only code that changes notes that are not chats. See [AGENT_FILES.md](AGENT_FILES.md).
+- **Voice** (`src/voice/`): one microphone and one reading voice for all open chats. It gives words to the question field and never touches the store. `SpeechEngine` in `engine.ts` is all that another speech-to-text tool has to provide: say what is missing, and turn a sound file into text. `yap.ts` is the one in use.
 - **UI** (`src/ui/`): draws a `Snapshot` and a `PageView` and calls the store. It holds no facts of its own.
 
 ## One turn
@@ -26,25 +29,39 @@ Every turn sends a full packet, so no tool needs its own memory of the conversat
 
 Added AIs are kept in Obsidian's local storage under `crosscheck-own-ais`, and checked again each time they are read. They never go into `data.json`, which may sync.
 
+## One agent run
+
+`src/app/agents-contract.ts` is what the UI sees.
+
+1. `prepare` asks the gate for the picked notes and builds the text. The plan it returns can be used once, and only as that same object.
+2. `run` reads the notes again. The text must still be the same. The run is saved as "working" in `runs.json` before Codex starts.
+3. Codex runs as for a chat, with its tools off, with the gate's reply format.
+4. The run is saved as "changing". The gate checks the whole list of changes, saves its own record and applies them one by one, asking before each whether this very agent may still work.
+5. Approve, leave out and undo go to the gate one change at a time, and only for the record that was on screen.
+
+`runs.json` and the gate's records are in a private folder outside the vault. The gate's record is what counts: `runs.json` only labels it. At a start, "working" and "changing" become "interrupted". The agents, their folders and the switch are in `agents.json` beside it. They are not in local storage, which reaches the disk seconds late: after a crash, a folder right that was just taken away came back.
+
 ## Run states
 
 A turn on disk is waiting, answered, failed, stopped, interrupted or pasted. A waiting turn that this app is not running is marked interrupted if this device started it, or once its time limit has passed. Until then it may be running on another computer. Nothing is ever retried automatically.
 
 ## Names tests rely on
 
-View types are `crosscheck-page` and `crosscheck-list`. Command IDs are `new-page`, `open-list`, `open-page`, `open-note-as-page`, `sample-page`, `start-from-note`, `copy-page` and `paste-chat`.
+View types are `crosscheck-page`, `crosscheck-list`, `crosscheck-assistant` and `crosscheck-agents`. Command IDs are `new-page`, `open-list`, `open-page`, `open-note-as-page`, `sample-page`, `start-from-note`, `copy-page`, `paste-chat`, `open-assistant` and `open-agents`.
 
 | Selector | Meaning |
 | --- | --- |
 | `[data-cc="question"]`, `[data-cc="send"]`, `[data-cc="stop"]`, `[data-cc="elapsed"]` | Composer |
 | `[data-cc="provider"]`, `[data-cc="model"]` | Pickers. Both work with a native `select` or an `input` |
 | `[data-cc="preview"]`, `[data-cc="packet"]` | Button that shows the packet, and its editable text |
+| `[data-cc="mic"]`, `[data-cc="cancel-voice"]`, `[data-cc="stop-reading"]`, `[data-cc="read"]` | Microphone, and reading aloud |
 | `[data-turn="t1"][data-state]` | A turn. `data-state` is the turn state |
 | `[data-proposal="p1"][data-state]` | A proposal, with `[data-action="accept"]`, `edit`, `reject` |
 | `[data-item="d1"][data-state]` | An item, with `[data-action="keep"]`, `reopen`, `still-holds`. `data-flagged` is present when it needs another look |
 | `[data-group="needs-you"] [data-page="path"]` | List entry. Groups are `needs-you`, `running`, `quiet` |
 | `[data-provider="codex"][data-state]` | Settings row |
 | `[data-memory="codex"]` | Its memory switch |
+| `[data-agents="switch"]` | The switch for agents |
 | `.crosscheck-own-form [data-own="name"]` | Form for an added AI. Fields are `name`, `url`, `env`, `file`, `args`, `model`, as far as they apply |
 
 ## Testing

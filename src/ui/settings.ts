@@ -1,8 +1,9 @@
 import * as obsidian from 'obsidian';
 import { PluginSettingTab, Setting, type App, type BaseComponent, type ButtonComponent, type Plugin } from 'obsidian';
+import type { Agents } from '../app/agents-contract';
 import type { OwnSetup, ProviderView, Settings, Store } from '../app/store';
 import { starters } from '../providers/own';
-import { SYNC, fill, named, tell } from './dom';
+import { SYNC, Watch, fill, named, tell } from './dom';
 
 /** Obsidian's own field for choosing a key. It hands over only the key's name, so Crosscheck never has a field with a key in it. Since Obsidian 1.11.4. */
 type KeyField = new (app: App, el: HTMLElement) => BaseComponent & { setValue(name: string): unknown; onChange(done: (name: string) => void): unknown };
@@ -20,7 +21,8 @@ export class CrosscheckSettings extends PluginSettingTab {
   /** Kept when the settings close, so a form that is not finished is still there next time. */
   private draft?: Draft;
   private stopListening?: () => void;
-  constructor(app: App, plugin: Plugin, private store: Store) { super(app, plugin); }
+  private stopAgents?: () => void;
+  constructor(app: App, plugin: Plugin, private store: Store, private agents?: Agents) { super(app, plugin); }
 
   display() {
     this.hide();
@@ -39,6 +41,7 @@ export class CrosscheckSettings extends PluginSettingTab {
     this.addFolder('Chat folder', 'New chats are saved here.', folder, value => ({ folder: value }));
     this.addFolder('Answers folder', `New questions and answers are saved here, one file each. Sync it and back it up with your notes. ${SYNC}`, answers, value => ({ answers: value }));
     this.addFolder('Task folder', 'Optional. Notes here with "to: codex" (or another AI) and "status: pending" in their properties appear under Needs you. Answers stay in the chat and are not written back to the task note.', taskFolder, value => ({ taskFolder: value }));
+    this.addAgents();
     this.stopListening = store.subscribe(() => this.draw());
     this.draw();
   }
@@ -47,6 +50,8 @@ export class CrosscheckSettings extends PluginSettingTab {
   hide() {
     this.stopListening?.();
     this.stopListening = undefined;
+    this.stopAgents?.();
+    this.stopAgents = undefined;
     this.containerEl.findAll('input[type="text"]').forEach(el => el.dispatchEvent(new Event('change')));
     super.hide();
   }
@@ -177,10 +182,12 @@ export class CrosscheckSettings extends PluginSettingTab {
       b.setDisabled(true);
       const { kind, name, url, file, env, secret } = draft;
       const setup: OwnSetup = kind === 'server' ? { kind, name, url } : kind === 'online' ? { kind, name, url, key: env.trim() ? { env } : { secret } } : { kind, name, file, args: draft.args.split('\n').map(arg => arg.trim()).filter(Boolean) };
-      const saved = await this.store.saveOwn(setup, draft.model, draft.id);
+      const user = new Watch(this.app, el.doc), saved = await this.store.saveOwn(setup, draft.model, draft.id).finally(() => user.stop());
+      // A field that loses the focus is saved, even if it is only half typed. The form itself goes away.
+      const stay = user.movedOn() && !el.contains(el.doc.activeElement);
       if (saved.ok && this.draft === draft) this.draft = undefined;
       if (!el.isConnected || !b.buttonEl.isConnected) return;
-      if (saved.ok) { this.drawForm(); el.find('button')?.focus(); return; }
+      if (saved.ok) { this.drawForm(); if (!stay) el.find('button')?.focus(); return; }
       b.setDisabled(false);
       error.setText(saved.message);
     }));
@@ -192,6 +199,21 @@ export class CrosscheckSettings extends PluginSettingTab {
     if (!focus) return;
     el.find('input')?.focus();
     el.scrollIntoView({ block: 'nearest' });
+  }
+
+  private addAgents() {
+    const { agents, containerEl: el } = this;
+    if (!agents) return;
+    new Setting(el).setName('Agents (pilot)').setHeading();
+    const setting = new Setting(el).setName('Let agents change notes in this vault').setDesc('Off unless you turn it on, for this vault on this computer. An agent gets only the notes you choose. Simple changes are made without asking and can be undone. Moves, deletions and removed lines wait for you. Use a separate vault that is not synced, and keep a copy of it.');
+    const error = setting.descEl.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' }, text: agents.get().problem });
+    setting.addToggle(toggle => {
+      const show = () => { const { on, problem } = agents.get(); error.setText(problem); if (toggle.getValue() !== on) toggle.setValue(on); };
+      toggle.setValue(agents.get().on).onChange(on => { if (on !== agents.get().on) agents.turnOn(on); show(); });
+      this.stopAgents = agents.subscribe(show);
+      named(toggle.toggleEl, 'Let agents change notes in this vault');
+    });
+    setting.settingEl.dataset.agents = 'switch';
   }
 
   private addFolder(name: string, desc: string, value: string, change: (value: string) => Partial<Settings>) {

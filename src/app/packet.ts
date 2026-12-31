@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { MAX_PROPOSALS, REPLY_FENCE } from '../page/contract';
 import type { Page, Turn } from '../page/model';
+import { countHidden, markedText } from '../hidden';
 import { NEW_CHAT } from '../page/title';
 import type { Packet } from './store';
 
@@ -37,7 +38,7 @@ const wasEdited = (question: string) => [EDITED, LEFT_OUT].some(note => question
 const cut = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}\n[cut here to keep this short]` : text;
 
 export function buildPacket(input: { page: Page; question: string; structure: 'schema' | 'prompt' }): Packet {
-  const { sections, parts, omittedTurns, damagedTurns, missingTurns } = describe(input.page);
+  const { sections, parts, places, omittedTurns, damagedTurns, missingTurns } = describe(input.page);
   const format = input.structure === 'schema'
     ? 'Put your whole answer in "reply" as Markdown, and any changes in "proposals".'
     : `Write your answer as Markdown. If you propose changes, end with one code block tagged ${REPLY_FENCE}, in this form:\n\`\`\`${REPLY_FENCE}\n${EXAMPLE}\n\`\`\``;
@@ -47,7 +48,8 @@ export function buildPacket(input: { page: Page; question: string; structure: 's
     'Answer the question directly. Check the decided items against what you know, and say so plainly if one is wrong.',
     PROPOSALS, format, wrap(sections.join('\n\n')), `Question from the user:\n${input.question.trim()}`,
   ].join('\n\n');
-  return { text, parts: [...parts, { label: 'Question', characters: input.question.trim().length }], omittedTurns, damagedTurns, missingTurns, mustShow: mustShow(input.page) };
+  return { text, parts: [...parts, { label: 'Question', characters: input.question.trim().length }], omittedTurns, damagedTurns, missingTurns, mustShow: mustShow(input.page),
+    invisible: countHidden([...places, [{ place: 'your question' }, input.question.trim()]]) };
 }
 
 /** What the user took out of the last message would otherwise go out unnoticed with the next. */
@@ -70,41 +72,48 @@ function wrap(body: string) {
 }
 
 function describe(page: Page) {
-  const sections: string[] = [], parts: Packet['parts'] = [];
-  const add = (label: string, text: string) => { sections.push(text); parts.push({ label, characters: text.length }); };
+  const sections: string[] = [], parts: Packet['parts'] = [], places: Piece[] = [];
+  const add = (label: string, text: string, ...pieces: Piece[]) => { sections.push(text); parts.push({ label, characters: text.length }); places.push(...pieces); };
+  const list = (label: string, place: string, text: string) => add(label, text, [{ place }, text]);
   const line = (item: { id: string | null; text: string; restsOn: string[]; checkAgain: string[] }, extra = '') =>
     `- ${item.id ? `${item.id}: ` : ''}${item.text}${item.restsOn.length ? ` (rests on ${item.restsOn.join(', ')})` : ''}${item.checkAgain.length ? ` (needs another look: ${item.checkAgain.join(', ')} was reopened)` : ''}${extra}`;
   const title = page.title === NEW_CHAT ? '' : page.title;
-  if (page.goal) add('Goal', `${title && `# ${title}\n\n`}Goal:\n${cut(page.goal, RAW_LIMIT)}`);
-  else if (title) add('Title', `# ${title}`);
+  const heading: Piece = [{ place: 'the title' }, title && `# ${title}`], goal: Piece = [{ place: 'the goal' }, `Goal:\n${cut(page.goal, RAW_LIMIT)}`];
+  if (page.goal) add('Goal', [heading, goal].map(([, text]) => text).filter(Boolean).join('\n\n'), heading, goal);
+  else if (title) add('Title', heading[1], heading);
 
   const unread = new Set(page.turns.filter(t => t.damaged || t.missing).map(t => t.id));
   const missing = page.turns.filter(t => t.missing).length, damaged = unread.size - missing;
   const decided = page.decisions.filter(d => d.state !== 'reopened');
-  if (decided.length) add(`${decided.length} decided`, `Decided by the user:\n${decided.map(d =>
+  if (decided.length) list(`${decided.length} decided`, 'the decided items', `Decided by the user:\n${decided.map(d =>
     line(d, d.challenges.map(c => c.unread || unread.has(c.turn) ? '\n  - challenged, not settled yet. The reason could not be read.'
       : `\n  - challenged by ${c.by}, not settled yet: ${c.text}`).join(''))).join('\n')}`);
   const open = page.questions.filter(q => q.state === 'open'), closed = page.questions.filter(q => q.state === 'closed');
-  if (open.length) add(`${open.length} open`, `Open questions:\n${open.map(q => line(q)).join('\n')}`);
-  if (closed.length) add(`${closed.length} answered`, `Answered questions:\n${closed.map(q => line(q, q.answer ? ` Answer: ${q.answer}` : '')).join('\n')}`);
+  if (open.length) list(`${open.length} open`, 'the open questions', `Open questions:\n${open.map(q => line(q)).join('\n')}`);
+  if (closed.length) list(`${closed.length} answered`, 'the answered questions', `Answered questions:\n${closed.map(q => line(q, q.answer ? ` Answer: ${q.answer}` : '')).join('\n')}`);
   const next = page.next.filter(n => !n.done);
-  if (next.length) add(`${next.length} next`, `Next steps:\n${next.map(n => line(n)).join('\n')}`);
+  if (next.length) list(`${next.length} next`, 'the next steps', `Next steps:\n${next.map(n => line(n)).join('\n')}`);
 
   const usable = page.turns.filter(t => !unread.has(t.id) && (t.state === 'answered' || t.state === 'pasted'));
-  const recent: string[] = [];
+  const recent: Piece[][] = [];
   let size = 0;
   for (const turn of usable.slice(-TURNS).reverse()) {
-    const text = describeTurn(turn);
-    if (recent.length && size + text.length > THREAD_LIMIT) break;
-    recent.unshift(text);
-    size += text.length;
+    const pieces = describeTurn(turn), { length } = whole(pieces);
+    if (recent.length && size + length > THREAD_LIMIT) break;
+    recent.unshift(pieces);
+    size += length;
   }
-  if (recent.length) add(recent.length === 1 ? 'last turn' : `last ${recent.length} turns`, `Recent turns, oldest first:\n\n${recent.join('\n\n')}`);
+  if (recent.length) add(recent.length === 1 ? 'last turn' : `last ${recent.length} turns`, `Recent turns, oldest first:\n\n${recent.map(whole).join('\n\n')}`, ...recent.flat());
   if (unread.size) sections.push(unread.size === 1 ? 'One turn that could not be read was left out.' : `${unread.size} turns that could not be read were left out.`);
   if (!sections.length) sections.push('(Nothing is on the page yet.)');
-  return { sections, parts, omittedTurns: usable.length - recent.length, damagedTurns: damaged, missingTurns: missing };
+  return { sections, parts, places, omittedTurns: usable.length - recent.length, damagedTurns: damaged, missingTurns: missing };
 }
 
-const describeTurn = (turn: Turn) => turn.state === 'pasted'
-  ? `[${turn.at}] Pasted from ${turn.by}:\n${cut(turn.reply, TURN_LIMIT)}`
-  : `[${turn.at}] The user asked: ${turn.question.trimEnd().endsWith(LEFT_OUT) ? '(not included, because the user edited what was sent)' : cut(turn.question, TURN_LIMIT)}\n${turn.by} answered:\n${cut(turn.reply, TURN_LIMIT)}`;
+/** A part of the text, with the name the user knows it by. */
+type Piece = readonly [{ place: string }, string];
+const whole = (pieces: Piece[]) => pieces.map(([, text]) => text).join('');
+
+const describeTurn = (turn: Turn): Piece[] => turn.state === 'pasted'
+  ? [[{ place: `text pasted from ${markedText(turn.by)}` }, `[${turn.at}] Pasted from ${turn.by}:\n${cut(turn.reply, TURN_LIMIT)}`]]
+  : [[{ place: 'an earlier question' }, `[${turn.at}] The user asked: ${turn.question.trimEnd().endsWith(LEFT_OUT) ? '(not included, because the user edited what was sent)' : cut(turn.question, TURN_LIMIT)}\n`],
+    [{ place: `an answer from ${markedText(turn.by)}` }, `${turn.by} answered:\n${cut(turn.reply, TURN_LIMIT)}`]];

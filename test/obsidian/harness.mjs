@@ -63,9 +63,8 @@ const freePort = () => new Promise(resolve => {
   const server = createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)); });
 });
 
-/** The debugging interface can say "Resulting promise was garbage collected" about a call that did finish, when memory is cleaned up
- * at the wrong moment. So the page keeps each call, and is then asked again for its result, without running it twice.
- * A call that really never ends still fails, by name. */
+/** A call reported as garbage collected is asked for again, without running it twice. Whether a finished call can be reported so
+ * is not proven; one that never ends fails by name after 90 seconds. */
 function keepCalls(page) {
   const evaluate = page.evaluate.bind(page), finished = [];
   let calls = 0;
@@ -89,8 +88,9 @@ function keepCalls(page) {
 }
 
 /** The plugin is built from `entry` into the throwaway vault, so parallel runs do not share main.js.
- * `env` is added to Obsidian's own environment. `vault` reopens an earlier copy, for restart tests. */
-export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts', size = '1440x900' } = {}) {
+ * `env` is added to Obsidian's own environment. `vault` reopens an earlier copy, for restart tests.
+ * `args` are more switches for the app, such as a made-up microphone. */
+export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts', size = '1440x900', args = [] } = {}) {
   const port = await freePort();
   const box = vault ? path.dirname(vault) : mkdtempSync(path.join(tmpdir(), 'obsidian-test-'));
   const folder = vault ?? path.join(box, 'Demo');
@@ -106,7 +106,7 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
   writeFileSync(path.join(config, 'obsidian/obsidian.json'), JSON.stringify({ updateDisabled: true, vaults: { demo: { path: folder, ts: 1, open: true } } }));
 
   const child = spawn('xvfb-run', ['-a', '-s', `-screen 0 ${size}x24`, app(), '--no-sandbox', '--disable-gpu',
-    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', `--remote-debugging-port=${port}`],
+    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', `--remote-debugging-port=${port}`, ...args],
     { detached: true, stdio: 'ignore', env: { ...process.env, XDG_CONFIG_HOME: config, ...env } });
   if (child.pid) started.add(child.pid);
   const url = `http://127.0.0.1:${port}`;
@@ -130,8 +130,13 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
   if (await trust.isVisible({ timeout: 3000 }).catch(() => false)) await trust.click();
   await page.waitForFunction(id => window.app.plugins.plugins[id], manifest.id, { timeout: 15000 });
   await wait(300);
-  // Closing a window can drop what the main one is waiting for (electron/electron#52964), so nothing is asked of it just after.
-  const closeSettings = async () => { await page.evaluate(() => window.app.setting.close()); await wait(1000); };
+  // Closing a window can drop what the main one is waiting for (electron/electron#52964), even the answer to the call that closes it.
+  // So that call ends first, and nothing is asked until the window is gone.
+  const closeSettings = async () => {
+    await page.evaluate(() => { setTimeout(() => window.app.setting.close(), 50); });
+    await wait(1000);
+    for (let i = 0; i < 50 && page.context().pages().length > 1; i++) await wait(100);
+  };
   // Trusting the vault opens the settings, in a window of their own from 1.16 on.
   await closeSettings();
   const [w, h] = size.split('x').map(Number);

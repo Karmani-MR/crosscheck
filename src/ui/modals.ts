@@ -49,7 +49,8 @@ abstract class FormModal extends Modal {
     this.busy = true;
     const problem = await this.send();
     this.busy = false;
-    if (!problem) { this.close(); return; }
+    // Closing it twice takes the focus back a second time in Obsidian 1.10.
+    if (!problem) { if (this.containerEl.isConnected) this.close(); return; }
     this.error?.setText(problem);
     this.error?.show();
   }
@@ -73,6 +74,23 @@ export class PasteChatModal extends FormModal {
     if (!this.chat!.value.trim()) { this.chat!.focus(); return Promise.resolve('Paste some text first.'); }
     return this.paste({ from: this.from!.value.trim(), chat: this.chat!.value });
   }
+}
+
+interface Question { title: string; text: string; items?: string[]; more?: string; action: string; run(): Promise<string>; closed?(): void }
+
+/** Asks before something that can't be taken back, and names what it is about. */
+export class ConfirmModal extends FormModal {
+  constructor(app: App, at: HTMLElement, private question: Question) { super(app, at); }
+  onOpen() {
+    const { title, text, items = [], more, action } = this.question;
+    this.setTitle(title);
+    if (text) this.contentEl.createEl('p', { text });
+    if (items.length) { const list = this.contentEl.createEl('ul'); for (const item of items) list.createEl('li', { text: item }); }
+    if (more) this.contentEl.createEl('p', { text: more });
+    this.finish(action);
+  }
+  onClose() { super.onClose(); this.question.closed?.(); }
+  protected send() { return this.question.run(); }
 }
 
 export class PagePicker extends FuzzySuggestModal<PageSummary> {

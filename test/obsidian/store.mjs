@@ -155,6 +155,51 @@ assert.deepEqual(await call('models', 'codex'), []);
 tool({ mode: 'none' });
 assert.equal((await call('models', 'codex')).length, 2);
 
+step('sending does not wait for the model list, and uses the ID until a readable name is ready');
+const modelChat = await good('createPage', { title: 'Model names', goal: '' });
+const selected = { path: modelChat, provider: 'perplexity', model: 'stand_in_large', question: 'Is it ready?' };
+const sendSelected = async () => {
+  const { text } = await good('preview', selected);
+  const id = await good('send', { ...selected, packet: text });
+  await until('model answer', () => state(modelChat, id) === 'answered');
+  const { args } = JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1));
+  assert.equal(args[args.indexOf('--model') + 1], selected.model);
+  return turnsOf(modelChat).at(-1).model;
+};
+const holdModels = async () => {
+  tool({ mode: 'none', modelsGate: gate });
+  rmSync(gate + '.started', { force: true });
+  await call('checkProvider', 'perplexity');
+  const list = call('models', 'perplexity');
+  await until('model list starts', () => existsSync(gate + '.started'));
+  return async () => { writeFileSync(gate, ''); assert.ok((await list).length); };
+};
+const releaseModels = await holdModels();
+const beforeList = asked(), withoutList = sendSelected();
+try {
+  await until('send while the model list is still blocked', () => asked() > beforeList);
+  assert.equal(await withoutList, selected.model);
+} finally { await releaseModels(); await withoutList; }
+assert.equal(await sendSelected(), 'Stand-in Large');
+assert.match(o.read(modelChat), /Perplexity \(Stand-in Large\)/);
+
+step('a failed model list cannot inherit names from a previous program, even if its list arrives late');
+const otherTool = path.join(box, 'alternate-tool.mjs');
+copyFileSync(path.join(root, 'test/fixtures/fake-tool.mjs'), otherTool);
+tool({ mode: 'none', noModels: true });
+await call('setProvider', 'perplexity', { file: otherTool });
+assert.deepEqual(await call('models', 'perplexity'), []);
+assert.equal(await sendSelected(), selected.model);
+assert.match(o.read(modelChat).normalize('NFKC'), /Perplexity \(stand_in_large\)/);
+await useTool();
+const releaseOld = await holdModels();
+tool({ mode: 'none', noModels: true });
+await call('setProvider', 'perplexity', { file: otherTool });
+assert.deepEqual(await call('models', 'perplexity'), []);
+await releaseOld();
+assert.equal(await sendSelected(), selected.model);
+await useTool();
+
 step('a tool that says a lot about what it is doing does not redraw the page each time');
 const busy = await good('createPage', { title: 'Busy', goal: 'Stay quick' });
 tool({ mode: 'none', activity: 20000 });
@@ -1007,6 +1052,26 @@ const paddle = at('How long is a paddle');
 assert.match(o.read(paddle), /^# How long is a paddle\?$/m);
 await ask(paddle, 'And a short one?');
 assert.ok(existsSync(path.join(o.vault, paddle)));
+
+step('a word taken out of the first message does not come back as the name of the chat');
+owned = await good('newChat');
+const insolvent = { path: owned, provider: 'codex', model: '', question: 'Is ZEBRAFISH Ltd insolvent?' };
+await good('send', { ...insolvent, packet: (await good('preview', insolvent)).text.replaceAll('ZEBRAFISH', '[client]'), seen: true });
+await until('its answer', () => state(owned, 't1') === 'answered');
+assert.ok(!lastRun().prompt.includes('ZEBRAFISH') && lastRun().prompt.includes('Is [client] Ltd insolvent?'));
+assert.match(o.read(owned), /^# New chat$/m);
+assert.ok(!(await call('get')).pages.some(p => /ZEBRAFISH/i.test(p.path + p.title)));
+for (const [turn, question] of [['t2', 'What should I check next?'], ['t3', 'Anything else?']]) {
+  const next = { path: owned, provider: 'codex', model: '', question };
+  await good('send', { ...next, packet: (await good('preview', next)).text, seen: true });
+  await until('its answer', () => state(owned, turn) === 'answered');
+  assert.ok(lastRun().prompt.includes(question) && !lastRun().prompt.includes('ZEBRAFISH'));
+}
+// An edit elsewhere in the text leaves the question as it was typed.
+owned = await good('newChat');
+const cheapest = { path: owned, provider: 'codex', model: '', question: 'Which rack is cheapest?' };
+await good('send', { ...cheapest, packet: `Be brief.\n\n${(await good('preview', cheapest)).text}`, seen: true });
+await until('its answer', () => existsSync(path.join(o.vault, at('Which rack is cheapest'))) && state(at('Which rack is cheapest'), 't1') === 'answered');
 
 step('the question is sent even when the chat cannot be renamed');
 owned = await good('newChat');

@@ -6,10 +6,13 @@
 //            offline | silent (says nothing at all, as when stopped early)
 //            hang (gives its whole answer, but never says that it is done) | fails late (gives it, then fails)
 //   target   the decision or question ID that next, challenge and close name
+//   operations         answers as an agent. In each one, `file` and `folder` are names, and get the IDs from the prompt
 //   reply, proposals   replace the built-in wording
 //   delayMs, gate      wait this long, or until the gate file exists, before answering
+//   pieces, grows      answers with this many short lines, one every 25 ms, each in a block of its own or in one that grows (only as Perplexity)
 //   activity           names this many things it is doing, one after another (only as Codex)
 //   noModels           fails to list its models
+//   modelsGate         wait for this file before returning the Perplexity list
 //   remote             an address that hostile content tries to load
 //   signInMs           how long the sign-in check takes. Its process ID goes to FAKE_TOOL_LOG.sign-in
 // FAKE_TOOL_LOG names a file that gets one JSON line per question asked.
@@ -35,6 +38,11 @@ if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in'); pro
 if (args[0] === 'computer' && args[1] === 'status') { console.log('Signed in'); process.exit(0); }
 if (args[0] === 'auth' && args[1] === 'status') { print({ loggedIn: true }); process.exit(0); }
 if (args[0] === 'computer' && args[1] === 'models') {
+  if (script.noModels) process.exit(1);
+  if (script.modelsGate) {
+    appendFileSync(script.modelsGate + '.started', 'listing\n');
+    while (!existsSync(script.modelsGate)) await new Promise(r => setTimeout(r, 50));
+  }
   print({ modes: [{ mode: 'high', label: 'High', description: 'Stand-in Large · Deep thinking. · More usage' }], models: [{ model: 'stand_in_large', label: 'Stand-in Large', speeds: [] }] });
   process.exit(0);
 }
@@ -45,7 +53,7 @@ if (args[0] === 'debug' && args[1] === 'models') {
 }
 
 let prompt = '';
-for await (const chunk of process.stdin) prompt += chunk;
+for await (const chunk of process.stdin.setEncoding('utf8')) prompt += chunk;
 
 const mode = script.mode ?? 'decide';
 if (process.env.FAKE_TOOL_LOG) {
@@ -143,8 +151,18 @@ const until = Date.now() + delay;
 if (script.gate) while (!existsSync(script.gate)) await new Promise(r => setTimeout(r, 100));
 else while (Date.now() < until) await new Promise(r => setTimeout(r, 100));
 
-const result = answer();
-if (mode === 'broken') {
+const idOf = (name, pattern) => name && (prompt.match(new RegExp(pattern(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'm'))?.[1] ?? name);
+const result = script.operations ? { operations: script.operations.map(o => ({
+  file: null, folder: null, name: null, text: null, removeProperties: [], ...o,
+  ...(o.file && { file: idOf(o.file, name => `id="([^"]+)" name="${name}"`) }), ...(o.folder && { folder: idOf(o.folder, name => `^- (\\S+): ${name}$`) }),
+})) } : answer();
+if (script.pieces) {
+  const lines = Array.from({ length: script.pieces }, (_, i) => `Kayak line ${i + 1}.`);
+  for (let i = 0; i < lines.length; i++) {
+    print({ type: 'item.updated', item: { id: script.grows ? 'answer' : `b${i}`, kind: 'answer_markdown', markdown: script.grows ? lines.slice(0, i + 1).join(' ') : lines[i] } });
+    await new Promise(r => setTimeout(r, 25));
+  }
+} else if (mode === 'broken') {
   say('This answer ignored the format. { "reply": "cut off');
 } else if (flavor === 'codex') {
   // Codex is held to the schema, so the whole answer is one JSON object.

@@ -1,6 +1,13 @@
 import { TFile, type Plugin } from 'obsidian';
 import type { Store } from '../app/store';
+import type { Agents } from '../app/agents-contract';
+import type { SpeechEngine } from '../voice/engine';
+import { Voice } from '../voice/voice';
+import { yap } from '../voice/yap';
 import { Actions } from './actions';
+import type { AgentDrafts } from './agents/desk';
+import { AGENTS_VIEW, CrosscheckAgentsView } from './agents/view';
+import { ASSISTANT_VIEW, CrosscheckAssistantView } from './assistant-view';
 import type { Drafts } from './composer';
 import { ICON } from './host';
 import { CrosscheckListView, LIST_VIEW } from './list-view';
@@ -8,18 +15,34 @@ import { CrosscheckPageView, PAGE_VIEW } from './page-view';
 import { CrosscheckSettings } from './settings';
 
 /** Registers views, commands, the ribbon icon and the settings tab. */
-export function registerUi(plugin: Plugin, store: Store): void {
+export function registerUi(plugin: Plugin, store: Store, agents?: Agents, engine: SpeechEngine = yap): void {
   // Unsent questions outlive a closed tab, until Obsidian closes.
   const drafts: Drafts = new WeakMap();
   const actions = new Actions(plugin, store, drafts);
-  plugin.registerView(PAGE_VIEW, leaf => new CrosscheckPageView(leaf, store, actions, drafts));
-  plugin.registerView(LIST_VIEW, leaf => new CrosscheckListView(leaf, store, actions));
-  plugin.addSettingTab(new CrosscheckSettings(plugin.app, plugin, store));
+  const voice = new Voice(engine);
+  plugin.register(() => voice.close());
+  // Nothing is unloaded when Obsidian quits, and a recording must not be left behind.
+  plugin.registerEvent(plugin.app.workspace.on('quit', () => voice.close()));
+  plugin.registerDomEvent(window, 'beforeunload', () => voice.close());
+  plugin.registerView(PAGE_VIEW, leaf => new CrosscheckPageView(leaf, store, actions, drafts, voice));
+  plugin.registerView(ASSISTANT_VIEW, leaf => new CrosscheckAssistantView(leaf, store, actions, drafts, voice));
+  plugin.registerView(LIST_VIEW, leaf => new CrosscheckListView(leaf, store, actions, agents));
+  if (agents) {
+    const typed: AgentDrafts = { tasks: new Map(), forms: new Map() };
+    plugin.registerView(AGENTS_VIEW, leaf => new CrosscheckAgentsView(leaf, agents, typed, () => store.models('codex')));
+    plugin.addCommand({ id: 'open-agents', name: 'Open agents (pilot)', checkCallback: checking => {
+      const { on } = agents.get();
+      if (on && !checking) void actions.openAgents();
+      return on;
+    } });
+  }
+  plugin.addSettingTab(new CrosscheckSettings(plugin.app, plugin, store, agents));
   plugin.addRibbonIcon(ICON, 'Open Crosscheck', () => {
     void actions.openList().then(() => { if (!store.get().pages.length) void actions.openStart(); });
   });
 
   plugin.addCommand({ id: 'new-page', name: 'New chat', callback: () => { void actions.newChat(); } });
+  plugin.addCommand({ id: 'open-assistant', name: 'Open the assistant', callback: () => { void actions.openAssistant(); } });
   plugin.addCommand({ id: 'open-list', name: 'Show my chats', callback: () => { void actions.openList(); } });
   plugin.addCommand({ id: 'open-page', name: 'Open a chat', callback: () => actions.pick() });
   plugin.addCommand({ id: 'sample-page', name: 'Open a sample chat', callback: () => { void actions.sample(); } });

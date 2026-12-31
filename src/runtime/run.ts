@@ -1,5 +1,5 @@
-import { closeSync, fstatSync, openSync, readSync, rmSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { closeSync, fstatSync, mkdirSync, openSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -8,7 +8,7 @@ import { isModelName, type FailureReason, type Model, type Outcome, type Provide
 import { RUN_FOLDER, type Leftovers } from './leftovers';
 import { NO_CONTACT, type Vault } from './key';
 import { envFor, host, locate, runnable, type Host } from './locate';
-import { exec, signalTree, start, unlessStopped } from './process';
+import { exec, isGone, signalTree, start, stopRunning, unlessStopped, whileOpen } from './process';
 import { askServer, reachServer } from './server';
 import { MAX_ANSWER, tidy } from './text';
 
@@ -34,7 +34,7 @@ export interface RunInput {
   graceMs?: number;
 }
 
-/** Everything a tool may print in one run, in characters. An answer can be sent again and again as it grows, so this is far above its own limit. */
+/** Everything a tool may print in one run, in bytes. An answer can be sent again and again as it grows, so this is far above its own limit. */
 const MAX_PRINTED = 32 * 1024 * 1024;
 
 export type Health =
@@ -120,28 +120,31 @@ export async function run(input: RunInput): Promise<Outcome> {
     if (provider.auth.read(said) === 'signed-out') return early('signed-out', signInMessage(provider));
   }
 
-  let folder: string | undefined;
+  const folder = path.join(tmpdir(), RUN_FOLDER + randomUUID());
+  // What can't be removed now stays on record for the next start.
+  const remove = () => { try { rmSync(folder, { recursive: true, force: true }); input.leftovers?.remove(folder); } catch { /* see above */ } };
+  let closed: (() => void) | undefined;
+  // Nothing here is waited for: Electron can drop the answer to that when any Obsidian window closes (electron/electron#52964).
   try {
-    folder = await mkdtemp(path.join(tmpdir(), RUN_FOLDER));
-    // An empty folder, so tools do not pick up instruction files from the vault.
-    let cwd = folder, args: string[], out: string | undefined;
-    if (provider.kind === 'program') {
-      cwd = path.join(folder, 'work');
-      out = path.join(folder, 'answer');
-      await mkdir(cwd);
-      args = fillModel(provider.args, input.model ?? '');
-    } else {
+    closed = whileOpen(remove);
+    // On record before it exists, so that no crash leaves one behind that nobody knows of.
+    input.leftovers?.add(0, folder);
+    mkdirSync(folder, { mode: 0o700 });
+    // An empty folder, so tools do not pick up instruction files from the vault, or read their own output.
+    const cwd = path.join(folder, 'work'), asked = path.join(folder, 'question'), out = path.join(folder, 'answer');
+    mkdirSync(cwd);
+    writeFileSync(asked, input.prompt, { mode: 0o600, flag: 'wx' });
+    let args: string[];
+    if (provider.kind === 'program') args = fillModel(provider.args, input.model ?? '');
+    else {
       const schemaFile = input.schema && provider.structure === 'schema' ? path.join(cwd, 'reply.schema.json') : undefined;
-      if (schemaFile) await writeFile(schemaFile, JSON.stringify(input.schema));
+      if (schemaFile) writeFileSync(schemaFile, JSON.stringify(input.schema));
       args = provider.args({ model: input.model, timeoutSeconds: input.timeoutSeconds, memory: input.memory, schemaFile });
     }
-    // Nothing may be waited for between this check and the start.
-    if (signal?.aborted) return early('stopped', TOO_EARLY);
-    return await supervise(input, { file, args, env, cwd, folder, out });
+    return await supervise(input, { file, args, env, cwd, folder, asked, out });
   }
   catch (error) { return early('failed', `${provider.name} could not start. ${tidy(String(error))}`); }
-  // Not waited for: Electron can drop a pending callback when any Obsidian window closes (electron/electron#52964), and the answer with it.
-  finally { try { if (folder) rmSync(folder, { recursive: true, force: true }); } catch { /* tried again after a crash, and otherwise left to the system */ } }
+  finally { closed?.(); remove(); }
 }
 
 /** Why nothing can be sent with this model name, or an empty text. */
@@ -150,36 +153,43 @@ export function modelProblem(provider: AnyAi, model = ''): string {
   return !model && provider.model === 'needed' ? `Choose a model for ${provider.name} first.` : '';
 }
 
-/**
- * `out` is for a program that has no way to say that its answer is complete. Its output goes straight into that file,
- * so nothing Obsidian does can lose a piece of it, and it counts only if the program ends well by itself.
- */
-interface Job { file: string; args: string[]; env: NodeJS.ProcessEnv; cwd: string; folder: string; out?: string }
+/** The question comes straight from the file `asked` and the output goes into `out`, so nothing Obsidian does can lose a piece of them. */
+interface Job { file: string; args: string[]; env: NodeJS.ProcessEnv; cwd: string; folder: string; asked: string; out: string }
 
-function supervise(input: RunInput, { file, args, env, cwd, folder, out }: Job): Promise<Outcome> {
+/** How often that file is read while the tool works. One look takes only so much and so long, so that Obsidian does not freeze. */
+const LOOK_MS = 150, LOOK_BYTES = 1024 * 1024, LOOK_LASTS_MS = 50;
+
+function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }: Job): Promise<Outcome> {
   const { provider, signal } = input;
   const grace = input.graceMs ?? 4000;
   return new Promise((resolve, reject) => {
-    const into = out === undefined ? undefined : openSync(out, 'wx', 0o600);
+    writeFileSync(out, '', { mode: 0o600, flag: 'wx' });
+    const theirs: number[] = [], from = openSync(out, 'r');
     let child: ReturnType<typeof start>;
-    try { child = start(file, args, env, cwd, into); } finally { if (into !== undefined) closeSync(into); }
-    const parse = provider.kind === 'built-in' ? provider.parser() : () => [];
-    const decoder = new StringDecoder('utf8');
+    try {
+      for (const [name, how] of [[asked, 'r'], [out, 'a']] as const) theirs.push(openSync(name, how));
+      child = start(file, args, env, cwd, theirs as [number, number]);
+    } catch (error) { closeSync(from); throw error; }
+    finally { theirs.forEach(fd => { closeSync(fd); }); }
+    const parse = provider.kind === 'built-in' ? provider.parser() : undefined;
+    // An added program has no way to say that its answer is complete, so all it prints is the answer.
+    const most = parse ? MAX_PRINTED : MAX_ANSWER * 2;
+    const decoder = new StringDecoder('utf8'), bytes = Buffer.alloc(64 * 1024);
     const timers: ReturnType<typeof setTimeout>[] = [];
     const after = (ms: number, act: () => void) => { timers.push(setTimeout(act, ms)); };
-    let buffer = '', stderr = '', answer = '', printed = 0, length = 0;
+    let buffer = '', stderr = '', answer = '', at = 0, length = 0;
     // Put together once, at the end. Doing it for every line would freeze Obsidian when there are many.
     const parts = new Map<string, string>();
     let session: Session | undefined;
     let end: Extract<ProviderEvent, { type: 'end' }> | undefined;
-    let remoteEnded = false, settled = false, exited = false;
+    let remoteEnded = false, settled = false, exited = false, unread = false;
     let why: 'stopped' | 'timed-out' | 'flooded' | undefined;
 
     const pid = child.pid;
     if (pid) input.leftovers?.add(pid, folder);
 
     // Once it has exited, its number may belong to another program.
-    const kill = (name: NodeJS.Signals) => { if (!exited) signalTree(pid, name); };
+    const kill = (name: NodeJS.Signals) => { if (!exited) stopRunning(child, name); };
 
     const stop = (reason: NonNullable<typeof why>) => {
       if (why || settled) return;
@@ -192,12 +202,12 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, out }: Job):
     };
     const aborted = () => stop('stopped');
 
-    const read = (line: string) => {
+    const events = (line: string) => {
       // One odd line from a tool must not take the app down with it.
-      try { return parse(line.trim()); } catch { return []; }
+      try { return parse!(line.trim()); } catch { return []; }
     };
     const take = (line: string) => {
-      for (const event of read(line)) {
+      for (const event of events(line)) {
         if (event.type === 'answer') {
           if (event.part === undefined) { parts.clear(); length = 0; }
           const part = event.part ?? '';
@@ -217,23 +227,66 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, out }: Job):
       }
     };
 
-    const finish = (code: number | null) => {
+    /** Reads what is new, and says whether there may be more. If it fails, it is tried again the next time. */
+    const read = () => {
+      const before = at, until = performance.now() + LOOK_LASTS_MS;
+      let more = false;
+      try {
+        const { size } = fstatSync(from);
+        for (let n: number; why !== 'flooded' && (n = readSync(from, bytes, 0, Math.min(bytes.length, most - at), at));) {
+          const text = decoder.write(bytes.subarray(0, n));
+          if (parse) {
+            const lines = text.split('\n');
+            lines[0] = buffer + lines[0]!;
+            buffer = lines.pop()!;
+            lines.some(line => { take(line); return why === 'flooded'; });
+          } else buffer += text;
+          at += n;
+          // Only now, so that every look gets ahead, also on a disk that needs longer than this for one piece.
+          if (at - before >= LOOK_BYTES || performance.now() > until) { more = true; break; }
+        }
+        if (fstatSync(from).size > most) { if (settled) why ??= 'flooded'; else stop('flooded'); }
+        // A read can also stop short without an error.
+        unread = !more && why !== 'flooded' && at < Math.min(size, most);
+      } catch { unread = true; }
+      return more && !unread;
+    };
+
+    /** It has ended. Helpers it left behind are reached now or not at all. Later its number may belong to another program. */
+    const left = () => {
+      if (exited) return;
+      kill('SIGKILL');
+      exited = true;
+      // Without a number it never started, and its folder is gone already.
+      if (pid) input.leftovers?.add(0, folder);
+    };
+
+    const watch = setInterval(() => {
+      read();
+      // Obsidian can drop the news that it ended. That news may also still be on its way.
+      // Nobody has its number at this moment, so the signal reaches only helpers it left behind.
+      if (pid && !exited && !settled && isGone(pid)) { signalTree(pid, 'SIGKILL'); left(); after(500, () => finish(undefined)); }
+    }, LOOK_MS);
+
+    /** `code` is null after a signal, and undefined if nobody knows how it ended. */
+    const finish = (code: number | null | undefined) => {
       if (settled) return;
       settled = true;
+      clearInterval(watch);
+      timers.forEach(clearTimeout);
+      kill('SIGKILL');
+      signal?.removeEventListener('abort', aborted);
+      rest(code);
+    };
+    const rest = (code: number | null | undefined) => {
+      if (read()) { setTimeout(() => rest(code)); return; }
+      closeSync(from);
       buffer += decoder.end();
-      if (buffer) take(buffer);
+      if (parse && buffer) take(buffer);
       // After the last line, which can set timers of its own.
       timers.forEach(clearTimeout);
-      signal?.removeEventListener('abort', aborted);
-      kill('SIGKILL');
-      clearInterval(watch);
-      answer = [...parts.values()].join('\n\n');
-      if (out !== undefined) {
-        const { text, whole } = readOutput(out);
-        answer = text;
-        if (!whole) why ??= 'flooded';
-        if (code === 0 && !why) end = { type: 'end', ok: true };
-      }
+      answer = parse ? [...parts.values()].join('\n\n') : plain(buffer);
+      if (!parse && code === 0 && !why) end = { type: 'end', ok: true };
       // The question may have arrived before the tool said a word, so only its own word ends the doubt.
       const mayStillBeRunning = provider.runsIn === 'cloud' && !remoteEnded;
       const fail = (status: Exclude<Outcome['status'], 'answered'>, message: string) => resolve({
@@ -242,65 +295,32 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, out }: Job):
       const long = answer.length > MAX_ANSWER;
       if (long) { answer = answer.slice(0, MAX_ANSWER); why = 'flooded'; }
       // A finished answer wins over a stop that arrived a moment too late.
-      if (end?.ok && answer.trim() && !long) return resolve({ status: 'answered', text: answer, session });
+      if (end?.ok && answer.trim() && !long && !unread) return resolve({ status: 'answered', text: answer, session });
       if (why === 'stopped') return fail('stopped', mayStillBeRunning ? 'You stopped waiting for this answer.' : 'You stopped this run.');
-      if (why === 'timed-out' || (code === 124 && !out)) return fail('timed-out', `${provider.name} did not finish in ${input.timeoutSeconds} seconds.`);
+      if (why === 'timed-out' || (code === 124 && parse)) return fail('timed-out', `${provider.name} did not finish in ${input.timeoutSeconds} seconds.`);
       if (why === 'flooded') return fail('failed', `${provider.name} sent more output than can be handled.`);
+      if (unread) return fail('failed', `The output of ${provider.name} could not be read to its end, so this answer may be incomplete.`);
       if (end && !end.ok) {
         const status: FailureReason = end.reason;
         return fail(status, status === 'signed-out' && provider.kind === 'built-in' ? signInMessage(provider) : tidy(end.message));
       }
       if (end) return fail('failed', `${provider.name} finished without an answer.`);
-      fail('failed', `${provider.name} ended before finishing its answer${code === null ? '' : ` (exit ${code})`}. ${tidy(stderr)}`.trim());
+      if (!parse && code === undefined) return fail('failed', `Obsidian lost track of how ${provider.name} ended, so this answer may be incomplete.`);
+      fail('failed', `${provider.name} ended before finishing its answer${code == null ? '' : ` (exit ${code})`}. ${tidy(stderr)}`.trim());
     };
 
-    // Only there to stop a program that would fill the disk.
-    const watch = out === undefined ? undefined : setInterval(() => { if (sizeOf(out) > MAX_OUTPUT) stop('flooded'); }, 500);
-    child.on('error', error => { if (pid) finish(null); else { settled = true; signal?.removeEventListener('abort', aborted); clearInterval(watch); timers.forEach(clearTimeout); reject(error); } });
-    child.stdout?.on('data', (chunk: Buffer) => {
-      if (settled) return;
-      // After a flood nothing more is read, so what is left cannot freeze Obsidian either.
-      if (why === 'flooded') return;
-      const text = decoder.write(chunk);
-      printed += text.length;
-      const lines = text.split('\n');
-      lines[0] = buffer + lines[0]!;
-      buffer = lines.pop()!;
-      lines.some(line => { take(line); return why === 'flooded'; });
-      if (printed > MAX_PRINTED) { buffer = ''; stop('flooded'); }
-    });
+    child.on('error', error => { if (pid) finish(null); else { settled = true; signal?.removeEventListener('abort', aborted); clearInterval(watch); closeSync(from); timers.forEach(clearTimeout); reject(error); } });
     child.stderr!.setEncoding('utf8');
     child.stderr!.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-4000); });
-    child.on('close', finish);
+    child.on('close', code => { left(); finish(code); });
     child.on('exit', code => {
-      // Helpers it left behind are reached now or not at all. Later its number may belong to another program.
-      kill('SIGKILL');
-      exited = true;
-      if (pid) input.leftovers?.remove(pid);
+      left();
       if (!settled) after(500, () => finish(code));
     });
-    // The program may exit before reading everything. That shows up as its exit code.
-    child.stdin!.on('error', () => {});
-    child.stdin!.end(input.prompt);
 
     signal?.addEventListener('abort', aborted);
     if (signal?.aborted) aborted();
     // The provider gets the first chance to time out cleanly.
     after(input.timeoutSeconds * 1000 + (provider.runsIn === 'cloud' ? 5000 : 0), () => { if (!end) stop('timed-out'); });
   });
-}
-
-/** In bytes, with room for characters that take several. */
-const MAX_OUTPUT = MAX_ANSWER * 2;
-const sizeOf = (file: string) => { try { return statSync(file).size; } catch { return 0; } };
-
-function readOutput(file: string): { text: string; whole: boolean } {
-  try {
-    const from = openSync(file, 'r');
-    try {
-      const { size } = fstatSync(from), bytes = Buffer.alloc(Math.min(size, MAX_OUTPUT));
-      const text = plain(bytes.subarray(0, readSync(from, bytes)).toString('utf8'));
-      return { text: text.slice(0, MAX_ANSWER), whole: size <= MAX_OUTPUT && text.length <= MAX_ANSWER };
-    } finally { closeSync(from); }
-  } catch { return { text: '', whole: true }; }
 }

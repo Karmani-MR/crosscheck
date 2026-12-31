@@ -7,17 +7,20 @@ import type { ItemId, Page, ProposalId, RunMark, TurnId } from '../page/model';
 import { partText } from '../page/reply';
 import { providers } from '../providers';
 import { checkSetup, ownAi, readOwn, type AnyAi, type OwnAi, type OwnSetup } from '../providers/own';
-import type { Outcome } from '../providers/types';
+import { MAX_MODEL_LENGTH, type Model, type Outcome } from '../providers/types';
 import { Leftovers } from '../runtime/leftovers';
 import { NO_STORE, type Vault } from '../runtime/key';
 import { findProgram, forgetShell } from '../runtime/locate';
 import { stopAllNow } from '../runtime/process';
 import { check, listModels, modelProblem, run, type RunInput } from '../runtime/run';
 import { stay } from '../notice';
+import { obsidianFiles, templateFolders } from '../agent-files/obsidian';
+import { privateFolder } from './agent-log';
+import { AgentRuns } from './agents';
 import { Answers, isAnswer } from './answers';
 import { crashFile } from './crash-file';
 import { asAsked, buildPacket, copyText } from './packet';
-import type { Ask, LiveRun, ModelChoice, Packet, PageSummary, PageView, ProviderView, Result, Settings, Snapshot, Store, TaskNote } from './store';
+import type { Ask, LiveRun, Packet, PageSummary, PageView, ProviderView, Result, Settings, Snapshot, Store, TaskNote } from './store';
 
 const RUN_SECONDS = 600;
 const TEST_SECONDS = 120;
@@ -25,7 +28,7 @@ const SAMPLE = 'Sample: pick a booking system';
 const NOTE_LIMIT = 20000;
 /** Changes the plugin may make to one page by itself before the user asks something there again. */
 const MAX_AUTOMATIC = 10;
-const DEFAULTS: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: '' };
+const DEFAULTS: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: '', mute: false };
 const UNREAD = 'The note could not be read. Try again.';
 const CHANGED = 'The note changed at the same moment. Try again.';
 const EMPTY: Page = { title: '', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] };
@@ -51,9 +54,7 @@ export class LiveStore implements Store {
   private runs = new Set<Active>();
   private watchers = new Set<Watcher>();
   private listeners = new Set<() => void>();
-  private modelLists = new Map<string, Promise<ModelChoice[]>>();
-  /** What a chat calls a model, by AI and ID, from the lists read so far. */
-  private called = new Map<string, string>();
+  private modelLists = new Map<string, { loading: Promise<Model[]>; ready?: Model[] }>();
   private probes = new Map<string, number>();
   private automatic = new Map<TFile, number>();
   /** What ended here since the start, by the file of its question, to put it back if an older text of the note is saved over it. */
@@ -70,6 +71,8 @@ export class LiveStore implements Store {
   private closed = false;
   private device = '';
   private leftovers: Leftovers;
+  /** Apart from the chats: only its file gate writes to notes, and only while the user has it on. */
+  readonly agents: AgentRuns;
   private answers: Answers;
   /** Names of notes being made. Obsidian would write a second one over the first. */
   private taken = new Set<string>();
@@ -79,7 +82,31 @@ export class LiveStore implements Store {
   constructor(private plugin: Plugin) {
     const adapter = this.app.vault.adapter;
     this.leftovers = new Leftovers(crashFile(plugin.manifest.id, adapter instanceof FileSystemAdapter ? adapter.getBasePath() : ''));
-    this.answers = new Answers(this.app.vault, () => this.settings.answers.trim() || DEFAULTS.answers);
+    const answers = () => this.settings.answers.trim() || DEFAULTS.answers;
+    this.answers = new Answers(this.app.vault, answers);
+    this.agents = new AgentRuns({
+      folder: make => {
+        const problem = !(adapter instanceof FileSystemAdapter) ? 'Agents need a vault on this computer.' : process.platform === 'win32' ? 'Agents do not work on Windows yet.' : '';
+        if (problem && make) throw new Error(problem);
+        return problem ? '' : privateFolder((adapter as FileSystemAdapter).getBasePath(), make);
+      },
+      gate: history => {
+        // Asked first, because reading the history without it would mark cut-off changes as uncertain for good.
+        templateFolders(this.app);
+        return obsidianFiles(this.app, history, true, () => [answers()]);
+      },
+      tool: () => this.local<Prefs>('provider-codex')?.file ?? '',
+      ask: input => this.ask(input),
+      tree: () => {
+        const folders: string[] = [], notes: string[] = [];
+        for (const file of this.app.vault.getAllLoadedFiles()) {
+          if (file instanceof TFolder) { if (!file.isRoot()) folders.push(file.path); }
+          else if (file instanceof TFile && file.extension === 'md') notes.push(file.path);
+        }
+        return { folders, notes };
+      },
+      closed: () => this.closed,
+    });
   }
 
   private get app() { return this.plugin.app; }
@@ -128,6 +155,8 @@ export class LiveStore implements Store {
       await Promise.all(vault.getMarkdownFiles().filter(file => this.isPage(file)).map(file => this.read(file)));
       this.ready = true;
       this.emit();
+      // Not earlier: until the other plugins are loaded, the gate cannot tell which folders hold templates.
+      if (!this.closed) this.agents.start();
     });
     return true;
   }
@@ -258,10 +287,18 @@ export class LiveStore implements Store {
     if (!provider) return no('Choose an AI first.');
     if (!ask.question.trim()) return no('Write a question first.');
     if (!ask.packet.trim()) return no('There is no text to send. Show the text and look at it again.');
+    if (provider.id === 'perplexity' && ask.model.length > MAX_MODEL_LENGTH) return no('That Perplexity model ID is too long.');
     const problem = modelProblem(provider, ask.model);
     if (problem) return no(problem);
     if (this.closed) return no('Crosscheck is closing.');
     if (this.runOn(file)) return no('This chat is already waiting for an answer.');
+    // Who gets the text is settled at the press. Nothing below may read it again to send, only to see that it is still so.
+    const to = this.recipient(provider);
+    const moved = () => {
+      const now = this.recipient(provider);
+      return this.provider(provider.id) === provider && now.file === to.file && now.model === to.model && now.memory === to.memory ? ''
+        : `The settings of ${provider.name} changed after you pressed Send, so your question was not sent.`;
+    };
 
     const control = new AbortController();
     const live: LiveRun = { turn: 't0', provider: provider.id, model: ask.model, startedAt: Date.now(), timeoutSeconds: RUN_SECONDS, activity: '', stopping: false };
@@ -269,9 +306,12 @@ export class LiveStore implements Store {
     const mark: RunMark = { device: this.device, until: new Date(Date.now() + (RUN_SECONDS + 60) * 1000).toISOString() };
     const active: Active = { file, mark, live, control, page: EMPTY, waiting: '', lost: false, fresh: false };
     this.runs.add(active);
-    const turn: NewTurn = { by: provider.name, model: (this.called.get(`${provider.id} ${ask.model}`) ?? ask.model) || undefined, at: minute(), question: ask.question.trim() };
+    // Never wait for a menu to send a question.
+    const model = this.modelLists.get(provider.id)?.ready?.find(m => m.id === ask.model)?.called ?? ask.model;
+    const turn: NewTurn = { by: provider.name, model: model || undefined, at: minute(), question: ask.question.trim() };
     const begun = await this.edit(ask.path, (text, records) => {
-      const parsed = engine.parse(text, records);
+      const why = moved(), parsed = engine.parse(text, records);
+      if (why) return { ok: false, why };
       if (!parsed.ok) return parsed;
       const built = buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure });
       if (built.mustShow && !ask.seen) return { ok: false, why: 'The last message was edited or its turn cannot be read. Look at the text of this one first.' };
@@ -288,10 +328,17 @@ export class LiveStore implements Store {
     live.turn = begun.value;
     this.automatic.delete(file);
     this.changed(file);
-    this.savePrefs(provider, { model: ask.model });
-    void this.setSettings({ provider: provider.id });
-    if (active.fresh) await this.nameChat(file, ask.question);
-    void this.finishRun(active, provider, turn, ask);
+    let why = moved();
+    if (!why) {
+      this.savePrefs(provider, { model: to.model = ask.model });
+      void this.setSettings({ provider: provider.id });
+      // The title goes out with every later message, so it must not bring back what the user took out of this one.
+      if (active.fresh && ask.packet.includes(ask.question.trim())) await this.nameChat(file, ask.question);
+      why = moved();
+    }
+    // The question is in the note by now, so the note says that it was not sent.
+    if (why) { await this.finishRun(active, provider, to, turn, ask, why); return no(why); }
+    void this.finishRun(active, provider, to, turn, ask);
     return begun;
   }
 
@@ -310,13 +357,13 @@ export class LiveStore implements Store {
     } catch (error) { console.warn('Crosscheck could not rename a chat.', error); }
   }
 
-  private async finishRun(active: Active, provider: AnyAi, turn: NewTurn, ask: Ask & { packet: string }) {
+  /** `unsent`: why nobody is asked after all. */
+  private async finishRun(active: Active, provider: AnyAi, { file: tool, memory }: Prefs, turn: NewTurn, ask: Ask & { packet: string }, unsent = '') {
     if (this.closed) return;
     const { live, mark, control } = active;
-    const { file: tool, memory } = this.prefs(provider);
     // A tool can name what it is doing thousands of times a second.
     let due = 0;
-    const outcome = await this.ask({
+    const outcome: Outcome = unsent ? { status: 'failed', message: unsent, partial: '', mayStillBeRunning: false } : await this.ask({
       provider, prompt: ask.packet, schema: REPLY_SCHEMA, model: ask.model || undefined, memory, file: tool,
       timeoutSeconds: RUN_SECONDS, signal: control.signal,
       onEvent: event => {
@@ -340,7 +387,7 @@ export class LiveStore implements Store {
     if (saved.ok) this.ended.set(active.waiting, { file: active.file, put });
     else await this.rescue(active, saved.message, turn, provider, outcome);
     this.runs.delete(active);
-    this.learn(provider, tool, outcome, active.page);
+    if (!unsent) this.learn(provider, tool, outcome, active.page);
     this.emit();
     const now = this.file(path);
     if (now) await this.read(now); else this.changed(active.file);
@@ -461,8 +508,8 @@ export class LiveStore implements Store {
     const newest = this.probe(provider);
     // It may have been installed since the login shell was asked.
     if (['missing', 'broken'].includes(this.views.get(provider.id)?.state ?? '')) forgetShell();
-    this.show(provider, 'checking', 'Looking for it...');
     this.modelLists.delete(provider.id);
+    this.show(provider, 'checking', 'Looking for it...');
     const health = await check(provider, this.prefs(provider).file, undefined, pressed ? { vault: this.vault } : undefined);
     if (!newest() || this.closed) return;
     if ('models' in health && health.models && provider.kind === 'server' && provider.key) this.savePrefs(provider, { listed: health.models.map(m => m.id).slice(0, 1000) });
@@ -506,21 +553,24 @@ export class LiveStore implements Store {
     else void this.look(provider);
   }
 
-  models(id: string): Promise<ModelChoice[]> {
+  models(id: string): Promise<Model[]> {
     const provider = this.provider(id);
     if (!provider) return Promise.resolve([]);
     let list = this.modelLists.get(id);
     if (!list) {
-      const mine = list = listModels(provider, this.prefs(provider).file).then(found => {
-        for (const m of found) if (m.called) this.called.set(`${id} ${m.id}`, m.called);
+      const loading = listModels(provider, this.prefs(provider).file).then(found => {
         return [...found, ...(this.prefs(provider).listed ?? []).map(id => ({ id, name: id }))];
       }, () => []);
-      this.modelLists.set(id, mine);
-      // Asking may only have failed this once.
-      void mine.then(found => { if (!found.length && this.modelLists.get(id) === mine) this.modelLists.delete(id); });
+      this.modelLists.set(id, list = { loading });
+      void loading.then(found => {
+        const current = this.modelLists.get(id);
+        if (current?.loading !== loading) return;
+        if (found.length) current.ready = found;
+        else this.modelLists.delete(id); // Asking may only have failed this once.
+      });
     }
     // Names typed before are offered again.
-    return list.then(found => [...found, ...(this.prefs(provider).typed ?? []).filter(id => !found.some(m => m.id === id)).map(id => ({ id, name: id }))]);
+    return list.loading.then(found => [...found, ...(this.prefs(provider).typed ?? []).filter(id => !found.some(m => m.id === id)).map(id => ({ id, name: id }))]);
   }
 
   private async remember(provider: AnyAi, model: string) {
@@ -534,7 +584,7 @@ export class LiveStore implements Store {
     if (change.model) void this.remember(provider, change.model);
     const moved = change.file !== undefined && change.file.trim() !== (this.prefs(provider).file ?? '');
     this.savePrefs(provider, { ...change, ...(change.file === undefined ? {} : { file: change.file.trim() }), ...(moved ? { answeredAt: undefined } : {}) });
-    if (moved) void this.look(provider);
+    if (moved) { this.agents.changed(); void this.look(provider); }
     else { const view = this.views.get(id)!; this.show(provider, view.state, view.message); }
   }
 
@@ -602,6 +652,8 @@ export class LiveStore implements Store {
 
   /** Program paths differ per computer, so they stay out of data.json, which may sync. */
   private prefs(provider: AnyAi) { return this.local<Prefs>(`provider-${provider.id}`) ?? {}; }
+  /** Everything set here that decides who gets a question and how. An added AI holds the rest itself, and is replaced as a whole when it is changed. */
+  private recipient(provider: AnyAi) { const { file = '', model = '', memory = false } = this.prefs(provider); return { file, model, memory }; }
   private savePrefs(provider: AnyAi, change: Prefs) { this.saveLocal(`provider-${provider.id}`, { ...this.prefs(provider), ...change }); }
   private local<T>(key: string) { return this.app.loadLocalStorage(`${this.plugin.manifest.id}-${key}`) as T | null; }
   private saveLocal(key: string, value: unknown) { this.app.saveLocalStorage(`${this.plugin.manifest.id}-${key}`, value); }

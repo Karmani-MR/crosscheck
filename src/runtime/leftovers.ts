@@ -4,7 +4,7 @@ import path from 'node:path';
 import { exec, posix, signalTree } from './process';
 
 export const RUN_FOLDER = 'crosscheck-run-';
-/** `started` is in ms. */
+/** `started` is in ms. A `pid` of 0 is only about the folder: nothing runs in it yet or any more, or this is Windows. */
 export interface Entry { pid: number; started: number; folder?: string }
 export interface Store { load(): Entry[]; save(entries: Entry[]): void }
 
@@ -18,13 +18,16 @@ const NEAR_MS = 3000;
 export class Leftovers {
   constructor(private store: Store) {}
 
-  /** Call right after the start. Nothing is waited for, so a crash cannot come in between. */
+  /** Call before a run's folder is made, with 0, and right after its program started and ended. Nothing is waited for, so a crash cannot come in between. */
   add(pid: number, folder?: string) {
-    if (posix) this.store.save([...this.store.load().filter(e => e.pid !== pid), { pid, started: Date.now(), folder }]);
+    // Windows can't be asked when a process started, so nothing is stopped there.
+    const entry = { pid: posix ? pid : 0, started: Date.now(), folder };
+    if (entry.pid || folder) this.store.save([...this.store.load().filter(e => folder ? e.folder !== folder : e.pid !== pid), entry]);
   }
 
-  remove(pid: number) {
-    this.store.save(this.store.load().filter(e => e.pid !== pid));
+  /** Call when the folder is gone. */
+  remove(folder: string) {
+    this.store.save(this.store.load().filter(e => e.folder !== folder));
   }
 
   /** Call once at startup, before any run. Returns how many were stopped. */
@@ -42,7 +45,7 @@ export class Leftovers {
       }
       // Rebuilt from its last part, so a changed file cannot point this at another folder.
       const name = typeof folder === 'string' ? path.basename(folder) : '';
-      if (name.startsWith(RUN_FOLDER)) try { rmSync(path.join(tmpdir(), name), { recursive: true, force: true }); } catch { /* best effort */ }
+      if (name.startsWith(RUN_FOLDER)) try { rmSync(path.join(tmpdir(), name), { recursive: true, force: true }); } catch { unsure.push({ ...entry, pid: 0 }); }
     }
     this.store.save(unsure);
     return stopped;
