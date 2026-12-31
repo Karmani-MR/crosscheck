@@ -115,6 +115,24 @@ test('A reply that can quote memory does not go to an AI that is not given that 
   assert.ok(goes().earlier.every(e => !e.included));
 });
 
+test('Memory forgotten or turned off during the sign-in check keeps a reply that can quote it from going, also when this task gets none', async t => {
+  const s = withClaude(t), { gets, memory } = withMemory(s), { id, runId } = await s.go(), line = memory.line;
+  const shown = () => value(s.agents.prepare({ agent: id, task: 'Add dates.', notes: [monday], earlier: [runId] }));
+  for (const change of [() => gets.clear(), () => { memory.line = '- Forgotten.'; }]) {
+    gets.add('codex');
+    memory.line = line;
+    const plan = shown();
+    assert.match(plan.text, /Add owners\./);
+    assert.equal(await s.duringSignIn(plan, change), undefined);
+    assert.match(s.last().message, /^Nothing was sent\. /);
+  }
+  // Unchanged, the same reply goes.
+  memory.line = line;
+  const plan = shown();
+  s.next(() => reply());
+  assert.equal(await s.duringSignIn(plan, () => {}), plan.text);
+});
+
 test('Only an AI with all its tools off can be chosen, and a switch is refused while the agent works', async t => {
   const s = withClaude(t), id = s.on();
   refused(s.agents.switchAi(id, { ai: 'perplexity', model: '' }), /cannot run on that AI/);

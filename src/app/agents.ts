@@ -546,6 +546,8 @@ export class AgentRuns implements Agents {
       () => watched.changed(gone) === undefined || since,
       // A memory forgotten, paused or changed since Run.
       () => { const again = this.memoryFor(job.task, agent); return again.block !== job.memory ? since : !job.memoryStill() || job.memoryStill(); },
+      // The same for memory that only an earlier or passed reply can quote: this task may be given none itself.
+      () => [...run.took!, ...job.passed ? [job.passed.run] : []].every(id => { const past = this.runs.find(r => r.id === id); return !!past && !this.quotesMemory(agent, past); }) || since,
     ];
   }
 
