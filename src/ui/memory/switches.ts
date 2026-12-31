@@ -43,6 +43,10 @@ export class PerplexityMemoryWarning extends Modal {
 export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settings: () => MemorySettings, save: (ai: string, value: SwitchValue) => Promise<void>, notesOn: (ai: string) => boolean,
   accept: (t: Target) => Promise<void> = async () => { throw new Error('no'); }, current: Current = () => undefined, binding?: Binding) {
   const about = (ai: string) => { try { return store.noteChoices?.about(ai); } catch { return { program: true }; } };
+  /** After a row action, that row's new controls ignore input for a moment, so the second click of a double click never lands on them. */
+  const quiet = new Map<string, number>(), QUIET_MS = 800;
+  const hush = (ai: string) => quiet.set(ai, Date.now() + QUIET_MS);
+  const hushed = (ai: string) => (quiet.get(ai) ?? 0) > Date.now();
   const draw = () => {
     el.empty();
     for (const p of store.get().providers) {
@@ -70,8 +74,9 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
         setting.settingEl.dataset.memoryState = 'program-changed';
         setting.addButton(b => b.setButtonText('Allow this program').onClick(async () => {
           b.setDisabled(true);
+          hush(p.id);
           try { await binding.allow!(p.id, shown); } catch (e) { new Notice(e instanceof Error ? e.message : 'Nothing changed.'); }
-          draw();
+          hush(p.id); draw();
         }));
       }
       // His on, paused because the AI changed: only the guarded Allow above, and a plain Turn off. No toggle or follow-notes here,
@@ -79,20 +84,31 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
       if (state === 'changed' && own === true) {
         setting.addButton(b => b.setButtonText('Turn off').onClick(async () => {
           b.setDisabled(true);
+          hush(p.id);
           try { await save(p.id, false); } catch { /* not saved: show what is saved */ }
-          draw();
+          hush(p.id); draw();
         }));
         continue;
       }
       // Off from a file older than version 2, or set by him: he can let it follow notes again.
       if (!locked && own !== 'notes' && !(own === undefined && settings().absent === 'notes')) setting.addExtraButton(b => b.setIcon('rotate-ccw').setTooltip('Follow notes again').onClick(async () => {
+        if (hushed(p.id)) return;
+        hush(p.id);
         try { await save(p.id, 'notes'); } catch { /* not saved: show what is saved */ }
-        draw();
+        hush(p.id); draw();
       }));
-      setting.addToggle(t => t.setValue(state === 'on' || state === 'default-on' || state === 'follows-notes-on').setDisabled(locked).onChange(async v => {
-        try { await save(p.id, v); } catch { /* not saved: show what is saved */ }
-        draw();
-      }));
+      setting.addToggle(t => {
+        const was = state === 'on' || state === 'default-on' || state === 'follows-notes-on';
+        t.setValue(was).setDisabled(locked || hushed(p.id));
+        // Freshly drawn right after a row action: disabled until the moment is over, and any change that still comes is put back, unsaved.
+        if (!locked && hushed(p.id)) setTimeout(() => { if (!hushed(p.id)) t.setDisabled(false); }, QUIET_MS + 20);
+        t.onChange(async v => {
+          if (hushed(p.id)) { t.setValue(was); return; }
+          hush(p.id);
+          try { await save(p.id, v); } catch { /* not saved: show what is saved */ }
+          hush(p.id); draw();
+        });
+      });
     }
   };
   draw();

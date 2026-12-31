@@ -187,3 +187,33 @@ test('a paused row (his on, AI changed) has no toggle and no follow-notes: only 
   const r2 = made.find(r => r.el.dataset.memoryAi === 'own-1')!;
   assert.deepEqual(r2.buttons.map(x => x.text), ['Turn off']); assert.equal(r2.toggle, undefined); assert.equal(r2.extra, undefined);
 });
+
+test('right after Turn off, the redrawn switch ignores input for a moment: a double click saves false once, never true', async () => {
+  const made: { toggle?: { disabled: boolean; change: (v: boolean) => Promise<void> }; buttons: { text: string; click: () => Promise<void> }[]; el: { dataset: Record<string, string> } }[] = [];
+  const el = () => ({ empty() { made.length = 0; }, createDiv() { return el(); }, dataset: {} as Record<string, string> });
+  class Setting { r: typeof made[number]; settingEl = el(); descEl = el();
+    constructor() { this.r = { buttons: [], el: this.settingEl }; made.push(this.r); }
+    setName() { return this; } setDesc() { return this; } addExtraButton() { return this; }
+    addToggle(f: (t: unknown) => void) { const r = this.r; const t = { disabled: false, change: async (_: boolean) => {}, setValue() { return t; }, setDisabled(d: boolean) { t.disabled = d; return t; }, onChange(c: (v: boolean) => Promise<void>) { t.change = c; return t; } }; f(t); r.toggle = t; return this; }
+    addButton(f: (b: unknown) => void) { const b = { text: '', click: async () => {}, setButtonText(x: string) { this.text = x; return this; }, onClick(c: () => Promise<void>) { this.click = c; return this; }, setDisabled() { return this; } }; f(b); this.r.buttons.push(b); return this; } }
+  const code = buildSync({ entryPoints: ['src/ui/memory/switches.ts'], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['obsidian', 'electron'] }).outputFiles[0]!.text;
+  const { drawSwitches } = new Function('require', 'module', code + '\nreturn module.exports;')((n: string) => n === 'obsidian' ? { Setting, Modal: class {}, Notice: class {}, ButtonComponent: class {} } : node(n), {});
+  let rec = { provider: 'own-1', file: '/demo/A', resolvedFile: '/demo/A', moved: 0 };
+  const about = () => ({ address: 'https://x.invalid/v1' });
+  const b = memoryBinding({} as never, () => rec, about);
+  let file: string | null = JSON.stringify({ version: 2, memoryOn: {}, absent: 'off' });
+  const saver = switchSaver(async t => { file = t; }, () => settingsNow(() => file, false), undefined, b.print);
+  await saver.set('own-1', true);
+  rec = { ...rec, file: '/demo/B', resolvedFile: '/demo/B', moved: 1 };
+  const saved: unknown[] = [];
+  const root = el();
+  drawSwitches({}, root, { get: () => ({ providers: [{ id: 'own-1', name: 'Mine' }] }), noteChoices: { about } }, saver.get, async (ai: string, v: unknown) => { saved.push(v); await saver.set(ai, v as never); }, () => false, undefined, undefined, b);
+  await made[0]!.buttons.find(x => x.text === 'Turn off')!.click();
+  const t = made[0]!.toggle!;
+  assert.equal(t.disabled, true, 'the new switch starts disabled');
+  await t.change(true); // the second click, forwarded anyway
+  assert.deepEqual(saved, [false]); assert.equal(saver.get().memoryOn['own-1'], false);
+  await new Promise(r => setTimeout(r, 900));
+  assert.equal(t.disabled, false, 'usable again after the moment');
+  await t.change(true); assert.deepEqual(saved, [false, true], 'a later, separate click works');
+});

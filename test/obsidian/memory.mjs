@@ -219,8 +219,10 @@ await check('Two quick switch clicks: Codex off then Claude on leaves Codex off'
   const saved = JSON.parse(readFileSync(path.join(memDir, 'memory-settings.json'), 'utf8'));
   // Changed by the memory-default-on rule (Marc, Dec 30): his off is kept as an explicit false (version 2), no longer as a missing key.
   assert.equal(saved.memoryOn.codex, false, `codex is off: ${JSON.stringify(saved)}`);
-  assert.equal(saved.memoryOn.claude, true);
-  await memorySwitch('Codex', true);
+  // Changed by the one-click rule (vault lead and Privacy, Dec 30): a second click on the same row right after the first is ignored,
+  // so Claude stays where its first click put it (off) instead of being turned back on by the second.
+  assert.equal(saved.memoryOn.claude, false);
+  await memorySwitch('Codex', true); await memorySwitch('Claude', true);
 });
 
 await check('A text read for one model is not sent to another with the same text: its memories must be read again', async () => {
@@ -435,6 +437,22 @@ await check('Another program for Codex: memory pauses, the question names the pr
   await page.locator('.modal .setting-item[data-memory-ai="codex"] button', { hasText: 'Allow this program' }).click();
   await wait(300); await page.keyboard.press('Escape'); await wait(300);
   assert.ok(await ask());
+  // A double click near the edge of Turn off (vault lead, Dec 30): the second click lands where the redrawn switch is; it must not turn memory on.
+  const fourth = path.join(path.dirname(vault), 'fourth-codex.mjs'); if (!existsSync(fourth)) symlinkSync(path.join(root, 'test/fixtures/fake-tool.mjs'), fourth);
+  await call('setProvider', 'codex', { file: fourth });
+  await until('paused for the fourth', async () => (await ask()) === undefined);
+  await command('memory-ai-switches');
+  const off = page.locator('.modal .setting-item[data-memory-ai="codex"] button', { hasText: 'Turn off' }); await off.waitFor();
+  const box = await off.boundingBox();
+  await page.mouse.dblclick(box.x + box.width - 15, box.y + box.height - 6, { delay: 65 });
+  await wait(1200);
+  const saved = JSON.parse(readFileSync(path.join(memDir, 'memory-settings.json'), 'utf8'));
+  assert.equal(saved.memoryOn.codex, false, 'the second click saved nothing');
+  assert.equal(await page.locator('.modal .setting-item[data-memory-ai="codex"]').getAttribute('data-memory-state'), 'off');
+  await page.keyboard.press('Escape'); await wait(300);
+  assert.equal(await ask(), undefined, 'no memory');
+  await memorySwitch('Codex', true);
+  assert.ok(await ask(), 'a later, separate click still works');
 });
 
 // Last, because it moves the chat folder and reloads the plugin. Privacy review of 9c7c1e15: two identical copies, one confirmation, one file.
