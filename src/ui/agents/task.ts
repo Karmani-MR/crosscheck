@@ -33,6 +33,8 @@ const inTab = new WeakMap<Desk, Map<string, { draft: TaskDraft; panes: number }>
 
 /** The draft and the exact plan are both local to this tab. */
 export class TaskPane extends Pane {
+  /** The name of the agent's AI. */
+  private ai = '';
   private agent?: AgentView;
   private task!: HTMLTextAreaElement;
   private search!: HTMLInputElement;
@@ -99,7 +101,7 @@ export class TaskPane extends Pane {
     if (this.task.value !== this.draft.task) {
       this.task.value = this.draft.task;
       this.added = [];
-      this.error.setText('');
+      this.unsay();
     }
     return true;
   }
@@ -112,7 +114,7 @@ export class TaskPane extends Pane {
     el.toggleClass('crosscheck-team-task', !!this.team);
     this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: this.team ? 'Give a task. Type @ to pick an agent.' : 'Add an owner to each open point and make a handoff note.' } });
     this.task.value = draft.task;
-    this.task.addEventListener('input', () => { draft.task = this.task.value; this.quiet(); this.added = []; this.error.setText(''); this.later(); });
+    this.task.addEventListener('input', () => { draft.task = this.task.value; this.quiet(); this.added = []; this.unsay(); this.later(); });
     this.quiet();
 
     const files = input.createDiv({ cls: 'crosscheck-task-files' });
@@ -165,13 +167,15 @@ export class TaskPane extends Pane {
     this.register(() => { window.clearTimeout(this.timer); this.behind.stop(); });
   }
 
-  draw({ agents, where, runs, most }: AgentsView) {
+  draw({ agents, ais, runs, most }: AgentsView) {
     const agent = agents.find(a => a.id === this.id);
     if (!agent) return false;
     const changed = JSON.stringify(agent) !== JSON.stringify(this.agent);
     this.agent = agent;
     fill(this.tools, agent, () => this.drawTools(agent));
-    this.where.setText(where + ' · Codex, ' + (agent.model || 'default model'));
+    const ai = ais.find(it => it.id === agent.ai)!;
+    this.ai = ai.name;
+    this.where.setText(ai.where + ' · ' + ai.name + ', ' + (agent.model || 'default model'));
     const { working, own, full } = this.others(runs, most);
     fill(this.busy, [working.map(r => r.id), own?.id, full], () => {
       if (!working.length) return;
@@ -215,9 +219,12 @@ export class TaskPane extends Pane {
     this.task.value = this.draft.task = text;
     this.quiet();
     this.added = [];
-    this.error.setText('');
+    this.unsay();
     this.refresh();
   }
+  /** Takes back what was said about the last press, and with it a confirmation that waited for a second one. */
+  private unsay() { this.error.setText(''); this.warned = ''; }
+
   /** In the team feed, nothing about what would be sent is shown until there is something to send. */
   private quiet() { this.el.toggleClass('is-empty', !this.draft.task.trim()); }
 
@@ -369,7 +376,7 @@ export class TaskPane extends Pane {
   private chooseEarlier(run?: AgentRun, restore?: EarlierMessage) {
     if (!this.plan) return;
     const ids = this.plan.earlier.map(e => e.run);
-    this.error.setText('');
+    this.unsay();
     if (!run) {
       this.draft.earlier = [];
       this.addBack = [];
@@ -403,7 +410,7 @@ export class TaskPane extends Pane {
     this.plan = made.ok ? made.value : undefined;
     this.problem = made.ok ? '' : made.message;
     if (this.warned && this.warned !== JSON.stringify([this.plan?.text, task])) this.warned = '';
-    const { plan, problem } = this, { adds, runs, most } = this.desk.agents.get(), { own, full } = this.others(runs, most);
+    const { plan, problem } = this, view = this.desk.agents.get(), { runs, most } = view, adds = view.ais.find(it => it.id === view.agents.find(a => a.id === this.id)?.ai)?.adds ?? '', { own, full } = this.others(runs, most);
     this.quiet();
     this.start.disabled = !!own || full || !plan;
     // An added reply may be waiting for room. Never renew consent when the note changes again.
@@ -413,7 +420,7 @@ export class TaskPane extends Pane {
       const count = plan?.earlier.filter(e => e.included).length;
       this.brief.setText(plan ? 'Sends ' + list(['your task', ...plan.files.length ? [plural(plan.files.length, 'note')] : [],
         ...plan.memories.length ? [plural(plan.memories.length, 'memory', 'memories')] : [],
-        ...count ? [plural(count, 'earlier message') + (plan.earlier.some(e => e.included && e.reply) ? ' (may quote other notes)' : '')] : []]) + ' to Codex.' : '');
+        ...count ? [plural(count, 'earlier message') + (plan.earlier.some(e => e.included && e.reply) ? ' (may quote other notes)' : '')] : []]) + ' to ' + this.ai + '.' : '');
       this.brief.parentElement!.toggle(!!plan);
       this.el.toggleClass('has-plan', !!plan);
       // Memories, marks and a note that stays behind are read before Run, so they open the rest by themselves.
@@ -438,12 +445,12 @@ export class TaskPane extends Pane {
       const read = plan.files.filter(f => !f.edit).map(f => f.path);
       const count = plan.earlier.filter(e => e.included).length;
       const sends = line('Sends', 'Your task, ' + (plan.files.length ? plural(plan.files.length, plan.files.some(f => f.reason) ? 'note' : 'whole note') : 'no notes') + ' and ' +
-        (count ? plural(count, 'earlier message') : 'no earlier messages') + ' to Codex.',
+        (count ? plural(count, 'earlier message') : 'no earlier messages') + ' to ' + this.ai + '.',
         'Also sent: the agent’s name, job and instructions' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
       explainMarks(sends, plan);
       // Every memory that goes, word for word, here in the summary: it is read before Run, not somewhere down in the text.
       if (plan.memories.length) {
-        const m = line('Memories', `${plan.memories.length === 1 ? '1 memory goes' : `${plan.memories.length} memories go`} with this task, exactly as written here:`, 'You approved these in Crosscheck. Turn memory off for Codex, or forget one, to leave it out.');
+        const m = line('Memories', `${plan.memories.length === 1 ? '1 memory goes' : `${plan.memories.length} memories go`} with this task, exactly as written here:`, `You approved these in Crosscheck. Turn memory off for ${this.ai}, or forget one, to leave it out.`);
         const ul = m.createEl('ul', { attr: { 'data-cc': 'agent-memories' } });
         for (const line of plan.memories) ul.createEl('li', { text: line.replace(/^-\s*/, '') });
       }
@@ -477,7 +484,7 @@ export class TaskPane extends Pane {
       this.prepared = this.inputs();
       this.addBack = [];
       this.exact.reset();
-      this.error.setText('');
+      this.unsay();
       if (!this.team) { this.desk.go({ kind: 'run', id: done.value }); return; }
       this.setText('');
       this.team.sent();

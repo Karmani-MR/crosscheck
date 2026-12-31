@@ -6,8 +6,9 @@ import { covers, fold, folderOf, joinPath, TOP } from '../agent-files/guard';
 import { noNotes, notSent, safePath, vaultProblem } from '../agent-files/permission';
 import { expectedFor } from '../agent-files/send-check';
 import { countHidden, hiddenCharacters } from '../hidden';
+import { claude } from '../providers/claude';
 import { codex } from '../providers/codex';
-import { isModelName, type Outcome } from '../providers/types';
+import { isModelName, type Outcome, type Provider } from '../providers/types';
 import type { RunInput } from '../runtime/run';
 import { fingerprint, Freshness, type Seen } from './agent-fresh';
 import { AgentLog, digest, readFile, saveFile, type SavedRun } from './agent-log';
@@ -18,8 +19,13 @@ import { noteProblem, notShared, shared, type NoteBehind, type NoteNow } from '.
 import { firstRefusal, type LastCheck } from './last-check';
 import type { Result } from './store';
 
+/** The AIs an agent can run on. Only those whose tools Crosscheck can switch off (`limits` is empty). */
+const AGENT_AIS: readonly Provider[] = [codex, claude];
+const aiOf = ({ ai }: { ai?: string }) => AGENT_AIS.find(it => it.id === (ai ?? codex.id)) ?? codex;
+/** An AI that cannot be held to a schema can put a code fence around its answer. */
+const unfenced = (text: string) => /^```(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n```$/.exec(text.trim())?.[1] ?? text;
 const RUN_SECONDS = 600;
-/** Agents that can work at the same time. Each is a Codex of its own. */
+/** Agents that can work at the same time. Each is a process of its own. */
 export const MOST_AT_ONCE = 3;
 /**
  * How often one piece of work can be passed from agent to agent, so that no chain goes on without end.
@@ -49,15 +55,15 @@ export interface Around {
   /** A private folder on this computer, for the agents, the log and the history. Throws when there can be none. Without `make`, an empty text if it is not there. */
   folder(make: boolean): string;
   gate(history: string): FileGate;
-  /** The path set for Codex, or an empty text. */
-  tool(): string;
-  ask(input: Omit<RunInput, 'provider'> & { provider: typeof codex }): Promise<Outcome>;
+  /** The path set for an AI's program, or an empty text. */
+  tool(ai: string): string;
+  ask(input: Omit<RunInput, 'provider'> & { provider: Provider }): Promise<Outcome>;
   tree(): { folders: string[]; notes: string[] };
   closed(): boolean;
 }
 
-/** `revision` is new after every change but turning it on or off. `tool` is the path set for Codex when it was saved. */
-interface Agent { id: string; revision: string; name: string; job: string; instructions: string; model: string; enabled: boolean; tool: string; grants: Grant[] }
+/** `revision` is new after every change but turning it on or off. `tool` stamps the path set for its AI when it was saved. `ai` is absent for Codex. */
+interface Agent { ai?: string; id: string; revision: string; name: string; job: string; instructions: string; model: string; enabled: boolean; tool: string; grants: Grant[] }
 /** `unusable` says that notes were chosen and none of them is in the text. */
 interface Job { agent: Agent; task: string; text: string; memory: string; memoryStill: () => string; preview: Preview; expected: ReturnType<typeof expectedFor>; earlier: string[]; addBack: AddBack; unusable: string; passed?: { run: string; question: string; /** Both agents as they were at the press. */ agents?: string } }
 /** A handoff that waits. In memory only, so none is still there after a restart. */
@@ -187,12 +193,19 @@ export class AgentRuns implements Agents {
     if (!agent) return [];
     const notes = this.around.tree().notes;
     if (!agent.grants.some(g => g.scope === 'vault')) return notes.filter(path => agent.grants.some(g => path.startsWith(`${g.path}/`))).sort();
-    return this.gate?.listable(agent.grants, notes, agent.model).sort() ?? [];
+    return this.gate?.listable(agent.grants, notes, by(agent)).sort() ?? [];
   }
 
   notesOff(id: string) {
     const agent = this.agent(id), any = this.around.tree().notes[0];
-    return agent && any !== undefined ? noNotes(this.gate?.refusal(agent.grants, any, agent.model) ?? '') : '';
+    return agent && any !== undefined ? noNotes(this.gate?.refusal(agent.grants, any, by(agent)) ?? '', aiOf(agent).name) : '';
+  }
+
+  memoryNote(id: string) {
+    const agent = this.agent(id);
+    // Memory words this itself, where its version can. Every preview lists what goes, either way.
+    const memory = this.memory as (MemoryHook & { explain?(ai: string, info: { model: string }): { why: string } }) | undefined;
+    try { return agent ? memory?.explain?.(aiOf(agent).id, { model: agent.model })?.why ?? '' : ''; } catch { return ''; }
   }
 
   sentText(run: string) { return this.texts.get(run) ?? ''; }
@@ -209,6 +222,8 @@ export class AgentRuns implements Agents {
       if (text.length > LONGEST[part as keyof typeof LONGEST]) return no(`The ${part} is too long. It can have ${LONGEST[part as keyof typeof LONGEST].toLocaleString('en')} characters.`);
     }
     if (model && !isModelName(model)) return no('That model name has characters that are not allowed.');
+    const ai = draft.ai ?? before?.ai ?? codex.id;
+    if (!AGENT_AIS.some(it => it.id === ai)) return no('Agents cannot run on that AI.');
     if (this.agents.some(a => a.id !== id && a.name.toLowerCase() === name.toLowerCase())) return no('Another agent has this name.');
     if (!draft.folders.length) return no('Choose at least one folder.');
     if (draft.folders.length > 32) return no('Choose at most 32 folders.');
@@ -218,7 +233,7 @@ export class AgentRuns implements Agents {
     // Bound again only because the user pressed Save. A folder that was replaced is never taken over silently.
     try { grants = draft.folders.map(f => gate.bind(f.path, f.edit, f.create)); gate.preview(grants, [], []); }
     catch (error) { return no(why(error)); }
-    const agent: Agent = { id: id ?? randomUUID(), revision: '', name, job, instructions, model, enabled: draft.enabled, tool: this.around.tool(), grants };
+    const agent: Agent = { id: id ?? randomUUID(), revision: '', name, job, instructions, model, enabled: draft.enabled, tool: this.stamp(ai), grants, ...ai !== codex.id && { ai } };
     const same = (a: Agent) => JSON.stringify({ ...a, revision: '', enabled: true });
     agent.revision = before && same(before) === same(agent) ? before.revision : randomUUID();
     const agents = before ? this.agents.map(a => a === before ? agent : a) : [...this.agents, agent];
@@ -228,6 +243,27 @@ export class AgentRuns implements Agents {
     this.emit();
     return ok(agent.id);
   }
+
+  switchAi(id: string, to: { ai: string; model: string }): Result {
+    const before = this.agent(id), model = to.model.trim();
+    if (this.around.closed()) return no(CLOSED);
+    if (!this.on || !this.gate) return no(OFF);
+    if (!before) return no('This agent was removed.');
+    if (this.working(id)) return no('This agent is working. Stop it first.');
+    if (!AGENT_AIS.some(it => it.id === to.ai)) return no('Agents cannot run on that AI.');
+    if (model && !isModelName(model)) return no('That model name has characters that are not allowed.');
+    if (aiOf(before).id === to.ai && before.model === model && before.tool === this.stamp(to.ai)) return ok(undefined);
+    // Its folders are copied as they are. Nothing is bound again, so a replaced folder is not taken over here.
+    const agent: Agent = { ...before, ai: to.ai === codex.id ? undefined : to.ai, model, tool: this.stamp(to.ai), revision: randomUUID() };
+    try { this.keep(this.agents.map(a => a === before ? agent : a)); } catch (error) { return no(`The switch could not be saved, so nothing changed. ${why(error)}`); }
+    this.saves.set(id, (this.saves.get(id) ?? 0) + 1);
+    this.cancel(this.involves(id));
+    this.emit();
+    return ok(undefined);
+  }
+
+  /** Also tells apart the AI, so that a version from before agents had one asks to save it again and does not run it on Codex. */
+  private stamp(ai: string) { return ai === codex.id ? this.around.tool(ai) : `${ai}:${this.around.tool(ai)}`; }
 
   removeAgent(id: string): Result {
     if (this.around.closed()) return no(CLOSED);
@@ -256,7 +292,7 @@ export class AgentRuns implements Agents {
     if (!passed && !task) return no('Write a task first.');
     if (task.length > LONGEST.task) return no(`The task is too long. It can have ${LONGEST.task.toLocaleString('en')} characters.`);
     try {
-      const preview = gate.preview(agent.grants, ask.notes, undefined, ask.added, agent.model);
+      const preview = gate.preview(agent.grants, ask.notes, undefined, ask.added, by(agent));
       const unusable = ask.notes.length && !preview.files.length ? `None of the chosen notes can be used. ${(preview.skipped ?? [])
         .filter(row => ask.notes.includes(row.path)).map(row => notSent(row.path, row.message)).join(' ')}`.trim() : '';
       // One the user can still add is shown first. Without it nothing runs either.
@@ -274,7 +310,7 @@ export class AgentRuns implements Agents {
         earlier.behind.push(...source!.notes!);
       }
       if (look.blocked) return no(look.blocked);
-      const mem = this.memoryFor(task, agent.model);
+      const mem = this.memoryFor(task, agent);
       const { text, at } = agentText(agent, task, gate.packet(preview, this.control(agent)), earlier, mem.block, passed && passedOn(source!, passed));
       const named = [...this.written([...earlier.texts.map(e => e.run), ...passed ? [passed.run] : []])];
       const expected = expectedFor(preview, [...earlier.behind.map(n => n.path), ...named.filter(path => !look.gone.has(path))],
@@ -430,7 +466,7 @@ export class AgentRuns implements Agents {
       notes = distinct([...earlier.behind, ...gate.sources(job.preview)]);
     } catch { return no(changedSince(job)); }
     if (!gate.takeAdditions(job.preview)) return no('Check the left-out notes again.');
-    const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '', from, notes,
+    const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), ...agent.ai && { ai: agent.ai }, stage: 'working', message: '', from, notes,
       sent: job.preview.files.map(({ path, text }) => ({ path, print: fingerprint(text) })), took, quoted,
       ...job.passed && { handoff: this.handedBy(job.passed) } };
     try { log.ready(); log.save([...this.runs, run]); }
@@ -465,7 +501,7 @@ export class AgentRuns implements Agents {
     gate.preview(agent.grants, [], []);
     const first = this.look(agent, undefined, passed && [passed.run]), earlier = carried(first, ids);
     // Memory as it is now must give the same block that was shown, or nothing runs.
-    const fresh = this.memoryFor(task, agent.model);
+    const fresh = this.memoryFor(task, agent);
     if (first.blocked || !earlier || fresh.block !== memory || agentText(agent, task, gate.packet(preview, this.control(agent), watched), earlier, memory, passed && passedOn(source!, passed)).text !== text) return undefined;
     // Once more for those that go, because only their notes may be watched. A change between the two reads shows here.
     // From here on the last checks use this fresh memory's own check.
@@ -478,10 +514,10 @@ export class AgentRuns implements Agents {
    * Right before Codex starts, after the sign-in check, which can take seconds. The last thing before the start, so nothing may be waited for in it or after it.
    * Anything else that goes into a text adds its own check to this list. No permission is asked again here: the watch knows of any change since Run, also one that was taken back.
    */
-  /** Shared memory: the same function chats use, with the task as the question. Agents run on Codex. Never for the drafter. */
+  /** Shared memory: the same function chats use, with the task as the question. With the agent's own AI, so another AI gets only what it may. Never for the drafter. */
   memory?: MemoryHook;
-  private memoryFor(task: string, model: string) {
-    return this.memory?.prepare({ question: task, ai: 'codex', info: { model } }) ?? { block: '', picked: [], lead: (l: string | undefined) => l, still: () => '' };
+  private memoryFor(task: string, agent: Agent) {
+    return this.memory?.prepare({ question: task, ai: aiOf(agent).id, info: { model: agent.model } }) ?? { block: '', picked: [], lead: (l: string | undefined) => l, still: () => '' };
   }
 
   private lastChecks(job: Job, gate: FileGate, watched: Watched, gone: Set<string>, run: SavedRun): LastCheck[] {
@@ -495,7 +531,7 @@ export class AgentRuns implements Agents {
       // What the watch says stays out of the record: it could tell what was found in a note.
       () => watched.changed(gone) === undefined || since,
       // A memory forgotten, paused or changed since Run.
-      () => { const again = this.memoryFor(job.task, agent.model); return again.block !== job.memory ? since : !job.memoryStill() || job.memoryStill(); },
+      () => { const again = this.memoryFor(job.task, agent); return again.block !== job.memory ? since : !job.memoryStill() || job.memoryStill(); },
     ];
   }
 
@@ -555,11 +591,12 @@ export class AgentRuns implements Agents {
 
   private async work(active: Active, gate: FileGate, watched: Watched, gone: Set<string>) {
     const { run, job, control } = active, { agent, text, preview } = job;
-    // Codex can name what it is doing thousands of times a second.
+    const ai = aiOf(agent);
+    // The AI can name what it is doing thousands of times a second.
     let due: ReturnType<typeof setTimeout> | undefined;
     const ready = !watched.ready || await this.ready(watched.ready(), control.signal);
     const outcome: Outcome = !ready ? { status: 'failed', message: `The notes could not be checked once more. ${NOT_SENT}`, partial: '', mayStillBeRunning: false } : await this.around.ask({
-      provider: codex, prompt: text, schema: CHANGE_SCHEMA, model: agent.model || undefined, memory: false, file: agent.tool || undefined,
+      provider: ai, prompt: text, schema: CHANGE_SCHEMA, model: agent.model || undefined, memory: false, file: this.around.tool(ai.id) || undefined,
       timeoutSeconds: RUN_SECONDS, signal: control.signal,
       stillAllowed: () => {
         const problem = firstRefusal(this.lastChecks(job, gate, watched, gone, run), changedSince(job));
@@ -579,9 +616,10 @@ export class AgentRuns implements Agents {
     if (control.signal.aborted) return end('stopped', `You stopped this run. ${UNCHANGED}.`);
     if (outcome.status !== 'answered') return end('failed', `${outcome.message.replace(/[^.!?]$/, '$&.')} ${UNCHANGED}.`);
     if (!this.allowed(agent)) return end('failed', `The agent or its settings changed while it worked, so its answer was not used. ${UNCHANGED}.`);
+    const answer = ai.structure === 'schema' ? outcome.text : unfenced(outcome.text);
     // Without a sound reply nothing in the answer is used. With one, the gate still decides on the changes alone, from the same answer.
     let reply: string;
-    try { reply = visible(parseReply(outcome.text)); }
+    try { reply = visible(parseReply(answer)); }
     catch (error) { return end('failed', `${why(error)} ${UNCHANGED}.`); }
     // Until it is its turn, the record still says 'working': a crash now changed nothing.
     active.activity = 'Waiting for another agent to finish writing';
@@ -592,7 +630,7 @@ export class AgentRuns implements Agents {
       if (control.signal.aborted) return end('stopped', `You stopped this run. ${UNCHANGED}.`);
       if (!this.allowed(agent)) return end('failed', `The agent or its settings changed while it worked, so its answer was not used. ${UNCHANGED}.`);
       this.writing = true;
-      try { await this.write(active, gate, outcome.text, reply, end); }
+      try { await this.write(active, gate, answer, reply, end); }
       finally { this.writing = false; }
     } finally { done(); }
   }
@@ -638,7 +676,7 @@ export class AgentRuns implements Agents {
   /** Without looking at the disk. The gate checks the folders each time it uses them. */
   private cannot(agent: Agent) {
     return !agent.enabled ? 'This agent is turned off.'
-      : agent.tool !== this.around.tool() ? 'The path set for Codex has changed. Open this agent, check it and save it again.' : '';
+      : agent.tool !== this.stamp(aiOf(agent).id) ? `The path set for ${aiOf(agent).name} has changed. Open this agent, check it and save it again.` : '';
   }
 
   // Earlier messages
@@ -684,7 +722,7 @@ export class AgentRuns implements Agents {
     const note = (path: string) => {
       if (!sent.has(path)) {
         let now: NoteNow;
-        try { now = gate.recall(agent.grants, path, agent.model, watched); } catch { /* Gone, or no longer a note the agent can have. */ }
+        try { now = gate.recall(agent.grants, path, by(agent), watched); } catch { /* Gone, or no longer a note the agent can have. */ }
         sent.set(path, now);
       }
       return sent.get(path);
@@ -748,21 +786,21 @@ export class AgentRuns implements Agents {
     for (const note of run.notes) {
       const now = current(note.path);
       // A note that is not there is refused like one that is kept out. Only the words differ: the message stays out either way.
-      const gone = !!now && 'refused' in now && this.gate!.maySayWhatBecame(agent.grants, note.path, agent.model, true);
-      if (!now && !this.gate!.maySayWhatBecame(agent.grants, note.path, agent.model)) return notShared(note.path);
+      const gone = !!now && 'refused' in now && this.gate!.maySayWhatBecame(agent.grants, note.path, by(agent), true);
+      if (!now && !this.gate!.maySayWhatBecame(agent.grants, note.path, by(agent))) return notShared(note.path);
       const trash = gone ? this.trashed(note, run.id) : !now && this.gate!.absent(agent.grants, note.path) && this.trashed(note);
       const problem = noteProblem(note, gone ? undefined : now, !!run.reply, trash ? 'was moved to the trash.' : '');
       if (problem) return problem;
     }
     // Names go out too: those of folders for new notes, and of notes it made or moved, though their text never did.
     for (const { path } of run.from) {
-      if (!look.names.has(path)) look.names.set(path, this.gate!.refusalName(agent.grants, path, agent.model, look.watched));
+      if (!look.names.has(path)) look.names.set(path, this.gate!.refusalName(agent.grants, path, by(agent), look.watched));
       if (refusal(look.names.get(path)!)) return notShared(path);
     }
     for (const path of this.written([run.id])) {
       const now = current(path);
       // Of a note that is surely gone, only the path is left to ask about. One that merely cannot be read could be anything.
-      if (now ? !shared(now) : !this.gate!.absent(agent.grants, path) || refusal(this.gate!.refusal(agent.grants, path, agent.model))) return notShared(path);
+      if (now ? !shared(now) : !this.gate!.absent(agent.grants, path) || refusal(this.gate!.refusal(agent.grants, path, by(agent)))) return notShared(path);
       if (!now) look.gone.add(path);
     }
     return '';
@@ -850,7 +888,7 @@ export class AgentRuns implements Agents {
       const run = this.runs.find(r => r.id === id), agent = run && this.agent(run.agentId);
       const problem = this.noApproval(run);
       if (problem || !agent) throw new Error(problem);
-      return gate.approve(receipt, { ...this.control(agent, signal), runId: id }, [change], allow, agent.grants, agent.model);
+      return gate.approve(receipt, { ...this.control(agent, signal), runId: id }, [change], allow, agent.grants, by(agent));
     }, entry => entry.state === 'applied');
   }
 
@@ -918,9 +956,9 @@ export class AgentRuns implements Agents {
     this.view = {
       on: this.on, problem: this.problem,
       historyProblems: [...new Set([...gate?.historyProblems ?? [], gate?.propertyProblem ?? '', this.logProblem])].filter(Boolean),
-      adds: codex.adds, where: codex.where, seconds: RUN_SECONDS, most: MOST_AT_ONCE,
+      ais: AGENT_AIS.map(({ id, name, adds, where }) => ({ id, name, adds, where })), seconds: RUN_SECONDS, most: MOST_AT_ONCE,
       agents: this.agents.map(({ id, name, job, instructions, model, enabled, grants, ...agent }) => ({
-        id, version: this.saves.get(id) ?? 0, name, job, instructions, model, enabled, folders: grants.map(({ path, edit, create, scope }) => ({ path, edit, create, ...(scope && { whole: true as const }) })),
+        id, ai: aiOf(agent).id, version: this.saves.get(id) ?? 0, name, job, instructions, model, enabled, folders: grants.map(({ path, edit, create, scope }) => ({ path, edit, create, ...(scope && { whole: true as const }) })),
         problem: this.cannot({ id, name, job, instructions, model, enabled, grants, ...agent }),
       })),
       runs: this.on ? [...this.runs, ...lost].map(run => this.show(run)).sort((a, b) => b.startedAt - a.startedAt) : [],
@@ -957,7 +995,7 @@ export class AgentRuns implements Agents {
       : run.stage === 'interrupted' || entries.some(e => stateOf(e) === 'interrupted') ? 'interrupted'
       : waits ? 'needs-you' : run.stage === 'answered' && !refused ? 'done' : run.stage === 'stopped' ? 'stopped' : 'failed';
     return {
-      id: run.id, agentId: run.agentId, agent: run.agent, task: run.task, model: run.model, startedAt: run.started, state,
+      id: run.id, agentId: run.agentId, agent: run.agent, by: aiOf(run).name, task: run.task, model: run.model, startedAt: run.started, state,
       message: active ? '' : [
         run.message, receipt && (entries.length || !spoke) && summary(receipt, run.stage === 'stopped' && !run.message),
         (refused || (receipt && !entries.length && spoke)) && `${UNCHANGED}.`,
@@ -973,6 +1011,9 @@ export class AgentRuns implements Agents {
     };
   }
 }
+
+/** Whose permission to ask for. Codex's is just the model, as before there was a choice. */
+const by = (agent: Agent) => agent.ai ? { ai: agent.ai, model: agent.model } : agent.model;
 
 /** How a passed reply goes into the text: as information beside a question, or as the task itself. */
 const passedOn = (source: SavedRun, { question }: { question: string }) => ({ from: source.agent, ...question && { reply: source.reply! },
@@ -1093,7 +1134,7 @@ const UNREADABLE = 'The list of agents on this computer cannot be read, so agent
 function isAgent(value: unknown): value is Agent {
   const a = value as Agent, text = (...all: unknown[]) => all.every(s => typeof s === 'string');
   return !!a && typeof a === 'object' && text(a.id, a.revision, a.name, a.job, a.instructions, a.model, a.tool) && !!a.id && !!a.revision && typeof a.enabled === 'boolean'
-    && (!a.model || isModelName(a.model)) && Array.isArray(a.grants) && a.grants.length > 0
+    && (!a.model || isModelName(a.model)) && (a.ai === undefined || AGENT_AIS.some(it => it.id === a.ai)) && Array.isArray(a.grants) && a.grants.length > 0
     && a.grants.every(g => !!g && text(g.path, g.identity) && typeof g.edit === 'boolean' && typeof g.create === 'boolean'
       && (g.scope === undefined ? g.path !== TOP : g.scope === 'vault' && g.path === TOP));
 }

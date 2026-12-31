@@ -164,6 +164,9 @@ if (script.pieces) {
   }
 } else if (mode === 'broken') {
   say('This answer ignored the format. { "reply": "cut off');
+} else if (flavor === 'claude' && script.operations) {
+  // An agent on Claude: the same object, which it may put in a code fence.
+  say(`\`\`\`json\n${JSON.stringify(result)}\n\`\`\``);
 } else if (flavor === 'codex') {
   // Codex is held to the schema, so the whole answer is one JSON object.
   say(JSON.stringify(result));

@@ -43,3 +43,29 @@ export function typedModel(field: HTMLInputElement, choose: (model: string) => v
     if (!event.isComposing && event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); typed(true); }
   });
 }
+
+/** A model menu with a way to type another name. `choose` gets every choice. */
+export function modelField(box: HTMLElement, attr: Record<string, string>, value: () => string, choose: (model: string) => void, models: () => Promise<ModelChoice[]>, none: string) {
+  const menu = box.createEl('select', { cls: 'dropdown', attr });
+  // Keep the draft usable even if the tool never answers. Refresh only the menu, not a field being typed in.
+  let found: ModelChoice[] = [];
+  const draw = () => {
+    modelOptions(menu, found, none);
+    showModel(menu, value());
+  };
+  draw();
+  void models().then(listed => { found = listed; if (menu.isConnected) draw(); }, () => {});
+  menu.addEventListener('change', () => {
+    if (menu.value !== OTHER) { choose(menu.value); return; }
+    const previous = value();
+    const input = createEl('input', { type: 'text', placeholder: 'Model name', attr: { ...attr, spellcheck: 'false' } });
+    menu.replaceWith(input);
+    input.addEventListener('input', () => choose(input.value.trim() || previous));
+    typedModel(input, choose, focus => {
+      draw();
+      input.replaceWith(menu);
+      if (focus) menu.focus();
+    });
+    input.focus();
+  });
+}

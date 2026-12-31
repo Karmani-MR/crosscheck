@@ -989,7 +989,7 @@ try {
     await field('wish').fill('Sort it');
     assert.equal(await field('draft-ai').inputValue(), 'codex', 'a ready one, named before anything is pressed');
     assert.match(await at('[data-action="ask-draft"]').innerText(), /Create with Codex/);
-    await has(/The agent itself runs on Codex\./);
+    await has(/The agent itself runs on the AI chosen in the form\./);
     await field('draft-ai').focus();
     await page.keyboard.type('Cl');
     await page.keyboard.press('Enter');
@@ -1936,7 +1936,7 @@ try {
     await field('wish').fill(wish);
     await field('draft-ai').selectOption('claude');
     await has(/Claude gets what you wrote here/);
-    await has(/The agent itself runs on Codex/);
+    await has(/The agent itself runs on the AI chosen in the form/);
     await next(say());
     await press('ask-draft');
     await has(/Filled in/);

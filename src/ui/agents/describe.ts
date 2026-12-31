@@ -253,7 +253,7 @@ export class Describe extends Component {
       about: this, began: () => this.wrong(''), visible: () => this.mic.visible(), words: text => this.said(text),
     }));
     actions.before(this.mic.line);
-    el.createDiv({ cls: 'crosscheck-faint', attr: { 'data-nocopy': '' }, text: 'No copying needed. The button sends exactly the text below, and the answer fills in the form. Nothing is saved until you press Save, and nothing is run. The agent itself runs on Codex.' });
+    el.createDiv({ cls: 'crosscheck-faint', attr: { 'data-nocopy': '' }, text: 'No copying needed. The button sends exactly the text below, and the answer fills in the form. Nothing is saved until you press Save, and nothing is run. The agent itself runs on the AI chosen in the form.' });
     this.sent = el.createDiv({ cls: 'crosscheck-describe-sent' });
     this.showText = button(el, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-draft-text', run: () => {
       this.openText(this.showText.getAttribute('aria-expanded') !== 'true');
