@@ -42,7 +42,18 @@ export interface Agents {
    * All of that is watched until right before Codex starts. If something changed by then, nothing is sent and the run ends as 'failed', which `message` explains.
    */
   run(plan: Plan): Result<string>;
+  /** Also takes away what waits to be passed from or to the agent of this run. */
   stop(run: string): void;
+
+  /**
+   * Makes the handoff of one finished run's reply to another agent, waiting for the user. Nothing is sent. Returns its ID. Only on a press of the user: no agent makes one.
+   * Without `question` the reply becomes the other agent's task. With one, that is the task and the reply goes as information. `notes` and `added` are as in `prepare`.
+   * Again for the same two makes a new text in its place. Refused if the other agent or its AI may not read every folder and note behind the reply, if it is out of date,
+   * or if the work was passed on too often.
+   * Approving it is `run(handoff.plan)`: once, for exactly the text in it. Turning agents off and saving or removing either agent take it away. None survives a restart.
+   */
+  handoff(ask: { from: string; to: string; question?: string; notes?: string[]; added?: readonly Review[] }): Result<string>;
+  cancelHandoff(id: string): void;
 
   /** These act on the run as it was on screen: `version` must still be the current one. `change` is an index in `changes`. `allow` are names from its `allowProperties`. */
   approve(run: string, version: string, change: number, allow?: string[]): Promise<Result>;
@@ -87,6 +98,27 @@ export interface AgentsView {
   agents: AgentView[];
   /** Newest first, earlier sessions included. */
   runs: AgentRun[];
+  /** What waits for the user to be passed on, newest first. */
+  handoffs: Handoff[];
+}
+
+export interface Handoff {
+  readonly id: string;
+  readonly madeAt: number;
+  /** The ID of the run whose reply is passed on, and its agent. */
+  readonly from: string;
+  readonly fromAgentId: string;
+  readonly fromAgent: string;
+  /** The ID of the agent that gets it. */
+  readonly to: string;
+  readonly toAgent: string;
+  readonly question: string;
+  /** How often the work has been passed on, counting this one. */
+  readonly step: number;
+  /** Show `plan.text` whole: it is what goes to the AI. */
+  readonly plan: Plan;
+  /** Empty while the plan can be approved. Otherwise a sentence: `handoff` again gives a new text. */
+  readonly problem: string;
 }
 
 export interface Plan {
@@ -164,6 +196,8 @@ export interface AgentRun {
   readonly leftOut: boolean;
   /** IDs of the earlier runs whose messages were sent along with its task, so its reply can quote them. Only these, not the ones behind them. Empty also in runs from before this was recorded. */
   readonly took: readonly string[];
+  /** Set when a handoff started this run: the run it came from, and that run's agent. `task` is then the question, or else the reply that was passed. */
+  readonly handoff: { readonly run: string; readonly agent: string; readonly step: number } | null;
   /** What Codex last reported, if anything. */
   activity: string;
   /** Stop was pressed and a write already begun may still be finishing. The run is over when `state` is no longer 'working' or 'changing'. */
