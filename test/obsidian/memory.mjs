@@ -420,14 +420,18 @@ await check('Another program for Codex: memory pauses, the question names the pr
   await wait(300);
   const stale = page.locator('.modal .setting-item[data-memory-ai="codex"] button', { hasText: 'Allow this program' });
   // A pointer double click at its edge (vault lead, Dec 30): the first is refused and redraws Now: C; the second must not allow C.
-  const disk = () => readFileSync(path.join(memDir, 'memory-settings.json'), 'utf8'), before = disk();
+  const disk = () => readFileSync(path.join(memDir, 'memory-settings.json'), 'utf8');
   for (const where of ['edge', 'center']) {
     const s2 = page.locator('.modal .setting-item[data-memory-ai="codex"] button', { hasText: 'Allow this program' });
     if (!(await s2.count())) break;
-    const bx = await s2.first().boundingBox();
+    const bx = await s2.first().boundingBox(), before = disk();
     const [x, y] = where === 'edge' ? [bx.x + bx.width - 15, bx.y + bx.height - 6] : [bx.x + bx.width / 2, bx.y + bx.height / 2];
+    // Each pass with a program he was not shown (the row shows the one before): a stale Allow.
+    if (where === 'center') { const fifth = path.join(path.dirname(vault), 'fifth-codex.mjs'); if (!existsSync(fifth)) symlinkSync(path.join(root, 'test/fixtures/fake-tool.mjs'), fifth); await call('setProvider', 'codex', { file: fifth }); await wait(300); }
     await page.mouse.dblclick(x, y, { delay: 65 }); await wait(900);
     assert.equal(disk(), before, `${where} double click: the saved file is unchanged`);
+    // Not greyed out for good: the redrawn Allow can be pressed again deliberately (vault lead, Dec 30).
+    assert.ok(await page.locator('.modal .setting-item[data-memory-ai="codex"] button', { hasText: 'Allow this program' }).first().isEnabled(), `${where}: Allow usable again`);
     await wait(300);
   }
   await page.keyboard.press('Escape'); await wait(300);

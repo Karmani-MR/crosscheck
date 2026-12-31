@@ -151,13 +151,13 @@ test('the local programs file: a bad existing file is kept, never replaced; "..n
 
 test('a paused row (his on, AI changed) has no toggle and no follow-notes: only guarded Allow and Turn off, which saves false', async () => {
   // Mock Obsidian Setting, enough for drawSwitches.
-  const made: { name: string; toggle?: unknown; extra?: boolean; buttons: { text: string; click: () => Promise<void> }[]; el: { dataset: Record<string, string> } }[] = [];
+  const made: { name: string; toggle?: unknown; extra?: boolean; buttons: { text: string; disabled?: boolean; click: () => Promise<void> }[]; el: { dataset: Record<string, string> } }[] = [];
   const el = () => ({ empty() {}, createDiv() { return el(); }, dataset: {} as Record<string, string> });
   class Setting { r: typeof made[number]; settingEl = el(); descEl = el();
     constructor() { this.r = { name: '', buttons: [], el: this.settingEl }; made.push(this.r); }
     setName(n: string) { this.r.name = n; return this; } setDesc() { return this; }
     addToggle() { this.r.toggle = true; return this; } addExtraButton() { this.r.extra = true; return this; }
-    addButton(f: (b: unknown) => void) { const b = { text: '', click: async () => {}, setButtonText(t: string) { this.text = t; return this; }, onClick(c: () => Promise<void>) { this.click = c; return this; }, setDisabled() { return this; } }; f(b); this.r.buttons.push(b); return this; } }
+    addButton(f: (b: unknown) => void) { const b = { text: '', disabled: false, click: async () => {}, setButtonText(t: string) { this.text = t; return this; }, onClick(c: () => Promise<void>) { this.click = c; return this; }, setDisabled(d: boolean) { this.disabled = d; return this; } }; f(b); this.r.buttons.push(b); return this; } }
   const code = buildSync({ entryPoints: ['src/ui/memory/switches.ts'], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['obsidian', 'electron'] }).outputFiles[0]!.text;
   const { drawSwitches } = new Function('require', 'module', code + '\nreturn module.exports;')((n: string) => n === 'obsidian' ? { Setting, Modal: class {}, Notice: class {}, ButtonComponent: class {} } : node(n), {});
   let rec = { provider: 'own-1', file: '/demo/A', resolvedFile: '/demo/A', moved: 0 };
@@ -170,7 +170,7 @@ test('a paused row (his on, AI changed) has no toggle and no follow-notes: only 
   rec = { ...rec, file: '/demo/B', resolvedFile: '/demo/B', moved: 1 };
   const saved: unknown[] = [];
   const store = { get: () => ({ providers: [{ id: 'own-1', name: 'Mine' }] }), noteChoices: { about } };
-  drawSwitches({}, el(), store, saver.get, async (ai: string, v: unknown) => { saved.push(v); await saver.set(ai, v as never); }, () => false, undefined, undefined, b);
+  const redraw = drawSwitches({}, el(), store, saver.get, async (ai: string, v: unknown) => { saved.push(v); await saver.set(ai, v as never); }, () => false, undefined, undefined, b);
   const row = made.find(r => r.el.dataset.memoryAi === 'own-1')!;
   assert.equal(row.toggle, undefined, 'no toggle'); assert.equal(row.extra, undefined, 'no follow-notes');
   assert.deepEqual(row.buttons.map(x => x.text), ['Allow this program', 'Turn off']);
@@ -180,13 +180,22 @@ test('a paused row (his on, AI changed) has no toggle and no follow-notes: only 
   assert.equal(memoryState(saver.get(), about, undefined, undefined, undefined, b)('own-1'), 'changed', 'never on for unseen C');
   // The refusal redrew the row (Now: C). A second Allow right after, on the redrawn row or the old one, is quiet: C is never allowed.
   const redrawn = made.filter(r => r.el.dataset.memoryAi === 'own-1').at(-1)!;
-  await redrawn.buttons.find(x => x.text === 'Allow this program')?.click(); await row.buttons[0]!.click();
+  const again = redrawn.buttons.find(x => x.text === 'Allow this program')!;
+  await again.click(); await row.buttons[0]!.click();
   assert.equal(memoryState(saver.get(), about, undefined, undefined, undefined, b)('own-1'), 'changed', 'second Allow 0 ms later: still not on for C');
-  // A quick Turn off is quiet too; after the moment it works.
-  await row.buttons[1]!.click(); assert.deepEqual(saved, []);
+  assert.equal(again.disabled, false, 'a quiet click does not grey the button out');
+  // After the moment, a deliberate Allow on the row showing C works (C is what he was shown now).
   await new Promise(r => setTimeout(r, 900));
-  await made.filter(r => r.el.dataset.memoryAi === 'own-1').at(-1)!.buttons.find(x => x.text === 'Turn off')!.click();
-  assert.deepEqual(saved, [false]); assert.equal(saver.get().memoryOn['own-1'], false);
+  await again.click();
+  assert.equal(memoryState(saver.get(), about, undefined, undefined, undefined, b)('own-1'), 'on', 'deliberate Allow later works');
+  // Back to paused for the rest: another program.
+  rec = { ...rec, file: '/demo/D', resolvedFile: '/demo/D', moved: 3 };
+  await new Promise(r => setTimeout(r, 900)); redraw();
+  const latest = () => made.filter(r => r.el.dataset.memoryAi === 'own-1').at(-1)!;
+  const off = latest().buttons.find(x => x.text === 'Turn off')!;
+  await off.click(); assert.deepEqual(saved, [false]);
+  // A quick second Turn off is quiet, and leaves no button greyed out for good.
+  await off.click(); assert.deepEqual(saved, [false]); assert.equal(saver.get().memoryOn['own-1'], false);
   // A Turn on grant with another program: only Turn off, no Allow, no toggle.
   made.length = 0;
   file = JSON.stringify({ version: 2, memoryOn: { 'own-1': true }, bound: { 'own-1': DEFAULT_MARK + 'a'.repeat(64) }, absent: 'off' });

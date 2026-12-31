@@ -76,8 +76,8 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
         setting.descEl.createDiv({ text: `Now: ${shown.now}`, cls: 'cc-memory-now' });
         setting.settingEl.dataset.memoryState = 'program-changed';
         setting.addButton(b => b.setButtonText('Allow this program').onClick(async () => {
-          b.setDisabled(true);
           if (hushed(p.id)) return;
+          b.setDisabled(true);
           hush(p.id); hushAll();
           try { await binding.allow!(p.id, shown); } catch (e) { new Notice(e instanceof Error ? e.message : 'Nothing changed.'); }
           hush(p.id); hushAll(); draw();
@@ -87,8 +87,8 @@ export function drawSwitches(app: App, el: HTMLElement, store: LiveStore, settin
       // so nothing turns it on for a program he was not shown.
       if (state === 'changed' && own === true) {
         setting.addButton(b => b.setButtonText('Turn off').onClick(async () => {
-          b.setDisabled(true);
           if (hushed(p.id)) return;
+          b.setDisabled(true);
           hush(p.id); hushAll();
           try { await save(p.id, false); } catch { /* not saved: show what is saved */ }
           hush(p.id); hushAll(); draw();
