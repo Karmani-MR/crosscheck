@@ -218,6 +218,11 @@ export class Guard {
     return this.locate(grant, name).mark !== null;
   }
 
+  /** Pin a picked note without reading its contents. Never resolve its ID by name alone. */
+  noteStamp(grant: Grant, name: string) {
+    return this.locate(grant, name).mark;
+  }
+
   /** Called only after the exact file is known to be absent. Check all siblings, even unindexed ones. */
   checkNew(grant: Grant, name: string) {
     proposedName(name);

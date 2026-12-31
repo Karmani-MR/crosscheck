@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { check, folderOf, Guard, joinPath, MAX_NOTE, noteName, proposedName, visibleFold, type Grant, type Image } from './guard';
+import { check, fileOf, folderOf, Guard, joinPath, MAX_NOTE, noteName, proposedName, visibleFold, type Grant, type Image } from './guard';
 import { judge, opening } from '../context/gate';
 import { hideKeys } from '../context/private';
 
@@ -14,9 +14,10 @@ export interface OrganizationHost {
   parseYaml(text: string): unknown;
   /** Invoke check immediately before the single change, inside the host's write lock.
    * Rename must refuse existing targets, never trash, copy or rewrite references.
+   * Invoke committed synchronously after writing, still inside that same lock.
    * If the host can't guarantee this, don't supply a rename capability. */
-  renameExclusive?(from: string, to: string, check: () => void): Promise<void>;
-  process(path: string, compare: (current: string) => string): Promise<void>;
+  renameExclusive?(from: string, to: string, check: () => void, committed: () => void): Promise<void>;
+  process(path: string, compare: (current: string) => string, committed: () => void): Promise<void>;
 }
 
 export type OrganizationAction =
@@ -36,6 +37,7 @@ type Location = { path: string; dir: Grant; name: string };
 type Note = Location & { image: Image };
 type Plan = { view: OrganizationPreview; source: Note; destination: Location; link?: Note };
 const changed = 'The note, destination or permissions changed. Review a new proposal.';
+const uncertain = 'The change may have been applied. Check the note before trying again. No automatic Undo is available.';
 const invalid = 'Use one selected note and a valid move, rename, tag or link.';
 const wait = 'Review the current change, then try again.';
 const clean = (s: string) => !hideKeys(s).keys;
@@ -54,7 +56,7 @@ function action(input: unknown): OrganizationAction {
 
 /** One coordinator per chat. IDs and local receipts die with the session. */
 export class Organization {
-  private notes = new Map<string, string>();
+  private notes = new Map<string, Location & { identity: string }>();
   private folders = new Map<string, Grant>();
   private current?: Plan;
   private receipts = new WeakMap<OrganizationReceipt, Plan>();
@@ -68,8 +70,10 @@ export class Organization {
     this.revision = host.revision();
     check(!!this.revision && selected.length > 0 && selected.length <= 32 && destinations.length <= 32, invalid);
     for (const path of new Set(selected)) {
-      this.location(path);
-      this.notes.set(randomUUID(), path);
+      check(host.allowed(path, 'edit') === true || host.allowed(path, 'link') === true, changed);
+      const at = this.location(path), stamp = guard.noteStamp(at.dir, at.name);
+      check(stamp, changed);
+      this.notes.set(randomUUID(), { ...at, identity: fileOf(stamp) });
     }
     for (const path of new Set(destinations)) {
       check(clean(path) && host.allowed(path, 'destination') === true, invalid);
@@ -81,7 +85,7 @@ export class Organization {
   choices() {
     this.active();
     return {
-      notes: Array.from(this.notes, ([id, path]) => ({ id, path })),
+      notes: Array.from(this.notes, ([id, { path }]) => ({ id, path })),
       folders: Array.from(this.folders, ([id, grant]) => ({ id, path: grant.path })),
     };
   }
@@ -109,13 +113,18 @@ export class Organization {
   }
 
   private selected(id: string, access: 'edit' | 'link'): Note {
-    const path = this.notes.get(id);
-    check(path, invalid);
-    return this.read(this.location(path), access);
+    const at = this.notes.get(id);
+    check(at, invalid);
+    const stamp = this.guard.noteStamp(at.dir, at.name);
+    check(stamp && fileOf(stamp) === at.identity, changed);
+    const note = this.read(at, access);
+    check(fileOf(note.image.stamp) === at.identity, changed);
+    return note;
   }
 
   private vacant(at: Location) {
-    check(this.host.allowed(at.path, 'destination') === true && this.host.busy(at.path) === false, changed);
+    check(this.host.allowed(at.path, 'destination') === true && this.host.allowed(at.path, 'edit') === true &&
+      this.host.busy(at.path) === false, changed);
     check(!this.guard.exists(at.dir, at.name), 'That destination is already in use.');
     this.guard.checkNew(at.dir, at.name);
   }
@@ -133,6 +142,9 @@ export class Organization {
       const dir = op.kind === 'move' ? this.folders.get(op.folder) : source.dir;
       check(dir, invalid);
       const name = op.kind === 'rename' ? op.name : source.name;
+      // Undo must be able to use the old basename as a new destination.
+      proposedName(source.name);
+      check(this.host.allowed(source.path, 'destination') === true, changed);
       proposedName(name);
       const path = joinPath(dir.path, name);
       check(clean(path) && visibleFold(path) !== visibleFold(source.path), invalid);
@@ -196,21 +208,38 @@ export class Organization {
       check(current.image.stamp === source.image.stamp && current.image.text === view.before, changed);
       if (link) check(this.read(link, 'link').image.stamp === link.image.stamp &&
         this.host.resolves(source.path, link.path) === link.path, changed);
-      if (move) this.vacant(destination);
+      if (move) {
+        check(this.host.allowed(source.path, 'destination') === true, changed);
+        this.vacant(destination);
+      }
       this.active();
     };
     verify();
-    if (move) {
-      check(this.host.renameExclusive, changed);
-      await this.host.renameExclusive(source.path, destination.path, verify);
-    } else {
-      await this.host.process(source.path, text => { verify(); check(text === view.before, changed); return view.after; });
+    let stamp: string | null = null, started = false;
+    const before = () => { check(!started, changed); verify(); started = true; };
+    const committed = () => {
+      this.active();
+      check(started && !stamp && this.host.allowed(destination.path, 'edit') === true, uncertain);
+      stamp = this.guard.noteStamp(destination.dir, destination.name);
+      check(stamp && fileOf(stamp) === fileOf(source.image.stamp), uncertain);
+    };
+    let written: Note;
+    try {
+      if (move) {
+        check(this.host.renameExclusive, changed);
+        await this.host.renameExclusive(source.path, destination.path, before, committed);
+      } else {
+        await this.host.process(source.path, text => { check(text === view.before, changed); before(); return view.after; }, committed);
+      }
+      check(stamp, uncertain);
+      written = this.read(destination, 'edit');
+      check(written.image.stamp === stamp && written.image.text === view.after &&
+        (!move || !this.guard.exists(source.dir, source.name)), uncertain);
+    } catch {
+      throw new Error(started ? uncertain : changed);
     }
-    const written = this.guard.read(destination.dir, destination.name);
-    check(written && written.text === view.after && (!move || !this.guard.exists(source.dir, source.name)),
-      'Could not verify the result. Inspect the note before doing anything else.');
     return {
-      source: { ...destination, image: written }, destination: source,
+      source: written, destination: source,
       view: Object.freeze({ ...view, from: view.to, to: view.from, before: view.after, after: view.before }),
     };
   }
