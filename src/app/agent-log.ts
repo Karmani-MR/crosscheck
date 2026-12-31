@@ -31,6 +31,8 @@ export interface SavedRun {
   took?: string[];
   /** Those of `took` whose reply went along, not only the task and the record. Without it, as in runs from before, each of them that had a reply counts. */
   quoted?: string[];
+  /** The SHA-256 of each memory line that went with this run, never the words. Its reply can quote them. */
+  memory?: string[];
   /**
    * Set when the run began with another agent's reply: that run, how often the work had been passed on, and the SHA-256 of the reply that was passed.
    * `own`: the task is the user's question. Without it the task is that reply, which is not written here: `task` is read from the file of the source run,
@@ -97,7 +99,7 @@ export class AgentLog {
     if (!Array.isArray(runs) || !runs.every(r => r && [r.id, r.agentId, r.revision, r.agent, r.task, r.model, r.message].every(text)
       && typeof r.started === 'number' && STAGES.includes(r.stage) && optional(r.ai, text) && optional(r.reply, text) && optional(r.replyHash, text) && optional(r.replyLength, n => typeof n === 'number')
       && [r.from, r.notes].every(list => optional(list, l => Array.isArray(l) && l.every(it => it && [it.path, it.identity].every(text))))
-      && optional(r.sent, l => Array.isArray(l) && l.every(it => it && [it.path, it.print].every(text))) && optional(r.took, l => Array.isArray(l) && l.every(text)) && optional(r.quoted, l => Array.isArray(l) && l.every(text))
+      && optional(r.sent, l => Array.isArray(l) && l.every(it => it && [it.path, it.print].every(text))) && optional(r.took, l => Array.isArray(l) && l.every(text)) && optional(r.quoted, l => Array.isArray(l) && l.every(text)) && optional(r.memory, l => Array.isArray(l) && l.every(text))
       && optional(r.handoff, h => !!h && text((h as SavedRun['handoff'])!.run) && typeof (h as SavedRun['handoff'])!.step === 'number' && optional((h as SavedRun['handoff'])!.own, o => typeof o === 'boolean') && optional((h as SavedRun['handoff'])!.hash, text)))) throw new Error(UNREADABLE);
     for (const run of runs as SavedRun[]) {
       if (run.replyHash === undefined) continue;

@@ -81,6 +81,40 @@ test('Memory is asked again for the AI the agent is on', t => {
   assert.deepEqual(asked, ['codex ', 'claude sonnet']);
 });
 
+/** Shared memory that only the AIs in `gets` are given, and only with the task it is about. */
+function withMemory(s: ReturnType<typeof withClaude>) {
+  const gets = new Set(['codex']), memory = { line: '- The guide is called Ana. (Guide; approved 2026-01-01)' };
+  s.agents.memory = { prepare: ({ ai, question }: { ai: string; question: string }) => ({ block: gets.has(ai) && question === 'Add owners.' ? `<<<M\n${memory.line}\nM>>>` : '', picked: [], lead: (l?: string) => l, still: () => '' }) } as unknown as NonNullable<typeof s.agents.memory>;
+  return { gets, memory };
+}
+
+test('A reply that can quote memory does not go to an AI that is not given that memory, also through a later message', async t => {
+  const s = withClaude(t), { gets, memory } = withMemory(s), { id, runId } = await s.go();
+  // A second run on Codex that draws on the first one, and is given no memory of its own.
+  const next = value(s.agents.prepare({ agent: id, task: 'Add dates.', notes: [monday], earlier: [runId] }));
+  assert.match(next.text, /Add owners\./);
+  value(s.agents.run(next));
+  await s.until(() => s.agents.get().runs.length === 2 && !['working', 'changing'].includes(s.last().state), 'the second run to end');
+  const second = s.last().id;
+  const goes = () => value(s.agents.prepare({ agent: id, task: 'Go on.', notes: [], earlier: [runId, second] }));
+  value(s.agents.switchAi(id, { ai: 'claude', model: '' }));
+  let plan = goes();
+  assert.deepEqual(plan.earlier.map(e => [e.included, /can quote memory that Claude does not get now/.test(e.message)]), [[false, true], [false, true]]);
+  assert.doesNotMatch(plan.text, /Add owners\.|Add dates\.|Ana/);
+  // Not in what goes along by itself either, and it says why.
+  assert.deepEqual(s.agents.latest(id), []);
+  // It stays so after a restart: the record keeps a fingerprint of the memory, never its words.
+  assert.doesNotMatch(readFileSync(join(s.dir, 'runs.json'), 'utf8'), /called Ana/);
+  // Allowed for Claude: it goes.
+  gets.add('claude');
+  plan = goes();
+  assert.ok(plan.earlier.every(e => e.included));
+  assert.match(plan.text, /Add owners\./);
+  // The memory was changed or forgotten: the reply that can quote the old words stays out, for every AI.
+  memory.line = '- The guide is called Bea. (Guide; approved 2026-02-02)';
+  assert.ok(goes().earlier.every(e => !e.included));
+});
+
 test('Only an AI with all its tools off can be chosen, and a switch is refused while the agent works', async t => {
   const s = withClaude(t), id = s.on();
   refused(s.agents.switchAi(id, { ai: 'perplexity', model: '' }), /cannot run on that AI/);

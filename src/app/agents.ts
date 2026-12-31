@@ -325,7 +325,7 @@ export class AgentRuns implements Agents {
         text, files: preview.files.map(({ path, edit, reason }) => ({ path: safePath(path), edit, ...(reason && { reason }) })),
         folders: preview.folders.map(f => folderLabel(safePath(f.path))), skipped: (preview.skipped ?? []).map(s => ({ ...s, path: safePath(s.path) })),
         noChanges: mayChange(preview) ? '' : 'It may change nothing.',
-        memories: mem.block ? mem.block.split('\n').slice(1, -1) : [],
+        memories: memoryLines(mem.block),
         earlier: earlier.messages.map(m => ({ ...m, at: at.get(m.run) ?? null })), omitted: passed ? [] : this.omitted(agent, ids, look),
       };
       this.plans.set(plan, { agent, task, text, memory: mem.block, memoryStill: mem.still, preview, expected, earlier: ids, addBack, unusable, passed });
@@ -421,6 +421,20 @@ export class AgentRuns implements Agents {
     return '';
   }
 
+  /**
+   * A reply can quote the memory its run was given, also through later messages. It goes on only to an AI that is given
+   * each of those memories now, for the same words: not with memory off or locked for it, and not once one is forgotten.
+   */
+  private quotesMemory(agent: Agent, run: SavedRun) {
+    for (const at of this.lineage([run.id])) {
+      const past = this.runs.find(r => r.id === at);
+      if (!past?.memory?.length) continue;
+      const now = new Set(memoryLines(this.memoryFor(past.task, agent).block).map(digest));
+      if (!past.memory.every(line => now.has(line))) return `it can quote memory that ${aiOf(agent).name} does not get now.`;
+    }
+    return '';
+  }
+
   /** New after every save of one of these agents, and after it is removed. */
   private asSaved(...ids: string[]) { return ids.map(id => `${!!this.agent(id)} ${this.saves.get(id) ?? 0}`).join(); }
 
@@ -467,7 +481,7 @@ export class AgentRuns implements Agents {
     } catch { return no(changedSince(job)); }
     if (!gate.takeAdditions(job.preview)) return no('Check the left-out notes again.');
     const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), ...agent.ai && { ai: agent.ai }, stage: 'working', message: '', from, notes,
-      sent: job.preview.files.map(({ path, text }) => ({ path, print: fingerprint(text) })), took, quoted,
+      sent: job.preview.files.map(({ path, text }) => ({ path, print: fingerprint(text) })), took, quoted, ...job.memory && { memory: memoryLines(job.memory).map(digest) },
       ...job.passed && { handoff: this.handedBy(job.passed) } };
     try { log.ready(); log.save([...this.runs, run]); }
     catch (error) { return no(`The run could not be recorded, so it was not started. ${why(error)}`); }
@@ -774,6 +788,8 @@ export class AgentRuns implements Agents {
     // Its words can repeat what went into it, so keeping a message out holds for all that came of it.
     const behind = this.behindProblem(run.id, look.replies);
     if (behind) return behind;
+    const unshared = this.quotesMemory(agent, run);
+    if (unshared) return unshared;
     if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
     const closed = run.from.find(folder => !this.reads(agent, folder, look.folders));
     if (closed) return `the teammate may no longer read ${folderLabel(safePath(closed.path))}.`;
@@ -1044,6 +1060,8 @@ const unclear = (run: SavedRun, receipt?: Receipt) => receipt ? cutOff(receipt) 
 /** It said something, and the file with that is gone or was changed. */
 const lost = (run: SavedRun) => !!run.replyHash && !run.reply;
 
+/** One line for each memory, without the two lines around them. */
+const memoryLines = (block: string) => block ? block.split('\n').slice(1, -1) : [];
 const keptOut = (run: SavedRun) => run.leftOut !== undefined && run.leftOut !== false;
 
 type Origin = NonNullable<SavedRun['from']>;

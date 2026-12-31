@@ -130,6 +130,77 @@ try {
   assert.ok(await toggle.evaluate(el => el === el.doc.activeElement), 'focus was lost');
   assert.equal((await view()).agents[0].ai, 'codex');
   assert.equal(asked().length, count);
+  // A warning about a likely password was about one send. After a switch the next press warns again and runs nothing.
+  answer('Check the map.');
+  const runs = (await view()).runs.length, sent = asked().length;
+  await field('task').fill('Log in with password: hunter2secret');
+  await wait(900);
+  await action('run').click();
+  await wait(900);
+  assert.match(await thread.innerText(), /Nothing was run yet\. Your task looks like it holds a password or key\./);
+  const change = (ai, model = '') => page.evaluate(([id, ai, model]) => { const { agents } = window.app.plugins.plugins[id].store; const done = agents.switchAi(agents.get().agents[0].id, { ai, model }); if (!done.ok) throw Error(done.message); }, [manifest.id, ai, model]);
+  await change('claude');
+  await wait(900);
+  assert.doesNotMatch(await thread.innerText(), /Nothing was run yet|Press Run again/);
+  await action('run').click();
+  await wait(900);
+  assert.equal((await view()).runs.length, runs, 'one press ran it on the other AI');
+  assert.equal(asked().length, sent);
+  assert.match(await thread.innerText(), /Nothing was run yet/);
+  await field('task').fill('');
+
+  // An edit form left open over a switch must not put the old AI back unseen.
+  const edit = async () => {
+    await action('agent-tools').click();
+    await action('edit').click();
+    await field('job').waitFor();
+  };
+  await edit();
+  await field('job').fill('Keep the guide short');
+  await change('codex', 'stand-in-small');
+  await wait(900);
+  await action('save').click();
+  const form = desk.locator('.crosscheck-pane:visible');
+  await until(async () => /Nothing was saved\./.test(await form.innerText()));
+  assert.match(await form.innerText(), /It would run on Codex, stand-in-small, as saved now\./);
+  await desk.locator('details[data-more] summary:visible').click();
+  assert.equal(await field('ai').inputValue(), 'codex');
+  await wait(900);
+  await action('save-anyway').click();
+  await wait(300);
+  let [saved] = (await view()).agents;
+  assert.deepEqual([saved.ai, saved.model, saved.job], ['codex', 'stand-in-small', 'Keep the guide short']);
+
+  // Changed here too: the box says what would change before it does.
+  await edit();
+  const more = desk.locator('details[data-more]:visible');
+  if (await more.getAttribute('open') === null) await more.locator('> summary').click();
+  await field('ai').selectOption('claude');
+  await change('codex');
+  await wait(900);
+  await action('save').click();
+  await until(async () => /The AI would change: from Codex, default model to Claude, default model\./.test(await form.innerText()));
+  [saved] = (await view()).agents;
+  assert.equal(saved.ai, 'codex');
+  await shot('switch-save-anyway', [900, 300]);
+  await action('cancel').click();
+
+  // Left in a closed tab, and switched meanwhile: the older draft does not put the old AI back either.
+  await edit();
+  await field('job').fill('Keep the guide very short');
+  await page.evaluate(() => window.app.workspace.detachLeavesOfType('crosscheck-agents'));
+  await change('claude');
+  await page.evaluate(id => window.app.commands.executeCommandById(`${id}:open-agents`), manifest.id);
+  await desk.locator('[data-place^="task:"]:visible').first().click();
+  await edit();
+  await action('open-older').click();
+  await action('save').click();
+  await until(async () => /It would run on Claude, default model, as saved now\./.test(await form.innerText()));
+  await wait(900);
+  await action('save-anyway').click();
+  await wait(300);
+  [saved] = (await view()).agents;
+  assert.deepEqual([saved.ai, saved.job], ['claude', 'Keep the guide very short']);
   console.log('agent-switch ok');
 } catch (error) {
   await page.screenshot({ path: '/tmp/switch-fail.png' });
