@@ -57,6 +57,7 @@ export class VaultNotes implements Notes {
       changed: () => refreshNotes(plugin.app),
       // If this cannot be told, the choices may be old ones.
       unsaved: recoveryMarker(() => plugin.app.loadLocalStorage(this.key(UNSAVED)), value => plugin.app.saveLocalStorage(this.key(UNSAVED), value)),
+      moves: { read: () => plugin.app.loadLocalStorage(this.key('notes-moves')), write: value => plugin.app.saveLocalStorage(this.key('notes-moves'), value) },
       checkQuestions: () => {
         const { shared } = this;
         if (!shared) throw new Error(NOT_READY);
