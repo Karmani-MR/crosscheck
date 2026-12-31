@@ -8,7 +8,14 @@ import { manifest, open, root, wait } from './harness.mjs';
 const box = mkdtempSync(path.join(tmpdir(), 'notes-test-')), script = path.join(box, 'script.json'), log = path.join(box, 'log');
 const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: path.join(box, 'state') };
 writeFileSync(script, JSON.stringify({ mode: 'none' }));
-const got = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+// As in context-defaults.mjs, only the exact Claude model-list handshake is not a question.
+const modelArgs = ['--print', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--tools', '',
+  '--strict-mcp-config', '--disallowedTools', 'mcp__*', '--disable-slash-commands', '--no-session-persistence',
+  '--input-format', 'stream-json'];
+const modelHello = '{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}\n';
+const isModelList = call => call.flavor === 'claude' && call.prompt === modelHello
+  && JSON.stringify(call.args) === JSON.stringify(modelArgs);
+const got = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(call => !isModelList(call)) : [];
 const until = async (what, test) => { for (let i = 0; i < 100; i++) { if (await test()) return; await wait(100); } if (o) await o.shot('notes-timeout'); throw new Error(`Timed out: ${what}`); };
 const step = name => console.log('-', name);
 
@@ -45,7 +52,21 @@ const reached = () => { const all = JSON.stringify(got()); return MARKS.filter(m
 
 const files = folder => readdirSync(folder, { recursive: true }).map(name => path.join(folder, name)).filter(file => statSync(file).isFile());
 /** Sends, also if the first press only shows the text. */
-const send = async () => { const before = got().length; await cc('send').click(); await wait(1000); if (got().length === before) await cc('send').click(); await until('it is sent', () => got().length > before); return got().at(-1).prompt; };
+const send = async () => {
+  const before = got().length, draft = await question.inputValue();
+  await cc('send').click();
+  await wait(1000);
+  // A successful send can clear the question before the tool logs it.
+  // Only press again for a review of this same draft, never for a slow receipt.
+  await until('a receipt or a review', async () => got().length > before ||
+    (await cc('packet').isVisible() && await cc('notice').isVisible() &&
+      await cc('send').isVisible() && await cc('send').isEnabled() && await question.inputValue() === draft));
+  if (got().length === before) await cc('send').click();
+  await until('it is sent', () => got().length > before);
+  const calls = got();
+  assert.equal(calls.length, before + 1, 'one question was sent');
+  return calls[before].prompt;
+};
 const type = async text => { await question.fill(''); await question.click(); await question.pressSequentially(text, { delay: 5 }); };
 const ready = async key => until(`${key} in the list`, async () => (await shown()).rows.some(it => it.key === key && it.state === 'included') && /1 note/.test(await o.page.locator('.workspace-leaf.mod-active .crosscheck-composer').innerText()));
 const idle = () => until('the answer is there', () => store((store, chat) => !store.get().pages.find(page => page.path === chat)?.running, chat).catch(() => true));

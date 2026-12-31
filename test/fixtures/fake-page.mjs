@@ -94,6 +94,9 @@ export class Element extends Node {
   querySelectorAll(selector) { return this.children.flatMap(kid => [...kid.matches(selector) ? [kid] : [], ...kid.querySelectorAll(selector)]); }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   getBoundingClientRect() { return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; }
+  /** One line. Whether it is on screen is for a test to say, with `elementFromPoint`. */
+  get ownerDocument() { return document; }
+  getClientRects() { return [{ top: 0, bottom: 2, left: 0, right: 2, width: 2, height: 2 }]; }
 }
 export class HTMLElement extends Element {
   style = { display: '', setProperty() {} };
@@ -120,7 +123,7 @@ export class HTMLElement extends Element {
 
 class HTMLSelectElement extends HTMLElement {}
 
-export const document = Object.assign(new Events(), { createElement: tag => new (tag === 'select' ? HTMLSelectElement : HTMLElement)(tag), createTextNode: text => new Text(text) });
+export const document = Object.assign(new Events(), { visibilityState: 'visible', createElement: tag => new (tag === 'select' ? HTMLSelectElement : HTMLElement)(tag), createTextNode: text => new Text(text) });
 document.documentElement = new HTMLElement('html');
 document.body = document.documentElement.appendChild(new HTMLElement('body'));
 document.activeElement = document.body;

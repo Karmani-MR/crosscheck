@@ -156,3 +156,17 @@ test('A press with the exact text closed sends nothing; it opens the text, and t
   const shown = f.found('.crosscheck-exact-text').textContent;
   assert.equal((await f.ask('Summarize my week')).prompt, shown);
 });
+
+test('A press sends nothing while the open text has not been on screen', async () => {
+  const f = await form(), page = document as any, shownAt = page.elementFromPoint;
+  f.set('wish', 'Summarize my week');
+  page.elementFromPoint = () => null;
+  for (let press = 0; press < 3; press++) {
+    await rest();
+    f.found('[data-action="ask-draft"]').click();
+    await wait();
+  }
+  assert.equal(f.asked.length, 0);
+  page.elementFromPoint = shownAt;
+  assert.ok((await f.ask('Summarize my week')).prompt.includes('Summarize my week'));
+});

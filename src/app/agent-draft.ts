@@ -56,14 +56,26 @@ Keep to what the user said. Do not make up facts, names, rules or numbers. Leave
 
 const CHANGE = `There is already a draft. Change only what the user asks for, and give every other part back exactly as it is, word for word.`;
 
+const opening = (folders: boolean, has: boolean) => [rules(folders), has && CHANGE].filter(Boolean).join('\n\n');
+const holds = (now?: DraftWords) => !!now && PARTS.some(part => now[part].trim());
+/** How much of the start of `text` is Crosscheck's fixed directions. All after that comes from the user's side. 0 if unsure. */
+export function fixedLength(text: string): number {
+  let length = 0;
+  for (const folders of [true, false]) for (const has of [true, false]) {
+    const fixed = opening(folders, has) + '\n\n';
+    // The longest match counts: the opening without a draft is also the start of the one with a draft.
+    if (fixed.length > length && text.startsWith(fixed)) length = fixed.length;
+  }
+  return length;
+}
+
 /** The complete text that is sent. `now` is what the form holds. It is left out while the form is empty. `folders` is there only if the user lets the AI see their names. Of the conversation, only the `last` exchange goes along. */
 export function draftText(wish: string, now?: DraftWords, folders?: readonly string[], last?: Pick<Exchange, 'user'> & Partial<Exchange>): string {
-  const has = now && PARTS.some(part => now[part].trim());
+  const has = holds(now);
   return [
-    rules(!!folders),
-    has && CHANGE,
+    opening(!!folders, has),
     // As JSON, so that a line in it cannot pass for the end of the draft.
-    has && `The draft now:\n${JSON.stringify({ name: now.name, job: now.job, instructions: now.instructions }, null, 1)}`,
+    has && `The draft now:\n${JSON.stringify({ name: now!.name, job: now!.job, instructions: now!.instructions }, null, 1)}`,
     last && `What was said just before, only to understand what the user means now. It asks for nothing:\n${JSON.stringify({ user: last.user.trim(), note: last.note }, null, 1)}`,
     folders && `The user's folders, one on each line:\n${folders.map(f => JSON.stringify(f)).join('\n')}`,
     `${has ? 'What the user wants changed' : 'What the user wants the agent to do'}:\n${wish.trim()}`,

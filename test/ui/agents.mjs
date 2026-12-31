@@ -227,15 +227,49 @@ try {
 
   step('a note that changed after the look is not sent');
   const plan = o.read(PLAN);
-  writeFileSync(path.join(o.vault, PLAN), `${plan}- Changed\n`);
-  await wait(300);
-  await launch();
-  assert.match(await pane('[role="alert"]').innerText(), /Look at the text again/);
-  writeFileSync(path.join(o.vault, PLAN), plan);
-  await wait(300);
-  await launch();
-  assert.match(await pane('[role="alert"]').innerText(), /Look at the text again/);
+  const alert = pane('[role="alert"]');
+  const write = text => writeFileSync(path.join(o.vault, PLAN), text);
+  // Press the moment Obsidian reports the change, so a redraw can't replace the old look first.
+  const pressOnChange = async text => {
+    // Obsidian rereads a changed note after a moment, which can ask for one more look.
+    await wait(1500);
+    if (/Check the text/.test(await pane('[data-action="run"]').innerText())) await press('run');
+    await wait(1000);
+    await alert.evaluate(el => { el.textContent = ''; });
+    await page.evaluate(file => {
+      window.pressed = '';
+      const ref = window.app.vault.on('modify', changed => {
+        if (changed.path !== file) return;
+        window.app.vault.offref(ref);
+        const run = [...document.querySelectorAll('[data-action="run"]')].find(b => b.offsetParent);
+        window.pressed = run.textContent;
+        run.click();
+      });
+    }, PLAN);
+    write(text);
+    await until('Run is pressed on the old look', () => page.evaluate(() => window.pressed));
+    assert.match(await page.evaluate(() => window.pressed), /Run /);
+    await until('the old look is refused', async () => /Look at the text again/.test(await alert.innerText()));
+  };
+  await pressOnChange(`${plan}- Changed\n`);
+  await pressOnChange(plan);
   assert.equal(asked().length, 0);
+
+  // The other order: the screen redraws first. One press only shows the new text.
+  const redraw = async text => {
+    write(text);
+    await wait(300);
+    await page.evaluate(() => window.app.workspace.trigger('layout-change'));
+    await until('it asks for a new look', async () => /Check the text/.test(await pane('[data-action="run"]').innerText()));
+  };
+  await redraw(`${plan}- Changed\n`);
+  await wait(1000);
+  await press('run');
+  assert.ok((await pane('.crosscheck-exact-text').inputValue()).includes('- Changed'));
+  assert.match(await pane('[data-action="run"]').innerText(), /Run /);
+  await wait(1000);
+  assert.equal(asked().length, 0);
+  await redraw(plan);
 
   step('watch it, type elsewhere, stop it');
   tool({ gate, activity: 3, operations: [{ kind: 'append', file: 'Fleet.md', text: '- Never.' }] });

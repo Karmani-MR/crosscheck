@@ -1,5 +1,5 @@
 import { Component, Notice } from 'obsidian';
-import { PARTS, namedFolders, namesIn, namesOf, namesSent, reached, recipient, unconfirmed, writtenNames, type Access, type Given, type DraftAnswer, type DraftPart, type DraftWords, type LastExchange, type FolderIdea } from '../../app/agent-draft';
+import { PARTS, fixedLength, namedFolders, namesIn, namesOf, namesSent, reached, recipient, unconfirmed, writtenNames, type Access, type Given, type DraftAnswer, type DraftPart, type DraftWords, type LastExchange, type FolderIdea } from '../../app/agent-draft';
 import { DRAFT_SECONDS, type DraftPlan } from '../../app/agent-drafter';
 import type { AgentDraft } from '../../app/agents-contract';
 import { button, fill, inFront, inUse, list, named, plural } from '../dom';
@@ -55,14 +55,6 @@ const restOf = ({ folders, model, enabled }: Readonly<AgentDraft>) => ({ folders
 /** How long a button that just came, or moved, ignores a press: the second click of a double click was not meant for it. */
 const SETTLE = 700;
 const RETRY = 'This press sent nothing. Press the button again.';
-
-/** Whether the whole box is on screen: none of it cut off by the pane or the window, or covered. A long text scrolls inside it, as on the run screen. */
-function boxInView(box: HTMLElement) {
-  const { left, right, top, bottom } = box.getBoundingClientRect(), x = (left + right) / 2, y = (top + bottom) / 2;
-  // The middle of each edge, and each corner inside its rounding.
-  return box.isShown() && [[x, top + 1], [x, bottom - 1], [left + 1, y], [right - 1, y], [left + 8, top + 8], [right - 8, top + 8], [left + 8, bottom - 8], [right - 8, bottom - 8]]
-    .every(([x, y]) => { const at = box.doc.elementFromPoint(x!, y!); return !!at && box.contains(at); });
-}
 
 /** The two tools built into Crosscheck that can write a draft. */
 const BUILT_IN = ['claude', 'codex'];
@@ -156,8 +148,10 @@ export class Describe extends Component {
   private seen: Map<string, Set<string>>;
   /** One confirmation for the next Ask, only for this recipient, these names and this text. */
   private shown = '';
-  /** The text, and who gets it, that a press brought into view. Only while both stay as they were. */
-  private reviewed = '';
+  /** The part of the exact text that is not fixed directions. */
+  private yours?: HTMLElement;
+  /** Which of its lines have been on screen, for this very text, recipient and width. */
+  private seenLines?: { key: string; lines: Set<number> };
   /** Suggested folders. Never part of the draft: each becomes a right only when the user presses it. */
   private ideas: Offer[] = [];
   private dropped = 0;
@@ -301,11 +295,15 @@ export class Describe extends Component {
     const blur = () => { if (this.down) this.down.blurred = true; };
     doc.addEventListener('pointerup', up, true);
     doc.addEventListener('pointermove', up, true);
+    // The page and the box both scroll, and what passes by has been shown.
+    const scrolled = () => { this.unshown(); };
+    doc.addEventListener('scroll', scrolled, true);
     win.addEventListener('blur', blur);
     return () => {
       blur();
       doc.removeEventListener('pointerup', up, true);
       doc.removeEventListener('pointermove', up, true);
+      doc.removeEventListener('scroll', scrolled, true);
       win.removeEventListener('blur', blur);
     };
   }
@@ -472,7 +470,7 @@ export class Describe extends Component {
     const moved = other || !!(before && plan && before.destination !== plan.destination);
     const model = !!(before && plan && before.model !== plan.model);
     const wordsChanged = before?.text !== plan?.text;
-    if (moved || model || wordsChanged) { this.revision++; this.reviewed = ''; }
+    if (moved || model || wordsChanged) { this.revision++; this.seenLines = undefined; }
     if (moved || model || wordsChanged || from) {
       if (this.shown) this.clearAdvice();
       this.shown = '';
@@ -499,13 +497,16 @@ export class Describe extends Component {
     if (open) {
       const { text: all } = plan!, spots = namesSent(all, words, names);
       fill(this.exact, [all, spots], () => {
-        let at = 0;
+        // Folder names in the form are all after the fixed directions.
+        let at = fixedLength(all);
+        mark(this.exact, all.slice(0, at));
+        const yours = this.yours = this.exact.createSpan({ cls: 'crosscheck-yours' });
         for (const { from, to } of spots) {
-          mark(this.exact, all.slice(at, from));
-          mark(this.exact.createEl('mark', { attr: { title: 'A folder name that an AI may have written' } }), all.slice(from, to));
+          mark(yours, all.slice(at, from));
+          mark(yours.createEl('mark', { attr: { title: 'A folder name that an AI may have written' } }), all.slice(from, to));
           at = to;
         }
-        mark(this.exact, all.slice(at));
+        mark(yours, all.slice(at));
       });
     }
     this.drawAsk();
@@ -580,10 +581,10 @@ export class Describe extends Component {
     }
 
     if (changed) { this.again(); return; }
-    // Nothing goes that he could not see: the box is in view now, or an earlier press brought this very text into view.
+    // Nothing of his goes that has not been on screen, line by line. The fixed directions need not be.
     const open = this.showText.getAttribute('aria-expanded') === 'true';
-    if (!open || (this.reviewed !== JSON.stringify([to, plan.text]) && !boxInView(this.exact))) {
-      this.showFirst(to, plan, 'This press sent nothing. Check the exact text below, then press the button again.');
+    if (!open || this.unshown()) {
+      this.showFirst(to, plan, 'This press sent nothing. Some of what would be sent has not been on screen yet. Read the exact text below to its end, then press the button again.');
       return;
     }
     // Keep his selection even on failure. Only an answer makes it a conversation.
@@ -646,15 +647,45 @@ export class Describe extends Component {
     this.settle();
   }
 
-  /** Opens the exact text and brings it into view, in place of sending it. */
+  /** Opens the exact text and brings what was not shown yet into view, in place of sending it. */
   private showFirst(to: string, plan: DraftPlan, why: string) {
     this.openText(true);
     this.draw();
     // Said first: the line stands above the text and pushes it down.
     this.advise(why);
-    this.exact.scrollIntoView({ block: 'center' });
-    if (boxInView(this.exact)) this.reviewed = JSON.stringify([to, plan.text]);
+    // One scroll, and nothing counted here: only what gets drawn has been shown. The scroll event counts that.
+    const next = this.unshown(false);
+    if (next) this.scrollTo(next); else this.exact.scrollIntoView({ block: 'center' });
     this.hold(this.ask);
+  }
+
+  /** Returns the first line of the user's part that was never on screen. With `count`, those on screen now are noted: only for a screen that is drawn. */
+  private unshown(count = true): { top: number; bottom: number } | undefined {
+    const { exact, yours, plan } = this;
+    if (!plan || !yours) return undefined;
+    const rects = [...yours.getClientRects()].filter(r => r.width >= 1), box = exact.getBoundingClientRect();
+    // Another width wraps the lines elsewhere.
+    const key = JSON.stringify([this.receiver(plan), plan.text, exact.clientWidth, rects.length]);
+    if (this.seenLines?.key !== key) this.seenLines = { key, lines: new Set() };
+    const { lines } = this.seenLines, page = exact.ownerDocument, showing = exact.isShown() && page.visibilityState === 'visible';
+    const on = (x: number, y: number) => { const at = page.elementFromPoint(x, y); return !!at && exact.contains(at); };
+    let first: { top: number; bottom: number } | undefined;
+    rects.forEach((r, i) => {
+      // Spaces at the end of a wrapped line can stick out of the box.
+      const right = Math.min(r.right, box.right - 2);
+      if (count && showing && [r.left + 1, (r.left + right) / 2, right - 1].every(x => on(x, r.top + 1) && on(x, r.bottom - 1))) lines.add(i);
+      if (!lines.has(i)) first ??= r;
+    });
+    // Nothing to measure is not the same as all shown.
+    return first ?? (rects.length && showing ? undefined : box);
+  }
+
+  private scrollTo({ top }: { top: number }) {
+    const { exact } = this, at = exact.createDiv();
+    // A mark at that line lets the browser scroll the box and every pane around it.
+    at.style.cssText = `position: absolute; left: 0; width: 1px; height: 1px; scroll-margin-top: 24px; top: ${top - exact.getBoundingClientRect().top - exact.clientTop + exact.scrollTop}px`;
+    at.scrollIntoView({ block: 'start' });
+    at.remove();
   }
 
   private entry(ai: string, to: string, said: string): Entry {

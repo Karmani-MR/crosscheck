@@ -85,6 +85,28 @@ const decide = async path => { await rest(); await idea(path).click(); };
 const shot = async name => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`), fullPage: true }); };
 const wish = 'Tidy up my rough notes from the folder Trips. Never change a price.';
 const ask = async (words, reply, view) => { await field('wish', view).fill(words); if (reply !== undefined) await next(reply); await press('ask-draft', view); };
+const settled = () => new Promise(r => setTimeout(r, 60));
+/** Scrolls the pane from top to bottom, a little at a time, as someone reading does. */
+const readThrough = async () => {
+  for (let step = 0; ; step++) {
+    const end = await at('.crosscheck-exact-text').evaluate((el, step) => {
+      let scroll = el.parentElement;
+      while (scroll && !(/auto|scroll/.test(getComputedStyle(scroll).overflowY) && scroll.scrollHeight > scroll.clientHeight)) scroll = scroll.parentElement;
+      if (!scroll) return true;
+      scroll.scrollTop = step * scroll.clientHeight / 2;
+      return scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 1;
+    }, step);
+    await settled();
+    if (end) return;
+  }
+};
+/** Asks, pressing again where a press only brought unread lines into view. */
+const sent = async (words, reply) => {
+  const asked = () => t(() => window.t.asked.length), before = await asked();
+  await ask(words, reply);
+  for (let i = 0; i < 5 && (await asked()) === before; i++) await press('ask-draft');
+  assert.equal(await asked(), before + 1);
+};
 
 let done = 0;
 const failed = [];
@@ -168,13 +190,63 @@ try {
   const start = async (width, height) => {
     await page.setViewportSize({ width, height });
     await make();
+    await watch();
     await field('wish').fill('Plan the trip');
     await next(say());
     await rest();
   };
   const create = () => at('[data-action="ask-draft"]');
+  /** Keeps count of the lines of the user's part that have been on screen, without the page's own way of asking. */
+  const watch = () => page.evaluate(() => {
+    let text, seen = new Set();
+    const look = () => {
+      const box = [...document.querySelectorAll('.crosscheck-describe .crosscheck-exact-text')].find(el => el.isConnected && el.querySelector('.crosscheck-yours'));
+      if (!box) return Infinity;
+      const doc = box.ownerDocument, now = JSON.stringify([box.textContent, box.clientWidth]);
+      // Another text, or the same one wrapped elsewhere, has to be read again.
+      if (now !== text) { text = now; seen = new Set(); }
+      let missing = 0;
+      const walker = doc.createTreeWalker(box.querySelector('.crosscheck-yours'), NodeFilter.SHOW_TEXT), range = doc.createRange(), own = box.getBoundingClientRect();
+      let top = 0, bottom = innerHeight, left = 0, right = innerWidth;
+      for (let up = box; up; up = up.parentElement) {
+        if (getComputedStyle(up).overflow === 'visible') continue;
+        const edge = up.getBoundingClientRect();
+        top = Math.max(top, edge.top); bottom = Math.min(bottom, edge.bottom); left = Math.max(left, edge.left); right = Math.min(right, edge.right);
+      }
+      for (let node; (node = walker.nextNode());) {
+        range.selectNodeContents(node);
+        for (const r of range.getClientRects()) {
+          if (r.width < 1) continue;
+          const line = Math.round(r.top - own.top + box.scrollTop) + ':' + Math.round(r.left - own.left);
+          if (r.top >= top - 1 && r.bottom <= bottom + 1 && r.left >= left - 1 && Math.min(r.right, own.right - 2) <= right + 1) seen.add(line);
+          if (!seen.has(line)) missing++;
+        }
+      }
+      return missing;
+    };
+    document.addEventListener('scroll', look, true);
+    window.unseen = look;
+  });
+  /** Types without scrolling anywhere, so what is new has not passed by. */
+  const retype = words => field('wish').evaluate((el, words) => { el.value = words; el.dispatchEvent(new Event('input', { bubbles: true })); }, words);
+  const unseen = async () => { await settled(); return t(() => window.unseen()); };
+  /** Presses until it goes. It must not go while a line of his has never been on screen. */
+  const pressUntilSent = async () => {
+    for (let presses = 1; presses <= 40; presses++) {
+      await rest();
+      await create().scrollIntoViewIfNeeded();
+      const missing = await unseen(), shown = await exactText();
+      await create().click();
+      if ((await asks()).length) {
+        assert.equal(missing, 0, 'nothing went that had not been on screen');
+        assert.deepEqual(await asks(), [shown]);
+        return presses;
+      }
+    }
+    assert.fail('it never went');
+  };
 
-  for (const [width, height] of [[900, 1600], [300, 1800]]) await check(`A text all on screen goes at one press, ${width} wide`, async () => {
+  for (const [width, height] of [[900, 1600], [300, 3000]]) await check(`A text all on screen goes at one press, ${width} wide`, async () => {
     await start(width, height);
     assert.equal(await inView(), true);
     const shown = await exactText();
@@ -183,19 +255,70 @@ try {
     assert.deepEqual(await asks(), [shown]);
   });
 
-  for (const [width, height, cut] of [[900, 600, undefined], [900, 600, 6], [300, 520, undefined], [300, 520, 6], [216, 520, undefined]]) await check(`A text ${cut ? 'cut off' : 'out of view'} is shown first and sent at the next press, ${width} wide`, async () => {
+  for (const [width, height, cut] of [[900, 600, undefined], [900, 600, 18], [300, 520, undefined], [300, 520, 18], [216, 520, undefined]]) await check(`A text ${cut ? 'cut off' : 'out of view'} is shown first and sent by a later press, ${width} wide`, async () => {
     await start(width, height);
     await below(cut);
+    await retype('Plan the trip, and the way back');
+    assert.ok(await unseen() > 0);
     await create().click();
     assert.deepEqual(await asks(), [], 'the first press only shows the text');
-    assert.equal(await inView(), true);
-    await has(/This press sent nothing\. Check the exact text below/);
+    await has(/This press sent nothing\. Some of what would be sent has not been on screen yet/);
     await shot(`draft-shown-first-${width}-${cut ?? 'away'}`);
-    const shown = await exactText();
+    await pressUntilSent();
+  });
+
+  // Privacy's two probes: a marker at the end of what Crosscheck adds, far below the fold.
+  const MARKER = 'ZZ-BOTTOM-MARKER';
+  const probes = {
+    Job: () => at('.crosscheck-agent-form [data-field="job"]').fill('Keep the private plans in order. '.repeat(200) + MARKER),
+    'the folder list': async () => {
+      await page.evaluate(marker => { window.t.state.folders = [...Array.from({ length: 150 }, (_, i) => 'Private/Folder ' + String(i).padStart(3, '0')), marker]; }, MARKER);
+      await field('folder-names').check();
+    },
+  };
+  for (const [where, add] of Object.entries(probes)) for (const [width, height] of [[900, 1600], [300, 520]]) await check(`A marker at the bottom of ${where} goes only after it was on screen, ${width} wide`, async () => {
+    await start(width, height);
+    await add();
+    await rest();
+    assert.ok((await exactText()).includes(MARKER));
+    assert.ok(await unseen() > 0, 'not all of it is on screen');
+    await create().click();
+    assert.deepEqual(await asks(), [], 'the first press sends nothing');
+    await shot(`draft-probe-${where.split(' ').at(-1)}-${width}`);
+    assert.ok(await pressUntilSent() >= 1);
+    assert.ok((await asks())[0].includes(MARKER));
+  });
+
+  await check('Jumping to the end does not count as having shown the middle', async () => {
+    await start(900, 600);
+    await probes.Job();
+    await rest();
+    await below();
+    await below(0.5);
     await rest();
     await create().click();
-    await has(/Filled in/);
-    assert.deepEqual(await asks(), [shown]);
+    assert.deepEqual(await asks(), []);
+    await pressUntilSent();
+  });
+
+  for (const [width, height] of [[900, 600], [300, 520]]) await check(`Read through by scrolling, one press sends, ${width} wide`, async () => {
+    await start(width, height);
+    await probes.Job();
+    await rest();
+    await readThrough();
+    assert.equal(await pressUntilSent(), 1);
+  });
+
+  await check('Another width after reading through means reading again', async () => {
+    await start(900, 600);
+    await probes.Job();
+    await rest();
+    await readThrough();
+    await page.setViewportSize({ width: 300, height: 520 });
+    await rest();
+    await create().click();
+    assert.deepEqual(await asks(), []);
+    await pressUntilSent();
   });
 
   for (const [width, height] of [[900, 600], [300, 520]]) await check(`A double click and a held Enter show the text and send nothing, ${width} wide`, async () => {
@@ -222,7 +345,7 @@ try {
     for (let i = 0; i < 5; i++) { await rest(); await page.keyboard.down('Enter'); }
     await page.keyboard.up('Enter');
     assert.deepEqual(await asks(), []);
-    assert.equal(await inView(), true);
+    assert.equal(await unseen(), 0, 'by now it has all been on screen');
     const shown = await exactText();
     await rest();
     await page.keyboard.press('Enter');
@@ -230,22 +353,19 @@ try {
     assert.deepEqual(await asks(), [shown]);
   });
 
-  for (const [what, change] of [['the words', () => field('wish').fill('Plan another trip')], ['the form', async () => { await at('.crosscheck-agent-form [data-field="job"]').fill('Sort the notes'); }], ['the AI', () => field('draft-ai').selectOption('claude')]]) await check(`A change to ${what} after the text was shown means it is shown again`, async () => {
+  // Changed where it stands, so that what is new has not scrolled past on the way.
+  const set = (selector, value, event) => at(selector).evaluate((el, [value, event]) => { el.value = value; el.dispatchEvent(new Event(event, { bubbles: true })); }, [value, event]);
+  for (const [what, change] of [['the words', () => retype('Plan another trip')], ['the form', () => set('.crosscheck-agent-form [data-field="job"]', 'Sort the notes', 'input')], ['the AI', () => set('[data-field="draft-ai"]', 'claude', 'change')]]) await check(`A change to ${what} after the text was shown means it is shown again`, async () => {
     await start(300, 520);
     await below();
     await create().click();
     assert.deepEqual(await asks(), []);
+    await below();
     await change();
     await rest();
-    await below();
     await create().click();
     assert.deepEqual(await asks(), []);
-    assert.equal(await inView(), true);
-    const shown = await exactText();
-    await rest();
-    await create().click();
-    await has(/Filled in|Changed the name/);
-    assert.deepEqual(await asks(), [shown]);
+    await pressUntilSent();
   });
 
   await check('A closed text is opened by the first press, and nothing is sent', async () => {
@@ -254,21 +374,16 @@ try {
     await rest();
     await create().click();
     assert.deepEqual(await asks(), []);
-    assert.equal(await inView(), true);
-    const shown = await exactText();
-    await rest();
-    await create().click();
-    await has(/Filled in/);
-    assert.deepEqual(await asks(), [shown]);
+    await pressUntilSent();
   });
 
-  await check('The exact text starts open and scrolls below the summary', async () => {
+  await check('The exact text starts open, in full, below the summary', async () => {
     await make();
     await field('draft-ai').selectOption('own-00000004');
     await field('wish').fill('Plan the trip');
     const box = at('.crosscheck-describe .crosscheck-exact-text');
     assert.ok(await box.isVisible());
-    assert.ok(await box.evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight <= 300 &&
+    assert.ok(await box.evaluate(el => el.scrollHeight <= el.clientHeight + 1 &&
       el.getBoundingClientRect().top >= el.parentElement.querySelector('.crosscheck-describe-sent').getBoundingClientRect().bottom));
     assert.ok((await exactText()).endsWith('Plan the trip'));
     await shot('draft-first-preview');
@@ -1920,6 +2035,16 @@ try {
     const button = action => at(`[data-action="${action}"]`).last();
     const start = async () => { await fresh(width); await make(); await page.clock.pauseAt(Date.now() + 60_000); };
     const asked = () => t(() => window.t.asked.length);
+    /** At 300 his part is below the fold, so one press only brings it into view. At 900 it goes at once. */
+    const shownThenSent = async press => {
+      await press();
+      if (width === 900) return assert.equal(await asked(), 1);
+      assert.equal(await asked(), 0, 'nothing goes before it has been on screen');
+      await has(/has not been on screen/);
+      await page.clock.runFor(710);
+      await press();
+      assert.equal(await asked(), 1);
+    };
     /** By mouse and by keyboard. Nothing shows it, and the mouse does not take the focus. */
     const ignores = async (buttons, same) => {
       const was = await same(), focus = await focused();
@@ -1942,14 +2067,14 @@ try {
       await button('ask-draft').click();
       assert.equal(await asked(), 0);
       await page.clock.runFor(20);
-      await button('ask-draft').click();
-      assert.equal(await asked(), 1, 'then it is sent');
+      await shownThenSent(() => button('ask-draft').click());
     });
 
     for (const action of ['place-draft', 'keep-mine', 'use-whole']) await check(`Double click at ${width}: ${action} presses nothing that comes in its place`, async () => {
       await start();
       await field('folder-names').check();
-      await ask(wish);
+      await field('wish').fill(wish);
+      await shownThenSent(() => press('ask-draft'));
       await field('wish').fill('The next words');
       if (action === 'place-draft') await field('name').click(); else await field('job').fill('My own job');
       await answer(suggest(['Trips', 'edit'], ['Notes', 'read']));
@@ -1969,7 +2094,9 @@ try {
     await check(`Double click at ${width}: a folder is added and stays, and the next one can be added at once`, async () => {
       await start();
       await field('folder-names').check();
-      await ask('Sort it', suggest(['Trips', 'edit'], ['Notes', 'read']));
+      await field('wish').fill('Sort it');
+      await next(suggest(['Trips', 'edit'], ['Notes', 'read']));
+      await shownThenSent(() => press('ask-draft'));
       await idea('Trips').waitFor();
       await page.clock.runFor(710);
       await twice(idea('Trips'));
@@ -2103,15 +2230,16 @@ try {
         await page.clock.pauseAt(Date.now() + 60_000);
         const answers = say({ note: '' });
         if (action === 'ask-draft') await field('wish').fill('Sort it');
-        else if (action === 'undo-draft') { await ask('Sort it in Trips, Bookings and Notes', answers); await has(/Filled in/); }
+        else if (action === 'undo-draft') { await sent('Sort it in Trips, Bookings and Notes', answers); await has(/Filled in/); }
         else {
-          await ask('Sort it');
+          await sent('Sort it');
           await field('wish').fill('More words');
           if (action === 'place-draft') await field('name').click(); else if (action !== 'stop-draft') await field('job').fill('My own job');
           if (action !== 'stop-draft') await answer(answers);
         }
         await page.clock.runFor(710);
-        if (action === 'ask-draft') await next('no');
+        // The press that is compared here is the one that sends.
+        if (action === 'ask-draft') { await readThrough(); await next('no'); }
         const button = at(`[data-action="${action}"]`).last();
         await button.scrollIntoViewIfNeeded();
         const { x, y, width: w, height: h } = await button.boundingBox();
@@ -2230,19 +2358,19 @@ try {
     await fits('2-what-is-sent');
     await press('show-draft-text');
     await field('folder-names').check();
-    await press('ask-draft');
+    await sent(wish);
     await fits('3-writing');
     await answer(suggest(['Trips', 'create'], ['Bookings/Archive', 'read'], ['Elsewhere', 'read']));
     await has(/Filled in/);
     await decide('Trips');
     await fits('4-draft');
-    await ask('Make it shorter');
+    await sent('Make it shorter');
     await field('job').fill('Tidy trip notes, never prices.');
     await answer(suggest(['Notes', 'read']));
     await has(/changed since you asked/);
     await fits('5-changed-meanwhile');
     await press('keep-mine');
-    await ask('Even shorter', 'nonsense');
+    await sent('Even shorter', 'nonsense');
     await has(/did not answer in the form/);
     await fits('6-broken');
     await press('cancel');
@@ -2257,7 +2385,7 @@ try {
     await press('cancel');
     await make();
     await field('folder-names').check();
-    await ask('Sort it', JSON.stringify({ ...JSON.parse(suggest()), name: 'Trip helper', job: 'Sort new bookings.', instructions: '- Read Bookings/Archive first.\n- Never change a price.' }));
+    await sent('Sort it', JSON.stringify({ ...JSON.parse(suggest()), name: 'Trip helper', job: 'Sort new bookings.', instructions: '- Read Bookings/Archive first.\n- Never change a price.' }));
     await has(/Filled in/);
     await field('wish').fill('Make it shorter');
     await field('draft-ai').selectOption('claude');
