@@ -3,7 +3,7 @@ import type { Agents } from '../app/agents-contract';
 import type { PageSummary, Snapshot, Store, TaskNote } from '../app/store';
 import type { Actions } from './actions';
 import { AGENTS_ICON } from './agents/view';
-import { Row, Rows, arrowKeys, button, fill } from './dom';
+import { Row, Rows, arrowKeys, button, fill, named } from './dom';
 import { ICON } from './host';
 import { noteName } from './names';
 import { drawOrphans } from './orphans';
@@ -11,12 +11,16 @@ import { drawOrphans } from './orphans';
 export const LIST_VIEW = 'crosscheck-list';
 
 type Entry = { kind: 'page'; page: PageSummary; note: string } | { kind: 'task'; task: TaskNote; by: string };
-const GROUPS = [['needs-you', 'Needs you'], ['running', 'Running'], ['quiet', 'Quiet']] as const;
+const GROUPS = [['needs-you', 'Needs you'], ['running', 'Running'], ['quiet', 'Chats']] as const;
+/** With fewer, all of them are in sight anyway. */
+const SEARCH_FROM = 6;
 
 export class CrosscheckListView extends ItemView {
   private groups: { id: string; el: HTMLElement; note: HTMLElement; rows: Rows<Entry> }[] = [];
   private empty!: HTMLElement;
   private orphans!: HTMLElement;
+  private search!: HTMLInputElement;
+  private none!: HTMLElement;
 
   constructor(leaf: WorkspaceLeaf, private store: Store, private actions: Actions, private agents?: Agents) { super(leaf); }
   getViewType() { return LIST_VIEW; }
@@ -35,6 +39,16 @@ export class CrosscheckListView extends ItemView {
       this.register(agents.subscribe(draw));
       draw();
     }
+    this.search = root.createEl('input', { cls: 'crosscheck-search', attr: { type: 'search', placeholder: 'Search chats', 'data-cc': 'search', spellcheck: 'false' } });
+    named(this.search, 'Search chats by name');
+    this.search.addEventListener('input', () => this.filter());
+    this.search.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !this.search.value) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.search.value = '';
+      this.filter();
+    });
     this.orphans = root.createDiv();
     this.empty = root.createDiv({ cls: 'crosscheck-list-empty' });
     for (const [id, title] of GROUPS) {
@@ -44,6 +58,7 @@ export class CrosscheckListView extends ItemView {
       const note = el.createDiv({ cls: 'crosscheck-list-note', text: 'A task opens as a new chat. Answers are not written back to the task note.' });
       this.groups.push({ id, el, note, rows: this.addChild(new Rows<Entry>(rows, e => e.kind === 'page' ? e.page.path : `task ${e.task.path}`, () => new EntryRow(this.actions))) });
     }
+    this.none = root.createDiv({ cls: 'crosscheck-list-none', text: 'No chat has that name.', attr: { role: 'status' } });
     arrowKeys(root);
     this.register(this.store.subscribe(() => this.draw(this.store.get())));
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.mark()));
@@ -60,8 +75,8 @@ export class CrosscheckListView extends ItemView {
       entries.push(...waiting.map((task): Entry => ({ kind: 'task', task, by: providers.find(p => p.id === task.provider)?.name ?? task.provider })));
       rows.set(entries);
       note.toggle(waiting.length > 0);
-      el.toggle(entries.length > 0);
     }
+    this.search.toggle(this.search.value !== '' || pages.length + tasks.length >= SEARCH_FROM);
     const none = !pages.length && !tasks.length;
     this.empty.toggle(!ready || none);
     fill(this.empty, [ready, none], () => {
@@ -69,7 +84,25 @@ export class CrosscheckListView extends ItemView {
       this.empty.createDiv({ text: 'No chats yet. Start one, or look at the sample first.' });
       button(this.empty, { text: 'Open a sample chat', run: () => { void this.actions.sample(); } });
     });
+    this.filter();
     this.mark();
+  }
+
+  /** Only hides rows: nothing is moved or rebuilt, so the focus stays where it is. */
+  private filter() {
+    const words = this.search.value.trim().toLocaleLowerCase();
+    let found = 0;
+    for (const { el } of this.groups) {
+      let here = 0;
+      el.findAll('.crosscheck-entry').forEach(entry => {
+        const match = !words || entry.find('.crosscheck-entry-title').textContent!.toLocaleLowerCase().includes(words);
+        entry.toggle(match);
+        if (match) here++;
+      });
+      el.toggle(here > 0);
+      found += here;
+    }
+    this.none.toggle(!!words && !found);
   }
 
   /** Shows which page is in front. */

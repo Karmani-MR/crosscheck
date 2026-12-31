@@ -22,15 +22,35 @@ export class Thread extends PagePart<PageView> {
     this.empty.toggle(!page.turns.length);
     const fresh = untouched(page);
     this.empty.toggleClass('is-fresh', fresh);
-    this.empty.setText(fresh ? 'What are you working on?' : 'No questions yet. Ask one below.');
+    // Only rebuilt when it changes, so a focused starter stays focused.
+    fill(this.empty, fresh, () => this.drawEmpty(fresh));
     this.turns.set(page.turns.map(turn => ({ turn, page, running: run?.turn === turn.id, stopping: run?.turn === turn.id && run.stopping })));
+  }
+
+  /** A starter only puts words in the question field, to be finished and sent by the user. */
+  private drawEmpty(fresh: boolean) {
+    if (!fresh) { this.empty.setText('No questions yet. Ask one below.'); return; }
+    const box = this.empty.createDiv({ cls: 'crosscheck-hello' });
+    box.createDiv({ cls: 'crosscheck-hello-title', text: 'What are you working on?' });
+    box.createDiv({ cls: 'crosscheck-hello-note', text: 'Your question is not sent until you press Send.' });
+    const starters = box.createDiv({ cls: 'crosscheck-starters', attr: { role: 'group', 'aria-label': 'Ways to start' } });
+    for (const [text, icon, words] of STARTERS) {
+      button(starters, { text, icon, cls: 'crosscheck-starter', run: () => this.host.askAgain(words) }).dataset.cc = 'starter';
+    }
   }
 }
 
+const STARTERS = [
+  ['Plan something', 'list-checks', 'Help me plan '],
+  ['Test an idea', 'lightbulb', 'Find the weak spots in this idea: '],
+  ['Make a decision', 'scale', 'Help me decide between '],
+] as const;
+
 class TurnRow extends PagePart<TurnData> {
   readonly el = createEl('article', { cls: 'crosscheck-turn', attr: { tabindex: '-1' } });
-  private head = this.el.createEl('button', { cls: 'crosscheck-turn-head', attr: { type: 'button' } });
+  // The question first, then who answers it, as in any chat.
   private question = this.el.createDiv({ cls: 'crosscheck-question' });
+  private head = this.el.createEl('button', { cls: 'crosscheck-turn-head', attr: { type: 'button' } });
   private status = this.el.createDiv({ cls: 'crosscheck-status' });
   private reply = this.el.createDiv({ cls: 'crosscheck-reply' });
   private replyText = this.reply.createDiv();
@@ -68,7 +88,12 @@ class TurnRow extends PagePart<TurnData> {
     else if (!await host.read(turn)) tell(button, 'No voice.', NO_VOICE);
   }
 
-  private drawReader() { this.reader.find('span:last-child').setText(this.data && this.host.isReading(this.data.turn.id) ? 'Stop reading' : 'Read aloud'); }
+  private drawReader() {
+    const reading = !!this.data && this.host.isReading(this.data.turn.id);
+    this.reader.find('span:last-child').setText(reading ? 'Stop reading' : 'Read aloud');
+    // The way to stop it stays in sight.
+    this.reader.parentElement!.toggleClass('is-reading', reading);
+  }
 
   draw(data: TurnData) {
     this.data = data;
@@ -79,9 +104,10 @@ class TurnRow extends PagePart<TurnData> {
     this.el.toggleClass('is-open', this.open);
     this.head.setAttr('aria-expanded', String(this.open));
     fill(this.head, [turn.by, turn.model, turn.at, turn.state === 'pasted'], () => {
-      setIcon(this.head.createSpan({ cls: 'crosscheck-fold', attr: { 'aria-hidden': 'true' } }), 'chevron-right');
+      setIcon(this.head.createSpan({ cls: 'crosscheck-avatar', attr: { 'aria-hidden': 'true' } }), turn.state === 'pasted' ? 'clipboard-paste' : 'sparkles');
       this.head.createSpan({ cls: 'crosscheck-by', text: turn.state === 'pasted' ? `Pasted from ${turn.by}` : turn.by });
       if (turn.model) this.head.createSpan({ cls: 'crosscheck-model', text: turn.model });
+      setIcon(this.head.createSpan({ cls: 'crosscheck-fold', attr: { 'aria-hidden': 'true' } }), 'chevron-right');
       this.head.createEl('time', { cls: 'crosscheck-time', text: shortTime(turn.at) });
     });
     this.question.toggle(!!turn.question);
