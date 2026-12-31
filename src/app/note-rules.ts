@@ -115,6 +115,8 @@ export class NoteRules {
    * permission never writes a file or calls back into the UI. */
   private denied = new Set<string>();
   private written?: string;
+  /** The stale latch came from a file that could not be read, not from one that changed. */
+  private unread = false;
   private expectedMarker?: string;
   recoveryWarning = '';
   get pendingSave() { return !!this.wanted; }
@@ -135,6 +137,7 @@ export class NoteRules {
     this.problem = '';
     this.cut = false;
     this.saved = this.wanted = undefined;
+    this.unread = false;
     this.pins.clear();
     this.expectedMarker = undefined;
     this.recoveryWarning = '';
@@ -288,7 +291,7 @@ export class NoteRules {
     // access is already closed. Ordinary revocations need no finder to take effect.
     if (wanted || change.excluded !== undefined || widens(saved, change)) this.host.checkQuestions?.();
     if (wanted && !this.currentRecovery()) throw new Error(STALE);
-    if (!wanted && !this.currentDisk()) throw new Error(STALE);
+    if (!wanted && !this.currentDisk()) throw this.refused(takesAway(saved, change));
     this.checkPending(false);
     if (granting) this.denied.delete(granting);
     const next = { ...wanted ?? saved, ...change }, counts = !!wanted || Object.keys(change).some(it => !UNCOUNTED.includes(it));
@@ -337,7 +340,7 @@ export class NoteRules {
       this.problem = '';
     } catch (error) {
       // This is not a failed save to queue. Keep the other window's marker.
-      if (error === stale) throw stale;
+      if (error === stale) throw wanted ? stale : this.refused(takesAway(saved, change));
       if (!wanted) {
         this.pin(saved);
         this.pin(next);
@@ -422,12 +425,26 @@ export class NoteRules {
     try {
       const folder = this.host.folder(false), value = folder ? readChoices(folder) : undefined;
       if ((value === undefined ? undefined : digest(JSON.stringify(value))) === this.written && !this.host.unsaved?.get()) return true;
-    } catch { /* An unreadable file or marker cannot authorize access. */ }
+    } catch (error) {
+      // An unreadable file or marker cannot authorize access.
+      if ((error as Error).message !== UNREADABLE) this.unread = true;
+    }
     // Latch even if an old file is later put back. Permission checks never
     // write or call listeners; invalidate outstanding previews synchronously.
     this.problem = STALE;
     this.count++;
     return false;
+  }
+
+  /** A change that only takes away must not be undone by a restart. If the file could
+   * not be read, the old choices may still be in it, so leave the recovery lock. A file
+   * that another window changed keeps that window's choices and marker. */
+  private refused(takesAway: boolean) {
+    if (takesAway && this.unread) {
+      try { if (!this.host.unsaved?.get()) this.host.unsaved?.set(true); }
+      catch { this.recoveryWarning = MARKER_FAILED; }
+    }
+    return new Error(STALE);
   }
 
   private matches(choices: Saved | undefined, ai: string) {
@@ -454,7 +471,7 @@ export class NoteRules {
   pendingChoice(ai: string) { if (this.pins.has(ai)) this.checkPending(false); return this.matches(this.wanted, ai); }
 
   allow(ai: string, on: boolean) {
-    if (this.saved && !this.wanted && !this.currentDisk()) throw new Error(STALE);
+    if (this.saved && !this.wanted && !this.currentDisk()) throw this.refused(!on);
     if (ai === CHAT) {
       if (on) throw new Error(NOT_GRANTED);
       this.denied.add(ai);
@@ -559,6 +576,12 @@ function widens(saved: Saved, change: Partial<Saved>) {
     || (change.chats && !saved.chats) || (change.leftOut === false && saved.leftOut)
     || (change.ais && Object.entries(change.ais).some(([ai, target]) => saved.ais[ai] !== target))
     || change.always?.some(note => !saved.always.some(old => old.path === note.path && old.print === note.print));
+}
+
+/** Choosing exclusions also sends an empty "cleared". That widens only if something was cleared. */
+function takesAway(saved: Saved, change: Partial<Saved>) {
+  const { cleared, ...rest } = change;
+  return !widens(saved, cleared || saved.cleared ? change : rest);
 }
 
 /** Only what both allow. */

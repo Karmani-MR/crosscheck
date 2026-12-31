@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { NoteRules, recoveryMarker } from '../src/app/note-rules';
+import { NoteRules, recoveryMarker, UNSAVED_BEFORE } from '../src/app/note-rules';
 import { NotesConnector } from '../src/context/connector';
 import { Finder } from '../src/context/index';
 import { withRaw } from '../src/context/raw';
@@ -89,4 +89,33 @@ test('a newer exclusion stops the old connector at the final send check and bloc
   assert.ok(packed.still());
   assert.equal(notes.mayRead(name, who).use, 'no');
   assert.equal(await notes.open(who, name), undefined);
+});
+
+// A backup or virus tool, or a full table of open files, can make the file unreadable for a moment.
+for (const seen of [false, true]) for (const action of ['exclude', 'revoke']) test('a refused ' + action + ' while the choices cannot be read' + (seen ? ', after a check already failed,' : '') + ' stays closed after a restart', () => {
+  const { first, file, state, open } = setup();
+  // A folder where the file was: it is there, and it cannot be read.
+  renameSync(file, file + '.kept');
+  mkdirSync(file);
+  if (seen) assert.equal(first.allowed('codex'), false);
+  const change = () => action === 'exclude' ? first.choose({ excluded: ['Original', 'Private'] }) : first.allow('codex', false);
+  assert.throws(change, /Restart Obsidian/);
+  rmdirSync(file);
+  renameSync(file + '.kept', file);
+  const later = open();
+  assert.notEqual(state.marker, null);
+  assert.equal(later.problem, UNSAVED_BEFORE);
+  assert.equal(later.allowed('codex'), false);
+  assert.equal(later.bounds().whole, false);
+});
+
+test('a refused wider choice while the choices cannot be read leaves no lock', () => {
+  const { first, file, state, open } = setup();
+  renameSync(file, file + '.kept');
+  mkdirSync(file);
+  assert.throws(() => first.allow('claude', true), /Restart Obsidian/);
+  rmdirSync(file);
+  renameSync(file + '.kept', file);
+  assert.equal(state.marker, null);
+  assert.equal(open().allowed('codex'), true);
 });
