@@ -33,8 +33,8 @@ class ForgetConfirm extends Modal {
     if (q.items.length) { const ul = c.createEl('ul'); for (const i of q.items) ul.createEl('li', { text: i }); c.createEl('p', { cls: 'crosscheck-faint', text: q.more }); }
     const row = c.createDiv({ cls: 'modal-button-container' });
     const go = row.createEl('button', { text: q.action, cls: 'mod-warning' });
-    go.addEventListener('click', async () => {
-      if (this.pressed) return; this.pressed = true; go.disabled = true;
+    go.addEventListener('click', async event => {
+      if (event.detail > 1 || this.pressed) return; this.pressed = true; go.disabled = true;
       const said = await q.run(); this.close(); if (said) new Notice(said);
     });
     row.createEl('button', { text: 'Cancel' }).addEventListener('click', () => this.close());

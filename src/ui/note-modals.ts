@@ -33,7 +33,7 @@ export class NoteModal extends Modal {
     this.modalEl.addEventListener('scroll', () => this.look(), true);
     if (hiddenCharacters(text).length) drawHidden(el, text);
     const error = el.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } }), row = el.createDiv({ cls: 'modal-button-container' });
-    for (const { text, cta, run } of this.actions) button(row, { text, cls: cta ? 'mod-cta' : '', run: () => { const problem = run(); if (problem) error.setText(problem); else this.close(); } }).setAttr('data-cc', cta ? 'note-add' : 'note-always');
+    for (const { text, cta, run } of this.actions) button(row, { once: true, text, cls: cta ? 'mod-cta' : '', run: () => { const problem = run(); if (problem) error.setText(problem); else this.close(); } }).setAttr('data-cc', cta ? 'note-add' : 'note-always');
     button(row, { text: 'Close', run: () => this.close() });
   }
   /** Only what stands still for a moment can have been read. */
@@ -60,7 +60,7 @@ export class LoseEdits extends Modal {
     this.setTitle(`Remove "${this.name}"?`);
     this.contentEl.createEl('p', { text: 'The text is built again without this note. What you changed in the text is lost.', attr: { 'data-cc': 'lose-edits' } });
     const row = this.contentEl.createDiv({ cls: 'modal-button-container' });
-    button(row, { text: 'Remove and lose my changes', cls: 'mod-warning', run: () => { this.close(); this.go(); } }).setAttr('data-cc', 'lose-yes');
+    button(row, { once: true, text: 'Remove and lose my changes', cls: 'mod-warning', run: () => { this.close(); this.go(); } }).setAttr('data-cc', 'lose-yes');
     button(row, { text: 'Keep my text', run: () => this.close() }).setAttr('data-cc', 'lose-no');
   }
   onClose() { this.contentEl.empty(); }

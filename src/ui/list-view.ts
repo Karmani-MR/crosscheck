@@ -92,14 +92,17 @@ export class CrosscheckListView extends ItemView {
   private filter() {
     const words = this.search.value.trim().toLocaleLowerCase();
     let found = 0;
-    for (const { el } of this.groups) {
-      let here = 0;
+    for (const { id, el } of this.groups) {
+      // What is running or waits for you is never hidden, also when it starts while something is typed.
+      const always = id !== 'quiet';
+      let here = 0, shown = 0;
       el.findAll('.crosscheck-entry').forEach(entry => {
         const match = !words || entry.find('.crosscheck-entry-title').textContent!.toLocaleLowerCase().includes(words);
-        entry.toggle(match);
+        entry.toggle(match || always);
         if (match) here++;
+        if (match || always) shown++;
       });
-      el.toggle(here > 0);
+      el.toggle(shown > 0);
       found += here;
     }
     this.none.toggle(!!words && !found);

@@ -29,7 +29,8 @@ export class PerplexityMemoryWarning extends Modal {
     for (const text of WARNING_WORDS) this.contentEl.createEl('p', { text });
     const row = this.contentEl.createDiv({ cls: 'modal-button-container' });
     const cancel = new ButtonComponent(row).setButtonText(CANCEL).setCta().onClick(() => { this.choice.cancel(); this.close(); });
-    new ButtonComponent(row).setButtonText(ALLOW).setWarning().onClick(async () => {
+    new ButtonComponent(row).setButtonText(ALLOW).setWarning().onClick(async event => {
+      if (event.detail > 1) return;
       let ok = false; try { ok = await this.choice.allow(); } catch { ok = false; }
       if (!ok) new Notice('Nothing was allowed: the program for Perplexity changed, or the choice could not be saved. Read the warning again.');
       this.close();
