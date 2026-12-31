@@ -60,7 +60,7 @@ export class TaskPane extends Pane {
   /** The words and notes the last check was made of. */
   private prepared?: string;
   private added: Review[] = [];
-  /** What the last press on Run only warned about. The next press on the same words runs it. */
+  /** What the last press on Run only warned about. It covers that one pending send: used up by it, dropped when it changes. */
   private warned = '';
   private problem = '';
   private timer = 0;
@@ -402,6 +402,7 @@ export class TaskPane extends Pane {
     const made = this.desk.agents.prepare({ agent: this.id, task, notes, earlier, addBack: this.addBack, added: this.added });
     this.plan = made.ok ? made.value : undefined;
     this.problem = made.ok ? '' : made.message;
+    if (this.warned && this.warned !== JSON.stringify([this.plan?.text, task])) this.warned = '';
     const { plan, problem } = this, { adds, runs, most } = this.desk.agents.get(), { own, full } = this.others(runs, most);
     this.quiet();
     this.start.disabled = !!own || full || !plan;
@@ -495,7 +496,9 @@ export class TaskPane extends Pane {
     const reasons = [looksSecret(this.draft.task) && 'Your task looks like it holds a password or key.',
       plan.invisible.length && 'The text holds characters that do not show.'].filter(Boolean);
     const state = JSON.stringify([plan.text, this.draft.task]);
-    if (!reasons.length || this.warned === state) return false;
+    const confirmed = this.warned === state;
+    this.warned = '';
+    if (!reasons.length || confirmed) return false;
     this.warned = state;
     this.error.setText(`Nothing was run yet. ${reasons.join(' ')} Press Run again to run it.`);
     // A second press right away is no answer to a sentence that just appeared.

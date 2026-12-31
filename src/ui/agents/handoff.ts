@@ -1,9 +1,12 @@
 import { markedText } from '../../hidden';
+import { looksSecret } from '../composer';
 import { Row, button, fill, list, named, plural } from '../dom';
 import { avatar, faceOf } from './avatar';
 import type { Desk } from './desk';
 import { explainMarks } from './exact';
+import { relabel } from './guard';
 import { icon, live } from './progress';
+import { Seen } from './seen';
 import type { AgentRun, Handoff } from '../../app/agents-contract';
 
 /** The text of each note as it is in what goes out, in the order of the plan. */
@@ -11,7 +14,10 @@ function notesSent(text: string) {
   return [...text.matchAll(/^<note-([0-9a-f]{12}) id="[^"\n]*" name="[^\n]*" edit="(?:yes|no)">\n([\s\S]*?)\n<\/note-\1>$/gm)].map(m => m[2]!);
 }
 
-/** A message from one agent to another that has not been sent: all of it, and one button that sends it. */
+/**
+ * A message from one agent to another that has not been sent: all of it, and one button that sends it. With "Let me
+ * review the text before each send" on, the button first has him read the whole text.
+ */
 export class HandoffCard extends Row<Handoff> {
   readonly el = createEl('article', { cls: 'crosscheck-handoff', attr: { tabindex: '-1' } });
   private head = this.el.createDiv({ cls: 'crosscheck-handoff-head' });
@@ -24,13 +30,24 @@ export class HandoffCard extends Row<Handoff> {
     this.desk.agents.cancelHandoff(this.item.id);
     this.desk.say('Not sent.');
   } });
+  /** After the buttons, so that its going away moves none of them. */
+  private hint = this.bar.createSpan({ cls: 'crosscheck-faint' });
   private item!: Handoff;
   private busy = '';
   private failed = '';
+  private all?: HTMLDetailsElement;
+  /** With review on, every private line of the text that goes out has to have been on screen, on this card. */
+  private seen = new Seen(() => this.label());
+  private text = '';
+  /** What the last press only warned about. It covers that one pending send. */
+  private warned = '';
 
   constructor(private desk: Desk) {
     super();
     this.send.dataset.send = '';
+    // The buttons stay at the bottom of what shows. What a press has to say stays with them, not under them.
+    this.bar.prepend(this.problem);
+    this.register(() => this.seen.stop());
   }
 
   draw(item: Handoff) {
@@ -48,13 +65,22 @@ export class HandoffCard extends Row<Handoff> {
     const working = view.runs.filter(live);
     this.busy = working.some(r => r.agentId === item.to) ? item.toAgent + ' is working. Send when it is done.'
       : working.length >= view.most ? view.most + ' agents are working. Send when one is done.' : '';
-    this.send.lastElementChild!.setText('Send to ' + item.toAgent);
+    this.label();
     this.send.toggle(!item.problem);
     this.send.disabled = !!this.busy;
     this.again.toggle(!!item.problem);
     const message = item.problem || this.failed || this.busy;
     this.problem.setText(message);
     this.problem.toggle(!!message);
+  }
+
+  private get reviews() { return !!this.desk.help?.store.get().settings.review; }
+
+  private label() {
+    const ready = !this.reviews || this.seen.done, { unread } = this.seen;
+    relabel(this.send, ready ? 'Send to ' + this.item.toAgent : 'Check the text', ready ? 'send-handoff' : 'check-handoff', () => this.desk.hold());
+    this.hint.setText('Scroll through the whole text to send.' + (unread ? ' ' + plural(unread, 'line') + ' not shown yet.' : ''));
+    this.hint.toggle(!ready && !!this.all?.open && !this.item.problem);
   }
 
   /**
@@ -87,7 +113,7 @@ export class HandoffCard extends Row<Handoff> {
     const edits = plan.files.filter(f => f.edit).map(f => markedText(f.path));
     const changes = [edits.length && 'change ' + list(edits), plan.folders.length && 'make new notes in ' + list(plan.folders.map(f => markedText(f)))].filter(Boolean);
     facts.createDiv({ text: (plan.files.length ? '' : 'No notes sent. ') + (plan.noChanges || (changes.length ? toAgent + ' may ' + changes.join(' and ') + '.' : 'It cannot make new notes.')) });
-    const all = body.createEl('details', { cls: 'crosscheck-everything' });
+    const all = this.all = body.createEl('details', { cls: 'crosscheck-everything' });
     all.createEl('summary', { text: 'Show everything sent' });
     all.createDiv({ cls: 'crosscheck-faint', text: 'Word for word, with the fixed instructions, the job of ' + toAgent + ' and ID numbers. ' + [view.adds, view.where].filter(Boolean).join(' ') });
     const exact = all.createDiv({ cls: 'crosscheck-handoff-text', attr: { tabindex: '0', role: 'document' } });
@@ -95,18 +121,56 @@ export class HandoffCard extends Row<Handoff> {
     named(exact, 'The exact text for ' + toAgent);
     // The notes could not be told apart: the whole text is open from the start.
     all.open = sent.length !== plan.files.length;
-    all.addEventListener('toggle', () => this.desk.hold());
+    // Another text is another thing to read.
+    if (this.text !== plan.text) this.seen.reset();
+    this.text = plan.text;
+    this.seen.watch(exact);
+    all.addEventListener('toggle', () => { this.label(); this.desk.hold(); });
   }
 
   private press() {
     const { plan, toAgent, problem } = this.item;
     if (problem || this.busy) return;
+    if (this.reviews) {
+      // As for a task: a press opens what goes out, or moves on to what was not shown yet. It cannot also send.
+      const seen = this.seen.done;
+      this.seen.look();
+      if (!seen || !this.seen.done) { this.check(); return; }
+    } else if (this.stops()) return;
     const done = this.desk.agents.run(plan);
     if (done.ok) this.forgetDraft();
     this.failed = done.ok ? '' : done.message;
     this.desk.say(done.ok ? 'Sent to ' + toAgent + '.' : done.message);
     this.desk.redraw();
     if (!done.ok) { this.problem.setText(done.message); this.problem.show(); this.desk.hold(); }
+  }
+
+  private check() {
+    this.all!.open = true;
+    this.label();
+    this.seen.next();
+    this.desk.say(this.seen.done ? 'This is everything that will be sent. Press Send to ' + this.item.toAgent + ' to send it.'
+      : 'Nothing was sent. Scroll through the whole text to the end, then press the button again.');
+    this.desk.hold();
+  }
+
+  /** As in chat: with review off, one press still stops once for a likely password or characters that do not show. */
+  private stops() {
+    const { plan, question, toAgent } = this.item;
+    const reasons = [looksSecret(question) && 'Your question looks like it holds a password or key.',
+      plan.invisible.length && 'The text holds characters that do not show.'].filter(Boolean);
+    const state = JSON.stringify([plan.text, question]), confirmed = this.warned === state;
+    this.warned = '';
+    if (!reasons.length || confirmed) { this.failed = ''; return false; }
+    this.warned = state;
+    this.failed = `Nothing was sent yet. ${reasons.join(' ')} Press Send to ${toAgent} again to send it.`;
+    this.problem.setText(this.failed);
+    this.problem.show();
+    this.desk.say(this.failed);
+    this.bar.scrollIntoView({ block: 'nearest' });
+    // A second press right away is no answer to a sentence that just appeared.
+    this.desk.hold();
+    return true;
   }
 
   /**

@@ -158,10 +158,23 @@ try {
     else await turn.locator('[data-action="hand-off"]').click();
     await wait(1200);
   };
-  // A handoff is shown in full on its card and goes by one press on Send. There is nothing to read first, also with review on.
   await make('Reviewer', 'Question one?');
-  assert.equal(await label(send), 'Send to Reviewer');
-  assert.equal(await sent(), 1, 'the preview sent it');
+  assert.equal(await label(send), 'Check the text');
+  // Opened and closed at once: nothing was read.
+  await card.locator('.crosscheck-everything > summary').evaluate(el => { el.click(); el.click(); });
+  await wait(900);
+  assert.equal(await label(send), 'Check the text', 'a quick open and close counted');
+  await send.click();
+  await wait(1200);
+  assert.equal(await sent(), 1, 'sent after a quick open and close');
+  await jump(text);
+  await wait(600);
+  assert.equal(await label(send), 'Check the text', 'a jump to the bottom of a handoff counted');
+  await send.dblclick();
+  await wait(1200);
+  assert.equal(await sent(), 1, 'sent with the middle never shown');
+  await readThrough(send, text, [middle('RULE'), 'RULE-BOTTOM-MARKER', middle('REPLY')]);
+  await page.screenshot({ clip: await page.locator('.crosscheck-desk').boundingBox(), path: path.join(root, 'artifacts', 'team-read-narrow-dark.png') });
 
   // A new question for the same agent, typed and put away, stays when the approved one is sent.
   await make('Reviewer', 'Question two?', false);
@@ -178,15 +191,26 @@ try {
   await wait(900);
   await turn.locator('[data-action="hand-off"]').click();
 
-  // A send of what was typed forgets it, and a double click sends one.
+  // To an agent without instructions: the long reply alone, read with the keyboard.
   await make('Writer', '');
-  await send.dblclick();
+  await send.click();
+  await wait(1200);
+  await text.focus();
+  await page.keyboard.press('End');
+  await wait(1200);
+  assert.equal(await label(send), 'Check the text', 'the End key counted what it passed');
+  await page.keyboard.press('Home');
+  await wait(900);
+  for (let i = 0; i < 150 && /Check the text/.test(await label(send)); i++) { await page.keyboard.press('PageDown'); await wait(250); }
+  assert.match(await label(send), /Send to Writer/, 'reading with the keyboard did not count');
+  assert.equal(await sent(), 2);
+  // A send of what was typed forgets it.
+  await send.click();
   await page.waitForFunction(() => window.sent.length === 3);
   await settled();
   await wait(1500);
-  assert.equal(await sent(), 3, 'a double click sent twice');
 
-  // A button can turn into Run while it is pressed, as the rest of the text passes by. That press does
+  // A button can turn into Run or Send while it is pressed, as the rest of the text passes by. That press does
   // nothing, however late it is let go. Neither does one made the moment after, when the words had just changed.
   // Only the box with the text moves, so the button stays under the pointer.
   const readAlone = field => field.evaluate(async el => {
@@ -245,6 +269,12 @@ try {
   }, run, exact);
   await task().fill('');
   await wait(900);
+  await turnsWhilePressed('A handoff', async name => {
+    if (await card.count()) { await card.locator('[data-action="cancel-handoff"]').click(); await wait(900); }
+    await make('Reviewer', name);
+    await send.click();
+    await wait(900);
+  }, send, text);
   assert.deepEqual(o.errors, []);
   console.log('Passed: every private line on screen before a send');
 } finally {

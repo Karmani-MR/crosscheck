@@ -135,22 +135,87 @@ try {
   await shot('not-allowed');
   await team.locator('[data-action="add-notes"]:visible').click();
 
-  // As in chat, one press stops once for a likely password or characters that do not show.
+  // Warning sweep. A warning covers the one pending send: the same words, typed again, warn again.
   await page.evaluate(id => { window.app.plugins.plugins[id].store.notes.allow('codex', true); }, manifest.id);
   await wait(1700);
-  for (const [i, text] of ['The password: Hunter2!kayak9', 'Plan the\u200b launch.'].entries()) {
-    await fresh(text);
-    await run().dblclick();
+  const WORDS = ['The password: Hunter2!kayak9', 'Plan the\u200b launch.'];
+  /** One press changes nothing and says why; the next one goes. */
+  const warnsThenGoes = async (button, said, what) => {
+    const before = await count();
+    await button.dblclick();
     await wait(900);
-    assert.equal(await count(), 5 + i, 'it ran before the sentence could be read');
-    await team.getByText(/Nothing was run yet\./).filter({ visible: true }).waitFor();
-    const said = team.locator('.crosscheck-composer-box .crosscheck-error:visible');
-    assert.ok(await said.evaluate(el => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left + 5, r.top + r.height / 2)); }), 'the sentence is covered');
-    await shot('stopped');
-    await run().click();
-    await settled(6 + i);
+    assert.equal(await count(), before, what + ': went before the sentence could be read');
+    await said.filter({ visible: true }).waitFor();
+    const covering = await said.filter({ visible: true }).evaluate(el => {
+      const r = el.getBoundingClientRect(), at = document.elementFromPoint(r.left + 5, r.top + r.height / 2);
+      return el.contains(at) ? '' : `${at?.className} at ${r.top}..${r.bottom} of ${innerHeight}`;
+    });
+    if (covering) await shot('covered');
+    assert.equal(covering, '', what + ': the sentence is covered');
+    await button.click();
+    await settled(before + 1);
     await wait(1500);
+    console.log(what, '- warned, then went');
+  };
+  for (const text of WORDS) for (const round of [1, 2]) {
+    await fresh(text);
+    if (round === 2) {
+      const details = team.locator('.crosscheck-composer-box [data-action="details"]:visible');
+      if (await details.getAttribute('aria-expanded') !== 'true') await details.click();
+      await team.locator('.crosscheck-composer-box').getByRole('button', { name: 'Leave all out for this task' }).click();
+      await wait(900);
+    }
+    await warnsThenGoes(run(), team.locator('.crosscheck-composer-box .crosscheck-error').filter({ hasText: 'Nothing was run yet.' }), `Team box, ${JSON.stringify(text)}, round ${round}`);
   }
+  await shot('stopped');
+
+  // The same for a follow-up in the agent's own thread.
+  await team.locator('.crosscheck-roster [data-action="prepare"]').first().click();
+  for (const text of WORDS) for (const round of [1, 2]) {
+    await thread.locator('[data-field="task"]').fill(text);
+    await wait(900);
+    if (round === 2) { await thread.getByRole('button', { name: 'Leave all out for this task' }).click(); await wait(900); }
+    await warnsThenGoes(thread.locator('[data-run]:visible'), thread.locator('.crosscheck-error').filter({ hasText: 'Nothing was run yet.' }), `Follow-up, ${JSON.stringify(text)}, round ${round}`);
+    // A run opens its own page. Back to the thread for the next one.
+    if (!await thread.count()) { await desk.locator('[data-action="back"]:visible').click(); await wait(900); }
+    if (!await thread.count()) await team.locator('.crosscheck-roster [data-action="prepare"]').first().click();
+  }
+  await desk.locator('[data-action="back"]:visible').click();
+  await wait(900);
+
+  // And for a handoff: a password typed in its question, or a character that does not show.
+  const make = async question => {
+    // The newest reply of the trip planner: older ones were left out above.
+    const id = await page.evaluate(() => window.one.get().runs.find(r => r.agent === 'Trip planner' && r.state === 'done').id);
+    const source = team.locator(`.crosscheck-turn[data-turn="${id}"]`);
+    await source.locator('[data-action="hand-off"]').click();
+    await source.locator('[data-action="handoff-to"]', { hasText: 'Reviewer' }).click();
+    await source.locator('[data-field="handoff-question"]').fill(question);
+    await wait(900);
+    await source.locator('[data-action="preview-handoff"]').click();
+    await card.waitFor().catch(async e => { console.log(await source.innerText()); await shot('no-card'); throw e; });
+    await wait(900);
+  };
+  for (const question of WORDS) for (const round of [1, 2]) {
+    await make(question);
+    assert.equal((await card.locator('[data-send]').innerText()).trim(), 'Send to Reviewer');
+    await warnsThenGoes(card.locator('[data-send]'), card.locator('.crosscheck-error').filter({ hasText: 'Nothing was sent yet.' }), `Handoff, ${JSON.stringify(question)}, round ${round}`);
+  }
+
+  // With review on, a handoff is read first. Turning the setting changes the waiting card at once.
+  const sends = await count();
+  await make('Is the tide table right?');
+  await setting(true);
+  await wait(900);
+  assert.equal((await card.locator('[data-send]').innerText()).trim(), 'Check the text');
+  await card.locator('[data-send]').click();
+  await wait(1200);
+  assert.equal(await count(), sends, 'a handoff went before its text was read');
+  await card.getByText(/\d+ lines? not shown yet/).waitFor();
+  await shot('handoff-review');
+  await setting(false);
+  await wait(900);
+  assert.equal((await card.locator('[data-send]').innerText()).trim(), 'Send to Reviewer');
 
   assert.deepEqual(o.errors, []);
   console.log('ok');

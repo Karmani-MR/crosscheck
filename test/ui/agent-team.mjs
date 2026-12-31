@@ -168,13 +168,22 @@ try {
   await wait(900);
   await shots('handoff');
 
-  // Each card goes by one press on Send. Nothing has to be opened or read first.
+  // One press with "Show everything sent" never opened only opens it. A double click sends nothing either.
   const sendButton = card => card.locator('[data-send]');
   const everything = card => card.locator('.crosscheck-everything').evaluate(e => e.open);
   assert.equal(await everything(cards.nth(1)), false);
-  assert.equal((await sendButton(cards.nth(1)).innerText()).trim(), 'Send to Writer');
-  assert.equal((await sendButton(cards.first()).innerText()).trim(), 'Send to Reviewer');
-  // A double click sends one handoff, and the card that moves up is not sent by it.
+  assert.equal((await sendButton(cards.nth(1)).innerText()).trim(), 'Check the text');
+  await sendButton(cards.nth(1)).click();
+  await wait(1200);
+  assert.equal(await page.evaluate(() => window.approved.length), 0, 'one press sent a text that was never opened');
+  assert.equal(await everything(cards.nth(1)), true);
+  await readThrough(sendButton(cards.nth(1)));
+  assert.equal(await page.evaluate(() => window.approved.length), 0, 'reading on sent the text');
+  assert.match(await sendButton(cards.nth(1)).innerText(), /Send to Writer/);
+  await shots('checked', false);
+  await readThrough(sendButton(cards.first()));
+  assert.match(await sendButton(cards.first()).innerText(), /Send to Reviewer/);
+  // The second press sends; a double click sends one handoff, and the card that moves up is not sent by it.
   answer({ reply: 'Nine is fine if everyone checks a life jacket first.', delayMs: 4000, operations: [] });
   await sendButton(cards.first()).dblclick();
   await wait(1500);
@@ -234,7 +243,7 @@ try {
   await wait(1200);
   assert.equal(await cards.count(), 1);
   check(await sent() === before, 'a click after Don’t send sent something');
-  // Enter goes to a button that can be pressed: focused, and not held. Says what it found.
+  // Enter goes to a button that can be pressed: focused, and not held for reading. Says what it found each time.
   const enter = async label => {
     const button = await sendButton(cards).elementHandle();
     await button.focus();
@@ -242,8 +251,13 @@ try {
     console.log(label, JSON.stringify(await button.evaluate(el => ({ held: el.getAttribute('aria-disabled'), focused: document.activeElement === el, label: el.innerText }))));
     await page.keyboard.press('Enter');
   };
-  assert.equal(await sent(), before, 'something was sent before the press');
-  await enter('Enter');
+  await enter('First Enter');
+  await wait(1200);
+  assert.equal(await sent(), before, 'one key press sent a text that was never opened');
+  await readThrough(sendButton(cards));
+  assert.match(await sendButton(cards).innerText(), /^Send to /, 'the whole text has been on screen');
+  assert.equal(await sent(), before, 'reading it sent something');
+  await enter('Second Enter');
   await page.waitForFunction(n => window.approved.length === n + 1, before);
   await settled();
   await wait(1500);
@@ -298,7 +312,10 @@ try {
   await wait(1200);
   assert.match(await cards.locator('.crosscheck-cut').innerText(), /Only the first 20,000 of 23,999 characters go to Writer/);
   const unsent = await sent();
-  assert.equal(await sent(), unsent, 'showing a cut reply sent it');
+  await sendButton(cards).dblclick();
+  await wait(1200);
+  assert.equal(await sent(), unsent, 'a double click opened and sent');
+  assert.equal(await everything(cards), true);
   await cards.locator('[data-action="cancel-handoff"]').click();
   await wait(1200);
 

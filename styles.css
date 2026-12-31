@@ -1144,7 +1144,7 @@
 .crosscheck-passed-note { margin-block: 8px; }
 .crosscheck-passed-text { margin-top: 3px; padding: 8px 10px; border: 1px solid var(--background-modifier-border); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: var(--font-ui-small); }
 .crosscheck-everything summary { cursor: pointer; margin-top: 8px; font-size: var(--font-ui-small); color: var(--text-muted); }
-.crosscheck-handoff .crosscheck-error { margin-top: 8px; }
+.crosscheck-handoff .crosscheck-actions > .crosscheck-error { flex: 1 0 100%; margin: 0; }
 
 /* Chips: who to send to. */
 .crosscheck-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
