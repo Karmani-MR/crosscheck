@@ -365,7 +365,8 @@ export class AgentRuns implements Agents {
       if (!run) return 'it draws on a message that is not in the list of runs any more.';
       if (at !== id && keptOut(run)) return 'it draws on a message you keep out.';
       const source = run.handoff && this.runs.find(r => r.id === run.handoff!.run);
-      if (source && !holds(source, run.handoff!.hash)) return `it draws on a reply of ${source.agent} that can no longer be read or was changed.`;
+      // The passed reply is read once, at the start. A file that is back since then leaves the task empty until the next start.
+      if (source && (!run.handoff!.own && !run.task || !holds(source, run.handoff!.hash))) return `it draws on a reply of ${source.agent} that can no longer be read or was changed.`;
       for (const prior of run.quoted ?? run.took ?? []) {
         const before = this.runs.find(r => r.id === prior);
         // One that never had a reply gave only its task and record.

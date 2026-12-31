@@ -86,3 +86,21 @@ gated('A run that got only the task and record of an earlier one is not held bac
     assert.equal(agents.handoff({ from: second, to: s.other }).ok, true);
   }
 });
+
+gated('A passed reply whose file is back only after the start stays out until the next one, never as an empty message', async t => {
+  const s = await start(t);
+  value(s.agents.handoff({ from: s.first, to: s.other }));
+  s.next(() => says('Noted.'));
+  const second = value(s.agents.run(s.agents.get().handoffs[0]!.plan));
+  await s.begun(); s.release(); await s.over();
+  const plan = (agents: AgentRuns) => value(agents.prepare({ agent: s.other, task: 'Go on.', notes: [], earlier: [second] }));
+  rmSync(s.file);
+  const next = s.restart();
+  s.mend();
+  const { text, earlier } = plan(next);
+  assert.deepEqual([earlier[0]!.included, earlier[0]!.message], [false, why]);
+  assert.doesNotMatch(text, /Message from another agent/);
+  const again = plan(s.restart());
+  assert.equal(again.earlier[0]!.included, true);
+  assert.match(again.text, new RegExp(`which the user passed on:\\n${marker}`));
+});
