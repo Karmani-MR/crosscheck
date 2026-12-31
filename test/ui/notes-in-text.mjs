@@ -59,6 +59,55 @@ async function test(name, run, { height, list = [RAIN] } = {}) {
 
 const only = process.argv[2];
 try {
+  // The press is judged by what had been read when it began. A memory stands in the text like a note.
+  const DOCK = { name: 'memory "Dock"', text: LONG.text.replace('Shed list', 'Dock') };
+  /** Every line of the text, with the wheel, which works with a button or Space held. */
+  const wheelThrough = async () => {
+    const box = await cc('packet').boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let i = 0; i < 40; i++) {
+      const before = await cc('packet').evaluate(el => el.scrollTop);
+      await page.mouse.wheel(0, Math.floor(box.height * 0.5));
+      await wait(320);
+      if (await cc('packet').evaluate(el => el.scrollTop) === before) break;
+    }
+  };
+  const holdOn = async (how, button, meanwhile) => {
+    await cc(button).scrollIntoViewIfNeeded();
+    const at = await cc(button).boundingBox(), x = at.x + at.width / 2, y = at.y + at.height / 2;
+    if (how === 'Space') { await cc(button).focus(); await keys.down(' '); }
+    else { await page.mouse.move(x, y); await page.mouse.down(); }
+    await meanwhile();
+    if (how === 'Space') await keys.up(' ');
+    else { await page.mouse.move(x, y); await page.mouse.up(); }
+    await wait(900);
+  };
+  for (const how of ['the mouse', 'Space']) for (const soon of [true, false]) await test(`${how} holds Send from before the text was read, let go ${soon ? 'at once' : 'after all of it was read'}: nothing is sent`, async () => {
+    await openText();
+    await holdOn(how, 'send', soon ? () => wait(100) : async () => { await wheelThrough(); await wait(1800); });
+    assert.equal((await sent()).length, 0, 'the held press sent it');
+    assert.match(await cc('notice').innerText(), /Read "memory "Dock"" in the text below/);
+    // The fresh press, with all of it read, sends exactly the text on screen.
+    await wheelThrough();
+    const text = await cc('packet').inputValue();
+    await cc('send').click();
+    await wait(500);
+    assert.deepEqual(await sent(), [text]);
+  }, { list: [DOCK] });
+  for (const how of ['the mouse', 'Space']) await test(`${how} holds "Send as edited" from before the edited text was read: nothing is sent`, async () => {
+    await openText();
+    await cc('packet').evaluate(el => { el.value = `MINE\n${el.value}`; el.dispatchEvent(new Event('input', { bubbles: true })); el.scrollTop = 0; });
+    await fake((f, path) => f.edit(path, p => { p.goal = 'Newer goal'; }), path);
+    await cc('as-edited').waitFor();
+    await read();
+    await holdOn(how, 'as-edited', async () => { await wheelThrough(); await wait(1800); });
+    assert.equal((await sent()).length, 0, 'the held press sent it');
+    assert.match(await cc('notice').innerText(), /Read all of your edited text/);
+    await cc('as-edited').click();
+    await wait(500);
+    assert.equal((await sent()).length, 1);
+    assert.ok((await sent())[0].startsWith('MINE'));
+  }, { list: [LONG] });
   for (const height of [undefined, 300]) await test(`never opened, ${height ? 'small pane' : 'large pane'}: only visible lines count`, async () => {
     await enter();
     await held(unseen('Rain cover'), PASSWORDS);

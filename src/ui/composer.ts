@@ -2,7 +2,7 @@ import { Component, Notice, type TFile } from 'obsidian';
 import type { Kept } from '../context/contract';
 import { CAN_MISS } from '../app/notes-words';
 import type { Ask, ModelChoice, NoteAt, Packet, PageView, ProviderView, Recipient, Result } from '../app/store';
-import { button, fill, inFront, list, named, plural, cancelPress } from './dom';
+import { button, fill, inFront, list, named, plural, cancelPress, REFUSED } from './dom';
 import { hiddenCharacters } from '../hidden';
 import { drawHidden, hiddenPlaces, hiddenWords } from './hidden';
 import type { Host } from './host';
@@ -44,6 +44,15 @@ export interface Draft {
   /** Where it is on screen: nowhere after its tab closed or moved on, twice if the page is open twice. */
   shownBy?: Set<Composer>;
 }
+/** What a press on Send goes by, taken when it begins: reading on while the button is held is not enough. */
+interface Shown {
+  read: Set<string>; editedLook?: { key: string; complete: boolean }; confirmed: string; looked: Draft['unseen']; heard?: object;
+  /** Why notes are missing, as far as it was on screen. */
+  known: string;
+  open: boolean; openedFor: string;
+  /** Send was not available for a moment. */
+  waiting: boolean;
+}
 /** By the note itself, not its path. A renamed note keeps its draft, and a new note under a deleted one's name never gets it. */
 export type Drafts = WeakMap<TFile, Draft>;
 
@@ -71,7 +80,7 @@ export class Composer extends Component {
   private modelBox = this.bar.createDiv({ cls: 'crosscheck-model-box' });
   private mic: Mic;
   private above?: NotesAbove;
-  private send = button(this.bar, { text: 'Send', icon: 'arrow-up', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', once: true, run: () => { void this.submit(); } });
+  private send = button(this.bar, { text: 'Send', icon: 'arrow-up', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', once: true, began: () => this.asShown(), run: (_, then) => { void this.submit(false, then as Shown | undefined); } });
   /** What the text holds that does not show. It stands here also while the text is closed. */
   private hidden = this.el.createDiv({ cls: 'crosscheck-hidden', attr: { 'data-cc': 'hidden', role: 'status' } });
   private foot = this.el.createDiv({ cls: 'crosscheck-foot' });
@@ -619,7 +628,7 @@ export class Composer extends Component {
       this.notice.createDiv({ text: words });
       if (!stale && !unknown) return;
       const actions = this.notice.createDiv({ cls: 'crosscheck-actions' });
-      if (stale) button(actions, { text: 'Send as edited', once: true, run: () => { void this.submit(true); } }).dataset.cc = 'as-edited';
+      if (stale) button(actions, { text: 'Send as edited', once: true, began: () => this.asShown(), run: (_, then) => { void this.submit(true, then as Shown | undefined); } }).dataset.cc = 'as-edited';
       button(actions, { text: 'Start again from the chat', run: () => this.startAgain() }).dataset.cc = 'start-again';
     });
 
@@ -686,12 +695,18 @@ export class Composer extends Component {
   /** The question is not finished before its spoken words are written down. */
   private get waiting() { return !!this.draft.sending || (this.previewOpen && this.reading) || this.mic.busy; }
 
-  private async submit(asEdited = false) {
+  private asShown(): Shown {
+    const { confirmed, looked, heard, openedFor } = this;
+    return { read: new Set(this.read), editedLook: this.editedLook && { ...this.editedLook }, confirmed, looked, heard, known: this.above?.known ?? '', open: this.previewOpen, openedFor, waiting: this.waiting };
+  }
+
+  private async submit(asEdited = false, then = this.asShown()) {
     if (this.send.disabled || this.waiting || this.view?.run) return;
+    if (then.waiting) { new Notice(REFUSED, 4000); return; }
     this.error.hide();
     this.setSending(true);
     this.out = false;
-    try { await this.deliver(asEdited); }
+    try { await this.deliver(asEdited, then); }
     catch { this.refuse(this.out ? 'Your question was sent, but something went wrong on this screen. Close the chat and open it again.' : 'Your question was not sent.'); }
     finally { this.setSending(false); }
   }
@@ -706,9 +721,9 @@ export class Composer extends Component {
    * What there is to say afterwards goes to wherever the draft is on screen by then.
    * `again`: what is there now is not what the press was for, so this only says what there is to say about it.
    */
-  private async deliver(asEdited: boolean, again = false): Promise<void> {
-    const { draft } = this, { store } = this.host, ask = this.ask(), known = this.above?.known ?? '';
-    const shown = this.previewOpen ? this.packetText.value : undefined, unseen = this.looked === draft.unseen ? undefined : draft.unseen;
+  private async deliver(asEdited: boolean, then: Shown, again = false): Promise<void> {
+    const { draft } = this, { store } = this.host, ask = this.ask(), { known } = then;
+    const shown = then.open && this.previewOpen ? this.packetText.value : undefined, unseen = then.looked === draft.unseen ? undefined : draft.unseen;
     // Nothing goes to a model the box does not name.
     if (this.modelField && this.modelField.value.trim() !== ask.model.trim()) {
       this.showModel(ask.model);
@@ -732,30 +747,30 @@ export class Composer extends Component {
 
     const packet = built.value, text = edit?.text ?? packet.text, stale = !!edit && edit.from !== packet.text;
     // Nothing is waited for from here until the store has the text.
-    const notes = (edit ? edit.notes : packet.notes) ?? [], unread = notes.filter(note => !this.read.has(this.noteKey(to, note)));
-    const state = confirmedState(text, ask, this.whom(to), packet, notes, !!edit), asks = !!state && !(this.onScreen && this.confirmed === state);
+    const notes = (edit ? edit.notes : packet.notes) ?? [], unread = notes.filter(note => !then.read.has(this.noteKey(to, note)));
+    const state = confirmedState(text, ask, this.whom(to), packet, notes, !!edit), asks = !!state && !(this.onScreen && then.confirmed === state);
     // Both reasons at once, so that one press shows everything.
     const holds = asks && hiddenCharacters(text).length ? hiddenIn(packet, edit?.text) || 'The text holds characters that do not show.' : '';
     const missed = !unread.length ? '' : !edit
       ? `Read ${unread.length === 1 ? `"${unread[0]!.name}"` : `the ${unseenWords(unread)} you have not seen yet`} in the text below, then press Send again.`
-      : this.editedLook?.complete && this.editedLook.key === this.editKey(to, edit) ? ''
+      : then.editedLook?.complete && then.editedLook.key === this.editKey(to, edit) ? ''
       : 'Read all of your edited text below, then press Send again.';
     const lack = this.above?.lacks(known, edit?.kept);
     const other = edit && !same(shown, text) ? 'This is the text as you edited it. Check it, then send.'
       : !edit && !same(shown ?? seen?.text ?? text, text) ? changedSince(whatChanged(seen, { ...ask, text, notes }))
       : ask.provider === 'perplexity' && (ask.notes?.length || notes.length || packet.memory || edit?.memory)
-        && (shown === undefined || this.openedFor !== this.whom(to))
+        && (shown === undefined || then.openedFor !== this.whom(to))
         ? 'Review the exact text below before sending it to Perplexity. Then press Send again.'
       : unseen ? unseen.why : !edit && news && !lack ? news
       : !edit && packet.mustShow && shown === undefined && !seen ? this.mustShow : '';
     // The line below Send can be scrolled away, so the count stands in the notice too, and first.
-    const put = notes.length && given && this.heard !== given ? 'Part of your question was spoken or put back. Check it, then send.' : '';
+    const put = notes.length && given && then.heard !== given ? 'Part of your question was spoken or put back. Check it, then send.' : '';
     const reasons = [holds, missed, put, other || (again && !holds && !missed && !lack ? 'The text changed after you pressed Send. Check it, then send.' : ''), lack?.text].filter(Boolean);
     const why = reasons.length ? [(notes.length || news || lack) && 'Nothing was sent yet.', ...reasons, notes.length ? CAN_MISS : holds && !other ? 'Check it, then send.' : ''].filter(Boolean).join(' ') : '';
     if (why || (stale && !asEdited)) {
       const now = this.ask();
       // Words about the old text would stand above the new one.
-      if (draft.shownBy?.has(this) && (draft.edit !== edit || now.question !== ask.question || now.provider !== ask.provider || now.model !== ask.model)) return this.deliver(asEdited, true);
+      if (draft.shownBy?.has(this) && (draft.edit !== edit || now.question !== ask.question || now.provider !== ask.provider || now.model !== ask.model)) return this.deliver(asEdited, then, true);
       const at = this.nowAt();
       at?.look(packet, ask, why, again);
       if (!at?.onScreen) this.tellAway(why || STALE);
