@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { digest } from '../src/app/agent-log';
 import { AgentRuns, MOST_HANDOFFS } from '../src/app/agents';
 import { monday, says, op, reply, test as gated } from './agent-files/fixture';
 import { refused, setup, value } from './agents-setup';
@@ -28,8 +29,11 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   const plan = (id: string, name: string, notes: string[] = []) => value(s.agents.prepare({ agent: id, task: `Do it [${name}]`, notes }));
   const asked = (name: string) => s.until(() => existsSync(join(box, 'asked-' + name)), `${name} to be asked`);
   const prompt = (name: string) => readFileSync(join(box, 'asked-' + name), 'utf8');
-  const answer = (name: string, text: string | ((prompt: string) => string) = reply()) =>
-    writeFileSync(join(box, 'say-' + name), typeof text === 'string' ? text : text(prompt(name)));
+  // Under another name first: the stand-in must never read half an answer.
+  const answer = (name: string, text: string | ((prompt: string) => string) = reply()) => {
+    writeFileSync(join(box, 'next-' + name), typeof text === 'string' ? text : text(prompt(name)));
+    renameSync(join(box, 'next-' + name), join(box, 'say-' + name));
+  };
   const run = (id: string, from = s.agents) => from.get().runs.find(r => r.id === id)!;
   const done = (id: string) => s.until(() => !['working', 'changing'].includes(run(id).state), 'a run to end');
   const sent = () => readdirSync(box).filter(f => f.startsWith('asked-')).length;
@@ -290,3 +294,91 @@ for (const question of ['', 'Is it whole [b]?']) {
     assert.match(value(s.agents.prepare({ agent: b!, task: 'Go on', notes: [], earlier: [next] })).text, /only the first 4,000 of 21,004|Only the first 4,000 of 21,004/i);
   });
 }
+
+const runsFile = (s: { dir: string }) => join(s.dir, 'runs.json');
+const replyFile = (s: { dir: string }, run: string) => join(s.dir, 'replies', `${digest(run).slice(0, 32)}.json`);
+const stored = (s: { dir: string }): { id: string; task: string; handoff?: { hash?: string } }[] => JSON.parse(readFileSync(runsFile(s), 'utf8'));
+const secret = 'Private words of A.';
+
+for (const question of ['', 'What is in it [b]?']) {
+  gated(`A passed reply is kept once, and nothing that drew on it goes on without it${question && ', also beside a question'}`, async t => {
+    const s = await team(t, ['A', 'B', 'C'], `${secret} [b]`), [, b, c] = s.ids;
+    const second = await s.pass(value(s.agents.handoff({ from: s.from, to: b!, question })), 'b', 'Noted.');
+    const plan = (from: AgentRuns, earlier: string[]) => value(from.prepare({ agent: b!, task: 'Go on [d]', notes: [], earlier }));
+    const third = value(s.agents.run(plan(s.agents, [second])));
+    await s.seen('d'); s.answer('d', says('Still noted.')); await s.done(third);
+    assert.doesNotMatch(readFileSync(runsFile(s), 'utf8'), /Private words/);
+    const file = replyFile(s, s.from), good = readFileSync(file, 'utf8');
+    const open = () => { const next = new AgentRuns(s.around); next.start(); return next; };
+    assert.equal(s.run(second, open()).task, question || `${secret} [b]`);
+    for (const harm of [() => rmSync(file), () => writeFileSync(file, '"Other words."'), () => writeFileSync(file, '{')]) {
+      harm();
+      const next = open();
+      if (!question) {
+        assert.equal(s.run(second, next).task, '');
+        assert.match(s.run(second, next).message, /The message of A that it was given cannot be read\./);
+      }
+      for (const run of [second, third]) {
+        const { text, earlier } = plan(next, [run]);
+        assert.deepEqual([earlier[0]!.included, earlier[0]!.message], [false, 'Left out: it draws on a reply of A that can no longer be read or was changed.']);
+        assert.doesNotMatch(text, /Private words|Noted|Other words/);
+      }
+      assert.deepEqual(next.latest(b!), []);
+      refused(next.handoff({ from: second, to: c! }), /reply of A that can no longer be read or was changed/);
+      rmSync(file, { force: true }); writeFileSync(file, good);
+    }
+    assert.equal(plan(open(), [third]).earlier[0]!.included, true);
+  });
+}
+
+for (const lost of [false, true]) {
+  gated(`A list in which the passed reply was written a second time is cleared of it${lost ? ', and fails closed without the reply' : ''}`, async t => {
+    const s = await team(t, ['A', 'B'], `${secret} [b]`), [, b] = s.ids;
+    const second = await s.pass(value(s.agents.handoff({ from: s.from, to: b! })), 'b', 'Noted.');
+    // As the first build of handoffs wrote it.
+    writeFileSync(runsFile(s), JSON.stringify(stored(s).map(r => r.id === second ? { ...r, task: `${secret} [b]`, handoff: { run: s.from, step: 1 } } : r)));
+    if (lost) rmSync(replyFile(s, s.from));
+    const next = new AgentRuns(s.around);
+    next.start();
+    assert.doesNotMatch(readFileSync(runsFile(s), 'utf8'), /Private words/);
+    const { text, earlier } = value(next.prepare({ agent: b!, task: 'Go on', notes: [], earlier: [second] }));
+    assert.equal(earlier[0]!.included, !lost);
+    assert.equal(text.includes(secret), !lost);
+  });
+}
+
+gated('A text that is not the one on screen is not sent', async t => {
+  const s = await team(t, ['A', 'B']), [, b] = s.ids;
+  const id = value(s.agents.handoff({ from: s.from, to: b! })), { plan } = s.waiting(id);
+  (plan as { text: string }).text = 'Something harmless.';
+  s.agents.changed();
+  assert.match(s.waiting(id).problem, /not the one that was made/);
+  refused(s.agents.run(plan), /not the one that was made/);
+  assert.equal(s.sent(), 1);
+  assert.equal(s.agents.get().runs.length, 1);
+});
+
+for (const how of ['saved', 'removed'] as const) {
+  gated(`The sender ${how} during the sign-in check: nothing is sent. The receiver cannot be ${how} then`, async t => {
+    const s = setup(t);
+    s.next(() => says('Closures are on Tuesday.'));
+    const { id: a, runId } = await s.go([monday]);
+    const b = value(s.agents.saveAgent({ ...s.draft, name: 'B' }));
+    value(s.agents.handoff({ from: runId, to: b }));
+    const change = (id: string, name: string) => how === 'saved' ? s.agents.saveAgent({ ...s.draft, name, job: 'Other work' }, id) : s.agents.removeAgent(id);
+    const sent = await s.duringSignIn(s.agents.get().handoffs[0]!.plan, () => { refused(change(b, 'B'), /is working/); value(change(a, 'A')); });
+    assert.equal(sent, undefined);
+    assert.match(s.last().message, /Nothing was sent/);
+  });
+}
+
+gated('A passed reply that is harmed while agents run is noticed at the next use', async t => {
+  const s = await team(t, ['A', 'B', 'C'], `${secret} [b]`), [, b, c] = s.ids;
+  const waiting = value(s.agents.handoff({ from: s.from, to: c! }));
+  const second = await s.pass(value(s.agents.handoff({ from: s.from, to: b! })), 'b', 'Noted.');
+  rmSync(replyFile(s, s.from));
+  refused(s.agents.run(s.waiting(waiting).plan), /changed/);
+  refused(s.agents.handoff({ from: s.from, to: b! }), /can no longer be read or was changed/);
+  assert.equal(value(s.agents.prepare({ agent: b!, task: 'Go on', notes: [], earlier: [second] })).earlier[0]!.included, false);
+  assert.equal(s.sent(), 2);
+});
