@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root } from '../obsidian/harness.mjs';
+import { manifest, open, root, readThrough } from '../obsidian/harness.mjs';
 
 const theme = process.argv.includes('light') ? 'light' : 'dark';
 const box = mkdtempSync(path.join(tmpdir(), 'agent-replies-'));
@@ -31,6 +31,7 @@ const checked = async () => {
   await start.click();
   assert.ok(await preview.isVisible());
   assert.ok(await start.isDisabled());
+  await readThrough(start);
 };
 const option = async id => {
   await main.locator('.crosscheck-history summary').click();

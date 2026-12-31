@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
 
 const theme = process.argv.includes('light') ? 'light' : 'dark';
 const box = mkdtempSync(path.join(tmpdir(), 'agent-team-')), script = path.join(box, 'script.json'), log = path.join(box, 'asked.log');
@@ -81,6 +81,7 @@ try {
     await wait(900);
     await run.click();
     await wait(900);
+    await readThrough(run);
     await run.click();
   };
 
@@ -176,9 +177,11 @@ try {
   await wait(1200);
   assert.equal(await page.evaluate(() => window.approved.length), 0, 'one press sent a text that was never opened');
   assert.equal(await everything(cards.nth(1)), true);
+  await readThrough(sendButton(cards.nth(1)));
+  assert.equal(await page.evaluate(() => window.approved.length), 0, 'reading on sent the text');
   assert.match(await sendButton(cards.nth(1)).innerText(), /Send to Writer/);
   await shots('checked', false);
-  // The first card was opened by its "Show everything sent" above, so its button already sends.
+  await readThrough(sendButton(cards.first()));
   assert.match(await sendButton(cards.first()).innerText(), /Send to Reviewer/);
   // The second press sends; a double click sends one handoff, and the card that moves up is not sent by it.
   answer({ reply: 'Nine is fine if everyone checks a life jacket first.', delayMs: 4000, operations: [] });
@@ -240,12 +243,21 @@ try {
   await wait(1200);
   assert.equal(await cards.count(), 1);
   check(await sent() === before, 'a click after Don’t send sent something');
-  await sendButton(cards).focus();
-  await page.keyboard.press('Enter');
+  // Enter goes to a button that can be pressed: focused, and not held for reading. Says what it found each time.
+  const enter = async label => {
+    const button = await sendButton(cards).elementHandle();
+    await button.focus();
+    await page.waitForFunction(el => document.activeElement === el && !el.disabled && el.getAttribute('aria-disabled') !== 'true', button);
+    console.log(label, JSON.stringify(await button.evaluate(el => ({ held: el.getAttribute('aria-disabled'), focused: document.activeElement === el, label: el.innerText }))));
+    await page.keyboard.press('Enter');
+  };
+  await enter('First Enter');
   await wait(1200);
   assert.equal(await sent(), before, 'one key press sent a text that was never opened');
-  await sendButton(cards).focus();
-  await page.keyboard.press('Enter');
+  await readThrough(sendButton(cards));
+  assert.match(await sendButton(cards).innerText(), /^Send to /, 'the whole text has been on screen');
+  assert.equal(await sent(), before, 'reading it sent something');
+  await enter('Second Enter');
   await page.waitForFunction(n => window.approved.length === n + 1, before);
   await settled();
   await wait(1500);

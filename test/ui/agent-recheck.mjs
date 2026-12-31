@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
 
 const box = mkdtempSync(path.join(tmpdir(), 'agent-recheck-'));
 const script = path.join(box, 'script.json'), log = path.join(box, 'log');
@@ -41,7 +41,7 @@ try {
   const recheck = async (label, expected) => {
     assert.ok((await preview.inputValue()).includes(expected), label);
     // Report every case on an old build without pressing an already armed Run.
-    if ((await start.innerText()).trim() === 'Check the text') await start.click();
+    if ((await start.innerText()).trim() === 'Check the text') await readThrough(start);
     else armed.push(label);
     assert.equal((await start.innerText()).trim(), 'Run Editor');
     assert.equal(await preview.isVisible(), true);
@@ -108,8 +108,10 @@ try {
     assert.equal(existsSync(log), false);
     await o.shot('silent-' + height + '-' + theme);
     if ((await start.innerText()).trim() !== 'Run Editor') {
-      armed.push('Silent edit needs another check at ' + height);
-      await start.click();
+      // A long text takes more presses. None of them sends.
+      await wait(850);
+      await readThrough(start);
+      assert.equal(existsSync(log), false);
     }
   };
   for (const height of [580, 300]) await switchTabs(height, false);

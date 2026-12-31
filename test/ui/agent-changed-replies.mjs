@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
 
 const theme = process.argv.includes('light') ? 'light' : 'dark';
 const dir = mkdtempSync(path.join(tmpdir(), 'changed-replies-'));
@@ -77,7 +77,8 @@ async function reached(words) {
   assert.ok(seen.offset > 0 && seen.space > 80 && seen.visible, JSON.stringify(seen));
   assert.equal(seen.selected, words);
   assert.equal(seen.at, (await preview.inputValue()).lastIndexOf(words));
-  assert.equal((await start.innerText()).trim(), 'Run Guide');
+  // A jump to one message does not show the rest, so Run may still wait for it.
+  assert.match((await start.innerText()).trim(), /^(Run Guide|Check the text)$/);
 }
 
 async function pressRun(detail) {
@@ -113,7 +114,7 @@ try {
   await task.fill('Remove the old fleet list.');
   await choose('Fleet', 'Dock', 'Tides');
   answer('Old fleet code 482.', [{ kind: 'delete', file: 'Fleet.md' }]);
-  await start.click();
+  await readThrough(start);
   assert.equal(calls().length, 0);
   await start.click();
   const deletion = await done(1);
@@ -248,6 +249,7 @@ try {
   const expected = await preview.inputValue();
   assert.ok(!expected.includes(direct) && expected.includes(indirect));
   answer('Thank you.');
+  await readThrough(start);
   await start.click();
   await done(count + 1);
   assert.equal(calls().length, count + 1);

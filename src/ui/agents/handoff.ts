@@ -4,6 +4,7 @@ import { avatar, faceOf } from './avatar';
 import type { Desk } from './desk';
 import { explainMarks } from './exact';
 import { icon, live } from './progress';
+import { Seen } from './seen';
 import type { AgentRun, Handoff } from '../../app/agents-contract';
 
 /** The text of each note as it is in what goes out, in the order of the plan. */
@@ -24,14 +25,20 @@ export class HandoffCard extends Row<Handoff> {
     this.desk.agents.cancelHandoff(this.item.id);
     this.desk.say('Not sent.');
   } });
+  /** After the buttons, so that its going away moves none of them. */
+  private hint = this.bar.createSpan({ cls: 'crosscheck-faint', text: 'Scroll through the whole text to send.' });
   private item!: Handoff;
   private busy = '';
   private failed = '';
-  /** The text that was open in full on this card. A send needs it to be the one that goes out. */
-  private opened = '';
   private all?: HTMLDetailsElement;
+  /** A send needs every private line of the text that goes out to have been on screen, on this card. */
+  private seen = new Seen(() => this.label());
+  private text = '';
 
-  constructor(private desk: Desk) { super(); }
+  constructor(private desk: Desk) {
+    super();
+    this.register(() => this.seen.stop());
+  }
 
   draw(item: Handoff) {
     this.item = item;
@@ -58,7 +65,8 @@ export class HandoffCard extends Row<Handoff> {
   }
 
   private label() {
-    this.send.lastElementChild!.setText(this.opened === this.item.plan.text ? 'Send to ' + this.item.toAgent : 'Check the text');
+    this.send.lastElementChild!.setText(this.seen.done ? 'Send to ' + this.item.toAgent : 'Check the text');
+    this.hint.toggle(!this.seen.done && !!this.all?.open && !this.item.problem);
   }
 
   /**
@@ -92,25 +100,27 @@ export class HandoffCard extends Row<Handoff> {
     const changes = [edits.length && 'change ' + list(edits), plan.folders.length && 'make new notes in ' + list(plan.folders.map(f => markedText(f)))].filter(Boolean);
     facts.createDiv({ text: (plan.files.length ? '' : 'No notes sent. ') + (plan.noChanges || (changes.length ? toAgent + ' may ' + changes.join(' and ') + '.' : 'It cannot make new notes.')) });
     const all = this.all = body.createEl('details', { cls: 'crosscheck-everything' });
-    all.createEl('summary', { text: 'Show everything sent' }).addEventListener('click', () => {
-      if (all.open) return;
-      this.opened = plan.text;
-      this.label();
-    });
+    all.createEl('summary', { text: 'Show everything sent' });
     all.createDiv({ cls: 'crosscheck-faint', text: 'Word for word, with the fixed instructions, the job of ' + toAgent + ' and ID numbers. ' + [view.adds, view.where].filter(Boolean).join(' ') });
     const exact = all.createDiv({ cls: 'crosscheck-handoff-text', attr: { tabindex: '0', role: 'document' } });
     exact.setText(plan.invisible.length ? markedText(plan.text) : plan.text);
     named(exact, 'The exact text for ' + toAgent);
     // The notes could not be told apart: the whole text is open from the start.
     all.open = sent.length !== plan.files.length;
-    all.addEventListener('toggle', () => this.desk.hold());
+    // Another text is another thing to read.
+    if (this.text !== plan.text) this.seen.reset();
+    this.text = plan.text;
+    this.seen.watch(exact);
+    all.addEventListener('toggle', () => { this.label(); this.desk.hold(); });
   }
 
   private press() {
     const { plan, toAgent, problem } = this.item;
     if (problem || this.busy) return;
-    // As for a task: the first press only opens everything that goes out. It cannot also send.
-    if (this.opened !== plan.text) { this.check(); return; }
+    // As for a task: a press opens what goes out, or moves on to what was not shown yet. It cannot also send.
+    const seen = this.seen.done;
+    this.seen.look();
+    if (!seen || !this.seen.done) { this.check(); return; }
     const done = this.desk.agents.run(plan);
     if (done.ok) this.forgetDraft();
     this.failed = done.ok ? '' : done.message;
@@ -120,28 +130,34 @@ export class HandoffCard extends Row<Handoff> {
   }
 
   private check() {
-    const all = this.all!, scroll = this.el.closest('.crosscheck-team-scroll');
-    all.open = true;
-    this.opened = this.item.plan.text;
+    this.all!.open = true;
     this.label();
-    // Only the feed scrolls, so the page around it stays put.
-    if (scroll) scroll.scrollTop += all.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
-    this.desk.say('This is everything that will be sent. Press Send to ' + this.item.toAgent + ' to send it.');
+    this.seen.next();
+    this.desk.say(this.seen.done ? 'This is everything that will be sent. Press Send to ' + this.item.toAgent + ' to send it.'
+      : 'Nothing was sent. Scroll through the whole text to the end, then press the button again.');
     this.desk.hold();
   }
 
-  /** What was typed under the reply is kept until it has gone out, so Don’t send loses nothing. */
+  /**
+   * What was typed under the reply is kept until it has gone out, so Don’t send loses nothing. A question or a
+   * choice of notes that has changed since this text was made has not gone out, so it stays.
+   */
   private forgetDraft() {
-    const all = drafts.get(this.desk), { from, to } = this.item;
-    if (all?.get(from)?.to === to) all.delete(from);
+    const all = drafts.get(this.desk), { id, from, to, question, plan } = this.item;
+    const draft = all?.get(from);
+    if (draft?.to !== to) return;
+    const sent = made.get(this.desk)?.get(id) ?? { question, notes: [...plan.files, ...plan.skipped].map(f => f.path) };
+    if (draft.question.trim() === sent.question && draft.notes.size === sent.notes.length && sent.notes.every(n => draft.notes.has(n))) all!.delete(from);
   }
 
   private renew() {
     const { from, to, question, plan } = this.item;
     // The notes he chose go along again. A handoff made in another tab has only the ones its text names.
-    const notes = chosen.get(this.desk)?.get(from + ' ' + to) ?? [...plan.files, ...plan.skipped].map(f => f.path);
-    const made = this.desk.agents.handoff({ from, to, question: question || undefined, notes });
-    if (!made.ok) { this.failed = made.message; this.problem.setText(made.message); this.problem.show(); this.desk.say(made.message); }
+    const notes = made.get(this.desk)?.get(this.item.id)?.notes ?? [...plan.files, ...plan.skipped].map(f => f.path);
+    // The new card is drawn during this call, so it is noted by what comes back.
+    const again = this.desk.agents.handoff({ from, to, question: question || undefined, notes });
+    if (again.ok) remember(this.desk, again.value, { question, notes });
+    else { this.failed = again.message; this.problem.setText(again.message); this.problem.show(); this.desk.say(again.message); }
   }
 }
 
@@ -149,11 +165,14 @@ interface Draft { to: string; question: string; notes: Set<string> }
 /** Kept while the tab is open, so a redraw or a look elsewhere never loses a typed question. */
 const drafts = new WeakMap<Desk, Map<string, Draft>>();
 const NOTES = 50;
-/** The notes that went into each handoff, by run and agent. */
-const chosen = new WeakMap<Desk, Map<string, string[]>>();
+/** The question and notes that went into each handoff. */
+const made = new WeakMap<Desk, Map<string, { question: string; notes: string[] }>>();
+function remember(desk: Desk, id: string, what: { question: string; notes: string[] }) {
+  made.set(desk, (made.get(desk) ?? new Map<string, { question: string; notes: string[] }>()).set(id, what));
+}
 
 /** Under a reply: choose who gets it. This only makes the card above; nothing is sent here. */
-export function handoffForm(box: HTMLElement, desk: Desk, run: AgentRun, made: (id: string) => void) {
+export function handoffForm(box: HTMLElement, desk: Desk, run: AgentRun, shown: (id: string) => void) {
   const others = desk.agents.get().agents.filter(a => a.id !== run.agentId && a.enabled && !a.problem);
   if (!others.length) return;
   const all = drafts.get(desk) ?? new Map<string, Draft>();
@@ -194,10 +213,10 @@ export function handoffForm(box: HTMLElement, desk: Desk, run: AgentRun, made: (
   button(box, { text: 'Show what will be sent', cls: 'crosscheck-main', action: 'preview-handoff', run: () => {
     const show = (message: string) => { error.setText(message); error.show(); desk.say(message); };
     if (!draft.to) { show('Choose who gets it.'); return; }
-    const result = desk.agents.handoff({ from: run.id, to: draft.to, question: draft.question.trim() || undefined, notes: [...draft.notes] });
+    const what = { question: draft.question.trim(), notes: [...draft.notes] };
+    const result = desk.agents.handoff({ from: run.id, to: draft.to, question: what.question || undefined, notes: what.notes });
     if (!result.ok) { show(result.message); return; }
-    const kept = chosen.get(desk) ?? new Map<string, string[]>();
-    chosen.set(desk, kept.set(run.id + ' ' + draft.to, [...draft.notes]));
-    made(result.value);
+    remember(desk, result.value, what);
+    shown(result.value);
   } });
 }

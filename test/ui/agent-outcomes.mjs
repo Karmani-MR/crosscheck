@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root } from '../obsidian/harness.mjs';
+import { manifest, open, root, readThrough } from '../obsidian/harness.mjs';
 
 const theme = process.argv.includes('light') ? 'light' : 'dark';
 const box = mkdtempSync(path.join(tmpdir(), 'agent-outcomes-'));
@@ -177,6 +177,7 @@ try {
   await start.click();
   const preview = desk.locator('.crosscheck-exact-text:visible');
   assert.doesNotMatch(await preview.inputValue(), /I added the 9 am tide/);
+  await readThrough(start);
   await start.click();
   const error = desk.locator('.crosscheck-plan .crosscheck-error:visible');
   assert.match(await error.innerText(), /not started.*not a folder of its own.*link/);

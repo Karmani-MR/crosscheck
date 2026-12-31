@@ -1,7 +1,7 @@
 // A real Obsidian, with a counter in place of launching an agent. Run all cases even on the old form.
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
 
 const o = await open({ dark: true }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible');
@@ -156,12 +156,14 @@ try {
     const r = el.getBoundingClientRect();
     return el.ownerDocument.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
   }), 'The check brings the preview into view');
-  assert.equal((await start.innerText()).trim(), 'Run Editor');
   assert.ok(await start.isDisabled());
   const before = await attempts();
   await wait(350);
   await start.evaluate(el => el.click());
   assert.equal(await attempts(), before);
+  await wait(500);
+  await readThrough(start);
+  assert.equal((await start.innerText()).trim(), 'Run Editor');
   // A change during the new guard must not leave Run armed when that guard expires.
   await task.fill('Find the jetty and the pier.');
   await page.waitForFunction(() => document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes('jetty and the pier.'));

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
 
 const look = process.argv.includes('light') ? 'light' : 'dark';
 const box = mkdtempSync(path.join(tmpdir(), 'agent-screens-'));
@@ -41,6 +41,7 @@ const launch = async () => {
     await press('run');
     assert.ok(await pane('.crosscheck-exact-text').isVisible());
   }
+  await readThrough(start);
   assert.match(await start.innerText(), /Run /);
   await press('run');
 };
@@ -233,7 +234,7 @@ try {
   const pressOnChange = async text => {
     // Obsidian rereads a changed note after a moment, which can ask for one more look.
     await wait(1500);
-    if (/Check the text/.test(await pane('[data-action="run"]').innerText())) await press('run');
+    await readThrough(pane('[data-action="run"]'));
     await wait(1000);
     await alert.evaluate(el => { el.textContent = ''; });
     await page.evaluate(file => {
@@ -266,6 +267,7 @@ try {
   await wait(1000);
   await press('run');
   assert.ok((await pane('.crosscheck-exact-text').inputValue()).includes('- Changed'));
+  await readThrough(pane('[data-action="run"]'));
   assert.match(await pane('[data-action="run"]').innerText(), /Run /);
   await wait(1000);
   assert.equal(asked().length, 0);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, readThrough, root, wait } from '../obsidian/harness.mjs';
 
 const theme = process.argv.includes('light') ? 'light' : 'dark';
 const box = mkdtempSync(path.join(tmpdir(), 'crosscheck-cancel-')), script = path.join(box, 'script.json');
@@ -100,6 +100,10 @@ async function cancel(name, checked = false) {
     assert.equal(held, null);
     assert.equal(reached, true);
     if (name === 'run' && !checked) {
+      // One press shows the text. Where it is longer than what fits, the rest still has to be seen, and nothing is sent.
+      assert.match(await target.innerText(), /Check the text|Run Guide editor/);
+      await wait(850);
+      await readThrough(target);
       assert.match(await target.innerText(), /Run Guide editor/);
       assert.deepEqual(await snapshot(), before);
       return;
@@ -156,7 +160,7 @@ try {
     agents.prepare = () => plan;
     window.desk.go(window.desk.place);
   });
-  await action('run').click();
+  await readThrough(action('run'));
   await action('show-text').click();
   await cancel('run', true);
   await page.evaluate(() => { delete window.desk.agents.prepare; });

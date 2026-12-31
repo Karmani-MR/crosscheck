@@ -141,7 +141,7 @@ export class TaskPane extends Pane {
     this.exact = new ExactText(box, info, this.start, () => this.desk.hold());
     const size = new ResizeObserver(() => this.exact.resized());
     size.observe(el);
-    this.register(() => size.disconnect());
+    this.register(() => { size.disconnect(); this.exact.seen.stop(); });
     this.error = box.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
     this.busy = box.createDiv({ cls: 'crosscheck-notice', attr: { role: 'status' } });
     box.append(bar);

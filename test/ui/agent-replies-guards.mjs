@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
 
 const theme = process.argv.includes('light') ? 'light' : 'dark';
 const box = mkdtempSync(path.join(tmpdir(), 'agent-replies-guards-'));
@@ -241,7 +241,7 @@ try {
   assert.deepEqual(earlierHostile, { xss: undefined, dangerous: 0 });
 
   await desk.evaluate(el => { el.style.height = '420px'; el.style.overflowY = 'scroll'; });
-  await start.click();
+  await readThrough(start);
   assert.equal(await preview.isVisible(), true);
   assert.equal((await start.innerText()).trim(), 'Run Planner');
   assert.ok((await preview.inputValue()).includes('Quote from Behind: boat code 42.'));
@@ -264,6 +264,8 @@ try {
   await wait(800);
   await start.click();
   assert.equal(callsCount(), beforeCalls, 'First press after scrolled-away Leave out must not send');
+  await wait(850);
+  await readThrough(start);
   assert.equal((await start.innerText()).trim(), 'Run Planner');
   const inView = await preview.evaluate(el => {
     const r = el.getBoundingClientRect(), d = el.closest('.crosscheck-desk').getBoundingClientRect();
@@ -292,6 +294,7 @@ try {
   assert.equal(callsCount(), beforeCalls, 'First press after scrolled-away Add back must not send');
   const expectedWithBehind = await preview.inputValue();
   await wait(800);
+  await readThrough(start);
   writeFileSync(script, JSON.stringify({ reply: 'Sent after add back.', operations: [], delayMs: 0 }));
   await start.click();
   await until(async () => callsCount() === beforeCalls + 1, 'send after add back');
@@ -302,7 +305,7 @@ try {
   await taskBox.fill('Check replaced behind note.');
   await main.locator('[data-earlier="' + rBehind.id + '"]').waitFor();
   await wait(800);
-  await start.click();
+  await readThrough(start);
   assert.ok((await preview.inputValue()).includes('Quote from Behind: boat code 42.'));
   await wait(800);
   await action('show-text').click();
@@ -325,6 +328,8 @@ try {
   assert.ok(!(await preview.inputValue()).includes('Quote from Behind: boat code 42.'));
   const expectedAfterSwap = await preview.inputValue();
   await wait(800);
+  await readThrough(start);
+  assert.equal(callsCount(), beforeSwap, 'Reading the new text sends nothing');
   const crossTabReply = 'Unique cross-tab reply token 9173.';
   writeFileSync(script, JSON.stringify({ reply: crossTabReply, operations: [], delayMs: 0 }));
   await start.click();
@@ -350,7 +355,7 @@ try {
   await taskBox.fill('Check cross-tab keepOut.');
   await main.locator('[data-earlier="' + crossTabRun.id + '"]:visible').waitFor();
   await wait(800);
-  await start.click();
+  await readThrough(start);
   assert.equal((await start.innerText()).trim(), 'Run Planner');
   const tab1Before = await preview.inputValue();
   assert.ok(tab1Before.includes(crossTabReply), 'Tab 1 preview must contain the target non-empty reply before keepOut');
@@ -378,7 +383,7 @@ try {
   await main.locator('[data-note="Shop/Launch.md"]').click();
   await action('add-notes').click();
   await wait(400);
-  await start.click();
+  await readThrough(start);
   assert.equal((await start.innerText()).trim(), 'Run Planner');
   await wait(800);
   await action('show-text').click();
@@ -391,7 +396,10 @@ try {
   assert.equal(callsCount(), beforeInv);
   assert.equal(await preview.isVisible(), true);
   assert.match(await preview.inputValue(), /the\[U\+200B\] east ramp/);
-  assert.equal((await start.innerText()).trim(), 'Run Planner', 'Refusal opens marked preview and arms Run before tab switch');
+  await wait(850);
+  await readThrough(start);
+  assert.equal(callsCount(), beforeInv);
+  assert.equal((await start.innerText()).trim(), 'Run Planner', 'The new marked text is read to the end, so Run is armed before the tab switch');
   await page.evaluate(() => window.app.workspace.setActiveLeaf(window.otherTab, { focus: true }));
   await desk.waitFor({ state: 'hidden' });
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));

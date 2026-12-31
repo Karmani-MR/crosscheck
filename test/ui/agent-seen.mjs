@@ -1,0 +1,181 @@
+// Nothing private goes out before every line of it has been on screen: handoffs and tasks, at 300px. A stand-in only.
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+
+const box = mkdtempSync(path.join(tmpdir(), 'agent-seen-')), script = path.join(box, 'script.json'), log = path.join(box, 'asked.log');
+const o = await open({ env: { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: box }, dark: true, size: '1440x1000' }), { page } = o;
+const desk = page.locator('.crosscheck-desk:visible'), team = desk.locator('.crosscheck-team:visible');
+const answer = value => writeFileSync(script, JSON.stringify(value));
+const settled = () => page.waitForFunction(() => !window.team.get().runs.some(r => ['working', 'changing'].includes(r.state)));
+const sent = () => page.evaluate(() => window.sent.length);
+const label = async button => (await button.innerText()).trim();
+// Only the box with the text and what scrolls around it go to the end, as a jump would.
+const jump = field => field.evaluate(el => { for (let e = el; e; e = e.parentElement) if (['auto', 'scroll'].includes(getComputedStyle(e).overflowY)) e.scrollTop = e.scrollHeight; });
+/** Whether these words stand where they can be read, in a box of text. */
+const inSight = (field, words) => field.evaluate((el, words) => {
+  const area = el instanceof HTMLTextAreaElement;
+  let holder = el;
+  if (area) {
+    holder = el.cloneNode(false);
+    holder = document.createElement('div');
+    const s = getComputedStyle(el), at = el.getBoundingClientRect();
+    Object.assign(holder.style, { position: 'fixed', visibility: 'hidden', pointerEvents: 'none', whiteSpace: 'pre-wrap', overflowWrap: 'break-word', font: s.font,
+      width: el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) + 'px', left: at.left + el.clientLeft + parseFloat(s.paddingLeft) + 'px',
+      top: at.top + el.clientTop + parseFloat(s.paddingTop) - el.scrollTop + 'px' });
+    holder.textContent = el.value;
+    document.body.append(holder);
+  }
+  const node = holder.firstChild, from = node.textContent.indexOf(words), range = document.createRange();
+  range.setStart(node, from);
+  range.setEnd(node, from + words.length);
+  const r = range.getBoundingClientRect(), hit = document.elementFromPoint(r.left + 2, (r.top + r.bottom) / 2);
+  if (area) holder.remove();
+  return from >= 0 && !!hit && el.contains(hit);
+}, words);
+/** Presses until the button says it sends, and tells which of the words were on screen on the way. Nothing may go. */
+async function readThrough(button, field, words) {
+  const seen = new Set(), before = await sent();
+  const look = async () => { for (const w of words) if (await field.isVisible() && await inSight(field, w)) seen.add(w); };
+  await look();
+  for (let i = 0; i < 80 && /Check the text/.test(await label(button)); i++) {
+    await button.click();
+    await wait(850);
+    await look();
+  }
+  assert.equal(await sent(), before, 'a press sent while the text was being read');
+  assert.doesNotMatch(await label(button), /Check the text/, 'never counted as read');
+  assert.deepEqual([...seen].sort(), [...words].sort(), 'counted as read without these on screen');
+}
+const long = (name, n = 220) => Array.from({ length: n }, (_, i) => `${name} line ${i + 1}: keep the tide table by the pier.`).join('\n') + `\n${name}-BOTTOM-MARKER`;
+const middle = name => `${name} line 110:`;
+
+try {
+  await page.evaluate(async ([id, file, instructions]) => {
+    const store = window.app.plugins.plugins[id].store, agents = window.team = store.agents;
+    await store.setProvider('codex', { file });
+    await window.app.vault.createFolder('Trips');
+    await window.app.vault.create('Trips/Launch.md', '# Launch\n');
+    const run = agents.run.bind(agents);
+    window.sent = [];
+    agents.run = plan => { const done = run(plan); if (done.ok) window.sent.push(plan.text); return done; };
+    agents.turnOn(true);
+    for (const [name, text] of [['Planner', ''], ['Reviewer', instructions], ['Writer', '']]) {
+      const saved = agents.saveAgent({ name, job: 'Help', instructions: text, enabled: true, model: '', folders: [{ path: 'Trips', edit: false, create: false }] });
+      if (!saved.ok) throw Error(saved.message);
+    }
+  }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs'), long('RULE')]);
+  await o.allowNotes();
+  await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
+  await team.waitFor();
+  await page.evaluate(() => { window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.containerEl.style.width = '300px'; });
+  await wait(900);
+  const pick = name => team.locator('[data-action="to"]', { hasText: name }).click();
+  const task = () => team.locator('[data-field="task"]:visible'), run = team.locator('.crosscheck-composer-box [data-action="run"]:visible');
+  const exact = team.locator('.crosscheck-composer-box .crosscheck-exact-text:visible');
+
+  // A task for an agent with long saved instructions: the same rule as a handoff.
+  answer({ reply: long('REPLY'), operations: [] });
+  await pick('Planner');
+  await task().fill('Plan Saturday.');
+  await wait(900);
+  await run.click();
+  await wait(900);
+  await readThrough(run, exact, ['Plan Saturday.']);
+  answer({ reply: long('REPLY'), operations: [] });
+  await run.click();
+  await page.waitForFunction(() => window.sent.length === 1);
+  await settled();
+  await wait(1500);
+
+  answer({ reply: 'Looks fine.', operations: [] });
+  await pick('Reviewer');
+  await task().fill('Check Saturday.');
+  await wait(900);
+  await run.dblclick();
+  await wait(1200);
+  assert.equal(await sent(), 1, 'a double click ran unread text');
+  await jump(exact);
+  await wait(600);
+  assert.equal(await label(run), 'Check the text', 'a jump to the bottom counted');
+  await run.click();
+  await wait(1200);
+  assert.equal(await sent(), 1, 'ran with the middle never shown');
+  // What the jump did show counts: the end of the text.
+  await readThrough(run, exact, [middle('RULE'), 'RULE-BOTTOM-MARKER']);
+  // Changed words start over.
+  await task().fill('Check Sunday.');
+  await wait(900);
+  assert.equal(await label(run), 'Check the text', 'a changed text stayed read');
+  await task().fill('');
+  await wait(900);
+
+  // A handoff: long instructions of the one who gets it, a long reply, and a question.
+  const turn = team.locator('.crosscheck-turn', { hasText: 'Plan Saturday.' }).first();
+  const card = team.locator('.crosscheck-handoff'), send = card.locator('[data-action="send-handoff"]'), text = card.locator('.crosscheck-handoff-text');
+  const make = async (to, question, preview = true) => {
+    await turn.locator('[data-action="hand-off"]').click();
+    await turn.locator('[data-action="handoff-to"]', { hasText: to }).click();
+    await turn.locator('[data-field="handoff-question"]').fill(question);
+    await wait(900);
+    if (preview) await turn.locator('[data-action="preview-handoff"]').click();
+    else await turn.locator('[data-action="hand-off"]').click();
+    await wait(1200);
+  };
+  await make('Reviewer', 'Question one?');
+  assert.equal(await label(send), 'Check the text');
+  // Opened and closed at once: nothing was read.
+  await card.locator('.crosscheck-everything > summary').evaluate(el => { el.click(); el.click(); });
+  await wait(900);
+  assert.equal(await label(send), 'Check the text', 'a quick open and close counted');
+  await send.click();
+  await wait(1200);
+  assert.equal(await sent(), 1, 'sent after a quick open and close');
+  await jump(text);
+  await wait(600);
+  assert.equal(await label(send), 'Check the text', 'a jump to the bottom of a handoff counted');
+  await send.dblclick();
+  await wait(1200);
+  assert.equal(await sent(), 1, 'sent with the middle never shown');
+  await readThrough(send, text, [middle('RULE'), 'RULE-BOTTOM-MARKER', middle('REPLY')]);
+  await page.screenshot({ clip: await page.locator('.crosscheck-desk').boundingBox(), path: path.join(root, 'artifacts', 'team-read-narrow-dark.png') });
+
+  // A new question for the same agent, typed and put away, stays when the approved one is sent.
+  await make('Reviewer', 'Question two?', false);
+  await send.scrollIntoViewIfNeeded();
+  await wait(900);
+  await send.click();
+  await page.waitForFunction(() => window.sent.length === 2);
+  assert.match(await page.evaluate(() => window.sent[1]), /Question one\?/);
+  await settled();
+  await wait(1500);
+  await turn.locator('[data-action="hand-off"]').click();
+  await turn.locator('[data-action="handoff-to"]', { hasText: 'Reviewer' }).click();
+  assert.equal(await turn.locator('[data-field="handoff-question"]').inputValue(), 'Question two?', 'the new question was lost');
+  await wait(900);
+  await turn.locator('[data-action="hand-off"]').click();
+
+  // To an agent without instructions: the long reply alone, read with the keyboard.
+  await make('Writer', '');
+  await send.click();
+  await wait(1200);
+  await text.focus();
+  await page.keyboard.press('End');
+  await wait(1200);
+  assert.equal(await label(send), 'Check the text', 'the End key counted what it passed');
+  await page.keyboard.press('Home');
+  await wait(900);
+  for (let i = 0; i < 150 && /Check the text/.test(await label(send)); i++) { await page.keyboard.press('PageDown'); await wait(250); }
+  assert.match(await label(send), /Send to Writer/, 'reading with the keyboard did not count');
+  assert.equal(await sent(), 2);
+  // A send of what was typed forgets it.
+  await send.click();
+  await page.waitForFunction(() => window.sent.length === 3);
+  await settled();
+  assert.deepEqual(o.errors, []);
+  console.log('Passed: every private line on screen before a send');
+} finally {
+  await o.close(); rmSync(box, { recursive: true, force: true });
+}

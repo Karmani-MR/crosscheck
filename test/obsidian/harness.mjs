@@ -18,6 +18,13 @@ export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const manifest = JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 export const fakeCli = path.join(root, 'test/fixtures/fake-cli.mjs');
 export const wait = ms => new Promise(r => setTimeout(r, ms));
+/** Run and Send work only after every private line was on screen. Each press moves on, and none sends. */
+export async function readThrough(button) {
+  for (let i = 0; i < 80 && /Check the text/.test(await button.innerText()); i++) {
+    await button.click();
+    await wait(850);
+  }
+}
 
 function app() {
   if (process.env.OBSIDIAN_APP) return process.env.OBSIDIAN_APP;
