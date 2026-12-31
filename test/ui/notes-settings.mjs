@@ -59,9 +59,12 @@ await test('everything is off until he chooses, and locked AIs say why', async (
   assert.match(await key('scope').innerText(), /^Use notes from/);
   assert.equal(await s.getByRole('button', { name: 'Start again' }).count(), 0, 'only for choices that cannot be read');
   assert.deepEqual(await s.locator('[data-permission]').evaluateAll(all => all.map(el => [el.dataset.key, el.dataset.permission, el.querySelector('.checkbox-container').classList.contains('is-enabled')])),
-    [['ai:perplexity', 'never', false], ['ai:codex', 'off', false], ['ai:claude', 'off', false], ['ai:own-a', 'off', false], ['ai:own-b', 'never', false], ['ai:own-c', 'never', false]]);
+    [['ai:perplexity', 'off', false], ['ai:codex', 'off', false], ['ai:claude', 'off', false], ['ai:own-a', 'off', false], ['ai:own-b', 'never', false], ['ai:own-c', 'never', false]]);
   assert.match(await key('ai:own-a').innerText(), /This service can pass your text on to other companies\. Crosscheck can't see that\./);
-  for (const id of ['perplexity', 'own-b', 'own-c']) {
+  // Perplexity can be allowed, only behind its own warning. This stand-in has none, so the switch stays shut.
+  await key('ai:perplexity').locator('.checkbox-container').click({ force: true });
+  assert.equal(await s.locator('.modal-container').count(), s === o.page ? 1 : 0, 'no warning opens without the app behind it');
+  for (const id of ['own-b', 'own-c']) {
     assert.match(await key(`ai:${id}`).innerText(), /no notes in this version/);
     await key(`ai:${id}`).locator('.checkbox-container').click({ force: true });
   }
@@ -506,9 +509,8 @@ await test('a missing choices file needs an explicit answer; an inaccessible fol
 await test('if it cannot be saved nothing is open, and he can save again, also after a restart', async () => {
   await reset({ scope: 'whole' });
   await plugin(p => p.notes.rules.allow('codex', true));
-  // A file where the folder was: nothing can be written there.
-  renameSync(folder, `${folder}-kept`);
-  writeFileSync(folder, '');
+  // The choices can be read and nothing can be written.
+  chmodSync(folder, 0o500);
   await field().fill('Private');
   await s.keyboard.press('Enter');
   await s.locator('[data-cc="notes-problem"]').waitFor();
@@ -522,8 +524,7 @@ await test('if it cannot be saved nothing is open, and he can save again, also a
   await key('state').locator('button').click();
   await wait(200);
   assert.equal((await bounds()).whole, false);
-  rmSync(folder);
-  renameSync(`${folder}-kept`, folder);
+  chmodSync(folder, 0o700);
   await o.closeSettings();
   await o.close({ keep: true });
   o = await open({ entry, vault, dark: look === 'dark' });
@@ -533,6 +534,32 @@ await test('if it cannot be saved nothing is open, and he can save again, also a
   await key('state').locator('button').click();
   await s.locator('[data-cc="notes-problem"]').waitFor({ state: 'detached' });
   assert.deepEqual([(await bounds()).whole, await plugin(p => p.notes.rules.allowed('codex'))], [true, true]);
+});
+
+await test('a choice that cannot be checked against the disk is refused and stays closed after a restart', async () => {
+  await reset({ scope: 'whole' });
+  await plugin(p => p.notes.rules.allow('codex', true));
+  // A file where the folder was: the choices cannot be read at all.
+  renameSync(folder, `${folder}-kept`);
+  writeFileSync(folder, '');
+  try {
+    await field().fill('Private');
+    await s.keyboard.press('Enter');
+    await s.locator('[data-cc="notes-problem"]').waitFor();
+    assert.match(await s.locator('[data-cc="notes-problem"]').innerText(), /recovery lock changed\. No AI gets notes here\. Restart Obsidian/);
+    assert.equal((await bounds()).whole, false);
+  } finally {
+    rmSync(folder);
+    renameSync(`${folder}-kept`, folder);
+  }
+  await o.closeSettings();
+  await o.close({ keep: true });
+  o = await open({ entry, vault, dark: look === 'dark' });
+  await show();
+  assert.match(await s.locator('[data-cc="notes-problem"]').innerText(), /could not be saved before Obsidian closed, so no AI gets notes/);
+  assert.deepEqual([(await bounds()).whole, await plugin(p => p.notes.rules.allowed('codex'))], [false, false]);
+  await key('state').locator('button').click();
+  await s.locator('[data-cc="notes-problem"]').waitFor({ state: 'detached' });
 });
 
 await test('a pending switch cannot follow an added AI to another address or a blocked model', async () => {
