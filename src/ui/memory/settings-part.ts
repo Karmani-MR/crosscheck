@@ -3,7 +3,7 @@ import { Setting, type App } from 'obsidian';
 import { memoryControls } from './controls';
 import { drawSwitches } from './switches';
 
-export const MEMORY_EXPLAINED = 'Approved memories can go with your question to the AIs switched on here. In a new vault Codex and Claude start on; other AIs get them only when they may get notes. You still see every memory in the text before it is sent.';
+export const MEMORY_EXPLAINED = 'Approved memories can go with your question to the AIs switched on here. In a new vault Codex and Claude start on; other AIs get them only when they may get notes. With review on, and always for Perplexity, you see them in the text first. Otherwise they are named above the message box before a press sends them.';
 
 /** Draws the part at the end of `parent`. It stops listening by itself once Settings draws something else. */
 export function drawMemorySettings(app: App, parent: HTMLElement) {

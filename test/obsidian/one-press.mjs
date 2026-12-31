@@ -93,6 +93,7 @@ try {
     await cc('context-more').click();
     for (const it of [question, send]) assert.equal(await reachable(it), true, `${pane}: in reach`);
     await o.shot(`one-press-${process.argv[2] ?? 'dark'}-${pane}-typing`);
+    await wait(900); // a chip that has only just come does not count as seen
     const asked = await reply(`First answer, ${pane}.`, () => question.press('Enter'));
     assert.match(asked, /MARK-ABOUT/);
     assert.doesNotMatch(asked, /MARK-PERSONAL|MARK-NEVER/);
@@ -114,9 +115,10 @@ try {
   }
   await page.evaluate(() => Object.assign(window.app.workspace.activeLeaf.view.containerEl.style, { width: '', flex: '', height: '' }));
 
-  step('Enter right after typing sends once, with the allowed note and without the others');
+  step('Enter right after typing names the note first, and the next Enter sends once, without the others');
   await chat('One');
-  const first = await one('Enter sends', async () => { await question.click(); await question.pressSequentially(ASK); await question.press('Enter'); });
+  await none(async () => { await question.click(); await question.pressSequentially(ASK); await question.press('Enter'); }, /Added notes\. Press Send again\./);
+  const first = await one('Enter sends', () => question.press('Enter'));
   assert.match(first, /MARK-ABOUT/);
   assert.doesNotMatch(first, /MARK-PERSONAL|MARK-NEVER/);
   assert.equal(await question.inputValue(), '');

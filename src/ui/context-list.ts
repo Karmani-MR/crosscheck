@@ -1,6 +1,10 @@
 import type { ListGroup, ListRow } from '../context/contract';
 import { button, fill } from './dom';
 
+export interface Chips { notes: string[]; memory: string }
+/** The memories of a block, without the lines around them. */
+export const inside = (block: string) => block.split('\n').slice(1, -1).join('\n');
+
 /** What goes with the question besides the chat, one group for each source. It only draws: every press goes to the group that is there by then. */
 export class ContextList {
   readonly el = createDiv({ cls: 'crosscheck-context', attr: { 'data-cc': 'context' } });
@@ -9,6 +13,9 @@ export class ContextList {
   /** Which of the compact line's two details are open. */
   private more = false;
   private memories = false;
+  /** What the chips name, and since when. */
+  private named = '';
+  private since = 0;
   /** `away` is called when the button that had the focus is gone. */
   constructor(private away: () => void, private compact: () => boolean = () => false) {}
 
@@ -21,9 +28,20 @@ export class ContextList {
     const { el } = this, buttons = () => el.findAll('button'), at = buttons().indexOf(el.doc.activeElement as HTMLElement);
     el.toggleClass('is-compact', compact);
     fill(el, [groups, compact, compact && [this.memory, this.more, this.memories]], () => { if (compact) this.line(); else for (const group of groups) this.draw(group); });
+    const named = JSON.stringify(this.names());
+    if (named !== this.named) { this.named = named; this.since = Date.now(); }
     if (at < 0 || el.contains(el.doc.activeElement)) return;
     const next = buttons()[at] ?? buttons().at(-1);
     if (next) next.focus({ preventScroll: true }); else this.away();
+  }
+
+  private names() {
+    return { notes: this.groups.flatMap(group => group.rows.filter(row => row.state === 'included').map(row => row.key)).sort(), memory: inside(this.memory) };
+  }
+
+  /** What the chips have named for at least this long. Nothing, if they only just came or are not on screen. */
+  stood(moment: number): Chips {
+    return this.el.isShown() && Date.now() - this.since >= moment ? this.names() : { notes: [], memory: '' };
   }
 
   private draw({ id, label, rows, say, actions = [] }: ListGroup) {
@@ -83,7 +101,7 @@ export class ContextList {
       off.setAttr('data-cc', 'context-off');
     }
     for (const { group, i, label } of add) this.press(line, label === 'Add a note' ? '+ Add a note' : label, () => this.group(group)?.actions?.[i]?.run()).setAttr('data-cc', `context-action-${i}`);
-    if (this.memories && count > 0) this.el.createEl('pre', { cls: 'crosscheck-using-memory', text: this.memory.split('\n').slice(1, -1).join('\n'), attr: { tabindex: '0', 'aria-label': 'Memories that go along' } });
+    if (this.memories && count > 0) this.el.createEl('pre', { cls: 'crosscheck-using-memory', text: inside(this.memory), attr: { tabindex: '0', 'aria-label': 'Memories that go along' } });
     if (!this.more || !left.length) return;
     const all = this.el.createEl('ul', { cls: 'crosscheck-using-left', attr: { 'aria-label': 'Left out' } });
     for (const { key, name, group, reason, say, add: take } of left) {

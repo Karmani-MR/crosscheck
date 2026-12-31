@@ -62,7 +62,7 @@ export class ReapproveModal extends Modal {
     this.setTitle('Your memories');
     const c = this.contentEl, rows = await reapprovalList(this.book, this.ctx), active = this.active();
     // What is in use now, each with Forget. Said only as it is: no message about a move unless something needs approving.
-    c.createEl('p', { cls: 'crosscheck-faint', text: active.length ? `${active.length === 1 ? '1 memory is' : `${active.length} memories are`} in use. Each goes only to AIs whose memory switch is on, and only after you see it in the text.` : 'No memory is in use.' });
+    c.createEl('p', { cls: 'crosscheck-faint', text: active.length ? `${active.length === 1 ? '1 memory is' : `${active.length} memories are`} in use. Each goes only to AIs whose memory switch is on, and is named above the message box before you send it. With review on, and always for Perplexity, you see it in the text first.` : 'No memory is in use.' });
     if (active.length) {
       const used = c.createEl('ul', { attr: { 'data-cc': 'memories-in-use' } });
       for (const m of active) {

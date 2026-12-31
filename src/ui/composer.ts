@@ -11,6 +11,8 @@ import type { Host } from './host';
 import { InSight, type Part } from './in-sight';
 import { Mic } from './mic';
 import { NotesAbove } from './notes-above';
+import { inside, type Chips } from './context-list';
+import { perplexityHoldsForReview } from '../app/sent-notes';
 import { modelOptions, OTHER, showModel, typedModel } from './model-menu';
 import { firstReady, label, mayAnswer, remedy, settled, usable, works } from './providers';
 import { openSettings } from './note-modals';
@@ -56,6 +58,7 @@ interface Shown {
   open: boolean; openedFor: string;
   /** Send was not available for a moment. */
   waiting: boolean;
+  chips?: Chips;
 }
 /** By the note itself, not its path. A renamed note keeps its draft, and a new note under a deleted one's name never gets it. */
 export type Drafts = WeakMap<TFile, Draft>;
@@ -66,6 +69,8 @@ const READING = 700;
 const STILL = 250;
 /** While the text is being scrolled: how long a place has to stay to have been on screen, a few frames. */
 const SHOWN = 40;
+/** How long a chip has to have stood there before a press can count as made with it in view. */
+const CHIPS = 300;
 
 /** The question, who answers it, and exactly what will be sent: once the text was on screen, only that text goes out. */
 export class Composer extends Component {
@@ -186,7 +191,8 @@ export class Composer extends Component {
     });
     this.question.addEventListener('keydown', event => {
       if (event.isComposing) return;
-      if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (!event.repeat) void this.submit(); }
+      // Enter waits out a change of chips or AI just as the button does.
+      if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (!event.repeat) void this.submit(false, { ...this.asShown(), waiting: this.waiting || this.shifted }); }
       if (event.key === 'Escape' && this.wayIn.isShown()) { event.preventDefault(); event.stopPropagation(); this.enterStrip(); }
     });
     this.provider.addEventListener('change', () => {
@@ -779,7 +785,7 @@ export class Composer extends Component {
 
   private asShown(): Shown {
     const { confirmed, looked, heard, openedFor } = this;
-    return { read: new Set(this.read), editedLook: this.editedLook && { ...this.editedLook }, confirmed, looked, heard, known: this.above?.known ?? '', open: this.previewOpen, openedFor, waiting: this.waiting };
+    return { read: new Set(this.read), editedLook: this.editedLook && { ...this.editedLook }, confirmed, looked, heard, known: this.above?.known ?? '', open: this.previewOpen, openedFor, waiting: this.waiting, chips: this.above?.list.stood(CHIPS) };
   }
 
   private async submit(asEdited = false, then = this.asShown()) {
@@ -832,7 +838,8 @@ export class Composer extends Component {
     const packet = built.value, text = edit?.text ?? packet.text, stale = !!edit && edit.from !== packet.text;
     // With review off, permission already covers what goes: one press sends. A text he opened or edited, or one
     // that may bring back what he once took out, is still looked at first.
-    const direct = !this.reviews && !edit && !this.previewOpen && !packet.mustShow;
+    const direct = !this.reviews && !edit && !this.previewOpen && !packet.mustShow
+      && !perplexityHoldsForReview(ask, packet.memory, text);
     if (direct) {
       const hidden = hiddenIn(packet), secret = looksSecret(ask.question);
       // Taken away since it was shown here, or never given: said once in this chat, then it goes without them.
@@ -843,10 +850,21 @@ export class Composer extends Component {
       if (state && !(this.onScreen && then.confirmed === state)) {
         const sentence = `Nothing was sent yet. ${reasons.join(' ')} Press Send again to send it.`, at = this.nowAt();
         this.refuse(sentence);
+        at?.showAttached(packet, ask);
         if (at?.onScreen) { at.confirmed = state; at.holdBriefly(); }
         return;
       }
-      const result = await store.send({ ...ask, packet: text, seen: true, memory: packet.memory ?? '' }, to);
+      // What goes is what the chips named at the press. If they did not yet, they do now, and this press sends nothing.
+      const changed = then.chips && unlike(then.chips, ask.notes ?? [], packet.memory ?? '');
+      if (changed) {
+        const at = this.nowAt();
+        this.refuse(changed);
+        at?.showAttached(packet, ask);
+        at?.holdBriefly();
+        return;
+      }
+      // Never "seen" for Perplexity: the store refuses it anything from notes or memories that was not read.
+      const result = await store.send({ ...ask, packet: text, seen: ask.provider !== 'perplexity', memory: packet.memory ?? '' }, to);
       done = true;
       if (!result.ok) { this.refuse(result.message); return; }
       taken?.saw();
@@ -857,7 +875,9 @@ export class Composer extends Component {
     }
     // Nothing is waited for from here until the store has the text.
     const notes = (edit ? edit.notes : packet.notes) ?? [], unread = notes.filter(note => !then.read.has(this.noteKey(to, note)));
-    const state = confirmedState(text, ask, this.whom(to), packet, notes, !!edit), asks = !!state && !(this.onScreen && then.confirmed === state);
+    const secret = looksSecret(ask.question) || !!edit && looksSecret(edit.text) && !looksSecret(edit.from);
+    const hides = confirmedState(text, ask, this.whom(to), packet, notes, !!edit);
+    const state = hides || secret ? JSON.stringify([hides, secret && [this.whom(to), text]]) : '', asks = !!state && !(this.onScreen && then.confirmed === state);
     // Both reasons at once, so that one press shows everything.
     const holds = asks && hiddenCharacters(text).length ? hiddenIn(packet, edit?.text) || 'The text holds characters that do not show.' : '';
     const missed = !unread.length ? '' : !edit
@@ -867,15 +887,18 @@ export class Composer extends Component {
     const lack = this.above?.lacks(known, edit?.kept);
     const other = edit && !same(shown, text) ? 'This is the text as you edited it. Check it, then send.'
       : !edit && !same(shown ?? seen?.text ?? text, text) ? changedSince(whatChanged(seen, { ...ask, text, notes }))
-      : ask.provider === 'perplexity' && (ask.notes?.length || notes.length || packet.memory || edit?.memory)
+      : perplexityHoldsForReview({ provider: ask.provider, notes: [...ask.notes ?? [], ...notes] }, packet.memory || edit?.memory, text)
         && (shown === undefined || then.openedFor !== this.whom(to))
         ? 'Review the exact text below before sending it to Perplexity. Then press Send again.'
       : unseen ? unseen.why : !edit && news && !lack ? news
-      : !edit && packet.mustShow && shown === undefined && !seen ? this.mustShow : '';
+      : !edit && packet.mustShow && shown === undefined && !seen ? this.mustShow
+      : '';
     // The line below Send can be scrolled away, so the count stands in the notice too, and first.
     const put = notes.length && given && then.heard !== given ? 'Part of your question was spoken or put back. Check it, then send.' : '';
-    const reasons = [holds, missed, put, other || (again && !holds && !missed && !lack ? 'The text changed after you pressed Send. Check it, then send.' : ''), lack?.text].filter(Boolean);
-    const why = reasons.length ? [(notes.length || news || lack) && 'Nothing was sent yet.', ...reasons, notes.length ? CAN_MISS : holds && !other ? 'Check it, then send.' : ''].filter(Boolean).join(' ') : '';
+    // Asked for in the settings: no question goes before its text was on this screen. Said unless another line already asks him to look.
+    const look = this.reviews && shown === undefined && !(asks && secret) && !holds && !missed && !put ? 'Check the text below, then send.' : '';
+    const reasons = [asks && secret && 'Your question looks like it holds a password or key.', holds, missed, put, other || (again && !holds && !missed && !lack ? 'The text changed after you pressed Send. Check it, then send.' : look), lack?.text].filter(Boolean);
+    const why = reasons.length ? [(notes.length || news || lack || this.reviews || secret) && 'Nothing was sent yet.', ...reasons, notes.length ? CAN_MISS : holds && !other ? 'Check it, then send.' : ''].filter(Boolean).join(' ') : '';
     if (why || (stale && !asEdited)) {
       const now = this.ask();
       // Words about the old text would stand above the new one.
@@ -903,6 +926,13 @@ export class Composer extends Component {
     if (spoken && this.file) this.host.voice.asked.set(this.file, turn);
     if (draft.question === ask.question) { draft.question = ''; draft.seen = draft.unseen = draft.given = undefined; draft.spoken = false; }
     for (const composer of draft.shownBy ?? []) composer.sent(ask.question, ask.notes);
+  }
+
+  /** Names what was about to go, also before the list has caught up with what was typed last. */
+  private showAttached(packet: Packet, ask: Ask) {
+    this.packet = packet;
+    this.packetFor = ask;
+    this.drawPacket();
   }
 
   /** A second Enter right after the sentence appeared is not an answer to it. */
@@ -975,6 +1005,14 @@ export class Composer extends Component {
     const seconds = Math.max(0, Math.floor((Date.now() - run.startedAt) / 1000));
     this.elapsed.setText(`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
   }
+}
+
+/** Why the chips at the press were not what was about to go, or nothing. */
+function unlike(chips: Chips, notes: readonly Kept[], memory: string) {
+  const paths = notes.map(note => note.path).sort(), block = inside(memory);
+  if (chips.memory === block && JSON.stringify(chips.notes) === JSON.stringify(paths)) return '';
+  const added = [paths.some(path => !chips.notes.includes(path)) && 'notes', block && block !== chips.memory && 'memories'].filter(Boolean);
+  return added.length ? `Added ${added.join(' and ')}. Press Send again.` : 'What goes with your question changed. Press Send again.';
 }
 
 /** Something in what he typed that should not leave by accident. */

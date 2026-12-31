@@ -20,7 +20,9 @@ const calls = () => lines(log).map(line => JSON.parse(line));
 const env = { HOME: home, XDG_STATE_HOME: at('state'), PATH: home + ':/usr/bin:/bin', SHELL: '',
   FAKE_TOOL_LOG: log, FAKE_TOOL_SCRIPT: script };
 mode();
-const o = await open({ env, dark: !process.argv.includes('light') });
+// `default`: with review off, as every new install has it. Perplexity still shows the text first.
+const review = !process.argv.includes('default');
+const o = await open({ env, review, dark: !process.argv.includes('light') });
 const { page } = o;
 page.setDefaultTimeout(8000);
 const until = async (what, test) => {
@@ -30,7 +32,8 @@ const until = async (what, test) => {
 const cc = key => page.locator(`.workspace-leaf.mod-active [data-cc="${key}"]`);
 const send = cc('send'), packet = cc('packet'), question = cc('question');
 const rain = 'Shop/Rain.md', mark = 'DEMO-RAIN-EQUALITY', ask = 'What does the kayak tour cost when there is thunder?';
-const included = cc('context').locator(`li[data-key="${rain}"][data-state="included"]`);
+// With review off the note is a chip; with review on it is a row of the list.
+const included = cc('context').locator(`${review ? 'li' : '.crosscheck-using-chip'}[data-key="${rain}"][data-state="included"]`);
 const allowed = () => page.evaluate(() => app.plugins.plugins.crosscheck.store.notes.permission('perplexity'));
 const setFile = file => page.evaluate(file => app.plugins.plugins.crosscheck.store.setProvider('perplexity', { file }), file);
 const verified = () => until('Perplexity verified the chosen stand-in only', () => page.evaluate(([file, resolved]) => {
@@ -153,13 +156,28 @@ try {
     return [notes.choose({ scope: 'folders', folders: ['Shop'], excluded: ['Shop/Private'] }).ok, notes.allow('perplexity', true).ok];
   }), [true, false]);
   await grantState(false);
+  assert.equal(await page.evaluate(() => !!app.plugins.plugins.crosscheck.store.get().settings.review), review);
   await start('Without consent');
-  await cc('preview').click();
-  await packet.waitFor();
-  const plain = await packet.inputValue();
-  assert.ok(plain.includes(ask) && !plain.includes(mark) && !plain.includes('DEMO-EXCLUDED'));
-  assert.equal(await included.count(), 0);
-  await exact(plain);
+  if (review) {
+    await cc('preview').click();
+    await packet.waitFor();
+    const plain = await packet.inputValue();
+    assert.ok(plain.includes(ask) && !plain.includes(mark) && !plain.includes('DEMO-EXCLUDED'));
+    assert.equal(await included.count(), 0);
+    await exact(plain);
+  } else {
+    // Notes are chosen but this AI may not get them: said once, then the question goes without them.
+    await send.click();
+    await until('said once', async () => /may not get your notes/.test(await page.locator('.workspace-leaf.mod-active .crosscheck-composer').innerText()));
+    await quiet();
+    await wait(900);
+    await send.click();
+    await until('the second press sends a plain question', () => calls().length > sent);
+    const { prompt } = calls()[sent++];
+    assert.ok(prompt.includes(ask) && !prompt.includes(mark) && !prompt.includes('DEMO-EXCLUDED'));
+    await until('response complete', async () => !await running());
+    await quiet();
+  }
   console.log('PASS', o.version, 'ordinary question without consent, no note');
   await grant();
   await start('Fresh review');
