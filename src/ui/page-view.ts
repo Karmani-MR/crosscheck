@@ -114,12 +114,14 @@ export class CrosscheckPageView extends ItemView {
       this.arrived ??= this.arriving;
       this.playArrival();
     }));
+    this.registerEvent(this.app.workspace.on('layout-change', () => this.clearStatusBar()));
     this.show(this.path);
   }
 
   async onClose() { this.offscreen?.disconnect(); this.grown?.disconnect(); }
 
   onResize() {
+    this.clearStatusBar();
     this.belief?.measure();
     this.checkLine();
     this.playArrival();
@@ -214,13 +216,23 @@ export class CrosscheckPageView extends ItemView {
     this.stopWatching = this.store.watch(path, view => this.update(view));
   }
 
+  /** Obsidian's status bar floats over the bottom right corner. The composer stands clear of it where the two would meet. */
+  private clearStatusBar() {
+    if (!this.composer) return;
+    const bar = this.contentEl.doc.querySelector<HTMLElement>('.status-bar')?.getBoundingClientRect();
+    // The frame and the sides of the composer stay put when the composer moves up, so this cannot swing back and forth.
+    const frame = this.frame.getBoundingClientRect(), card = this.composer.el.getBoundingClientRect();
+    const under = bar && bar.height && card.width && bar.left < card.right && bar.right > card.left ? Math.max(0, frame.bottom - bar.top) : 0;
+    this.frame.style.setProperty('--crosscheck-under', `${Math.ceil(under)}px`);
+  }
+
   /** Observers only work in the window they were made in. */
   private observe() {
     const win = this.contentEl.win as Window & typeof globalThis;
     this.offscreen?.disconnect();
     this.grown?.disconnect();
     this.offscreen = new win.IntersectionObserver(() => this.drawAway());
-    this.grown = new win.ResizeObserver(() => { this.follow(); this.drawAway(); this.checkLine(); });
+    this.grown = new win.ResizeObserver(() => { this.clearStatusBar(); this.follow(); this.drawAway(); this.checkLine(); });
     for (const el of [this.belief!.el, this.thread!.el, this.thread!.el.lastElementChild!, this.scroll]) this.grown.observe(el);
     this.watchChallenges();
   }

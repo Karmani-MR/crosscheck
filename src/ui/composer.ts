@@ -223,7 +223,7 @@ export class Composer extends Component {
       words.createSpan({ cls: 'crosscheck-by', text: run.stopping ? `Stopping ${name}` : `${name} is working` });
       if (run.activity) words.createSpan({ cls: 'crosscheck-activity', text: run.activity });
       this.elapsed = this.run.createSpan({ cls: 'crosscheck-elapsed', attr: { 'data-cc': 'elapsed', 'aria-label': `Time so far. It gives up after ${plural(Math.round(run.timeoutSeconds / 60), 'minute')}.` } });
-      const stop = button(this.run, { text: 'Stop', run: () => { store.stop(this.path); this.question.focus(); } });
+      const stop = button(this.run, { text: 'Stop', icon: 'square', run: () => { store.stop(this.path); this.question.focus(); } });
       stop.dataset.cc = 'stop';
       stop.disabled = run.stopping;
     });
