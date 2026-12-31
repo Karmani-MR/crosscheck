@@ -128,7 +128,7 @@ export class MemorySwitchesModal extends Modal {
   onOpen() {
     this.modalEl.addClass('crosscheck-modal');
     this.setTitle('Which AIs may get memories');
-    this.contentEl.createEl('p', { cls: 'crosscheck-faint', text: 'Approved memories can go with your question to the AIs switched on here. In a new vault Codex and Claude start on; other AIs get them only when they may get notes. With review on, and always for Perplexity, you see them in the text first. Otherwise they are named above the message box before a press sends them.' });
+    this.contentEl.createEl('p', { cls: 'crosscheck-faint', text: 'Approved memories can go with your question to the AIs switched on here. In a new vault Codex and Claude start on; another AI follows its notes permission until you set its switch, and one you switch on gets approved memories even if it may not get notes. With review on, and always for Perplexity, you see them in the text first. Otherwise they are named above the message box before a press sends them.' });
     drawSwitches(this.app, this.contentEl.createDiv(), this.store, this.settings, this.save, this.notesOn, this.accept, this.current, this.binding);
   }
   onClose() { this.contentEl.empty(); }

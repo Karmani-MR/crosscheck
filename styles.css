@@ -900,11 +900,11 @@
 .crosscheck-using { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 0 2px; }
 .crosscheck-using:empty { display: none; }
 .crosscheck-context:has(> .crosscheck-using) { flex: 0 1 auto; max-height: min(34cqh, 240px); margin-bottom: 4px; }
-.crosscheck-using-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; min-width: 0; padding: 1px 4px 1px 8px; border: 1px solid var(--background-modifier-border-hover); border-radius: 999px; background: var(--background-primary); }
-.crosscheck-view .crosscheck-using-chip > .crosscheck-button { min-width: 0; height: auto; min-height: 22px; padding: 0 3px; overflow: hidden; color: var(--text-normal); text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
+.crosscheck-using-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; min-width: 0; padding: 1px 4px 1px 8px; border: 1px solid var(--background-modifier-border-hover); border-radius: var(--radius-m); background: var(--background-primary); }
+.crosscheck-using-chip.is-memory { padding: 2px 8px; overflow-wrap: anywhere; }
+.crosscheck-view .crosscheck-using-chip > .crosscheck-button { min-width: 0; height: auto; min-height: 22px; padding: 0 3px; color: var(--text-normal); text-align: start; white-space: normal; overflow-wrap: anywhere; text-decoration: none; }
 .crosscheck-view .crosscheck-using-chip > [data-cc='context-remove'] { flex: none; color: var(--text-muted); }
 .crosscheck-view .crosscheck-using > .crosscheck-button { height: auto; min-height: 24px; padding: 0 4px; color: var(--text-muted); }
-.crosscheck-using-memory { max-height: 9em; margin: 6px 0 0; padding: 6px 8px; overflow: auto; border-radius: var(--radius-s); background: var(--background-secondary); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--font-ui-smaller); user-select: text; }
 .crosscheck-view .crosscheck-using > .crosscheck-button { text-decoration: none; }
 .crosscheck-view .crosscheck-using .crosscheck-button:hover { text-decoration: underline; }
 /* A short pane keeps the greeting and the message box apart. */

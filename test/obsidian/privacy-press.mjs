@@ -156,7 +156,7 @@ try {
   await wait(1500);
   await chat();
   await none(async () => { await question.fill('tell me about sencha tea'); await enter(); }, /Added (memories|notes and memories)\. Press Send again\./);
-  assert.ok((await chips()).some(it => /memor/.test(it)), 'the memory has its chip');
+  assert.ok((await chips()).some(it => it.startsWith('Memory: Sam likes made-up sencha tea.')), 'the memory is named in its chip');
   assert.match(await one(enter), /sencha/);
   step('review on: a question with a memory and no notes is shown first');
   await page.evaluate(id => window.app.plugins.plugins[id].store.notes.allow('codex', false), manifest.id);
@@ -169,6 +169,108 @@ try {
     await none(press, /Nothing was sent yet\. .*in the text below/);
     assert.match(await one(press), /made-up sencha/);
   }
+  // A warning is answered by the next press only, not by one after something else was typed or sent.
+  await review(false);
+  // Or each new chat would also stop once to say that this AI may not get the chosen notes.
+  await page.evaluate(id => window.app.plugins.plugins[id].store.notes.allow('codex', true), manifest.id);
+  const HIDDEN = 'hello\u200b\u200b there';
+  const answeredOnce = async (name, text, says) => {
+    step(`${name}: warned again after something else was sent, also after it was confirmed once`);
+    await chat();
+    const put = async it => { await question.fill(it); await wait(1500); };
+    await put(text);
+    await none(click, says);
+    await put('something else first');
+    await one(click);
+    await put(text);
+    await none(click, says);
+    await one(click);
+    await put(text);
+    await wait(500);
+    await none(click, says);
+  };
+  await answeredOnce('a likely password', SECRET, /looks like it holds a password/);
+  await answeredOnce('hidden characters', HIDDEN, /holds 2 invisible characters/);
+  step('a warning is forgotten once the text is changed, also without a press in between');
+  await chat();
+  await question.fill(SECRET);
+  await wait(900);
+  await none(click, /looks like it holds a password/);
+  await question.fill('typed something else');
+  await wait(900);
+  await question.fill(SECRET);
+  await wait(900);
+  await none(click, /looks like it holds a password/);
+  step('notes this AI may not get: the stop is asked again for changed text');
+  await page.evaluate(id => window.app.plugins.plugins[id].store.notes.allow('codex', false), manifest.id);
+  await chat();
+  await question.fill(PLANET);
+  await wait(1500);
+  await none(click, /may not get your notes/);
+  await question.fill('something else first');
+  await wait(1500);
+  await none(click, /may not get your notes/);
+  assert.doesNotMatch(await one(click), /MARK-/);
+
+  // A small pane: chips that do not all fit on screen name nothing, so the text is opened and read through.
+  await page.evaluate(id => window.app.plugins.plugins[id].store.notes.allow('codex', true), manifest.id);
+  const HARBOUR = [1, 2, 3, 4, 5].map(n => `Harbour checklist number ${n} for the early morning and late evening boat tours of the whole summer season`);
+  for (const [i, name] of HARBOUR.entries()) writeFileSync(path.join(o.vault, `${name}.md`), `# ${name}\n\nThe harbour checklist: ${'ropes, vests and lights are looked at. '.repeat(12)}MARK-HARBOUR-${i + 1}\n`);
+  await wait(2500);
+  const size = (width, height) => page.evaluate(([width, height]) => Object.assign(window.app.workspace.activeLeaf.view.containerEl.style, { width: width ? `${width}px` : '', flex: width ? 'none' : '', height: height ? `${height}px` : '' }), [width, height]);
+  const readThrough = async () => {
+    await cc('packet').scrollIntoViewIfNeeded();
+    await cc('packet').evaluate(el => { el.scrollTop = 0; });
+    const tall = await cc('packet').evaluate(el => ({ box: el.clientHeight, text: el.scrollHeight }));
+    await cc('packet').hover();
+    const notch = Math.max(20, Math.min(100, Math.floor(tall.box / 2)));
+    for (let i = 0; i < Math.ceil(tall.text / notch) + 3; i++) { await page.mouse.wheel(0, notch); await wait(90); }
+    await until('all of it counted', async () => !await cc('unread').isVisible());
+    await wait(900);
+  };
+  for (const [key, press] of [['Enter', enter], ['click', click]]) {
+    step(`small pane, ${key}: chips out of sight do not go; the text opens, is read through, and then goes`);
+    await chat();
+    await size(320, 430);
+    await question.fill('what does the harbour checklist say?');
+    await until('five notes are attached', async () => (await chips()).filter(it => /Harbour/.test(it)).length === 5);
+    await wait(2500);
+    await none(press, /fits on screen|in the text below/);
+    assert.equal(await cc('packet').isVisible(), true, 'the text is open');
+    await none(press, /in the text below/);
+    // Changed between the review and the send: it has to be looked at again.
+    writeFileSync(path.join(o.vault, `${HARBOUR[0]}.md`), `# ${HARBOUR[0]}\n\nThe harbour checklist changed. MARK-HARBOUR-NEW\n`);
+    await wait(2500);
+    await none(press, /changed|in the text below/);
+    await readThrough();
+    // It may first say that the text changed. That press sends nothing either.
+    const before = got().length;
+    await press();
+    await wait(2500);
+    if (got().length === before) {
+      assert.match(await words(), /changed|in the text below/);
+      await readThrough();
+      await o.shot(`privacy-press-small-${key}`);
+      await press();
+      await until('the AI got it', () => got().length > before);
+    }
+    await until('the answer is in', async () => !await running());
+    await wait(1200);
+    assert.equal(got().length, before + 1, 'one question was sent');
+    const prompt = got()[before].prompt;
+    for (const mark of ['NEW', '2', '3', '4', '5']) assert.match(prompt, new RegExp(`MARK-HARBOUR-${mark}`));
+    writeFileSync(path.join(o.vault, `${HARBOUR[0]}.md`), `# ${HARBOUR[0]}\n\nThe harbour checklist: ropes, vests and lights. MARK-HARBOUR-1\n`);
+    await wait(2000);
+    await size(0, 0);
+  }
+
+  step('the same five notes, all in sight in a large pane, go at one press');
+  await chat();
+  await question.fill('what does the harbour checklist say?');
+  await until('five notes are attached', async () => (await chips()).filter(it => /Harbour/.test(it)).length === 5);
+  await wait(1500);
+  assert.match(await one(click), /MARK-HARBOUR-5/);
+
   assert.deepEqual(o.errors, []);
   console.log('privacy press: passed,', o.errors.length, 'console errors, Obsidian', o.version);
 } finally { await o.close(); }

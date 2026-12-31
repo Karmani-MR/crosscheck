@@ -186,6 +186,7 @@ export class Composer extends Component {
     this.question.value = this.draft.question;
     this.question.addEventListener('input', () => {
       this.draft.question = this.question.value;
+      for (const composer of new Set([this, ...this.draft.shownBy ?? []])) composer.confirmed = '';
       if (!this.question.value) { this.draft.spoken = false; this.draft.given = undefined; }
       this.changed(this.previewOpen ? 0 : 150);
     });
@@ -791,6 +792,8 @@ export class Composer extends Component {
   private async submit(asEdited = false, then = this.asShown()) {
     if (this.send.disabled || this.waiting || this.view?.run) return;
     if (then.waiting) { new Notice(REFUSED, 4000); return; }
+    // A warning is answered by the press that follows it, and by no later one.
+    for (const composer of new Set([this, ...this.draft.shownBy ?? []])) composer.confirmed = '';
     this.error.hide();
     this.setSending(true);
     this.out = false;
@@ -836,9 +839,11 @@ export class Composer extends Component {
     if (!built.ok || !to || this.gone) { this.refuse(built.ok ? 'Choose an AI first.' : built.message); return; }
 
     const packet = built.value, text = edit?.text ?? packet.text, stale = !!edit && edit.from !== packet.text;
+    // A chip out of sight names nothing: then the text is opened and read through instead.
+    let cramped = !this.reviews && !!then.chips?.hidden;
     // With review off, permission already covers what goes: one press sends. A text he opened or edited, or one
     // that may bring back what he once took out, is still looked at first.
-    const direct = !this.reviews && !edit && !this.previewOpen && !packet.mustShow
+    const direct = !this.reviews && !edit && !this.previewOpen && !packet.mustShow && !cramped
       && !perplexityHoldsForReview(ask, packet.memory, text);
     if (direct) {
       const hidden = hiddenIn(packet), secret = looksSecret(ask.question);
@@ -858,20 +863,25 @@ export class Composer extends Component {
       const changed = then.chips && unlike(then.chips, ask.notes ?? [], packet.memory ?? '');
       if (changed) {
         const at = this.nowAt();
-        this.refuse(changed);
         at?.showAttached(packet, ask);
-        at?.holdBriefly();
+        // Shown as chips, unless they do not all fit: then this press opens the text.
+        cramped = !!at?.above?.list.cramped();
+        if (!cramped) {
+          this.refuse(changed);
+          at?.holdBriefly();
+          return;
+        }
+      } else {
+        // Never "seen" for Perplexity: the store refuses it anything from notes or memories that was not read.
+        const result = await store.send({ ...ask, packet: text, seen: ask.provider !== 'perplexity', memory: packet.memory ?? '' }, to);
+        done = true;
+        if (!result.ok) { this.refuse(result.message); return; }
+        taken?.saw();
+        if (barred) (draft.told ??= new Set()).add(ask.provider);
+        this.out = true;
+        this.delivered(ask, result.value, spoken);
         return;
       }
-      // Never "seen" for Perplexity: the store refuses it anything from notes or memories that was not read.
-      const result = await store.send({ ...ask, packet: text, seen: ask.provider !== 'perplexity', memory: packet.memory ?? '' }, to);
-      done = true;
-      if (!result.ok) { this.refuse(result.message); return; }
-      taken?.saw();
-      if (barred) (draft.told ??= new Set()).add(ask.provider);
-      this.out = true;
-      this.delivered(ask, result.value, spoken);
-      return;
     }
     // Nothing is waited for from here until the store has the text.
     const notes = (edit ? edit.notes : packet.notes) ?? [], unread = notes.filter(note => !then.read.has(this.noteKey(to, note)));
@@ -896,9 +906,11 @@ export class Composer extends Component {
     // The line below Send can be scrolled away, so the count stands in the notice too, and first.
     const put = notes.length && given && then.heard !== given ? 'Part of your question was spoken or put back. Check it, then send.' : '';
     // Asked for in the settings: no question goes before its text was on this screen. Said unless another line already asks him to look.
-    const look = this.reviews && shown === undefined && !(asks && secret) && !holds && !missed && !put ? 'Check the text below, then send.' : '';
-    const reasons = [asks && secret && 'Your question looks like it holds a password or key.', holds, missed, put, other || (again && !holds && !missed && !lack ? 'The text changed after you pressed Send. Check it, then send.' : look), lack?.text].filter(Boolean);
-    const why = reasons.length ? [(notes.length || news || lack || this.reviews || secret) && 'Nothing was sent yet.', ...reasons, notes.length ? CAN_MISS : holds && !other ? 'Check it, then send.' : ''].filter(Boolean).join(' ') : '';
+    const look = shown !== undefined ? ''
+      : cramped ? 'Not all of what goes with your question fits on screen. Check the text below, then send.'
+      : this.reviews && !(asks && secret) && !holds && !missed && !put && !lack ? 'Check the text below, then send.' : '';
+    const reasons = [asks && secret && 'Your question looks like it holds a password or key.', holds, missed, put, other || (again && !holds && !missed && !lack ? 'The text changed after you pressed Send. Check it, then send.' : ''), other === look ? '' : look, lack?.text].filter(Boolean);
+    const why = reasons.length ? [(notes.length || news || lack || this.reviews || secret || cramped) && 'Nothing was sent yet.', ...reasons, notes.length ? CAN_MISS : holds && !other ? 'Check it, then send.' : ''].filter(Boolean).join(' ') : '';
     if (why || (stale && !asEdited)) {
       const now = this.ask();
       // Words about the old text would stand above the new one.
