@@ -60,7 +60,7 @@ function page() {
     answer = text => done({ text });
   }) };
   const voice = new Voice(engine), drafts = { tasks: new Map(), forms: new Map(), wishes: new Map() };
-  const agents = { get: () => ({ on: true, problem: '', historyProblems: [], adds: '', where: '', seconds: 60, agents: [], runs: [] }), subscribe: () => () => {}, folders: () => [], notes: () => [] };
+  const agents = { get: () => ({ on: true, problem: '', historyProblems: [], adds: '', where: '', seconds: 60, agents: [], runs: [], handoffs: [] }), subscribe: () => () => {}, folders: () => [], notes: () => [] };
   const help = { voice, store: { get: () => ({ providers: [], settings: { provider: 'codex' } }), subscribe: () => () => {}, checkProvider: async () => {}, models: async () => [] },
     drafter: { noDrafts: () => '', prepare: () => ({ ok: false, message: 'No AI here.' }), write: async () => ({ ok: false, message: 'No AI here.' }) } };
   const app = { workspace: { on() {}, iterateAllLeaves() {}, getActiveViewOfType: () => null, getActiveFile: () => null }, vault: { on() {} } };

@@ -12,8 +12,9 @@ const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: box 
 const o = await open({ env, dark: theme === 'dark', size: '1480x1540' }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible');
 const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
-const task = desk.locator('[data-field="task"]:visible'), preview = desk.locator('.crosscheck-exact-text');
-const start = action('run'), choices = desk.locator('[data-earlier]:visible');
+const main = page.locator('.crosscheck-desk:visible :is(.crosscheck-desk-main, .crosscheck-team):visible');
+const task = main.locator('[data-field="task"]:visible'), preview = main.locator('.crosscheck-exact-text');
+const start = action('run'), choices = main.locator('[data-earlier]:visible');
 const snapshot = name => o.shot('replies-' + name + '-' + theme);
 const runs = () => page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().runs, manifest.id);
 const finished = async count => {
@@ -32,8 +33,8 @@ const checked = async () => {
   assert.ok(await start.isDisabled());
 };
 const option = async id => {
-  await desk.locator('.crosscheck-history summary').click();
-  await desk.locator('[data-option="' + id + '"] button').click();
+  await main.locator('.crosscheck-history summary').click();
+  await main.locator('[data-option="' + id + '"] button').click();
 };
 try {
   console.log('Obsidian', o.version, theme);
@@ -63,7 +64,7 @@ try {
   }
   await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
   await desk.locator('[data-place="task:' + agent.value + '"]:visible').first().click();
-  const turn = desk.locator('[data-turn="' + ids[5] + '"]');
+  const turn = main.locator('[data-turn="' + ids[5] + '"]');
   assert.equal(await turn.locator('.crosscheck-agent-reply').innerText(), answer);
   assert.equal(await turn.locator('a, img').count(), 0);
   assert.match(await turn.innerText(), /No notes were changed/);
@@ -75,8 +76,8 @@ try {
   assert.match(await desk.innerText(), /5 earlier messages/);
   assert.match(await desk.innerText(), /It may change nothing/);
   assert.match(await desk.innerText(), /Earlier replies can quote notes/);
-  assert.match(await desk.locator('.crosscheck-marks').innerText(), /earlier message from/);
-  assert.doesNotMatch(await desk.locator('.crosscheck-marks').innerText(), new RegExp(ids[4]));
+  assert.match(await main.locator('.crosscheck-marks').innerText(), /earlier message from/);
+  assert.doesNotMatch(await main.locator('.crosscheck-marks').innerText(), new RegExp(ids[4]));
   assert.ok(!(await preview.inputValue()).includes(tasks[0]));
   assert.match(await preview.inputValue(), /the\[U\+200B\] route/);
   await turn.evaluate(el => el.scrollIntoView({ block: 'start' }));
@@ -90,7 +91,7 @@ try {
   }
   await checked();
   await choices.first().locator('[data-action="omit-one"]').dblclick();
-  assert.equal(await desk.locator('[data-earlier]').count(), 4);
+  assert.equal(await main.locator('[data-earlier]').count(), 4);
   assert.equal((await runs())[0].leftOut, true);
   assert.equal(await preview.isVisible(), true);
   assert.ok(!(await preview.inputValue()).includes(answer));
@@ -114,7 +115,7 @@ try {
   assert.equal(JSON.parse(calls.at(-1)).prompt, exact);
   await task.fill('How far is it?');
   await choices.first().waitFor();
-  assert.equal(await desk.locator('[data-earlier]').count(), 5);
+  assert.equal(await main.locator('[data-earlier]').count(), 5);
   assert.ok(!(await preview.inputValue()).includes(answer));
   await option(ids[5]);
   assert.equal((await runs())[1].leftOut, false);

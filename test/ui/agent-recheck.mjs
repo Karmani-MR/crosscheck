@@ -11,9 +11,11 @@ const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: box 
 const theme = process.argv.includes('light') ? 'light' : 'dark';
 const o = await open({ env, dark: theme === 'dark', size: '1200x800' }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible');
+// An agent's thread. The team page, with its own task box, is hidden beside it.
+const main = desk.locator('.crosscheck-desk-main');
 const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
 const task = desk.locator('[data-field="task"]:visible');
-const start = action('run'), preview = desk.locator('.crosscheck-exact-text');
+const start = action('run'), preview = main.locator('.crosscheck-exact-text');
 try {
   console.log('Obsidian', o.version);
   writeFileSync(script, JSON.stringify({ operations: [] }));

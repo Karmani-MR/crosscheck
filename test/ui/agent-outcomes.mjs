@@ -102,7 +102,9 @@ try {
   const warning = "The agent didn't say whether it finished everything.";
   assert.ok(silent.message.includes(warning));
   await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
-  const finished = desk.locator('[data-place="run:' + silent.id + '"]:visible');
+  const team = desk.locator('.crosscheck-team:visible');
+  const message = id => team.locator('.crosscheck-turn[data-turn="' + id + '"]');
+  const finished = message(silent.id);
   const overview = (await finished.innerText()).includes(warning);
   // Three tasks by the same agent. The title distinguishes them even in the narrow pane.
   const runningTask = 'Check\u200b <a>the launch plan</a> for the afternoon trip.\nBring the spare paddles.';
@@ -113,29 +115,28 @@ try {
     return plan.ok ? agents.run(plan.value) : plan;
   }, [manifest.id, agent.value, runningTask]);
   assert.ok(live.ok, live.message);
-  await page.waitForFunction(() => document.querySelector('.crosscheck-running [data-place]'));
+  await message(live.value).locator('[data-action="stop"]').waitFor();
   for (const record of [silent, held, { id: live.value, task: runningTask }]) {
-    const row = desk.locator('[data-place="run:' + record.id + '"]:visible');
+    const bubble = message(record.id).locator('.crosscheck-bubble');
     const text = record.task.replace('\u200b', '[U+200B]');
-    assert.equal(await row.locator('strong').evaluate(el => el.firstChild.textContent), text.split('\n')[0]);
-    assert.equal(await row.locator('a').count(), 0);
-    assert.ok((await row.ariaSnapshot()).includes(text.replace('\n', ' ')));
-    assert.match(await row.locator('.crosscheck-faint').innerText(), /Trip planner · .*\d+:\d+.* · .+/);
+    assert.equal(await bubble.locator('.crosscheck-bubble-text').evaluate(el => el.textContent), text);
+    assert.equal(await bubble.locator('a').count(), 0);
+    assert.match(await message(record.id).locator('.crosscheck-author').innerText(), /Trip planner\s+.*\d+:\d+.* · .+/);
   }
-  const current = desk.locator('.crosscheck-running:visible');
-  await shots('overview', desk.locator('.crosscheck-desk-list:visible .crosscheck-pending').first());
-  for (const id of [live.value, held.id, silent.id]) {
-    const row = desk.locator('[data-place="run:' + id + '"]:visible');
-    const gap = await row.evaluate(el => el.parentElement.querySelector('[data-action]').getBoundingClientRect().top - el.getBoundingClientRect().bottom);
-    assert.ok(gap >= 0, (await row.innerText()) + ': gap ' + gap);
-    assert.equal(await row.locator('strong').evaluate(el => getComputedStyle(el).webkitLineClamp), '2');
-  }
-  assert.equal(await finished.locator('..').locator('[data-action="undo-run"]').innerText(), 'Undo when no agent works');
+  const current = message(live.value);
+  await shots('overview', team.locator('.crosscheck-pending').first());
+  const undo = finished.locator('[data-action="undo-run"]');
+  assert.ok(await undo.isDisabled(), 'Undo is open while an agent works');
+  assert.match(await finished.innerText(), /when no agent/i);
   await shots('running-title', current);
-  await shots('finished-title', finished.locator('..'));
+  await shots('finished-title', finished);
+  // The narrow screenshots moved the button, and a Stop that just moved takes no press.
+  await page.waitForTimeout(900);
   await current.locator('[data-action="stop"]').click();
-  await current.waitFor({ state: 'hidden' });
-  assert.equal(await finished.locator('..').locator('[data-action="undo-run"]').innerText(), 'Undo run');
+  await current.locator('[data-action="stop"]').waitFor({ state: 'hidden' });
+  assert.equal(await finished.locator('[data-action="undo-run"]').innerText(), 'Undo run');
+  // The feed waits half a second after a press before it changes.
+  await undo.and(page.locator(':enabled')).waitFor({ timeout: 3000 });
   await desk.locator('[data-place="task:' + agent.value + '"]:visible').first().click();
   const thread = (await turn(silent).innerText()).includes(warning);
   const conflict = turn(skipped).locator('[data-state="conflict"]');
@@ -149,7 +150,8 @@ try {
   const left = await page.evaluate(([id, run]) => window.app.plugins.plugins[id].store.agents.get().runs.find(r => r.id === run), [manifest.id, held.id]);
   assert.equal(left.changes[0].state, 'left-out');
   assert.match(o.read(notes[0]), /Briefing at 8 am/);
-  await checkOrder(left, true);
+  // While its receipt holds the place of the button, the words stay below: above, they would move the next Approve.
+  await checkOrder(left, false);
   for (const [name, record] of Object.entries({ changed, plain, refused, skipped, silent })) {
     const row = turn(record);
     if (record.reply) assert.equal(await row.locator('.crosscheck-agent-reply').innerText(), record.reply);

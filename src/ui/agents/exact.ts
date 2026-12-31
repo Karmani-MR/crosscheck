@@ -12,7 +12,7 @@ export function explainMarks(parent: HTMLElement, { invisible, earlier }: Plan) 
   const places = new Set(invisible.map(e => {
     if (e.part !== 'earlier') return markedText(e.path) || part[e.part];
     const prior = earlier.find(m => m.run === e.path);
-    return prior ? 'earlier message from ' + when(prior.startedAt) + ' (' + markedText(prior.task) + ')' : 'an earlier message';
+    return prior ? 'earlier message from ' + when(prior.startedAt) + ' (' + markedText(prior.task || 'a passed reply') + ')' : 'an earlier message';
   }));
   row.appendText('Where: ' + [...places].join(', ') + '. Marks like [U+200B] appear only in the preview. The original characters are sent.');
 }

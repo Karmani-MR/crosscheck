@@ -13,12 +13,13 @@ const o = await open({ env, dark: theme === 'dark', size: '1540x1250' }), { page
 page.setDefaultTimeout(8000);
 const desk = page.locator('.crosscheck-desk:visible');
 const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
-const task = desk.locator('[data-field="task"]:visible'), preview = desk.locator('.crosscheck-exact-text');
-const start = action('run'), sent = desk.locator('.crosscheck-sent');
-const row = id => desk.locator('[data-earlier="' + id + '"]');
-const out = id => desk.locator('[data-omitted="' + id + '"]');
+const main = page.locator('.crosscheck-desk:visible :is(.crosscheck-desk-main, .crosscheck-team):visible');
+const task = main.locator('[data-field="task"]:visible'), preview = main.locator('.crosscheck-exact-text');
+const start = action('run'), sent = main.locator('.crosscheck-sent');
+const row = id => main.locator('[data-earlier="' + id + '"]');
+const out = id => main.locator('[data-omitted="' + id + '"]');
 const restore = id => out(id).locator('[data-action="restore-earlier"]');
-const chosen = name => desk.locator('[data-chosen="Harbor/' + name + '.md"]');
+const chosen = name => main.locator('[data-chosen="Harbor/' + name + '.md"]');
 const runs = () => page.evaluate(() => window.agents.get().runs);
 const calls = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
 const answer = (reply, operations = []) => writeFileSync(script, JSON.stringify({ operations, reply }));
@@ -40,7 +41,7 @@ const shot = async label => {
 };
 async function choose(...names) {
   await action('add-notes').click();
-  for (const name of names) await desk.locator('[data-note="Harbor/' + name + '.md"]').click();
+  for (const name of names) await main.locator('[data-note="Harbor/' + name + '.md"]').click();
   await action('add-notes').click();
 }
 async function done(count) {
@@ -168,19 +169,21 @@ try {
     await snippet.evaluate(el => el.scrollIntoView({ block: 'center' }));
     await shot('snippet-' + dims[0]);
     await row(source).locator('[data-action="omit-one"]').click();
-    await row(later).getByText(warning).waitFor();
-    assert.equal(await sent.getByText(warning).count(), 1);
-    assert.ok((await preview.inputValue()).includes(indirect));
+    // The engine keeps out everything built on a message that is kept out, and the list says why.
+    await sent.getByText(/earlier messages? left out: it draws on a message you keep out/).waitFor();
+    assert.equal(await row(later).count(), 0);
+    assert.ok(!(await preview.inputValue()).includes(indirect));
     assert.ok(!(await preview.inputValue()).includes(direct));
-    await row(later).evaluate(el => el.scrollIntoView({ block: 'center' }));
     await shot('still-in-' + dims[0]);
     await sent.locator('summary').click();
     await sent.locator('[data-option="' + source + '"] button').click();
+    await row(later).waitFor();
     assert.equal(await sent.getByText(warning).count(), 0);
     assert.ok((await preview.inputValue()).includes(direct));
+    assert.ok((await preview.inputValue()).includes(indirect));
     assert.equal(calls().length, 4);
   }
-  console.log('Plain first lines and a warning only beside the reply that used a left-out message.');
+  console.log('Plain first lines; a reply that used a left-out message goes out with it.');
   await start.click();
   assert.ok((await preview.inputValue()).includes(direct));
   assert.ok((await preview.inputValue()).includes(indirect));
@@ -200,7 +203,7 @@ try {
     await out(source).evaluate(el => el.scrollIntoView({ block: 'center' }));
     await shot('left-out-' + label);
     await start.click();
-    const heading = desk.locator('.crosscheck-exact-replies:visible');
+    const heading = main.locator('.crosscheck-exact-replies:visible');
     assert.match(await heading.innerText(), /Includes 1 earlier reply/);
     assert.ok(await heading.evaluate(el => {
       const r = el.getBoundingClientRect();

@@ -11,6 +11,8 @@ const script = path.join(box, 'script.json'), log = path.join(box, 'log');
 const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: box };
 const o = await open({ env, dark: theme === 'dark', size: '1450x1310' }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible');
+// An agent's thread. The team page, with its own task box, is hidden beside it.
+const main = desk.locator('.crosscheck-desk-main');
 const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
 const shot = name => o.shot('privacy-' + name + '-' + theme);
 const url = 'https://guide.example/launch?trip=early&place=harbor#rules';
@@ -35,8 +37,8 @@ try {
   });
   const task = desk.locator('[data-field="task"]:visible');
   const start = action('run');
-  const preview = desk.locator('.crosscheck-exact-text');
-  const unseen = desk.getByText('Check the exact text before you run.', {exact: true});
+  const preview = main.locator('.crosscheck-exact-text');
+  const unseen = main.getByText('Check the exact text before you run.', {exact: true});
   await task.fill('Check the guide.');
   await unseen.waitFor();
   assert.equal((await start.innerText()).trim(), 'Check the text');
@@ -64,7 +66,7 @@ try {
   }));
   await shot('exact');
   await task.fill('Check this guide.');
-  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Check this guide.'));
+  await page.waitForFunction(() => document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes('Check this guide.'));
   assert.equal(await task.evaluate(el => document.activeElement === el), true);
   assert.equal(await preview.isVisible(), true);
   assert.equal((await start.innerText()).trim(), 'Check the text');

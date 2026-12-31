@@ -37,7 +37,7 @@ async function form(chat = 'codex', states: Record<string, string> = {}) {
   const router = (url: string) => ownAi('own-00000001', { kind: 'online', name: 'Router', url, key: { env: 'KEY' } });
   const all = [codex, claude, router('https://one.example/v1')];
   const list = () => all.map(p => ({ ...p, state: states[p.id] ?? 'signed-in', message: '', signInCommand: 'sign in', modelUse: p.model, model: '', file: '' }));
-  const agents = { get: () => ({ on: true, problem: '', historyProblems: [], adds: '', where: '', seconds: 60, agents: [], runs: [] }), subscribe, folders: () => [...state.folders], notes: () => [], holdForDraft: () => ({ ok: true, value: () => {} }) };
+  const agents = { get: () => ({ on: true, problem: '', historyProblems: [], adds: '', where: '', seconds: 60, agents: [], runs: [], handoffs: [] }), subscribe, folders: () => [...state.folders], notes: () => [], holdForDraft: () => ({ ok: true, value: () => {} }) };
   const asked: { to: string; prompt: string }[] = [];
   const drafter = new AgentDrafter({
     mayName: (folder: string, ai: string) => !state.denied(folder, ai), watchNames: () => () => true,

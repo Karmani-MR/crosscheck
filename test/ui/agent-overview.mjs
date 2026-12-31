@@ -1,4 +1,4 @@
-// A run finishes while someone is reading, pressing or moving through the overview.
+// A run finishes while someone is reading, pressing or moving through the team feed.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,8 @@ mkdirSync(path.join(root, 'artifacts'), { recursive: true });
 const o = await open({ size: '1450x1250', env: { FAKE_TOOL_SCRIPT: script, XDG_STATE_HOME: dir } }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible'), list = desk.locator('.crosscheck-desk-list:visible');
 const title = id => list.locator('[data-place="run:' + id + '"]:visible');
+const turn = id => list.locator('.crosscheck-turn[data-turn="' + id + '"]');
+const feed = list.locator('.crosscheck-team-scroll'), working = list.locator('.crosscheck-turn.is-working');
 const failures = [];
 const check = (ok, message) => { if (!ok) failures.push(message); };
 const shot = async name => page.screenshot({ clip: await desk.boundingBox(), path: path.join(root, 'artifacts', 'overview-' + name + '.png') });
@@ -21,7 +23,7 @@ const start = async (task, gate, operations = []) => {
     return plan.ok ? agents.run(plan.value) : plan;
   }, task);
   assert.ok(result.ok, result.message);
-  if (gate) await list.locator('.crosscheck-running [data-place="run:' + result.value + '"]').waitFor();
+  if (gate) await list.locator('.crosscheck-turn.is-working[data-turn="' + result.value + '"]').waitFor();
   return result.value;
 };
 const settled = id => page.waitForFunction(id => !['working', 'changing'].includes(window.overviewAgents.get().runs.find(r => r.id === id).state), id);
@@ -49,7 +51,7 @@ try {
     window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.containerEl.style.width = '300px';
   });
   const gate = path.join(dir, 'first'), running = await start('Check the afternoon trip.', gate);
-  const undo = title(done).locator('..').locator('[data-action="undo-run"]');
+  const undo = turn(done).locator('[data-action="undo-run"]');
   await undo.waitFor();
   assert.ok(await undo.isDisabled());
   for (const theme of ['dark', 'light']) {
@@ -81,7 +83,7 @@ try {
   await shot('while-pressed');
   await page.mouse.up();
   check(await undo.isDisabled(), 'Undo unlocked immediately on release');
-  await list.locator('.crosscheck-running').waitFor({ state: 'hidden', timeout: 2000 });
+  await working.waitFor({ state: 'detached', timeout: 2000 });
   assert.equal(await page.evaluate(() => window.undoAttempts), 0);
   await shot('released');
   await wait(800);
@@ -103,43 +105,39 @@ try {
   await shot('undo-focus');
 
   const next = path.join(dir, 'second'), focused = await start('Count the blue kayaks.', next);
-  await desk.evaluate(el => { el.style.height = '260px'; });
+  await desk.evaluate(el => { el.style.height = '600px'; });
   await title(focused).focus();
-  await desk.evaluate(el => { el.scrollTop = 0; });
+  await feed.evaluate(el => { el.scrollTop = 0; });
   writeFileSync(next, '');
   await settled(focused);
-  await list.locator('.crosscheck-running').waitFor({ state: 'hidden' });
+  await working.waitFor({ state: 'detached' });
   check(await title(focused).evaluate(el => el === document.activeElement), 'Focus left the completed task');
-  check(await title(focused).evaluate(el => el.getBoundingClientRect().top > el.closest('.crosscheck-desk').getBoundingClientRect().bottom), 'Test needs the finished row below the fold');
-  check(await desk.evaluate(el => el.scrollTop === 0), 'Focus scrolled the list');
+  check(await title(focused).evaluate(el => el.getBoundingClientRect().top > el.closest('.crosscheck-team-scroll').getBoundingClientRect().bottom), 'Test needs the finished message below the fold');
+  check(await feed.evaluate(el => el.scrollTop === 0), 'Focus or the finish scrolled the feed');
   await desk.evaluate(el => { el.style.height = ''; });
   await shot('focus');
 
-  // A new finish pushes the second row off the page without opening the rest of the history.
+  // A new finish takes nothing out of the feed, and leaves the focus on an older message.
   const gate3 = path.join(dir, 'page'), newest = await start('Count the spare paddles.', gate3);
-  const history = list.locator('.crosscheck-past [data-place]:visible');
-  assert.equal(await history.count(), 2);
-  await history.nth(1).focus();
-  const older = await history.nth(1).getAttribute('data-place');
+  const turns = await list.locator('.crosscheck-turn').count();
+  await title(done).focus();
   writeFileSync(gate3, '');
   await settled(newest);
-  await list.locator('.crosscheck-running').waitFor({ state: 'hidden' });
-  assert.equal(await history.count(), 2);
-  assert.notEqual(await history.nth(1).getAttribute('data-place'), older);
-  check(await history.nth(1).evaluate(el => el === document.activeElement), 'Focus did not follow the second history slot');
+  await working.waitFor({ state: 'detached' });
+  assert.equal(await list.locator('.crosscheck-turn').count(), turns);
+  check(await title(done).evaluate(el => el === document.activeElement), 'Focus left the older message');
   await shot('history-focus');
 
   const last = await start('Check the tide.', path.join(dir, 'third'));
   const heading = await list.locator('h1').boundingBox();
   await page.mouse.move(heading.x + 2, heading.y + 2);
   await page.mouse.down();
-  await title(last).focus();
-  await page.keyboard.press('Tab');
+  await turn(last).locator('[data-action="stop"]').focus();
   await page.keyboard.press('Enter');
   await settled(last);
   assert.equal(await page.evaluate(() => window.overviewAgents.get().runs[0].state), 'stopped');
   await page.mouse.up();
-  await list.locator('.crosscheck-running').waitFor({ state: 'hidden', timeout: 2000 });
+  await working.waitFor({ state: 'detached', timeout: 2000 });
   check(await title(last).evaluate(el => el === document.activeElement), 'Stop did not return to the same task');
   const fallback = await list.evaluate(el => {
     const overview = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.overview;
