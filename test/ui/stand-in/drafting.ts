@@ -17,7 +17,7 @@ const state = { on: true, folders: ['Bookings', 'Bookings/Archive', 'Notes', 'Tr
 /** Every change that was asked of the engine, so a test can say that there was none. */
 const calls: string[] = [];
 const agents = {
-  get: () => ({ on: state.on, problem: '', historyProblems: [], adds: '', where: 'On this computer', seconds: 60, most: 3, agents: state.agents, runs: state.runs }) as AgentsView,
+  get: () => ({ on: state.on, problem: '', historyProblems: [], adds: '', where: 'On this computer', seconds: 60, most: 3, agents: state.agents, runs: state.runs, handoffs: [] }) as AgentsView,
   subscribe, folders: () => [...state.folders], notes: () => [],
   turnOn(on: boolean) { calls.push(`turnOn ${on}`); state.on = on; if (!on) state.holding?.abort(); tell(); return ok(undefined); },
   saveAgent(draft: AgentDraft, id?: string) {
