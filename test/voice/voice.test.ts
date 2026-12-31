@@ -12,6 +12,11 @@ const box = mkdtempSync(path.join(tmpdir(), 'voice-test-')), PATH = process.env.
 const PLATFORM = Object.getOwnPropertyDescriptor(process, 'platform')!;
 after(() => { process.env.PATH = PATH; Object.defineProperty(process, 'platform', PLATFORM); rmSync(box, { recursive: true, force: true }); });
 
+// Read once, before any test says it is on another system.
+const WINDOWS = PLATFORM.value === 'win32';
+/** For what has to start the stand-in. Windows cannot run a shell script, and yap itself is only for Macs. */
+const shell = { skip: WINDOWS && 'the stand-in for yap is a shell script' };
+
 /** A stand-in for yap. It says what it is, or writes its arguments down and does what `script` says. */
 function standIn(script: string, help = "echo 'SUBCOMMANDS: transcribe'") {
   const file = path.join(box, 'yap');
@@ -30,8 +35,11 @@ test('a recording becomes a 16 kHz WAV file', () => {
 
 test('the file is private, and gone when it was used', () => {
   const file = new SoundFile(new Uint8Array(3));
-  assert.equal(statSync(file.path).mode & 0o777, 0o600);
-  assert.equal(statSync(path.dirname(file.path)).mode & 0o777, 0o700);
+  // Windows has no such modes: the temporary folder is private to the account there.
+  if (!WINDOWS) {
+    assert.equal(statSync(file.path).mode & 0o777, 0o600);
+    assert.equal(statSync(path.dirname(file.path)).mode & 0o777, 0o700);
+  }
   file.remove();
   assert.equal(existsSync(path.dirname(file.path)), false);
   file.remove();
@@ -54,7 +62,7 @@ const go = () => new AbortController().signal;
 const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
 const until = async (done: () => boolean) => { for (let i = 0; i < 200 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 50)); assert.ok(done()); };
 
-test('yap is asked for plain text, and its words come back on one line', async () => {
+test('yap is asked for plain text, and its words come back on one line', shell, async () => {
   on('darwin');
   standIn("printf 'What should the shop do\\n when it rains?\\n'");
   assert.equal(await yap.check(), undefined);
@@ -64,7 +72,7 @@ test('yap is asked for plain text, and its words come back on one line', async (
   assert.deepEqual(await yap.transcribe('/tmp/speech.wav', 1, go(), never), { text: '' });
 });
 
-test('what goes wrong in yap is said plainly', async () => {
+test('what goes wrong in yap is said plainly', shell, async () => {
   // Its own words, from its source.
   for (const [says, expected] of [
     ['The specified locale is not supported for speech transcription.', /language and region/],
@@ -90,7 +98,7 @@ test('away from a Mac, a program called yap is not even started', async () => {
   assert.equal(existsSync(ran), false);
 });
 
-test('another program called yap never gets a recording', async () => {
+test('another program called yap never gets a recording', shell, async () => {
   const ran = path.join(box, 'ran');
   // Made up. All that counts is that it does not say it transcribes.
   standIn(`touch '${ran}'`, "echo 'YAP Prolog'");
@@ -100,7 +108,7 @@ test('another program called yap never gets a recording', async () => {
   assert.equal(existsSync(ran), false);
 });
 
-test('yap is asked what it is only once', async () => {
+test('yap is asked what it is only once', shell, async () => {
   const asked = path.join(box, 'asked');
   standIn("echo 'Yes.'", `echo x >> '${asked}'; echo transcribe`);
   const { check, transcribe } = yapWith(patience);
@@ -129,14 +137,14 @@ async function tries(scripts: string[], stop = go(), limit?: number) {
 }
 const STUCK = 'sleep 60', says = (text: string) => `echo '${text}'`, fails = (text: string) => `echo 'Error: ${text}' >&2; exit 1`;
 
-test('the first yap that answers counts, and the others are ended', async () => {
+test('the first yap that answers counts, and the others are ended', shell, async () => {
   assert.deepEqual(await tries([STUCK, says('Second.')]), { result: { text: 'Second.' }, again: 1 });
   assert.deepEqual(await tries([STUCK, STUCK, says('Third.')]), { result: { text: 'Third.' }, again: 2 });
   // The first one is left running, so it can still be the one that answers.
   assert.deepEqual(await tries([`sleep 2.5; ${says('First.')}`, STUCK, STUCK]), { result: { text: 'First.' }, again: 2 });
 });
 
-test('an error counts only when no other yap can still answer', async () => {
+test('an error counts only when no other yap can still answer', shell, async () => {
   assert.deepEqual(await tries([`sleep 1.8; ${says('First.')}`, fails('No room.'), STUCK]), { result: { text: 'First.' }, again: 2 });
   assert.deepEqual(await tries([`sleep 1; ${fails('No room.')}`, says('Second.')]), { result: { text: 'Second.' }, again: 1 });
   const { result, again } = await tries([`sleep 2; ${fails('No room.')}`, `sleep 1; ${fails('No room.')}`, fails('No room.')]);
@@ -144,14 +152,14 @@ test('an error counts only when no other yap can still answer', async () => {
   assert.match('problem' in result ? result.problem.message : '', /yap says: No room\.$/);
 });
 
-test('all of them together have one time limit, and it is said when it is reached', async () => {
+test('all of them together have one time limit, and it is said when it is reached', shell, async () => {
   const begun = Date.now(), { result, again } = await tries([STUCK, STUCK, STUCK], go(), 2500);
   assert.equal(again, 2);
   assert.ok(Date.now() - begun < 4000, 'a later try does not get its own full time');
   assert.match('problem' in result ? result.problem.message : '', /^It took more than 10 minutes/);
 });
 
-test('stopping ends every yap at once', async () => {
+test('stopping ends every yap at once', shell, async () => {
   for (const running of [1, 2, 3]) {
     const stop = new AbortController(), pids = path.join(box, 'pids');
     const work = tries([STUCK, STUCK, STUCK], stop.signal);
