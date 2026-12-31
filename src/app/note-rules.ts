@@ -40,16 +40,26 @@ export const UNREADABLE = "Crosscheck can't read your choices for notes, so no n
 export const INACCESSIBLE = "Crosscheck can't open its private folder on this computer. No notes are used.";
 export const MISSING = 'missing';
 const DROPPED = 'An AI changed or its permission could not be verified. Its switch was turned off. Select it again only if you still want to allow it.';
-const NOT_RECORDED = 'Crosscheck could not record what you took away. Check your notes settings before you turn notes on again.';
+const NOT_RECORDED = 'Crosscheck could not record what you took away, so notes are off. After saving again, choose where notes come from and which AIs get them, and check your exclusions and what you left out.';
 const MARKER_FAILED = 'Crosscheck could not verify the recovery lock. All permissions were turned off. Save again before closing Obsidian or older permissions may return after restart.';
 const LOST = 'Crosscheck lost track of a rename or of something you took away, so notes are off. Before you turn them on again, check your permissions, your exclusions and what you left out in each chat.';
+export const LOST_PROBLEM = 'Crosscheck could not keep track of what you took away, so no AI gets notes and nothing from before is offered. Save again, then choose from the start and check your exclusions.';
+/** In the recovery lock, in place of what may be offered again: the record is not to be trusted. */
+const LOST_MARK = '0'.repeat(64);
 /** A rename that may not be in the file yet: the old path and the new one. */
 export type Move = [from: string, to: string];
 /** What a change takes away. It can only narrow what is in the file. */
 export interface Taken {
   scope?: 'off' | 'folders'; folders?: string[]; excluded?: string[]; removed?: Record<string, string[]>;
   chats?: false; leftOut?: true; off?: string[]; unmark?: string[];
+  /** After a lost record: no AI but these. */
+  only?: string[];
+  /** Paths he put back, which an earlier rename would otherwise take away again. */
+  lifted?: Paths;
 }
+/** What the user gave back, to be taken out of the record once it is saved. */
+interface Lift extends Paths { scope?: 'folders' | 'whole'; folders: string[]; chats?: true; leftOut?: false; ais: string[]; marks: string[] }
+interface Paths { excluded?: string[]; removed?: Record<string, string[]> }
 export type Kept = Move | Taken;
 const STALE = 'Your saved choices or recovery lock changed. No AI gets notes here. Restart Obsidian and check your choices before saving again.';
 
@@ -128,9 +138,12 @@ export class NoteRules {
   private denied = new Set<string>();
   private written?: string;
   private expectedMarker?: string;
-  /** The recorded entries that the choices held here already follow, so a write of them settles these. */
-  private followed = new Set<string>();
-  private followsLost = false;
+  /** The record could not be written or read. Nothing from before is offered, and only a full save starts a new one. */
+  private lost = false;
+  /** What could not be written to the record. It still counts in this window. */
+  private unrecorded: Kept[] = [];
+  /** What he gave back in a change that is not saved yet. */
+  private lifting?: Lift;
   /** The record as this window knows it. What another window adds to it makes this one stale. */
   private keptSeen = '';
   recoveryWarning = '';
@@ -155,8 +168,9 @@ export class NoteRules {
     this.pins.clear();
     this.expectedMarker = undefined;
     this.recoveryWarning = '';
-    this.followed.clear();
-    this.followsLost = false;
+    this.lost = false;
+    this.unrecorded = [];
+    this.lifting = undefined;
     try {
       const folder = this.host.folder(false), value = folder ? readChoices(folder) : undefined;
       this.written = value === undefined ? undefined : digest(JSON.stringify(value));
@@ -169,8 +183,8 @@ export class NoteRules {
       if (value !== undefined || this.saved.cleared) this.host.existed?.set(true);
       this.keptSeen = this.keptNow();
       const kept = this.readKept();
-      if (kept !== 'lost') for (const it of kept) { this.saved = follow(this.saved, it); this.followed.add(JSON.stringify(it)); }
       const marker = this.host.unsaved?.get();
+      this.lost = kept === 'lost' || (Array.isArray(marker) && marker.includes(LOST_MARK));
       if (marker) {
         this.wanted = this.saved;
         this.saved = closed(this.saved);
@@ -182,16 +196,7 @@ export class NoteRules {
           if (Array.isArray(marker) && marker.length !== this.pins.size) this.rememberPending();
         } catch { this.pins.clear(); this.wanted.ais = {}; this.recoveryWarning = MARKER_FAILED; }
       }
-      if (kept === 'lost') {
-        // What was taken away or moved is not known. Save again must not turn anything on by itself.
-        this.wanted = { ...this.wanted ?? this.saved, scope: 'off', folders: [], chats: false, ais: {} };
-        this.saved = closed(this.saved);
-        this.problem = UNSAVED_BEFORE;
-        this.pins.clear();
-        this.followsLost = true;
-        this.recoveryWarning = LOST;
-        this.rememberPending();
-      }
+      if (this.lost) this.lose(LOST);
     } catch (error) {
       this.saved = this.wanted = undefined;
       this.problem = error instanceof Error && error.message === UNREADABLE ? UNREADABLE : INACCESSIBLE;
@@ -225,6 +230,37 @@ export class NoteRules {
     this.host.unsaved?.set(false);
     this.load();
   }
+  /**
+   * The one rule: what counts is what the file holds, less everything in the record. Every decision
+   * about access reads it from here. Only a saved change that gives an item back takes it out.
+   */
+  private less(choices: Saved, lifting?: Lift): Saved {
+    let kept = this.readKept();
+    const lost = this.lost || kept === 'lost';
+    if (kept === 'lost') kept = [];
+    else if (lifting && !lost) kept = lift(kept, lifting);
+    let next = lost ? { ...closed(choices), leftOut: true, always: [] } : choices;
+    for (const it of [...kept, ...this.unrecorded]) {
+      if (Array.isArray(it)) next = followMove(next, it);
+      else next = it.lifted ? putBack(next, it.lifted, choices) : takeAway(next, it);
+    }
+    return next;
+  }
+  private get live() { return this.saved && this.less(this.saved); }
+  /** Lock without offering anything from before: he chooses again, starting from off. */
+  private lose(warning: string) {
+    this.lost = true;
+    this.recoveryWarning = warning;
+    // Also where this window cannot read the choices at all: the lock is what the next start sees.
+    if (!this.saved) { this.rememberPending(); return; }
+    this.wanted = closed(this.wanted ?? this.saved);
+    this.saved = closed(this.saved);
+    this.pins.clear();
+    this.lifting = undefined;
+    if (this.problem !== STALE) this.problem = LOST_PROBLEM;
+    this.rememberPending();
+  }
+
   /** The name of the file that was cleared, or nothing. */
   get cleared() { return this.shown.cleared ?? ''; }
 
@@ -264,7 +300,7 @@ export class NoteRules {
   private rememberPending(retrying = false) {
     // Before the final write, leave an empty lock. Even a crash or a failure
     // clearing it cannot revive a grant from the newly written file.
-    const pins = retrying ? [] : [...this.pins.values()];
+    const pins = this.lost ? [LOST_MARK] : retrying ? [] : [...this.pins.values()];
     try {
       this.host.unsaved?.set(true, pins);
       this.expectedMarker = this.markerVersion();
@@ -300,8 +336,8 @@ export class NoteRules {
   /** Only once provider configuration has been fully loaded. */
   reconcileProviders() {
     if (!this.saved || this.wanted) return;
-    const ids = Object.keys(this.saved.ais);
-    if (ids.filter(ai => !(ai === CHAT && this.host.checkingChat?.()) && !this.allowed(ai)).length) this.save({ ais: { ...this.saved.ais } });
+    const { ais } = this.live!;
+    if (Object.keys(ais).filter(ai => !(ai === CHAT && this.host.checkingChat?.()) && !this.allowed(ai)).length) this.save({ ais: { ...ais } });
   }
   checkPending(persist = true) {
     if (!this.wanted) return;
@@ -318,9 +354,12 @@ export class NoteRules {
     // Written down first: however this is refused or fails, it must still hold after a restart.
     // A window that is out of date cannot tell what there is to take from, so it records as if there were everything.
     const current = () => !!this.saved && !this.saved.cleared && (this.wanted ? this.currentRecovery() : this.currentDisk());
-    const takes = protects ? undefined : taken ?? takenBy(current() ? this.shown : WIDEST, change);
-    const recorded = !takes || !!taken || this.record(takes);
-    const { saved, wanted } = this;
+    const before = this.saved ? this.shown : NONE;
+    const takes = protects ? undefined : taken ?? takenBy(current() ? before : WIDEST, change);
+    if (takes && !taken) this.record(takes);
+    // A followed rename and a change of where an AI's text goes are not his words, so they give nothing back.
+    const given = protects ? undefined : givenBy(before, change);
+    const { wanted } = this, saved = this.live;
     if (!saved) throw new Error(this.problem || UNREADABLE);
     // A later, unrelated save also writes the pending exclusions. While pending,
     // access is already closed. Ordinary revocations need no finder to take effect.
@@ -336,12 +375,13 @@ export class NoteRules {
     if (!wanted && !this.currentDisk()) throw this.refused(narrows);
     this.checkPending(false);
     if (granting) this.denied.delete(granting);
-    const next = { ...wanted ?? saved, ...change }, counts = !!wanted || Object.keys(change).some(it => !UNCOUNTED.includes(it));
+    const lifting = given ? joined(this.lifting, given) : this.lifting;
+    const next = { ...wanted ? this.less(wanted, lifting) : saved, ...change }, counts = !!wanted || Object.keys(change).some(it => !UNCOUNTED.includes(it));
     // A stale window can save an unrelated choice without ever asking allowed().
     // Never copy its old grant back over a revocation in the other window.
     if (granting !== CHAT && Object.hasOwn(next.ais, CHAT) && !this.host.checkingChat?.() && !this.matches(next, CHAT)) this.denied.add(CHAT);
     // From here it is part of what will be written, now or with Save again.
-    if (takes) { this.followed.add(JSON.stringify(takes)); if (!recorded) this.followsLost = true; }
+    this.lifting = lifting;
     if (this.denied.size) next.ais = Object.fromEntries(Object.entries(next.ais).filter(([ai]) => !this.denied.has(ai)));
     if (wanted) {
       if (change.ais) this.pin(next);
@@ -362,7 +402,6 @@ export class NoteRules {
       if (wanted ? !this.currentRecovery() : !this.currentDisk()) throw stale;
       saveFile(file(folder), next);
       this.written = digest(JSON.stringify(next));
-      this.settleKept(next);
       // Preserve edits (including renamed paths) without authorizing the stale permissions.
       if (wanted && !retry) {
         this.wanted = next;
@@ -370,6 +409,8 @@ export class NoteRules {
         return;
       }
       if (wanted) {
+        // A new record has to be there before the lock goes.
+        if (this.lost) this.restart();
         try { this.host.unsaved?.set(false); }
         catch {
           this.pins.clear();
@@ -380,6 +421,7 @@ export class NoteRules {
       }
       this.saved = next;
       this.wanted = undefined;
+      this.settle();
       this.pins.clear();
       this.recoveryWarning = '';
       this.problem = '';
@@ -395,7 +437,6 @@ export class NoteRules {
       this.saved = closed(this.saved);
       this.problem = UNSAVED;
       this.rememberPending();
-      if (!recorded) this.recoveryWarning = NOT_RECORDED;
       // The real error could hold a path.
       throw new Error(UNSAVED);
     } finally {
@@ -404,24 +445,15 @@ export class NoteRules {
     }
   }
 
-  /** What another window recorded since counts here at once. This window stays out of date and writes nothing. */
-  private absorb() {
-    if (!this.saved || this.keptNow() === this.keptSeen) return;
-    const kept = this.readKept();
-    if (kept === 'lost') { this.saved = closed(this.saved); return; }
-    for (const it of kept) {
-      this.saved = follow(this.saved, it);
-      if (this.wanted) this.wanted = follow(this.wanted, it);
-    }
-  }
-
   /** What he chose, also if it could not be saved and does not count. */
-  private get shown() { this.absorb(); return this.wanted ?? this.saved ?? NONE; }
+  private get shown() { return this.less(this.wanted ?? this.saved ?? NONE, this.lifting); }
   get choice(): Choice { const { scope, folders, excluded, chats, leftOut } = this.shown; return structuredClone({ scope, folders, excluded, chats, leftOut }); }
   saveAgain(shown?: readonly string[]) {
-    if (this.wanted) this.save({}, shown ?? Object.keys(this.wanted.ais));
+    if (this.wanted) this.save({}, shown ?? Object.keys(this.shown.ais));
   }
   acknowledgeNone() { if (this.cleared && !this.shown.excluded.length) this.save({ cleared: undefined }); }
+  /** The same question, where exclusions were kept from before: they stay, and nothing else changes. */
+  keepExclusions() { if (this.cleared && this.shown.excluded.length) this.save({ cleared: undefined }); }
   choose(change: Partial<Choice>) {
     if (this.cleared && !change.excluded?.length && (change.scope === 'whole' || change.scope === 'folders')) {
       throw new Error('Add your exclusions first, or confirm that you have none.');
@@ -429,13 +461,13 @@ export class NoteRules {
     this.save(change.excluded?.length ? { ...change, cleared: undefined } : change);
   }
 
-  setupGrant(ai: string) { return this.saved?.ais[ai] === setupPrint(ai); }
+  setupGrant(ai: string) { return this.live?.ais[ai] === setupPrint(ai); }
 
   /** Empty switches alone do not establish freshness: an explicit "off"
    * also leaves no entry. Never offer to fill in an existing file. */
   unconfigured() {
     try {
-      if (!this.saved || this.written !== undefined || this.denied.size || this.saved.cleared || this.saved.scope
+      if (!this.saved || this.keptNow() !== 'null' || this.written !== undefined || this.denied.size || this.saved.cleared || this.saved.scope
         || !this.host.unsaved || !this.host.existed || !this.host.checkQuestions || !this.host.questionsExist
         || this.host.existed.get() !== false || this.host.questionsExist() !== false || !this.currentDisk()) return false;
       const folder = this.host.folder(false);
@@ -469,10 +501,10 @@ export class NoteRules {
 
   /** Nothing is open until an AI is allowed. Fails if what is excluded cannot be told. */
   bounds() {
-    this.absorb();
-    if (!this.saved) throw new Error(this.problem || UNREADABLE);
-    if (!this.wanted && !this.currentDisk()) return { whole: false, folders: [], excluded: [...this.saved.excluded], chats: false };
-    const { folders, excluded, chats, ais } = this.saved, scope = Object.keys(ais).some(ai => this.allowed(ai)) ? this.saved.scope : 'off';
+    const saved = this.live;
+    if (!saved) throw new Error(this.problem || UNREADABLE);
+    if (!this.wanted && !this.currentDisk()) return { whole: false, folders: [], excluded: [...saved.excluded], chats: false };
+    const { folders, excluded, chats, ais } = saved, scope = Object.keys(ais).some(ai => this.allowed(ai)) ? saved.scope : 'off';
     return structuredClone({ whole: scope === 'whole', folders: scope === 'folders' ? folders : [], excluded, chats });
   }
 
@@ -529,18 +561,19 @@ export class NoteRules {
     } catch { return false; }
   }
   allowed(ai: string) {
-    if (!this.saved || !Object.hasOwn(this.saved.ais, ai) || !this.currentDisk()) return false;
+    const saved = this.live;
+    if (!saved || !Object.hasOwn(saved.ais, ai) || !this.currentDisk()) return false;
     if (ai === CHAT && this.host.checkingChat?.()) return false;
-    if (!this.matches(this.saved, ai) || (this.host.pendingIdentity && !this.identity(ai))) this.denied.add(ai);
+    if (!this.matches(saved, ai) || (this.host.pendingIdentity && !this.identity(ai))) this.denied.add(ai);
     return !this.denied.has(ai);
   }
   /** Settings preview only. Pending choices never authorize a read or send. */
-  pendingChoice(ai: string) { if (this.pins.has(ai)) this.checkPending(false); return this.matches(this.wanted, ai); }
+  pendingChoice(ai: string) { if (this.pins.has(ai)) this.checkPending(false); return !!this.wanted && this.matches(this.shown, ai); }
 
   allow(ai: string, on: boolean) {
     // Also when this copy does not know of the permission: another window may have given it.
     const taken: Taken | undefined = on ? undefined : { off: [ai] };
-    const recorded = !taken || this.record(taken);
+    if (taken) this.record(taken);
     if (this.saved && !this.wanted && !this.currentDisk()) throw this.refused(!on);
     if (ai === CHAT) {
       if (on) throw new Error(NOT_GRANTED);
@@ -556,7 +589,6 @@ export class NoteRules {
       if (this.host.pendingIdentity && !this.identity(ai)) throw new Error('This AI cannot get notes.');
       ais[ai] = digest(target);
     }
-    if (!recorded) this.followsLost = true;
     this.save({ ais }, undefined, on ? ai : undefined, false, taken);
   }
 
@@ -572,7 +604,7 @@ export class NoteRules {
       if (chatConsent.read() !== nonce) throw new Error();
     } catch { throw new Error(NOT_GRANTED); }
     const print = digest(JSON.stringify(['chat-notes-v1', target, nonce]));
-    try { this.save({ ais: { ...this.saved.ais, [CHAT]: print } }, undefined, CHAT); }
+    try { this.save({ ais: { ...this.live!.ais, [CHAT]: print } }, undefined, CHAT); }
     catch (error) {
       this.denied.add(CHAT);
       try { if (chatConsent.read() === nonce) chatConsent.write(null); } catch { /* No matching grant. */ }
@@ -589,7 +621,7 @@ export class NoteRules {
   unmark(path: string) {
     // Also when this copy does not know of the mark: another window may have set it.
     const taken: Taken = { unmark: [path] };
-    if (!this.record(taken)) this.followsLost = true;
+    this.record(taken);
     this.save({ always: this.always().filter(note => note.path !== path) }, undefined, undefined, false, taken);
   }
 
@@ -621,26 +653,47 @@ export class NoteRules {
       if (JSON.stringify(moves.read() ?? null) !== JSON.stringify(value)) throw new Error();
     } finally { if (seen) this.keptSeen = this.keptNow(); }
   }
+  /** Written before anything can refuse the change. If it cannot be, or cannot be checked, everything locks. */
   private record(it: Kept) {
-    const all = this.readKept();
+    // Taking something away again also ends an unsaved wish to have it back.
+    if (!Array.isArray(it) && this.lifting) this.lifting = without(this.lifting, it);
     try {
-      if (all === 'lost') throw new Error();
-      this.writeKept([...all, it]);
+      this.update(all => { if (all === 'lost') throw new Error(); return [...all, it]; });
       return true;
     } catch {
-      try { this.writeKept('lost'); } catch { /* The caller warns. */ }
+      this.unrecorded.push(it);
+      try { this.writeKept('lost'); } catch { /* The lock still says so. */ }
+      this.lose(NOT_RECORDED);
       return false;
     }
   }
-  /** After the file was written. A failure here only means the entries are applied once more.
-   * A file that stands in for a lost one does not settle them: the old file may return without them. */
-  private settleKept(written: Saved) {
-    if (written.cleared) return;
+  /** Read just before writing, so that no entry of another window is written over. */
+  private update(change: (all: Kept[] | 'lost') => Kept[]) {
+    const all = this.readKept(), next = change(all);
+    if (JSON.stringify(next) !== JSON.stringify(all)) this.writeKept(next.length ? next : null);
+  }
+  /** In place of a lost record: everything off until he gives it back. */
+  private restart() {
+    this.update(all => [{ scope: 'off', chats: false, only: [] }, ...all === 'lost' ? [] : all, ...this.unrecorded]);
+    this.unrecorded = [];
+    this.lost = false;
+  }
+  /** After a full save: only what he gave back leaves the record. A failure here leaves it taken away. */
+  private settle() {
+    const { lifting } = this;
+    this.lifting = undefined;
+    if (!lifting) return;
+    try { this.update(all => { if (all === 'lost') throw new Error(); return lift(all, lifting); }); } catch { /* Kept. */ }
+  }
+
+  /** Only a rename that changed nothing he saved. */
+  private unrecord(move: Move) {
     try {
-      const all = this.readKept();
-      if (all === 'lost') { if (this.followsLost) this.writeKept(null); return; }
-      const rest = all.filter(it => !this.followed.has(JSON.stringify(it)));
-      if (rest.length !== all.length) this.writeKept(rest.length ? rest : null);
+      this.update(all => {
+        if (all === 'lost') throw new Error();
+        const at = all.map(it => JSON.stringify(it)).lastIndexOf(JSON.stringify(move));
+        return all.filter((_, i) => i !== at);
+      });
     } catch { /* Kept. */ }
   }
 
@@ -654,25 +707,18 @@ export class NoteRules {
     // Choices started in place of a lost or damaged file cannot tell what that file named.
     const healthy = !!this.saved && !this.wanted && !this.saved.cleared && this.currentDisk();
     // An exclusion that moved is for the finder to ask about, but if the file cannot be written now, it has to be recorded.
-    const excludes = healthy && follow(this.saved!, move).excluded.length > this.saved!.excluded.length;
+    const excludes = healthy && followMove(this.saved!, move).excluded.length > this.saved!.excluded.length;
     // Choices that cannot be told may name it. Without any choices ever, there is nothing to keep.
     if (healthy ? !listed && !excludes : this.host.existed?.get() === false) return;
     const removed: Record<string, string[]> = {};
     for (const [chat, paths] of all) removed[to(chat) ?? chat] = [...new Set([...removed[to(chat) ?? chat] ?? [], ...paths.map(path => to(path) ?? path)])];
     const recorded = this.record(move);
-    if (!recorded) this.followsLost = true;
-    const keep = () => {
-      if (!this.saved) return;
-      this.followed.add(JSON.stringify(move));
-      this.saved = follow(this.saved, move);
-      if (this.wanted) this.wanted = follow(this.wanted, move);
-    };
-    if (healthy) this.followed.add(JSON.stringify(move)); else keep();
     if (!listed && !healthy) { this.touch(); return; }
-    try { this.save(listed ? { removed } : {}, undefined, undefined, true); }
-    catch (error) {
-      // A pending save must carry it. Otherwise the file is unchanged, and the record holds it for the next start.
-      if (this.wanted) keep(); else if (healthy) this.followed.delete(JSON.stringify(move));
+    try {
+      this.save(listed ? { removed } : {}, undefined, undefined, true);
+      // An exclusion alone moved and the choices are current and saved: the finder asks about it.
+      if (healthy && !listed && recorded) this.unrecord(move);
+    } catch (error) {
       if (!recorded) this.recoveryWarning = `Crosscheck could not record that "${before}" is now "${after}". Check that it is still left out or excluded before you turn notes on again.`;
       this.touch();
       throw error;
@@ -683,12 +729,7 @@ export class NoteRules {
 /** Where a path is after a rename of it or of a folder above it, if it moved. */
 const movedPath = (path: string, [from, to]: Move) => path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : undefined;
 
-/** Applies one recorded entry. It only narrows, so doing it again is harmless. */
-function follow(choices: Saved, it: Kept): Saved {
-  return Array.isArray(it) ? followMove(choices, it) : takeAway(choices, it);
-}
-
-function takeAway(choices: Saved, { scope, folders, excluded = [], removed = {}, chats, leftOut, off = [], unmark = [] }: Taken): Saved {
+function takeAway(choices: Saved, { scope, folders, excluded = [], removed = {}, chats, leftOut, off = [], unmark = [], only }: Taken): Saved {
   const next = { ...choices };
   if (scope === 'off' && next.scope) next.scope = 'off';
   if (scope === 'folders' && next.scope === 'whole') { next.scope = 'folders'; next.folders = folders ?? []; }
@@ -698,9 +739,73 @@ function takeAway(choices: Saved, { scope, folders, excluded = [], removed = {},
   for (const [chat, paths] of Object.entries(removed)) next.removed[chat] = [...new Set([...next.removed[chat] ?? [], ...paths])];
   if (chats === false) next.chats = false;
   if (leftOut) next.leftOut = true;
-  next.ais = Object.fromEntries(Object.entries(next.ais).filter(([ai]) => !off.includes(ai)));
+  next.ais = Object.fromEntries(Object.entries(next.ais).filter(([ai]) => !off.includes(ai) && (only?.includes(ai) ?? true)));
   next.always = next.always.filter(note => !unmark.includes(note.path));
   return next;
+}
+
+/** Takes back what a rename or an entry took away, never what the file itself says. */
+function putBack(choices: Saved, { excluded = [], removed = {} }: Paths, file: Saved): Saved {
+  return { ...choices,
+    excluded: choices.excluded.filter(it => file.excluded.includes(it) || !excluded.includes(it)),
+    removed: Object.fromEntries(Object.entries(choices.removed).map(([chat, paths]) =>
+      [chat, paths.filter(path => file.removed[chat]?.includes(path) || !removed[chat]?.includes(path))])) };
+}
+
+const NOTHING: Lift = { folders: [], excluded: [], removed: {}, ais: [], marks: [] };
+const union = (a: string[] = [], b: string[] = []) => [...new Set([...a, ...b])];
+const minus = (a: string[] = [], b: string[] = []) => a.filter(it => !b.includes(it));
+const perChat = (a: Record<string, string[]> = {}, b: Record<string, string[]> = {}, join: (a?: string[], b?: string[]) => string[]) =>
+  Object.fromEntries(union(Object.keys(a), Object.keys(b)).map(chat => [chat, join(a[chat], b[chat])]).filter(([, paths]) => paths!.length));
+
+/** The part of a change that gives him something back, as he saw it. */
+function givenBy(now: Saved, change: Partial<Saved>): Lift | undefined {
+  const { scope, folders, excluded, removed, chats, leftOut, ais, always } = change;
+  const given: Lift = {
+    scope: scope && RANK[scope] > RANK[now.scope] ? scope as 'folders' | 'whole' : undefined,
+    folders: minus(folders, now.folders),
+    excluded: excluded ? minus(now.excluded, excluded) : [],
+    removed: removed ? perChat(now.removed, removed, minus) : {},
+    chats: chats && !now.chats ? true : undefined,
+    leftOut: leftOut === false && now.leftOut ? false : undefined,
+    ais: Object.entries(ais ?? {}).filter(([ai, print]) => now.ais[ai] !== print).map(([ai]) => ai),
+    marks: minus(always?.map(note => note.path), now.always.map(note => note.path)),
+  };
+  return given.scope || given.chats || given.leftOut === false || Object.keys(given.removed!).length
+    || [given.folders, given.excluded!, given.ais, given.marks].some(list => list.length) ? given : undefined;
+}
+const joined = (a = NOTHING, b: Lift): Lift => ({
+  scope: b.scope ?? a.scope, chats: a.chats ?? b.chats, leftOut: a.leftOut ?? b.leftOut,
+  folders: union(a.folders, b.folders), excluded: union(a.excluded, b.excluded), removed: perChat(a.removed, b.removed, union),
+  ais: union(a.ais, b.ais), marks: union(a.marks, b.marks),
+});
+const without = (a: Lift, t: Taken): Lift => ({
+  scope: t.scope ? undefined : a.scope, chats: t.chats === false ? undefined : a.chats, leftOut: t.leftOut ? undefined : a.leftOut,
+  folders: t.folders ? a.folders.filter(it => t.folders!.includes(it)) : a.folders,
+  excluded: minus(a.excluded, t.excluded), removed: perChat(a.removed, t.removed, minus),
+  ais: minus(a.ais, t.off), marks: minus(a.marks, t.unmark),
+});
+
+/** The record without what he gave back. Paths are also noted, as an earlier rename may still lead to them. */
+function lift(kept: Kept[], given: Lift): Kept[] {
+  const next = kept.flatMap((it): Kept[] => {
+    if (Array.isArray(it) || it.lifted) return [it];
+    const t: Taken = { ...it };
+    if (given.scope === 'whole' || (given.scope && t.scope === 'off')) delete t.scope;
+    if (t.folders) t.folders = union(t.folders, given.folders);
+    if (t.excluded) t.excluded = minus(t.excluded, given.excluded);
+    if (t.removed) t.removed = perChat(t.removed, given.removed, minus);
+    if (given.chats) delete t.chats;
+    if (given.leftOut === false) delete t.leftOut;
+    if (t.off) t.off = minus(t.off, given.ais);
+    if (t.only) t.only = union(t.only, given.ais);
+    if (t.unmark) t.unmark = minus(t.unmark, given.marks);
+    const empty = Object.values(t).every(value => Array.isArray(value) ? !value.length : typeof value === 'object' && !Object.keys(value).length);
+    return empty && !t.only && !t.folders ? [] : [t];
+  });
+  const paths: Paths = { excluded: given.excluded, removed: given.removed };
+  const moved = kept.some(Array.isArray) && (!!paths.excluded!.length || !!Object.keys(paths.removed!).length);
+  return moved ? [...next, { lifted: paths }] : next;
 }
 
 /** What could be wider than any choice, for a change while the choices cannot be told. */
@@ -710,9 +815,9 @@ const RANK = { '': 0, off: 0, folders: 1, whole: 2 };
 function takenBy(now: Saved, change: Partial<Saved>): Taken | undefined {
   const taken: Taken = {}, added = (before: string[], after: string[]) => after.filter(it => !before.includes(it));
   const { scope, folders, excluded, removed, chats, leftOut, ais, always } = change;
-  if (scope !== undefined && RANK[scope] < RANK[now.scope]) {
-    if (scope === 'folders') { taken.scope = scope; taken.folders = folders ?? now.folders; } else taken.scope = 'off';
-  }
+  // Picking less than the whole vault is recorded even where less is all there is now: an older file may return.
+  if (scope === 'folders') { taken.scope = scope; taken.folders = folders ?? now.folders; }
+  else if (scope === 'off') taken.scope = scope;
   if (folders && now === WIDEST) { taken.scope ??= 'folders'; taken.folders = folders; }
   else if (folders && added(folders, now.folders).length) taken.folders = folders;
   if (excluded && added(now.excluded, excluded).length) taken.excluded = added(now.excluded, excluded);
@@ -814,10 +919,11 @@ const record = (value: unknown): value is Record<string, unknown> => !!value && 
 function isKept(it: unknown): it is Kept {
   if (Array.isArray(it)) return it.length === 2 && strings(it);
   if (!record(it)) return false;
-  const { scope, folders, excluded, removed, chats, leftOut, off, unmark } = it;
-  return [undefined, 'off', 'folders'].includes(scope as string) && [folders, excluded, off, unmark].every(list => list === undefined || strings(list))
+  const { scope, folders, excluded, removed, chats, leftOut, off, unmark, only, lifted } = it;
+  return [undefined, 'off', 'folders'].includes(scope as string) && [folders, excluded, off, unmark, only].every(list => list === undefined || strings(list))
     && (removed === undefined || record(removed) && Object.values(removed).every(strings))
-    && [undefined, false].includes(chats as boolean) && [undefined, true].includes(leftOut as boolean);
+    && [undefined, false].includes(chats as boolean) && [undefined, true].includes(leftOut as boolean)
+    && (lifted === undefined || record(lifted) && isKept(lifted));
 }
 
 /** Everything has to be right. Half a list of exclusions would be worse than none. */

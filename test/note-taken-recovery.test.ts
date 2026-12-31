@@ -32,7 +32,7 @@ function setup(from: 'whole' | 'folders' = 'whole') {
 interface Case { from?: 'folders'; take: (rules: NoteRules) => void; holds: (rules: NoteRules) => void }
 const cases: Record<string, Case> = {
   'an added exclusion': { take: r => r.choose({ excluded: ['Private/'] }), holds: r => assert.ok(r.choice.excluded.includes('Private/')) },
-  'an added left-out note': { take: r => r.setRemoved('Chat.md', ['A.md', 'B.md']), holds: r => assert.ok(r.removed('Chat.md').includes('B.md')) },
+  'an added left-out note': { take: r => r.setRemoved('Chat.md', ['A.md', 'Z.md']), holds: r => assert.ok(r.removed('Chat.md').includes('Z.md')) },
   'an AI switched off': { take: r => r.allow('codex', false), holds: r => assert.equal(r.allowed('codex'), false) },
   'notes switched off': { take: r => r.choose({ scope: 'off' }), holds: r => assert.equal(r.choice.scope, 'off') },
   'a narrower scope': { take: r => r.choose({ scope: 'folders', folders: ['One'] }), holds: r => { assert.notEqual(r.choice.scope, 'whole'); assert.ok(r.choice.folders.every(it => it === 'One')); } },
@@ -60,10 +60,9 @@ for (const failure of failures) for (const [what, it] of Object.entries(cases)) 
     it.holds(later);
     later.saveAgain();
     it.holds(later);
-    // Any later save writes it, after which the record is settled.
+    // A later save of something else does not take it out of the record.
     later.setRemoved('Other.md', ['C.md']);
     it.holds(later);
-    assert.equal(state.moves, null);
     it.holds(open());
   });
 }

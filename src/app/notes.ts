@@ -182,6 +182,7 @@ export class VaultNotes implements Notes {
   retryLoad() { return attempt(() => this.rules.retryLoad()); }
   saveAgain(shown?: readonly string[]) { return attempt(() => this.rules.saveAgain(shown)); }
   acknowledgeNone() { return attempt(() => this.rules.acknowledgeNone()); }
+  keepExclusions() { return attempt(() => this.rules.keepExclusions()); }
 
   confirm({ entry, print }: Question) { return this.ends(shared => shared.confirm(entry, print)); }
 

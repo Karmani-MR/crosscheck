@@ -83,11 +83,12 @@ for (const [what, it] of Object.entries(cases)) test(`${what} is still kept out 
   holds(open(), it);
 });
 
-test('a saved rename leaves no record and takes the old path away', () => {
+test('a saved rename keeps both names out, and a save does not empty the record', () => {
   const { first, state } = setup();
   first.renamed('Shop/Left.md', 'Shop/Moved.md');
-  assert.deepEqual(first.removed('Chats/Chat.md'), ['Shop/Moved.md']);
-  assert.equal(state.moves, null);
+  // An older file may come back under the old name, so what was left out stays left out under both.
+  assert.deepEqual(first.removed('Chats/Chat.md'), ['Shop/Moved.md', 'Shop/Left.md']);
+  assert.deepEqual((state.moves as unknown[]).at(-1), ['Shop/Left.md', 'Shop/Moved.md']);
 });
 
 test('another window that saves does not settle a rename that it does not follow', () => {
@@ -113,5 +114,5 @@ test('a rename that cannot be recorded or saved leaves notes off, also after Sav
   later.saveAgain();
   assert.equal(later.choice.scope, 'off');
   assert.equal(later.allowed('codex'), false);
-  assert.equal(state.moves, null);
+  assert.deepEqual(state.moves, [{ scope: 'off', chats: false, only: [] }]);
 });

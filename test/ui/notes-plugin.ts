@@ -63,6 +63,7 @@ class FakeNotes {
   retryLoad() { return attempt(() => this.rules.load()); }
   saveAgain(shown?: readonly string[]) { return attempt(() => this.rules.saveAgain(shown)); }
   acknowledgeNone() { return attempt(() => this.rules.acknowledgeNone()); }
+  keepExclusions() { return attempt(() => this.rules.keepExclusions()); }
 
   private async answer(how: string, question: Question, run: () => void): Promise<Result<boolean>> {
     this.calls.push([how, question]);
