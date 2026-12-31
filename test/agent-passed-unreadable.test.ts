@@ -42,7 +42,9 @@ for (const [name, source] of [['is gone', ''], ['was changed', 'Other words.']])
     t.after(() => { view.unload(); leaf.remove(); });
     const turn = view.containerEl.querySelector('[data-turn="b"]') as any, asked = turn.querySelector('.crosscheck-asked');
     assert.notEqual(asked.style.display, 'none');
-    assert.match(asked.textContent, /A.*B.*The message that was passed on cannot be read\./s);
+    assert.match(asked.querySelector('.crosscheck-asked-by').textContent, /A.*B/s);
+    assert.equal(asked.querySelector('.crosscheck-bubble').style.display, 'none', 'no empty bubble');
+    assert.match(turn.textContent, /The message of A that it was given cannot be read\./);
     assert.doesNotMatch(asked.textContent, /Other words/);
   });
 }

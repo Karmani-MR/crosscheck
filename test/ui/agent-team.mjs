@@ -271,6 +271,20 @@ try {
   await wait(900);
   assert.equal(await source.locator('[data-action="hand-off"]').getAttribute('aria-expanded'), 'false');
 
+  // A handed run whose passed reply can't be read has an empty task: no empty bubble, and the two agents still show.
+  await wait(900);
+  const blank = await page.evaluate(() => {
+    const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view, get = window.team.get, data = window.team.get();
+    const id = data.runs.find(r => r.handoff).id;
+    window.team.get = () => ({ ...data, runs: data.runs.map(r => r.id === id ? { ...r, task: '' } : r) });
+    view.draw();
+    window.team.get = get;
+    const turn = [...view.containerEl.querySelectorAll(`.crosscheck-turn[data-turn="${id}"]`)].find(e => e.checkVisibility());
+    return { bubble: turn.querySelector('.crosscheck-asked .crosscheck-bubble').checkVisibility(), who: turn.querySelector('.crosscheck-asked-by').innerText };
+  });
+  assert.equal(blank.bubble, false, 'an empty "you asked" bubble');
+  assert.match(blank.who, /Trip planner[\s\S]*Reviewer|Reviewer[\s\S]*Writer|Trip planner[\s\S]*Writer/);
+
   // A reply too long to keep whole: the card itself says it is cut.
   answer({ reply: 'Long words. '.repeat(2000), operations: [] });
   await pick('Reviewer');

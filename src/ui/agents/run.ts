@@ -127,8 +127,9 @@ export class RunTurn extends Row<Turn> {
   private drawAsked(run: AgentRun) {
     const passed = run.handoff, view = this.desk.agents.get();
     const source = passed && view.runs.find(r => r.id === passed.run);
-    // A passed reply that can't be read any more leaves the task empty. Who passed it to whom still shows.
+    // A handed run whose passed reply can't be read any more has no words. Who passed to whom still shows.
     this.asked.toggle(!!run.task || !!passed);
+    this.task.toggle(!!run.task);
     this.asked.toggleClass('is-passed', !!passed);
     fill(this.from, [run.agent, source && owner(source), passed?.agent], () => {
       if (passed) {
@@ -139,10 +140,9 @@ export class RunTurn extends Row<Turn> {
       } else this.from.createSpan({ text: 'You to ' + run.agent });
     });
     // After a question, the reply that went along is part of the message too.
-    // An empty task here means what was passed is gone, so nothing may stand in for it.
-    const along = run.task && source?.reply && source.reply !== run.task ? source.reply : '';
+    const along = run.task && source && source.reply && source.reply !== run.task ? source.reply : '';
     fill(this.task, [run.task, along], () => {
-      const whole = along ? run.task + '\n\n' + along : run.task || 'The message that was passed on cannot be read.';
+      const whole = along ? run.task + '\n\n' + along : run.task;
       // In the feed, marks that can't be seen are shown, as in every list of tasks.
       const text = this.task.createDiv({ cls: 'crosscheck-bubble-text', text: this.team ? markedText(whole) : whole });
       if ((run.task + along).length <= LONG) return;

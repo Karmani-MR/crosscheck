@@ -49,7 +49,7 @@ export function earlierChoices(parent: HTMLElement, { earlier, omitted }: Plan, 
   for (const entry of out.filter(e => e.changed)) {
     const run = runs.find(r => r.id === entry.run);
     const row = box.createDiv({ cls: 'crosscheck-history-item', attr: { 'data-omitted': entry.run } });
-    row.createDiv({ text: when(entry.startedAt) + ' · ' + markedText(entry.task) });
+    row.createDiv({ text: when(entry.startedAt) + ' · ' + markedText(entry.task || 'A passed reply') });
     row.createDiv({ cls: 'crosscheck-skipped', text: markedText(entry.message) });
     if (run) {
       describe(row, run);
@@ -63,7 +63,7 @@ export function earlierChoices(parent: HTMLElement, { earlier, omitted }: Plan, 
   for (const entry of included) {
     const run = runs.find(r => r.id === entry.run);
     const row = box.createDiv({ cls: 'crosscheck-history-item', attr: { 'data-earlier': entry.run } });
-    row.createDiv({ text: when(entry.startedAt) + ' · ' + markedText(entry.task) });
+    row.createDiv({ text: when(entry.startedAt) + ' · ' + markedText(entry.task || 'A passed reply') });
     if (run) {
       const record = entry.notes.length ? 'Changes: ' + list(entry.notes.map(markedText))
         : run.noteChanges === 'none' ? 'No notes changed' : 'No record of changes';
@@ -92,7 +92,7 @@ export function earlierChoices(parent: HTMLElement, { earlier, omitted }: Plan, 
   const options = details.createDiv({ cls: 'crosscheck-history-options' });
   for (const run of other) {
     const row = options.createDiv({ cls: 'crosscheck-history-item', attr: { 'data-option': run.id } });
-    row.createDiv({ text: when(run.startedAt) + ' · ' + firstLine(run.task) });
+    row.createDiv({ text: when(run.startedAt) + ' · ' + firstLine(run.task || 'A passed reply') });
     describe(row, run);
     button(row, { cls, text: run.leftOut ? 'Add back' : 'Add', action: 'add-earlier', run: () => choose(run) });
   }
