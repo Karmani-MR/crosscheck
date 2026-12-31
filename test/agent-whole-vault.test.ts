@@ -211,3 +211,16 @@ test('Personal notes require review and one-run addition; a synthetic secret sta
   assert.equal(agents.run(checked).ok, false);
   assert.doesNotMatch(add().text, /guide@example/);
 });
+
+test('An empty list of notes says that Codex is not allowed notes, not that there are none', async t => {
+  const { agents, now, ready } = setup(t);
+  const agent = value(agents.saveAgent({ ...draft, folders: [{ path: '.', whole: true, edit: false, create: false }] }));
+  await ready();
+  assert.equal(agents.notesOff(agent), '');
+  now.allowed = false;
+  now.version++;
+  await ready();
+  assert.deepEqual(agents.notes(agent), []);
+  assert.equal(agents.notesOff(agent), 'Codex isn’t allowed notes. Allow it in Settings, under Notes for AIs.');
+  assert.equal(agents.notesOff('no such agent'), '');
+});

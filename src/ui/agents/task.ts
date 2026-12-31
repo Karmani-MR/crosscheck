@@ -5,6 +5,7 @@ import { notesReading } from '../../app/shared-notes';
 import type { Review } from '../../agent-files';
 import { safePath } from '../../agent-files/permission';
 import { markedText } from '../../hidden';
+import { looksSecret } from '../composer';
 import { button, fill, list, named, plural } from '../dom';
 import { caughtUp } from './caught-up';
 import { ConfirmModal } from '../modals';
@@ -19,7 +20,8 @@ function noteName(row: HTMLElement, path: string) {
   const slash = path.lastIndexOf('/');
   const name = row.createSpan({ cls: 'crosscheck-path' });
   name.createSpan({ text: path.slice(slash + 1).replace(/\.md$/, '') });
-  name.createSpan({ cls: 'crosscheck-faint', text: path.slice(0, slash) });
+  // A note at the top has no slash: -1 would cut the last letter off its name and show that as a folder.
+  name.createSpan({ cls: 'crosscheck-faint', text: slash < 0 ? '' : path.slice(0, slash) });
   return name;
 }
 
@@ -58,6 +60,8 @@ export class TaskPane extends Pane {
   /** The words and notes the last check was made of. */
   private prepared?: string;
   private added: Review[] = [];
+  /** What the last press on Run only warned about. The next press on the same words runs it. */
+  private warned = '';
   private problem = '';
   private timer = 0;
   /** Draws again, and so holds the buttons and asks for a new look at a changed text, as after typing. */
@@ -137,15 +141,17 @@ export class TaskPane extends Pane {
     const info = bar.createDiv({ cls: 'crosscheck-faint' });
     this.where = info.createDiv({ cls: 'crosscheck-fine' });
     this.warning = info.createDiv({ cls: 'crosscheck-fine', text: 'Earlier replies can quote notes you did not choose this time.' });
-    this.start = button(bar, { text: 'Check the text', icon: 'play', cls: 'crosscheck-main', action: 'check-run', run: () => this.run() });
+    this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
     this.start.dataset.run = '';
-    this.exact = new ExactText(box, info, this.start, () => this.desk.hold());
+    this.exact = new ExactText(box, info, this.start, () => this.desk.hold(), () => !!this.desk.help?.store.get().settings.review);
     const size = new ResizeObserver(() => this.exact.resized());
     size.observe(el);
     this.register(() => { size.disconnect(); this.exact.seen.stop(); });
     this.error = box.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
     this.busy = box.createDiv({ cls: 'crosscheck-notice', attr: { role: 'status' } });
     box.append(bar);
+    // In the team box the bar stays at the bottom. What a press on Run has to say goes with it, not behind it.
+    if (this.team) bar.prepend(this.error);
 
     // A note open in another tab can't be used, even if it hasn't changed.
     const { workspace, vault } = this.desk.app, again = () => this.later();
@@ -183,6 +189,8 @@ export class TaskPane extends Pane {
       this.settled(runs);
       this.refresh();
     }
+    // The setting can be turned while this tab is open.
+    this.exact.label();
     this.start.disabled = !!own || full || !this.plan;
     return true;
   }
@@ -287,7 +295,9 @@ export class TaskPane extends Pane {
     if (this.add.getAttribute('aria-expanded') !== 'true') return;
     const all = this.desk.agents.notes(this.id), query = this.search.value.trim().toLowerCase();
     const found = all.filter(path => !draft.notes.includes(path) && path.toLowerCase().includes(query)), shown = found.slice(0, LISTED);
-    fill(this.notes, [shown, found.length, all.length, query], () => {
+    // An empty list can also mean that no note may go at all. Say that, and not that there are none.
+    const off = all.length ? '' : this.desk.agents.notesOff(this.id);
+    fill(this.notes, [shown, found.length, all.length, query, off], () => {
       for (const path of shown) {
         const add = button(this.notes, { text: '', icon: 'plus', cls: 'crosscheck-quiet', run: () => {
           if (!draft.notes.includes(path)) draft.notes.push(path);
@@ -299,7 +309,7 @@ export class TaskPane extends Pane {
         add.dataset.note = path;
         noteName(add, path);
       }
-      if (!shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: !all.length ? 'There are no notes in the folders of this agent.' : query ? 'No other note has this in its name.' : 'All available notes are selected.' });
+      if (!shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: off || (!all.length ? 'There are no notes in the folders of this agent.' : query ? 'No other note has this in its name.' : 'All available notes are selected.') });
       if (found.length > shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: plural(found.length - shown.length, 'more note') + '. Type a name to find them.' });
     });
   }
@@ -456,7 +466,7 @@ export class TaskPane extends Pane {
     }
     const { plan } = this;
     if (!plan) { this.error.setText(this.problem); if (!this.draft.task.trim()) this.task.focus(); return; }
-    if (!this.exact.checked(plan)) return;
+    if (!this.exact.checked(plan) || this.stops(plan)) return;
     const done = this.desk.agents.run(plan);
     this.added = [];
     if (done.ok) {
@@ -477,6 +487,21 @@ export class TaskPane extends Pane {
     this.error.setText(done.message);
     if (this.plan && this.plan.text !== plan.text) this.exact.open();
     this.error.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** As in chat: with review off, one press still stops once for a likely password or characters that do not show. */
+  private stops(plan: Plan) {
+    if (this.desk.help?.store.get().settings.review) return false;
+    const reasons = [looksSecret(this.draft.task) && 'Your task looks like it holds a password or key.',
+      plan.invisible.length && 'The text holds characters that do not show.'].filter(Boolean);
+    const state = JSON.stringify([plan.text, this.draft.task]);
+    if (!reasons.length || this.warned === state) return false;
+    this.warned = state;
+    this.error.setText(`Nothing was run yet. ${reasons.join(' ')} Press Run again to run it.`);
+    // A second press right away is no answer to a sentence that just appeared.
+    this.desk.hold();
+    this.error.scrollIntoView({ block: 'nearest' });
+    return true;
   }
 
   private remove({ name }: AgentView, at: HTMLElement) {

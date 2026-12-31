@@ -47,6 +47,14 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     this.back = button(this.main, { text: 'Agents', icon: 'chevron-left', action: 'back', cls: 'crosscheck-quiet crosscheck-desk-back', run: () => this.go() });
     this.status = root.createDiv({ cls: 'crosscheck-live', attr: { 'aria-live': 'polite' } });
     this.register(this.agents.subscribe(() => this.draw()));
+    const { help } = this;
+    if (help) {
+      let review = help.store.get().settings.review;
+      this.register(help.store.subscribe(() => {
+        const now = help.store.get().settings.review;
+        if (now !== review) { review = now; this.draw(); }
+      }));
+    }
     this.draw();
   }
 

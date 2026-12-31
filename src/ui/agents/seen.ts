@@ -36,12 +36,14 @@ export class Seen {
   private size: ResizeObserver;
   private field?: HTMLElement;
 
-  /** `changed` runs when whether all was seen turns. */
+  /** `changed` runs when whether all was seen turns, or how much was not. */
   constructor(private changed: () => void) {
     this.size = new ResizeObserver(() => this.look());
   }
 
   get done() { return this.all; }
+  /** Lines of the private part that have not been on screen, as far as was last looked. */
+  unread = 0;
 
   /** The box that holds the text now. */
   watch(field: HTMLElement) {
@@ -70,6 +72,7 @@ export class Seen {
     this.text = '';
     this.drawn = '';
     this.lines.clear();
+    this.unread = 0;
     this.set(false);
   }
 
@@ -103,7 +106,9 @@ export class Seen {
         && [left + 1, (left + right) / 2, right - 1].every(x => on(x, top + 1) && on(x, bottom - 1))) this.lines.add(i);
       if (!this.lines.has(i)) first ??= top;
     });
-    this.set(!!rects.length && first === undefined);
+    const unread = rects.length - this.lines.size, moved = unread !== this.unread;
+    this.unread = unread;
+    this.set(!!rects.length && first === undefined, moved);
     return first;
   }
 
@@ -160,8 +165,8 @@ export class Seen {
     }
   }
 
-  private set(all: boolean) {
-    if (this.all === all) return;
+  private set(all: boolean, moved = false) {
+    if (this.all === all && !moved) return;
     this.all = all;
     this.changed();
   }

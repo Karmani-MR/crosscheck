@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { CHANGE_SCHEMA, parseReply, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl, type Review } from '../agent-files';
 import { covers, fold, folderOf, joinPath, TOP } from '../agent-files/guard';
-import { notSent, safePath, vaultProblem } from '../agent-files/permission';
+import { noNotes, notSent, safePath, vaultProblem } from '../agent-files/permission';
 import { expectedFor } from '../agent-files/send-check';
 import { countHidden, hiddenCharacters } from '../hidden';
 import { codex } from '../providers/codex';
@@ -103,6 +103,8 @@ export class AgentRuns implements Agents {
   private drafting?: AbortController;
   private problem = '';
   private logProblem = '';
+  /** The text each run sent, to look back at until Obsidian closes. It holds notes, so it is never written to a file. */
+  private texts = new Map<string, string>();
   private listeners = new Set<() => void>();
   private view!: AgentsView;
 
@@ -187,6 +189,13 @@ export class AgentRuns implements Agents {
     if (!agent.grants.some(g => g.scope === 'vault')) return notes.filter(path => agent.grants.some(g => path.startsWith(`${g.path}/`))).sort();
     return this.gate?.listable(agent.grants, notes, agent.model).sort() ?? [];
   }
+
+  notesOff(id: string) {
+    const agent = this.agent(id), any = this.around.tree().notes[0];
+    return agent && any !== undefined ? noNotes(this.gate?.refusal(agent.grants, any, agent.model) ?? '') : '';
+  }
+
+  sentText(run: string) { return this.texts.get(run) ?? ''; }
 
   saveAgent(draft: AgentDraft, id?: string): Result<string> {
     const { gate } = this, before = id === undefined ? undefined : this.agent(id);
@@ -554,6 +563,7 @@ export class AgentRuns implements Agents {
       timeoutSeconds: RUN_SECONDS, signal: control.signal,
       stillAllowed: () => {
         const problem = firstRefusal(this.lastChecks(job, gate, watched, gone, run), changedSince(job));
+        if (!problem) this.texts.set(run.id, text);
         return problem && `${NOT_SENT} ${problem}`;
       },
       onEvent: event => {

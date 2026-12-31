@@ -978,7 +978,7 @@ export class Composer extends Component {
 }
 
 /** Something in what he typed that should not leave by accident. */
-const looksSecret = (text: string) => hideKeys(text).keys > 0 || warnings('', text).details.includes('possible password');
+export const looksSecret = (text: string) => hideKeys(text).keys > 0 || warnings('', text).details.includes('possible password');
 
 /** For the text as the user edited it, or for the one that was built. */
 function hiddenIn(packet?: Packet, edited?: string) {

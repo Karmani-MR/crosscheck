@@ -229,9 +229,10 @@ export class Overview extends Pane {
 
     const held = view.runs.reduce((n, r) => n + (live(r) ? 0 : r.changes.filter(c => c.state === 'held').length), 0);
     const waits = held + handoffs.length;
-    const finished = view.runs.filter(r => !live(r) && !r.changes.some(c => c.state === 'held')).length;
-    fill(this.counts, [waits, working.length, finished], () => {
-      const tally: [Badge, number, string][] = [['needs', waits, waits === 1 ? 'needs you' : 'need you'], ['working', working.length, 'running'], ['done', finished, 'finished']];
+    const finished = view.runs.filter(r => r.state === 'done' && !r.changes.some(c => c.state === 'held')).length;
+    const failed = view.runs.filter(r => r.state === 'failed' || r.state === 'interrupted').length;
+    fill(this.counts, [waits, working.length, finished, failed], () => {
+      const tally: [Badge, number, string][] = [['needs', waits, waits === 1 ? 'needs you' : 'need you'], ['working', working.length, 'running'], ['done', finished, 'finished'], ['failed', failed, 'failed']];
       for (const [state, n, words] of tally) {
         if (!n) continue;
         const text = n + ' ' + words;

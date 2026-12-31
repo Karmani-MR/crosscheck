@@ -17,6 +17,10 @@ export interface Agents {
   folders(refused?: (path: string, reason: string) => void): string[];
   /** Notes in the folders this agent may read. */
   notes(agent: string): string[];
+  /** Why no note at all may go to this agent now, such as Codex not being allowed notes. Empty if notes may go. */
+  notesOff(agent: string): string;
+  /** Exactly the text a run sent. Empty when nothing was sent, or the run is from before Obsidian last started. */
+  sentText(run: string): string;
   /** Adds one, or changes the one with this ID. After any change but `enabled`, what still waits in its earlier runs can only be left out. Undo stays. To copy one, save its fields without an ID. */
   saveAgent(draft: AgentDraft, id?: string): Result<string>;
   /** Its runs stay in the history. */

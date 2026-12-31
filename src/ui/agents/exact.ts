@@ -19,7 +19,11 @@ export function explainMarks(parent: HTMLElement, { invisible, earlier }: Plan) 
   row.appendText('Where: ' + [...places].join(', ') + '. Marks like [U+200B] appear only in the preview. The original characters are sent.');
 }
 
-/** A run needs every private line to have been on screen. Another draft, or an older version of the same one, doesn't count. */
+/**
+ * The text that goes out. By default one press on Run sends it, and this only shows it when asked. With "Let me review
+ * the text before each send" on, a run needs every private line to have been on screen. Another draft, or an older
+ * version of the same one, doesn't count.
+ */
 export class ExactText {
   private text: HTMLTextAreaElement;
   private heading: HTMLElement;
@@ -34,7 +38,7 @@ export class ExactText {
   private brought = false;
   readonly seen = new Seen(() => this.label());
 
-  constructor(box: HTMLElement, byRun: HTMLElement, private start: HTMLButtonElement, private hold: () => void) {
+  constructor(box: HTMLElement, byRun: HTMLElement, private start: HTMLButtonElement, private hold: () => void, private review: () => boolean) {
     this.heading = box.createDiv({ cls: 'crosscheck-exact-replies' });
     this.heading.createSpan();
     button(this.heading, { text: 'Show first reply', action: 'first-reply', cls: 'crosscheck-text crosscheck-history-action',
@@ -89,6 +93,7 @@ export class ExactText {
   /** A press that opens the preview, or moves it on to what was not shown yet, cannot also launch a run. */
   checked(plan: Plan) {
     if (this.current !== plan.text || !onScreen(this.start)) return false;
+    if (!this.review()) return true;
     // Only what was seen before this press counts, and it must still be so.
     const seen = this.seen.done;
     this.seen.look();
@@ -149,10 +154,11 @@ export class ExactText {
     this.text.toggle(!!this.current && open);
   }
 
-  private label() {
-    const seen = this.seen.done, open = this.toggle.getAttribute('aria-expanded') === 'true';
-    relabel(this.start, seen ? 'Run ' + this.name : 'Check the text', seen ? 'run' : 'check-run', this.hold);
-    this.reminder.setText(open ? 'Scroll through the whole exact text before you run. ' : 'Check the exact text before you run. ');
-    this.reminder.toggle(!!this.current && !seen);
+  label() {
+    const ready = !this.review() || this.seen.done, open = this.toggle.getAttribute('aria-expanded') === 'true', { unread } = this.seen;
+    relabel(this.start, ready ? 'Run ' + this.name : 'Check the text', ready ? 'run' : 'check-run', this.hold);
+    this.reminder.setText(!open ? 'Check the exact text before you run. '
+      : 'Scroll through the whole exact text before you run. ' + (unread ? plural(unread, 'line') + ' not shown yet. ' : ''));
+    this.reminder.toggle(!!this.current && !ready);
   }
 }

@@ -27,6 +27,7 @@ export class RunTurn extends Row<Turn> {
   private said = this.answer.createDiv({ cls: 'crosscheck-said' });
   private by = this.said.createDiv({ cls: 'crosscheck-author' });
   private reply = this.said.createDiv({ cls: 'crosscheck-agent-reply' });
+  private sent = this.said.createDiv();
   private running = this.said.createDiv({ cls: 'crosscheck-turn-running' });
   private progress?: Progress;
   private written?: HTMLElement;
@@ -73,6 +74,17 @@ export class RunTurn extends Row<Turn> {
     // An answer is not a receipt. Never render its links, or let it replace the recorded outcome.
     this.reply.toggle(!!run.reply);
     fill(this.reply, run.reply, () => this.reply.setText(run.reply));
+    const sent = this.desk.agents.sentText(run.id);
+    fill(this.sent, sent, () => {
+      if (!sent) return;
+      const all = this.sent.createEl('details', { cls: 'crosscheck-everything' });
+      all.createEl('summary', { text: 'See exactly what was sent' });
+      const text = all.createDiv({ cls: 'crosscheck-handoff-text', attr: { tabindex: '0', role: 'document' } });
+      // As before a run, characters that do not show are marked.
+      text.setText(markedText(sent));
+      named(text, 'The exact text sent to ' + run.agent);
+      all.addEventListener('toggle', () => this.desk.hold());
+    });
     const working = live(run);
     this.running.toggle(working);
     this.el.toggleClass('is-working', working);
@@ -173,7 +185,7 @@ export class RunTurn extends Row<Turn> {
       named(this.form.createDiv({ cls: 'crosscheck-faint', text: 'Nothing is sent until you press Send on the next card.' }), 'Hand off');
       handoffForm(this.form, this.desk, this.run, id => {
         this.closeForm();
-        this.desk.say('Ready below. Read it, then check the text and send.');
+        this.desk.say('Ready below. Nothing is sent until you press Send.');
         const card = this.el.closest('.crosscheck-desk')?.querySelectorAll<HTMLElement>(`[data-handoff="${id}"]`);
         const shown = [...card ?? []].find(el => el.isShown());
         shown?.focus({ preventScroll: true });

@@ -1171,7 +1171,8 @@
 .crosscheck-brief { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: var(--font-ui-smaller); }
 .crosscheck-clean .crosscheck-brief .crosscheck-button { min-height: 0; padding: 0; }
 .crosscheck-team-task.has-plan:not(.show-details) :is(.crosscheck-sent, .crosscheck-fine) { display: none !important; }
-.crosscheck-team-task .crosscheck-run-bar > .crosscheck-faint div > span:not(.crosscheck-icon):first-child { display: none; }
+.crosscheck-team-task .crosscheck-run-bar > .crosscheck-error { flex: 1 0 100%; margin: 0; }
+.crosscheck-team-task .crosscheck-run-bar > .crosscheck-error:empty { display: none; }
 .crosscheck-team-task .crosscheck-run-bar { position: sticky; bottom: -10px; background: var(--background-primary); margin-top: 4px; padding-block: 4px; }
 
 /* Narrow: one row of faces with a dot for the state. Names under them; the state is read out. */
