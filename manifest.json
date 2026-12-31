@@ -1,9 +1,9 @@
 {
   "id": "crosscheck",
   "name": "Crosscheck",
-  "version": "0.3.0",
+  "version": "0.4.0-staging.1",
   "minAppVersion": "1.10.6",
-  "description": "Keep one page per piece of work. Every AI answer proposes changes to it, you accept or reject them, and another AI can challenge what you decided.",
+  "description": "UNVERIFIED - AWAITING PRIVACY REVIEW. Keep one page per piece of work. Every AI answer proposes changes to it, you accept or reject them, and another AI can challenge what you decided.",
   "author": "Marc Rainone",
   "isDesktopOnly": true
 }

@@ -148,6 +148,14 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
 
   return {
     page, errors, version, vault: folder,
+    /** An agent gets no note until the note settings allow its AI. The finder needs a moment to have read the notes. */
+    allowNotes: async (choice = { scope: 'whole', excluded: [] }) => {
+      await page.evaluate(([id, choice]) => {
+        const { notes } = window.app.plugins.plugins[id].store;
+        if (!notes.choose(choice).ok || !notes.allow('codex', true).ok) throw new Error('Note choices were not saved');
+      }, [manifest.id, choice]);
+      await wait(1700);
+    },
     read: name => readFileSync(path.join(folder, name), 'utf8'),
     shot: async (name, from = page) => { mkdirSync(path.join(root, 'artifacts'), { recursive: true }); await from.screenshot({ path: path.join(root, 'artifacts', `${name}.png`) }); },
     /** Newer versions open settings in a window of their own. Returns the page that shows them. */
@@ -155,7 +163,11 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
       await page.evaluate(id => { window.app.setting.open(); window.app.setting.openTabById(id); }, manifest.id);
       for (let i = 0; i < 75; i++, await wait(200))
         for (const p of browser.contexts().flatMap(c => c.pages()))
-          if (await p.locator('.crosscheck-provider').count().catch(() => 0)) return p;
+          if (await p.locator('.crosscheck-provider').count().catch(() => 0)) {
+            // Exclusions are folded away until asked for. These tests work inside them.
+            await p.evaluate(() => document.querySelectorAll('details.crosscheck-optional').forEach(el => { el.open = true; }));
+            return p;
+          }
       throw new Error('Settings did not open');
     },
     closeSettings,

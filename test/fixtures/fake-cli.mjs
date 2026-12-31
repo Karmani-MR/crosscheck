@@ -3,15 +3,18 @@
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 const args = process.argv.slice(2), mode = process.env.FAKE_MODE ?? 'echo';
+// For any tool: keeps the very bytes of the question, and says nothing.
+if (mode === 'bytes' && args[1] !== 'status') { const all = []; for await (const chunk of process.stdin) all.push(chunk); writeFileSync(process.env.FAKE_PIDS, Buffer.concat(all)); process.exit(0); }
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 const answer = text => { emit({ type: 'item.completed', item: { type: 'agent_message', text } }); };
 const done = () => emit({ type: 'turn.completed', usage: {} });
 const forever = () => setInterval(() => {}, 1000);
-if (mode === 'slow-sign-in' && args[1] === 'status') { writeFileSync(process.env.FAKE_PIDS, String(process.pid)); await new Promise(r => setTimeout(r, 12000)); }
+if (mode === 'slow-sign-in' && args[1] === 'status') { writeFileSync(process.env.FAKE_PIDS, String(process.pid)); await new Promise(r => setTimeout(r, Number(process.env.FAKE_SIGN_IN_MS ?? 12000))); }
 if (args[0] === '--version') { console.log('codex-cli 0.0.0 stand-in'); process.exit(0); }
 if (args[0] === 'login' || args[1] === 'status') { console.log(mode === 'signed-out' ? 'Not logged in' : 'Logged in'); process.exit(mode === 'signed-out' ? 1 : 0); }
 let prompt = '';
 if (mode !== 'no-read') for await (const chunk of process.stdin.setEncoding('utf8')) prompt += chunk;
+if (process.env.FAKE_ASKED) writeFileSync(process.env.FAKE_ASKED, prompt);
 emit({ type: 'thread.started', thread_id: 'fake-1' });
 if (mode === 'echo') { answer(JSON.stringify({ prompt, args })); done(); }
 if (mode === 'reconnect') { emit({ type: 'error', message: 'Reconnecting... 1/5' }); answer('fine'); done(); }

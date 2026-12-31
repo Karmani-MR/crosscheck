@@ -1,6 +1,33 @@
-import { Component, setIcon } from 'obsidian';
+import { Component, Notice, setIcon } from 'obsidian';
 import type { Speech } from '../voice/voice';
 import { button, fill, tell } from './dom';
+import { guard, holdBegan, holdEnded, newHold, pressGate, type ChatHold, type Input, type Look } from './mic-guard';
+
+/** One hold per chat, shared by every pane that shows it, including panes opened later. */
+const holds = new WeakMap<object, ChatHold>();
+const holdOf = (about: object) => { let h = holds.get(about); if (!h) holds.set(about, h = newHold()); return h; };
+
+/**
+ * One tracker per Voice, not per pane, so a recording that ends after its last pane closed still stamps its real end.
+ * It draws nothing and lives as long as that Voice does.
+ */
+/** Every live Mic, per chat, so the chat counts as shown while any of its panes is. */
+const panes = new WeakMap<object, Set<Mic>>();
+const panesOf = (about: object) => { let set = panes.get(about); if (!set) panes.set(about, set = new Set()); return set; };
+
+const tracked = new WeakSet<object>();
+function track(voice: Host['voice']) {
+  if (tracked.has(voice)) return;
+  tracked.add(voice);
+  let current: object | undefined;
+  voice.subscribe(() => {
+    const now = voice.step !== 'idle' ? voice.speech?.about : undefined;
+    if (now === current) return;
+    if (current) holdEnded(holdOf(current), performance.timeOrigin + performance.now());
+    if (now) holdBegan(holdOf(now));
+    current = now;
+  });
+}
 import type { Host } from './host';
 
 const BARS = 5;
@@ -16,19 +43,94 @@ export class Mic extends Component {
   private slow?: HTMLElement;
   private stopClock?: () => void;
 
-  constructor(private host: Host, bar: HTMLElement, private speech: Speech) {
+  constructor(private host: Pick<Host, 'voice' | 'say' | 'isReading'>, bar: HTMLElement, private speech: Speech) {
     super();
-    this.button = button(bar, { text: '', icon: 'mic', cls: 'crosscheck-mic', run: () => this.press() });
+    this.button = button(bar, { text: '', icon: 'mic', cls: 'crosscheck-mic', run: event => this.press(event) });
     this.button.dataset.cc = 'mic';
+    track(host.voice);
+    this.gate = pressGate(undefined, undefined, holdOf(this.speech.about));
+    // The look is taken when the press begins, per pointer and per key, so a redraw between down and up can never turn a Stop into a start.
+    const look = (): Look => this.button.hasClass('is-listening') ? 'stop' : this.button.getAttr('aria-disabled') === 'true' ? 'off' : 'talk';
+    this.button.addEventListener('pointerdown', event => {
+      const id = event.pointerId, win = this.button.win;
+      this.gate.down('pointer', look(), id);
+      // The release is watched on the window the button is in when the press begins, so a popout works too.
+      const done = (e: PointerEvent) => {
+        if (e.pointerId !== id) return;
+        if (e.type !== 'pointerup' || !this.button.contains(e.target as Node)) this.gate.abandon('pointer', id);
+        win.removeEventListener('pointerup', done, true); win.removeEventListener('pointercancel', done, true);
+      };
+      win.addEventListener('pointerup', done, true); win.addEventListener('pointercancel', done, true);
+      this.register(() => { win.removeEventListener('pointerup', done, true); win.removeEventListener('pointercancel', done, true); });
+    });
+    const code = (key: string) => key === ' ' ? 1 : 2;
+    this.button.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      // A held key never presses again.
+      if (event.repeat) { event.preventDefault(); return; }
+      this.lastKey = code(event.key);
+      this.gate.down('key', look(), this.lastKey);
+    });
+    this.button.addEventListener('keyup', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      // The click from this key comes in the same task; only this key's down is dropped after it.
+      const key = code(event.key); this.button.win.setTimeout(() => { this.gate.abandon('key', key); if (this.lastKey === key) this.lastKey = undefined; }, 0);
+    });
+    this.button.addEventListener('blur', () => { this.gate.abandon('key', 1); this.gate.abandon('key', 2); this.lastKey = undefined; });
+  }
+
+  private gate!: ReturnType<typeof pressGate>;
+  private lastKey?: number;
+
+  onunload() {
+    const set = panesOf(this.speech.about);
+    set.delete(this);
+    // Closing is not Done. When the last pane of a chat that is starting or listening closes, the recording is cancelled:
+    // the track stops, the sound is thrown away, and nothing is transcribed. Words already being written still arrive in the draft.
+    const { voice } = this.host;
+    if (set.size === 0 && voice.speech?.about === this.speech.about && (voice.step === 'starting' || voice.step === 'listening')) voice.cancel();
   }
 
   onload() {
-    this.register(this.host.voice.subscribe(() => this.draw()));
+    panesOf(this.speech.about).add(this);
+    // If this chat cannot draw, Voice turns its recording off; the guard says so once, redraws once, then falls back to a plain state.
+    const draw = guard({
+      draw: () => this.draw(),
+      recording: () => this.mine && this.host.voice.step !== 'idle',
+      notice: text => { new Notice(text); },
+      fallback: () => this.reset(),
+      later: (run, ms) => { const id = this.line.win.setTimeout(run, ms); this.register(() => this.line.win.clearTimeout(id)); },
+    });
+    // The hold follows the recording itself, not the screen: this runs apart from drawing, so a draw that fails can't skip it.
+    // A pane opened while this chat is already busy joins its attempt; the end time is the chat's own, not a fresh one.
+    let busy = this.busy;
+    if (busy) this.gate.began();
+    this.register(this.host.voice.subscribe(() => {
+      const now = this.busy;
+      if (now && !busy) this.gate.began(); else if (!now && busy) this.gate.ended();
+      busy = now;
+    }, this.speech.about));
+    this.register(this.host.voice.subscribe(draw, this.speech.about));
     this.register(() => this.stopClock?.());
     this.draw();
   }
 
-  visible() { return this.line.isConnected && !!this.line.parentElement?.isShown(); }
+  /** Icon, class, tooltip and accessible state are reset together, so the button never looks like Stop while voice is idle. */
+  private reset() {
+        // Icon, class, tooltip and accessible state are reset together, so the button never looks like Stop while voice is idle.
+        this.stopClock?.();
+        this.line.hide();
+        this.button.removeClass('is-listening');
+        this.gate.drawn('talk');
+        try { this.button.empty(); setIcon(this.button.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } }), 'mic'); }
+        catch { this.button.setText('Talk'); }
+        this.button.setAttr('aria-label', 'Talk');
+        this.button.setAttr('aria-disabled', String(this.host.voice.step !== 'idle'));
+      }
+
+  /** This chat is shown while any of its panes is, so closing one of several panes doesn't end the recording. */
+  visible() { for (const mic of panesOf(this.speech.about)) if (mic.shown()) return true; return false; }
+  private shown() { return this.line.isConnected && !!this.line.parentElement?.isShown(); }
 
   /** From the press until the words are there. */
   get busy() { return this.mine && this.host.voice.step !== 'idle'; }
@@ -36,9 +138,22 @@ export class Mic extends Component {
   /** Every tab that shows this chat can stop or cancel it. */
   private get mine() { return this.host.voice.speech?.about === this.speech.about; }
 
-  private press() {
+  /** A click with a count came from a pointer; one with none from a key, if a key began a press. */
+  private by(event?: MouseEvent): [Input?, number?] {
+    if (!event) return [];
+    if (event.detail > 0) { const id = (event as PointerEvent).pointerId; return ['pointer', typeof id === 'number' && id >= 0 ? id : undefined]; }
+    return this.lastKey !== undefined ? ['key', this.lastKey] : [];
+  }
+
+  private press(event?: MouseEvent) {
     const { voice } = this.host;
-    if (this.mine && voice.step === 'listening') void voice.finish(); else void voice.start(this.speech);
+    const listening = this.mine && voice.step === 'listening';
+    const shown: Look = this.button.hasClass('is-listening') ? 'stop' : 'talk';
+    const action = this.gate.decide(shown, listening, event?.detail ?? 1, ...this.by(event));
+    // A press that began on Stop never starts a recording. The stale look stays until a redraw succeeds; the guard handles a failed one.
+    if (action === 'finish') void voice.finish();
+    else if (action === 'start') void voice.start(this.speech);
+    else if (action === 'redraw') { try { this.draw(); } catch { this.reset(); } }
   }
 
   private draw() {
@@ -48,6 +163,7 @@ export class Mic extends Component {
     fill(this.button, listening, () => { setIcon(this.button.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } }), listening ? 'square' : 'mic'); });
     this.button.setAttr('aria-label', listening ? 'Stop, and write down what I said' : 'Talk');
     this.button.toggleClass('is-listening', listening);
+    this.gate.drawn(listening ? 'stop' : 'talk');
     // Pressed twice, or while another chat has the microphone, it would do nothing.
     this.button.setAttr('aria-disabled', String(voice.step !== 'idle' && !listening));
 

@@ -17,7 +17,8 @@ const tool = (value) => { rmSync(gate, { force: true }); writeFileSync(script, J
 const asked = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0;
 
 let o = await open({ env });
-const call = (name, ...args) => o.page.evaluate(([id, name, args]) => window.app.plugins.plugins[id].store[name](...args), [manifest.id, name, args]);
+/** `send` gets who is set at that moment, as from a press. */
+const call = (name, ...args) => o.page.evaluate(([id, name, args]) => { const { store } = window.app.plugins.plugins[id]; return store[name](...args, ...name === 'send' ? [store.recipient(args[0])] : []); }, [manifest.id, name, args]);
 const good = async (name, ...args) => { const r = await call(name, ...args); assert.ok(r.ok, `${name}: ${r.message}`); return r.value; };
 const until = async (what, test) => { for (let i = 0; i < 100; i++) { if (await test()) return; await wait(100); } throw new Error(`Timed out: ${what}`); };
 const ask = async (file, question = 'What is quickest?', provider = 'codex') => {

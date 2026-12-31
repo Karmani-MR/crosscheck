@@ -24,6 +24,7 @@ try {
     return agents.saveAgent({ name: 'Editor', job: 'Edit the guide', instructions: '', enabled: true, model: '',
       folders: [{ path: 'Guide', edit: true, create: true }] });
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  await o.allowNotes();
   assert.ok(made.ok);
   await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
   await desk.locator('[data-place="task:' + made.value + '"]:visible').click();
@@ -93,7 +94,8 @@ try {
     const desk = view.containerEl.querySelector('.crosscheck-desk');
     desk.style.height = height + 'px';
     desk.scrollTop = desk.querySelector('.crosscheck-desk-main').scrollTop = 0;
-    return [desk.clientWidth, desk.clientHeight];
+    // With the scroll bar, which the agent page has on its frame.
+    return [desk.offsetWidth, desk.clientHeight];
   }, height);
   // A sticky bar can cover the centre of the preview in a short pane.
   const inView = () => text.evaluate(el => {
@@ -127,9 +129,11 @@ try {
     await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Map with a new route.'));
   });
   await offscreen('Note added at 300x300', 300, async () => {
-    const trail = desk.locator('[data-note="Guide/Trail.md"]:visible');
+    const trail = desk.locator('[data-note="Guide/Trail.md"]:visible'), picker = action('add-notes');
+    if (await picker.count()) await picker.click();
     await trail.evaluate(el => el.scrollIntoView({ block: 'start' }));
     await trail.click();
+    if (await picker.count()) await picker.click();
     await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Take the south trail.'));
   });
   // Leave the preview open, scroll away from it and select another note.

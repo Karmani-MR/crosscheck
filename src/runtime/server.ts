@@ -4,13 +4,13 @@ import type { LookupFunction } from 'node:net';
 import { readAnswer, readModels, type OwnAi } from '../providers/own';
 import type { Model, Outcome } from '../providers/types';
 import { forgetKey, readKey, type Vault } from './key';
-import { unlessStopped, whileOpen } from './process';
+import { refusal, unlessStopped, whileOpen } from './process';
 import { MAX_ANSWER, tidy } from './text';
 import { watchWindows } from './windows';
 
 type Server = Extract<OwnAi, { kind: 'server' }>;
 /** `unsure`: a piece can be missing without a sign of it. */
-type Reply = { status: number; body: string; unsure: boolean } | { problem: 'refused' | 'no-key' | 'stopped' | 'timed-out' | 'broken'; message: string };
+type Reply = { status: number; body: string; unsure: boolean } | { problem: 'not-sent' | 'refused' | 'no-key' | 'stopped' | 'timed-out' | 'broken'; message: string };
 
 /** The answer is JSON, where one character can take six. */
 const MAX_BODY = MAX_ANSWER * 6 + 1024 * 1024;
@@ -22,13 +22,16 @@ const lookup: LookupFunction = (_name, options, done) => {
 };
 
 /** Always resolves. Redirects are not followed, so the text and the key go to the address in the settings and nowhere else. */
-async function call(server: Server, path: string, body: string | undefined, seconds: number, vault?: Vault, signal?: AbortSignal): Promise<Reply> {
-  if (!server.key) return send(server, path, body, seconds, undefined, signal);
+async function call(server: Server, path: string, body: string | undefined, seconds: number, vault?: Vault, signal?: AbortSignal, stillAllowed?: () => string | undefined): Promise<Reply> {
+  if (!server.key) return send(server, path, body, seconds, undefined, signal, stillAllowed);
+  // The key is not read for a text that may not leave. Asked once more right before the request.
+  const refused = signal?.aborted ? undefined : refusal(stillAllowed);
+  if (refused !== undefined) return { problem: 'not-sent', message: refused };
   // Reading it can mean waiting for a login shell. Once stopped, it is not read at all.
   const key = signal?.aborted ? undefined : await unlessStopped(readKey(server.key, vault), signal);
   if (!key) return { problem: 'stopped', message: 'Stopped before it started.' };
   if (!key.ok) return { problem: 'no-key', message: key.message };
-  const reply = await send(server, path, body, seconds, key.value, signal), clean = (text: string) => text.split(key.value).join('[hidden]');
+  const reply = await send(server, path, body, seconds, key.value, signal, stillAllowed), clean = (text: string) => text.split(key.value).join('[hidden]');
   if ('problem' in reply) return { ...reply, message: clean(reply.message) };
   if (reply.status !== 401 && reply.status !== 403) return { ...reply, body: decoded(reply.body, clean) };
   forgetKey(server);
@@ -41,7 +44,7 @@ function decoded(body: string, clean: (text: string) => string): string {
   try { return JSON.stringify(JSON.parse(body, (_name, value) => typeof value === 'string' ? clean(value) : value)); } catch { return ''; }
 }
 
-function send(server: Server, path: string, body: string | undefined, seconds: number, key: string | undefined, signal?: AbortSignal): Promise<Reply> {
+function send(server: Server, path: string, body: string | undefined, seconds: number, key: string | undefined, signal?: AbortSignal, stillAllowed?: () => string | undefined): Promise<Reply> {
   return new Promise(resolve => {
     let forget = () => {}, windows: ReturnType<typeof watchWindows> | undefined, timer: ReturnType<typeof setTimeout> | undefined, request: http.ClientRequest | undefined;
     /** From here on, Stop and the time limit no longer count. */
@@ -56,6 +59,9 @@ function send(server: Server, path: string, body: string | undefined, seconds: n
     const broken = (error: Error & { code?: string }) =>
       finish({ problem: error.code === 'ECONNREFUSED' || error.code === 'ENOTFOUND' || (error as AggregateError).errors ? 'refused' : 'broken', message: tidy(error.message) });
     if (signal?.aborted) { stopped(); return; }
+    // Nothing is waited for between this and the request.
+    const refused = refusal(stillAllowed);
+    if (refused !== undefined) { finish({ problem: 'not-sent', message: refused }); return; }
     try {
       forget = whileOpen(stopped);
       const secure = server.url.startsWith('https://');
@@ -109,18 +115,21 @@ export async function reachServer(server: Server, vault?: Vault): Promise<{ foun
   return { found: true, models: models ?? [], message: models?.length ? 'Found. Not tested with a question yet.' : 'Something answers there, but it lists no models. Not tested with a question yet.' };
 }
 
-export async function askServer(server: Server, prompt: string, model: string, seconds: number, vault?: Vault, signal?: AbortSignal): Promise<Outcome> {
+export async function askServer(server: Server, prompt: string, model: string, seconds: number, vault?: Vault, signal?: AbortSignal, stillAllowed?: () => string | undefined): Promise<Outcome> {
   const fail = (status: 'missing' | 'failed' | 'timed-out' | 'stopped', message: string, partial = ''): Outcome => ({ status, message, partial, mayStillBeRunning: false });
-  const reply = await call(server, '/chat/completions', JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], stream: false }), seconds, vault, signal);
-  if ('problem' in reply) return reply.problem === 'refused' ? fail(server.key ? 'failed' : 'missing', absent(server)) : fail(reply.problem === 'broken' || reply.problem === 'no-key' ? 'failed' : reply.problem, reply.message);
+  const reply = await call(server, '/chat/completions', JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], stream: false }), seconds, vault, signal, stillAllowed);
+  if ('problem' in reply) {
+    if (reply.problem === 'not-sent') return { status: 'failed', message: reply.message, notSent: true, partial: '', mayStillBeRunning: false };
+    return reply.problem === 'refused' ? fail(server.key ? 'failed' : 'missing', absent(server)) : fail(reply.problem === 'broken' || reply.problem === 'no-key' ? 'failed' : reply.problem, reply.message);
+  }
   if (reply.status >= 300 && reply.status < 400) return fail('failed', `${server.name} pointed to another address. Crosscheck does not follow it.`);
   if (reply.status !== 200) return fail('failed', `${server.name} refused the question (error ${reply.status}). ${tidy(complaint(reply.body))}`.trim());
-  const { text, problem } = readAnswer(reply.body);
+  const { text, model: used, problem } = readAnswer(reply.body);
   const kept = text.slice(0, MAX_ANSWER);
   if (problem) return fail('failed', `${server.name}: ${problem}`, kept);
   if (!text.trim()) return fail('failed', `${server.name} finished without an answer.`);
   if (kept !== text) return fail('failed', `${server.name} sent more output than can be handled.`, kept);
-  return { status: 'answered', text, ...(reply.unsure && { doubt: 'This answer may be missing text, because an Obsidian window closed while it arrived. Ask again if something is missing.' }) };
+  return { status: 'answered', text, ...used && { model: used }, ...(reply.unsure && { doubt: 'This answer may be missing text, because an Obsidian window closed while it arrived. Ask again if something is missing.' }) };
 }
 
 function complaint(body: string): string {

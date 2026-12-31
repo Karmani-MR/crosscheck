@@ -42,8 +42,8 @@ test('Claude saying "success" while signed out is a failure, as recorded from 2.
 });
 
 test('Only the tool itself is recognised, and only its own words mean signed in', () => {
-  // As printed by codex 0.170.0, claude 2.1.311 and perplexity 2026.12.27.
-  const versions = { codex: 'codex-cli 0.170.0', claude: '2.1.311 (Claude Code)', perplexity: 'perplexity 2026.12.27.1798391080+644baad' };
+  // As printed by codex 0.170.0, claude 2.1.311, perplexity 2026.12.27 and muse 1.5.5. Antigravity 1.6.5 is asked for its sign-in help.
+  const versions = { codex: 'codex-cli 0.170.0', claude: '2.1.311 (Claude Code)', perplexity: 'perplexity 2026.12.27.1798391080+644baad', muse: 'Muse Code 1.5.5 (1.5.5-R11585.1)', antigravity: 'Usage: antigravity login [flags]\n\nSign in to your account' };
   for (const p of providers) for (const [id, text] of Object.entries(versions)) assert.equal(p.identity.test(`${text}\n`), p.id === id, `${p.id} ${text}`);
   for (const p of providers) assert.ok(!p.identity.test('true (GNU coreutils) 9.7'));
   assert.equal(codex.auth.read({ code: 0, stdout: '', stderr: '' }), 'unknown');

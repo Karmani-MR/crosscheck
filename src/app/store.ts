@@ -1,14 +1,22 @@
+import type { Kept } from '../context/contract';
+import type { Notes } from './notes-contract';
 import type { HiddenKind } from '../hidden';
 import type { ItemId, Page, ProposalId, TurnId } from '../page/model';
 import type { OwnSetup } from '../providers/own';
 
 export type { OwnSetup };
+export const TEST_PROMPT = 'Reply with the single word: ready';
 
 /**
  * Everything the UI may know or do. UI code imports this and the page model,
  * never the runtime or the vault, and from the providers only the starting points.
  */
 export interface Store {
+  contextOffer?(): string | undefined;
+  enableContext?(shown: string): Promise<Result<void>>;
+  readonly contextNotice?: string;
+  /** Missing where notes cannot be used at all. */
+  readonly notes?: Notes;
   get(): Snapshot;
   /** Called after any change. Returns a function that unsubscribes. */
   subscribe(changed: () => void): () => void;
@@ -22,13 +30,16 @@ export interface Store {
   /** Copies the note's text into a new chat's goal. The note itself is not changed. */
   startFromNote(path: string): Promise<Result<{ path: string; provider?: string }>>;
 
+  /** Who would get this question now, and how. Undefined if there is no such AI any more. */
+  recipient(ask: Pick<Ask, 'provider' | 'model'>): Recipient | undefined;
   /** Builds exactly what `send` would send. Free: nothing runs. */
   preview(ask: Ask): Promise<Result<Packet>>;
   /**
    * Resolves once the question is saved and the run has begun, not when it ends.
    * `seen` says this exact packet was on screen. Without it, a packet marked `mustShow` is refused.
+   * `to` is who was set at the press on Send. Nobody else gets it, and nobody at all once the settings say something else.
    */
-  send(ask: Ask & { packet: string; seen?: boolean }): Promise<Result<TurnId>>;
+  send(ask: Ask & { packet: string; seen?: boolean }, to: Recipient): Promise<Result<TurnId>>;
   stop(path: string): void;
   stopOrphan(id: string): void;
 
@@ -54,7 +65,7 @@ export interface Store {
   readonly keysAreSafe: boolean;
   saveOwn(setup: OwnSetup, model: string, id?: string): Promise<Result<string>>;
   /** Old answers keep its name. Refused while it is answering. */
-  removeOwn(id: string): Result;
+  removeOwn(id: string): Result | Promise<Result>;
   setSettings(change: Partial<Settings>): Promise<void>;
 }
 
@@ -113,9 +124,11 @@ export interface ProviderView {
   /** Path typed by the user, and the model last chosen. */
   file: string;
   model: string;
+  /** Canonical Perplexity executable verified by a successful check, including when found on PATH. */
+  resolvedFile?: string;
 }
 /** `group` is a heading in the list. */
-export interface ModelChoice { id: string; name: string; group?: string }
+export interface ModelChoice { id: string; name: string; group?: string; /** Said in the open list only. */ note?: string }
 
 export interface PageSummary {
   path: string;
@@ -154,7 +167,27 @@ export interface LiveRun {
 /** Its answer goes to a new note, never into whatever now has the page's name or file. */
 export interface OrphanRun { id: string; path: string; title: string; provider: string; stopping: boolean }
 
-export interface Ask { path: string; provider: string; model: string; question: string }
+/** `notes`: those in the list above Send, exactly as it showed them. Without them the text says that there are none. */
+export interface Ask { path: string; provider: string; model: string; question: string; notes?: Kept[]; /** The memory block in the text he saw, '' for none. Undefined: not said, so any block is checked against memory as it is now. */ memory?: string; /** Until the store has answered: why the list is not the one of the press any more, or nothing. */ still?: () => string }
+
+/** Who gets a question and how, as it was set at one moment. The settings are only read again to see that it is still so. */
+export interface Recipient {
+  readonly moved?: number;
+  readonly provider: string;
+  readonly name: string;
+  /** The model that is asked. Empty for the AI's own choice. */
+  readonly model: string;
+  /** The model in the settings. The question can have another one. */
+  readonly set: string;
+  readonly file: string;
+  readonly resolvedFile?: string;
+  readonly memory: boolean;
+  /** Its address. */
+  readonly where: string;
+  readonly own?: OwnSetup;
+  /** The AI itself. An added one is replaced as a whole when it is changed. */
+  readonly ai: object;
+}
 
 export interface Packet {
   /** The complete text that goes to the tool, instructions included. The user may edit it. */
@@ -171,6 +204,13 @@ export interface Packet {
   mustShow: boolean;
   /** Characters in `text` that do not show or that turn it around, and where, such as "your question". They are sent as they are. */
   invisible: readonly HiddenAt[];
+  /** The notes in `text`, and where each one stands. Not there if it holds none. */
+  notes?: readonly NoteAt[];
+  /** The memory block in `text`, '' when none. */
+  memory?: string;
 }
+
+/** `version` is the same only for the same note with the same text. */
+export interface NoteAt { name: string; version: string; from: number; to: number }
 
 export interface HiddenAt { place: string; kind: HiddenKind; count: number }

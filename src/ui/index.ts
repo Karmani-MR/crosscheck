@@ -1,6 +1,8 @@
 import { TFile, type Plugin } from 'obsidian';
 import type { Store } from '../app/store';
 import type { Agents } from '../app/agents-contract';
+import type { Notes } from '../app/notes-contract';
+import type { Drafter } from '../app/agent-drafter';
 import type { SpeechEngine } from '../voice/engine';
 import { Voice } from '../voice/voice';
 import { yap } from '../voice/yap';
@@ -10,12 +12,13 @@ import { AGENTS_VIEW, CrosscheckAgentsView } from './agents/view';
 import { ASSISTANT_VIEW, CrosscheckAssistantView } from './assistant-view';
 import type { Drafts } from './composer';
 import { ICON } from './host';
+import { closeSettings } from './note-modals';
 import { CrosscheckListView, LIST_VIEW } from './list-view';
 import { CrosscheckPageView, PAGE_VIEW } from './page-view';
 import { CrosscheckSettings } from './settings';
 
 /** Registers views, commands, the ribbon icon and the settings tab. */
-export function registerUi(plugin: Plugin, store: Store, agents?: Agents, engine: SpeechEngine = yap): void {
+export function registerUi(plugin: Plugin, store: Store, agents?: Agents, engine: SpeechEngine = yap, notes?: Notes, drafter?: Drafter): void {
   // Unsent questions outlive a closed tab, until Obsidian closes.
   const drafts: Drafts = new WeakMap();
   const actions = new Actions(plugin, store, drafts);
@@ -28,15 +31,18 @@ export function registerUi(plugin: Plugin, store: Store, agents?: Agents, engine
   plugin.registerView(ASSISTANT_VIEW, leaf => new CrosscheckAssistantView(leaf, store, actions, drafts, voice));
   plugin.registerView(LIST_VIEW, leaf => new CrosscheckListView(leaf, store, actions, agents));
   if (agents) {
-    const typed: AgentDrafts = { tasks: new Map(), forms: new Map() };
-    plugin.registerView(AGENTS_VIEW, leaf => new CrosscheckAgentsView(leaf, agents, typed, () => store.models('codex')));
+    const typed: AgentDrafts = { tasks: new Map(), forms: new Map(), wishes: new Map() };
+    plugin.registerView(AGENTS_VIEW, leaf => new CrosscheckAgentsView(leaf, agents, typed, () => store.models('codex'), () => actions.openList(), drafter && { store, voice, drafter }));
     plugin.addCommand({ id: 'open-agents', name: 'Open agents (pilot)', checkCallback: checking => {
       const { on } = agents.get();
       if (on && !checking) void actions.openAgents();
       return on;
     } });
   }
-  plugin.addSettingTab(new CrosscheckSettings(plugin.app, plugin, store, agents));
+  plugin.addSettingTab(new CrosscheckSettings(plugin.app, plugin, store, agents, notes, id => {
+    closeSettings(plugin.app);
+    void actions.openAgents(id);
+  }));
   plugin.addRibbonIcon(ICON, 'Open Crosscheck', () => {
     void actions.openList().then(() => { if (!store.get().pages.length) void actions.openStart(); });
   });

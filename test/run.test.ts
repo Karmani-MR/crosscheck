@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import promises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -46,6 +46,52 @@ test('Prompt text reaches the tool untouched and never appears as an argument', 
   assert.ok(!seen.args.join(' ').includes('rm -rf'));
   assert.equal(seen.args.at(-1), '-');
   assert.ok(!existsSync('/tmp/pwned'));
+});
+
+test('Tools without a format of their own get exactly the bytes of the question, and an empty folder', posixOnly, async () => {
+  const prompt = ' \n{"a":1}\r\n\ttabs, \u{1F30A} caf\u00e9 \u2028 \\ "quotes"\n\n';
+  for (const provider of [perplexity, codex, claude]) {
+    assert.deepEqual([provider.input, provider.files, provider.identityArgs], [undefined, undefined, undefined], provider.id);
+    const seen = path.join(box, `bytes-${provider.id}`);
+    await go('bytes', { provider, prompt }, { FAKE_PIDS: seen });
+    assert.ok(readFileSync(seen).equals(Buffer.from(prompt)), provider.id);
+  }
+});
+
+test('Perplexity with context goes only to the signed-in executable, whether selected or found on PATH', posixOnly, async () => {
+  const tool = path.resolve('test/fixtures/fake-tool.mjs');
+  const first = path.join(box, 'first'), second = path.join(box, 'second'), log = path.join(box, 'asked-path');
+  mkdirSync(first); mkdirSync(second);
+  const link = path.join(first, 'perplexity'), other = path.join(second, 'perplexity');
+  symlinkSync(tool, link);
+  symlinkSync(fake, other);
+  const host = (dir: string): Host => on('echo', { PATH: [dir, process.env.PATH].join(path.delimiter), FAKE_TOOL_LOG: log, FAKE_ASKED: log });
+  const expectedFile = realpathSync.native(tool);
+  const runBound = (more: Partial<RunInput>) => run({ provider: perplexity, prompt: 'example', timeoutSeconds: 10, host: host(first), expectedFile, ...more });
+  for (const file of ['', link]) {
+    const health = await check(perplexity, file, host(first));
+    assert.equal(health.state, 'signed-in');
+    assert.equal(health.resolvedFile, expectedFile);
+  }
+  const mismatch = await check(perplexity, '', host(second));
+  assert.ok(!('resolvedFile' in mismatch));
+  for (const change of [{ host: host(second) }, { file: other }, { expectedFile: '' }, { file: path.join(box, 'missing') }]) {
+    const outcome = await runBound(change);
+    assert.ok(outcome.status === 'failed' && outcome.notSent);
+    assert.doesNotMatch(outcome.message, /example|asked-path/);
+    assert.ok(!existsSync(log));
+  }
+  // Change the symlink after sign-in, in the last permission check.
+  const late = await runBound({ stillAllowed: () => {
+    const replacement = path.join(first, 'replacement');
+    symlinkSync(fake, replacement);
+    renameSync(replacement, link);
+    return undefined;
+  } });
+  assert.ok(late.status === 'failed' && late.notSent);
+  assert.ok(!existsSync(log));
+  assert.equal((await runBound({ file: tool })).status, 'answered');
+  assert.equal(JSON.parse(readFileSync(log, 'utf8')).prompt, 'example');
 });
 
 test('A model name cannot smuggle in another flag', posixOnly, async () => {
@@ -134,6 +180,25 @@ test('Stop also ends the sign-in check and the wait for the login shell', posixO
   await wait(200);
   other.abort();
   assert.equal(await Promise.race([looking.then(r => r.status), wait(2000)]), 'stopped');
+});
+
+test('What may no longer be sent once the sign-in was checked never reaches the tool', posixOnly, async () => {
+  const pids = path.join(box, 'sign-in-2'), asked = path.join(box, 'asked');
+  let why: string | undefined, calls = 0;
+  const running = go('slow-sign-in', { stillAllowed: () => { calls++; return why; } }, { FAKE_PIDS: pids, FAKE_ASKED: asked, FAKE_SIGN_IN_MS: '1500' });
+  for (let i = 0; i < 100 && !written(pids); i++) await wait(50);
+  assert.equal(calls, 0, 'not asked too early');
+  why = 'Codex may not get notes any more.';
+  assert.deepEqual(await running, { status: 'failed', message: why, notSent: true, partial: '', mayStillBeRunning: false });
+  assert.equal(calls, 1);
+  assert.ok(!existsSync(asked), 'the tool was never asked');
+
+  const broken = await go('echo', { stillAllowed: () => { throw new Error('secret text'); } }, { FAKE_ASKED: asked }) as { notSent?: true; message: string };
+  assert.ok(broken.notSent, 'if it cannot be told, nothing is sent');
+  assert.ok(!broken.message.includes('secret text'));
+  assert.ok(!existsSync(asked));
+  assert.equal((await go('echo', { stillAllowed: () => undefined }, { FAKE_ASKED: asked })).status, 'answered');
+  assert.ok(existsSync(asked));
 });
 
 test('Missing, wrong and signed-out tools are told apart', posixOnly, async () => {
@@ -291,6 +356,8 @@ test('The process is on record before it can have read the question', posixOnly,
 
 test('Error text is stripped of keys, and working folders are removed', posixOnly, async () => {
   assert.equal(tidy('\u001b[31mBearer abcdef123 in /home/x/a sk-abcdefghijk', '/home/x'), 'Bearer [hidden] in ~/a [hidden]');
+  // Made up, in the shape of Google's keys and sign-in tokens.
+  assert.equal(tidy('key AIzaMadeUp_0123456789-abcdefghijklmnopqr and ya29.made-up_0123.abc, 400'), 'key [hidden] and [hidden], 400');
   for (const home of ['', '/']) assert.equal(tidy('/usr/bin/codex failed', home), '/usr/bin/codex failed');
   const own = mkdtempSync(path.join(box, 'tmp-')), before = process.env.TMPDIR;
   process.env.TMPDIR = own;

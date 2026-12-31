@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, fstatSync, mkdirSync, openSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fillModel, plain, type AnyAi } from '../providers/own';
-import { isModelName, type FailureReason, type Model, type Outcome, type Provider, type ProviderEvent, type Session } from '../providers/types';
+import { isModelName, type FailureReason, type Input, type Model, type Outcome, type Provider, type ProviderEvent, type Session } from '../providers/types';
 import { RUN_FOLDER, type Leftovers } from './leftovers';
 import { NO_CONTACT, type Vault } from './key';
 import { envFor, host, locate, runnable, type Host } from './locate';
-import { exec, isGone, signalTree, start, stopRunning, unlessStopped, whileOpen } from './process';
+import { exec, isGone, refusal, signalTree, start, stopRunning, unlessStopped, whileOpen } from './process';
 import { askServer, reachServer } from './server';
 import { MAX_ANSWER, tidy } from './text';
 
@@ -22,9 +22,13 @@ export interface RunInput {
   memory?: boolean;
   /** Path chosen in settings, if any. */
   file?: string;
+  /** For Perplexity with notes or memory: the verified executable at approval. Empty means not verified. */
+  expectedFile?: string;
   timeoutSeconds: number;
   /** Aborting it stops the run. */
   signal?: AbortSignal;
+  /** Asked right before the text leaves, with nothing waited for in between. Undefined means go. A text is the sentence that says why not. */
+  stillAllowed?(): string | undefined;
   onEvent?(event: ProviderEvent): void;
   leftovers?: Leftovers;
   /** Where Obsidian keeps keys, if it does so safely. */
@@ -40,11 +44,15 @@ const MAX_PRINTED = 32 * 1024 * 1024;
 export type Health =
   | { state: 'missing' | 'bad-setting' | 'signed-out' | 'broken' | 'failed'; message: string; file?: string }
   /** Signed in is not the same as working. Only an answered run proves that. */
-  | { state: 'signed-in' | 'unknown'; message: string; file?: string; version?: string; models?: Model[] };
+  | { state: 'signed-in' | 'unknown'; message: string; file?: string; version?: string; models?: Model[]; resolvedFile?: string };
+
+function resolved(file: string) {
+  try { return realpathSync.native(file); } catch { return undefined; }
+}
 
 /**
  * Looks, and never asks anything. An added program is not started, because nobody knows what it would do.
- * A service online is contacted only when the user pressed a button, which is what `online` stands for.
+ * A service online or a manual-check CLI is contacted only when the user pressed a button.
  */
 export async function check(provider: AnyAi, setting = '', on: Host = host, online?: { vault?: Vault }): Promise<Health> {
   if (provider.kind === 'server') {
@@ -57,18 +65,23 @@ export async function check(provider: AnyAi, setting = '', on: Host = host, onli
   const located = await locate(provider, setting, on);
   if (!located.found) return { state: located.reason, message: located.message };
   const { file } = located;
+  if (provider.manualCheck && !online) return { state: 'unknown', file, message: 'Found. Use Check in settings to verify the tool and its sign-in.' };
+  const target = provider.id === 'perplexity' ? resolved(file) : undefined;
   const env = await envFor(file, on);
-  const [version, auth] = await Promise.all([
-    exec(file, ['--version'], env, tmpdir(), 15000), exec(file, provider.auth.args, env, tmpdir(), 15000),
-  ]);
+  // Keep the established tools' checks concurrent. New manual checks wait for identity before asking about sign-in.
+  const auth = () => exec(file, provider.auth.args, env, tmpdir(), 15000);
+  const [version, signed] = await Promise.all([exec(file, ['--version'], env, tmpdir(), 15000), provider.manualCheck ? undefined : auth()]);
   if (version.code !== 0) return { state: 'broken', file, message: `${provider.name} was found but did not start. ${tidy(version.stderr)}` };
-  if (!provider.identity.test(version.stdout + version.stderr)) {
+  const said = provider.identityArgs ? await exec(file, provider.identityArgs, env, tmpdir(), 15000) : version;
+  if (said.code !== 0 || !provider.identity.test(said.stdout + said.stderr)) {
     return { state: 'unknown', file, version: '', message: `The program at this path does not say it is ${provider.name}. Check the path.` };
   }
-  const state = provider.auth.read(auth);
+  const state = provider.auth.read(signed ?? await auth());
   if (state === 'signed-out') return { state, file, message: signInMessage(provider) };
+  const models = provider.manualCheck ? await readModels(provider, file, env) : undefined;
   return {
-    state, file, version: tidy(version.stdout.split('\n')[0] ?? ''),
+    state, file, models, version: tidy(version.stdout.split('\n')[0] ?? ''),
+    ...(state === 'signed-in' && target && target === resolved(file) ? { resolvedFile: target } : {}),
     message: state === 'signed-in' ? 'Signed in. Not tested with a question yet.' : 'Found, but its sign-in could not be checked.',
   };
 }
@@ -82,7 +95,19 @@ export async function listModels(provider: AnyAi, setting = '', on: Host = host)
   if (!('args' in provider.models)) return provider.models;
   const located = await locate(provider, setting, on);
   if (!located.found) return [];
-  const result = await exec(located.file, provider.models.args, await envFor(located.file, on), tmpdir(), 15000);
+  const env = await envFor(located.file, on);
+  if (provider.manualCheck && !await identified(provider, located.file, env)) return [];
+  return readModels(provider, located.file, env);
+}
+
+async function identified(provider: Provider, file: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+  const said = await exec(file, provider.identityArgs ?? ['--version'], env, tmpdir(), 15000, signal);
+  return said.code === 0 && provider.identity.test(said.stdout + said.stderr);
+}
+
+async function readModels(provider: Provider, file: string, env: NodeJS.ProcessEnv): Promise<Model[]> {
+  if (!provider.models || !('args' in provider.models)) return [];
+  const result = await exec(file, provider.models.args, env, tmpdir(), 15000, undefined, provider.models.input);
   try { return provider.models.read(result); } catch { return []; }
 }
 
@@ -95,26 +120,39 @@ const signInMessage = (provider: Provider) =>
 
 export async function run(input: RunInput): Promise<Outcome> {
   const { provider, signal } = input;
+  const bound = provider.kind === 'built-in' && provider.id === 'perplexity' && input.expectedFile !== undefined;
+  const expected = input.expectedFile;
+  const wrongTool = (): Outcome => ({
+    status: 'failed', notSent: true, partial: '', mayStillBeRunning: false,
+    message: 'The Perplexity program changed or could not be verified. Nothing was sent. Check Perplexity in settings and review the text again.',
+  });
   const on = input.host ?? host;
   const early = (status: Exclude<Outcome['status'], 'answered'>, message: string): Outcome =>
     ({ status, message, partial: '', mayStillBeRunning: false });
 
   const problem = modelProblem(provider, input.model);
   if (problem) return early('failed', problem);
-  if (provider.kind === 'server') return askServer(provider, input.prompt, input.model!, input.timeoutSeconds, input.vault, signal);
+  if (provider.kind === 'server') return askServer(provider, input.prompt, input.model!, input.timeoutSeconds, input.vault, signal, input.stillAllowed);
   let file: string;
   if (provider.kind === 'program') {
     file = provider.file;
     if (!runnable(file)) return early('missing', noProgram(provider));
   } else {
+    if (bound && !expected) return wrongTool();
     const located = await unlessStopped(locate(provider, input.file, on), signal);
     if (!located) return early('stopped', TOO_EARLY);
+    if (bound && (!located.found || resolved(located.file) !== expected)) return wrongTool();
     if (!located.found) return early('missing', located.message);
     file = located.file;
   }
   const env = await unlessStopped(envFor(file, on), signal);
   if (!env || signal?.aborted) return early('stopped', TOO_EARLY);
   if (provider.kind === 'built-in') {
+    if (provider.manualCheck) {
+      const known = await identified(provider, file, env, signal);
+      if (signal?.aborted) return early('stopped', TOO_EARLY);
+      if (!known) return { status: 'failed', message: `The program at this path does not say it is ${provider.name}. Nothing was sent.`, notSent: true, partial: '', mayStillBeRunning: false };
+    }
     const said = await exec(file, provider.auth.args, env, tmpdir(), 15000, signal);
     if (signal?.aborted) return early('stopped', TOO_EARLY);
     if (provider.auth.read(said) === 'signed-out') return early('signed-out', signInMessage(provider));
@@ -128,20 +166,37 @@ export async function run(input: RunInput): Promise<Outcome> {
   try {
     closed = whileOpen(remove);
     // On record before it exists, so that no crash leaves one behind that nobody knows of.
-    input.leftovers?.add(0, folder);
+    if (input.leftovers && !input.leftovers.add(0, folder)) {
+      const where = input.leftovers.record ? ` Look for ${input.leftovers.record} in this computer's temporary folder.` : '';
+      return { status: 'failed', message: `Crosscheck could not make a note of its temporary file, so it wrote and sent nothing.${where}`, notSent: true, partial: '', mayStillBeRunning: false };
+    }
     mkdirSync(folder, { mode: 0o700 });
     // An empty folder, so tools do not pick up instruction files from the vault, or read their own output.
     const cwd = path.join(folder, 'work'), asked = path.join(folder, 'question'), out = path.join(folder, 'answer');
     mkdirSync(cwd);
-    writeFileSync(asked, input.prompt, { mode: 0o600, flag: 'wx' });
+    const talk = provider.kind === 'built-in' ? provider.input?.(input.prompt, realpathSync(cwd)) : undefined;
+    // A session tool must not find the question on disk while still negotiating.
+    if (!talk?.next) writeFileSync(asked, talk?.first ?? input.prompt, { mode: 0o600, flag: 'wx' });
     let args: string[];
     if (provider.kind === 'program') args = fillModel(provider.args, input.model ?? '');
     else {
       const schemaFile = input.schema && provider.structure === 'schema' ? path.join(cwd, 'reply.schema.json') : undefined;
       if (schemaFile) writeFileSync(schemaFile, JSON.stringify(input.schema));
+      for (const [name, text] of Object.entries(provider.files ?? {})) {
+        const target = path.resolve(cwd, name);
+        if (!target.startsWith(cwd + path.sep)) throw new Error('Invalid provider file.');
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, text, { mode: 0o600, flag: 'wx' });
+      }
       args = provider.args({ model: input.model, timeoutSeconds: input.timeoutSeconds, memory: input.memory, schemaFile });
     }
-    return await supervise(input, { file, args, env, cwd, folder, asked, out });
+    // Last, with the question already in its file: nothing may be waited for between this check and the start.
+    const refused = refusal(input.stillAllowed);
+    if (refused !== undefined) return { status: 'failed', message: refused, notSent: true, partial: '', mayStillBeRunning: false };
+    if (signal?.aborted) return early('stopped', TOO_EARLY);
+    // Sign-in and the final permission check may have outlived a link to the verified executable.
+    if (bound && resolved(file) !== expected) return wrongTool();
+    return await supervise(input, { file: bound ? expected! : file, args, env, cwd, folder, asked, out }, talk);
   }
   catch (error) { return early('failed', `${provider.name} could not start. ${tidy(String(error))}`); }
   finally { closed?.(); remove(); }
@@ -159,7 +214,7 @@ interface Job { file: string; args: string[]; env: NodeJS.ProcessEnv; cwd: strin
 /** How often that file is read while the tool works. One look takes only so much and so long, so that Obsidian does not freeze. */
 const LOOK_MS = 150, LOOK_BYTES = 1024 * 1024, LOOK_LASTS_MS = 50;
 
-function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }: Job): Promise<Outcome> {
+function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }: Job, talk?: Input): Promise<Outcome> {
   const { provider, signal } = input;
   const grace = input.graceMs ?? 4000;
   return new Promise((resolve, reject) => {
@@ -167,8 +222,11 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
     const theirs: number[] = [], from = openSync(out, 'r');
     let child: ReturnType<typeof start>;
     try {
-      for (const [name, how] of [[asked, 'r'], [out, 'a']] as const) theirs.push(openSync(name, how));
-      child = start(file, args, env, cwd, theirs as [number, number]);
+      const output = openSync(out, 'a');
+      theirs.push(output);
+      const source = talk?.next ? 'pipe' : openSync(asked, 'r');
+      if (source !== 'pipe') theirs.push(source);
+      child = start(file, args, env, cwd, [source, output]);
     } catch (error) { closeSync(from); throw error; }
     finally { theirs.forEach(fd => { closeSync(fd); }); }
     const parse = provider.kind === 'built-in' ? provider.parser() : undefined;
@@ -182,6 +240,8 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
     const parts = new Map<string, string>();
     let session: Session | undefined;
     let end: Extract<ProviderEvent, { type: 'end' }> | undefined;
+    let model: string | undefined;
+    let blocked: string | undefined;
     let remoteEnded = false, settled = false, exited = false, unread = false;
     let why: 'stopped' | 'timed-out' | 'flooded' | undefined;
 
@@ -217,14 +277,31 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
         }
         if (event.type === 'session') session = { id: event.id, url: event.url, shortLived: event.shortLived };
         if (event.type === 'remote-ended') remoteEnded = true;
+        if (event.type === 'model') model = event.id;
         if (event.type === 'end' && !end) {
           end = event;
-          // It said it is done. Do not wait forever for it to exit.
-          after(grace, () => kill('SIGTERM'));
-          after(grace * 2, () => finish(null));
+          if (talk?.next) child.stdin!.end();
+          const pause = talk && !event.ok ? 0 : grace;
+          after(pause, () => kill('SIGTERM'));
+          after(pause + grace, () => finish(null));
         }
         try { input.onEvent?.(event); } catch { /* a display error must not lose the run */ }
       }
+      if (!talk?.next || why || end || exited || settled) return;
+      try {
+        const words = talk.next(line.trim());
+        if (!words) return;
+        // A session can take seconds to start. Check again at the actual write, not just at launch.
+        blocked = refusal(input.stillAllowed);
+        if (blocked === undefined) {
+          if (!signal?.aborted) child.stdin!.write(words);
+          return;
+        }
+      } catch { /* Never copy the input or a protocol exception to the chat. */ }
+      end = { type: 'end', ok: false, reason: 'failed', message: 'The session could not be started.' };
+      child.stdin!.end();
+      kill('SIGTERM');
+      after(grace, () => finish(null));
     };
 
     /** Reads what is new, and says whether there may be more. If it fails, it is tried again the next time. */
@@ -281,6 +358,7 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
     const rest = (code: number | null | undefined) => {
       if (read()) { setTimeout(() => rest(code)); return; }
       closeSync(from);
+      if (blocked !== undefined) return resolve({ status: 'failed', message: blocked, partial: '', mayStillBeRunning: false, notSent: true });
       buffer += decoder.end();
       if (parse && buffer) take(buffer);
       // After the last line, which can set timers of its own.
@@ -295,7 +373,7 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
       const long = answer.length > MAX_ANSWER;
       if (long) { answer = answer.slice(0, MAX_ANSWER); why = 'flooded'; }
       // A finished answer wins over a stop that arrived a moment too late.
-      if (end?.ok && answer.trim() && !long && !unread) return resolve({ status: 'answered', text: answer, session });
+      if (end?.ok && answer.trim() && !long && !unread) return resolve({ status: 'answered', text: answer, session, ...model && { model } });
       if (why === 'stopped') return fail('stopped', mayStillBeRunning ? 'You stopped waiting for this answer.' : 'You stopped this run.');
       if (why === 'timed-out' || (code === 124 && parse)) return fail('timed-out', `${provider.name} did not finish in ${input.timeoutSeconds} seconds.`);
       if (why === 'flooded') return fail('failed', `${provider.name} sent more output than can be handled.`);
@@ -318,6 +396,10 @@ function supervise(input: RunInput, { file, args, env, cwd, folder, asked, out }
       if (!settled) after(500, () => finish(code));
     });
 
+    if (talk?.next) {
+      child.stdin!.on('error', () => {});
+      child.stdin!.write(talk.first);
+    }
     signal?.addEventListener('abort', aborted);
     if (signal?.aborted) aborted();
     // The provider gets the first chance to time out cleanly.

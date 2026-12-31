@@ -1,20 +1,21 @@
-import { FuzzySuggestModal, type App } from 'obsidian';
-import type { AgentDraft, AgentView } from '../../app/agents-contract';
+import { FuzzySuggestModal, type App, type FuzzyMatch } from 'obsidian';
+import { WHOLE_VAULT, type AgentDraft, type AgentView } from '../../app/agents-contract';
 import type { ModelChoice } from '../../app/store';
 import { button, named } from '../dom';
 import { modelOptions, OTHER, showModel, typedModel } from '../model-menu';
+import { Describe, type DraftForm } from './describe';
 import { Pane, type Desk, type FormDraft, type Place } from './desk';
+import { disclosure, icon } from './progress';
 
 const EMPTY: AgentDraft = { name: '', job: '', instructions: '', model: '', folders: [], enabled: true };
 const ACCESS = [['read', 'Read only'], ['edit', 'Read and edit'], ['create', 'Read, edit and make new notes']] as const;
-const LATER = ['Search the web', 'Run commands on this computer', 'Work in the cloud'];
 
 function accessChanges(saved: AgentDraft, draft: AgentDraft) {
   const access = (a: AgentDraft) => new Map(a.folders.map(f => [f.path, ACCESS[f.create ? 2 : f.edit ? 1 : 0][1].toLowerCase()]));
   const before = access(saved), after = access(draft), changes: string[] = [];
   for (const path of new Set([...before.keys(), ...after.keys()])) {
     const from = before.get(path) ?? 'no access', to = after.get(path) ?? 'no access';
-    if (from !== to) changes.push(`${path}: from ${from} to ${to}.`);
+    if (from !== to) changes.push(`${path === '.' ? WHOLE_VAULT : path}: from ${from} to ${to}.`);
   }
   return changes;
 }
@@ -26,11 +27,19 @@ export class AgentForm extends Pane {
   private start!: string;
   private waiting: FormDraft[];
   private older?: FormDraft;
+  private own?: object;
   private stale!: HTMLElement;
   private finished = false;
   private name!: HTMLInputElement;
   private folders!: HTMLElement;
+  private whole!: HTMLInputElement;
+  private wholeNote!: HTMLElement;
+  private some!: HTMLDetailsElement;
+  /** The folders he had listed before he chose the whole vault, in case he takes that back. */
+  private listed: AgentDraft['folders'] = [];
   private error!: HTMLElement;
+  private summary!: HTMLElement;
+  private talk?: Describe;
 
   constructor(desk: Desk, private place: Place) {
     super(desk);
@@ -39,8 +48,14 @@ export class AgentForm extends Pane {
     forms.set(key, this.waiting);
     this.loadSaved(this.current());
     const closed = this.waiting.pop();
+    this.own = closed?.own;
     if (closed?.version === this.version) this.draft = closed.fields;
     else this.older = closed;
+    if (kind === 'new' && desk.help) {
+      const inUse = () => !!this.el.doc.activeElement?.closest('.modal-container') || !!this.el.find('.crosscheck-agent-form')?.contains(this.el.doc.activeElement);
+      this.talk = this.addChild(new Describe(desk, desk.help, { key, own: this.own, draft: () => this.draft, fill: change => this.fill(change), inUse, over: () => this.finished }));
+      this.el.append(this.talk.el);
+    }
     this.register(() => {
       if (this.older) this.waiting.push(this.older);
       if (this.draw()) this.keepEdits();
@@ -48,7 +63,7 @@ export class AgentForm extends Pane {
   }
 
   private keepEdits() {
-    if (JSON.stringify(this.draft) !== this.start) this.waiting.push({ version: this.version, fields: structuredClone(this.draft) });
+    if (JSON.stringify(this.draft) !== this.start) this.waiting.push({ version: this.version, fields: structuredClone(this.draft), own: this.talk?.own ?? this.own });
   }
 
   private current() { return this.desk.agents.get().agents.find(a => a.id === this.place.id); }
@@ -62,11 +77,21 @@ export class AgentForm extends Pane {
 
   onload() { this.render(); }
 
+  /** Puts in what the conversation wrote, or one folder the user pressed there. */
+  private fill(change: Parameters<DraftForm['fill']>[0]) {
+    const more = () => this.el.find('.crosscheck-agent-form details[data-more]'), open = more().hasAttribute('open') || change.instructions !== undefined;
+    this.draft = structuredClone({ ...this.draft, ...change });
+    this.render();
+    more().toggleAttribute('open', open);
+  }
+
   private render() {
     const { el, draft, place: { kind } } = this;
-    el.empty();
+    // The conversation stays where it is, or the user would lose his place in it.
+    for (const child of [...el.children]) if (child !== this.talk?.el) child.remove();
+    el.prepend(createEl('h1', { text: kind === 'edit' ? `Change ${draft.name}` : 'New agent' }));
     const form = el.createDiv({ cls: 'crosscheck-agent-form' });
-    form.createEl('h2', { text: kind === 'edit' ? `Change ${draft.name}` : 'New agent' });
+    for (const event of ['input', 'change']) form.addEventListener(event, () => this.talk?.changed());
     if (this.older) {
       const older = this.older;
       const offer = form.createDiv({ cls: 'crosscheck-notice', text: 'An older draft was left in a closed tab. The saved version was loaded instead.' });
@@ -82,32 +107,39 @@ export class AgentForm extends Pane {
     }
     this.name = this.text(form, 'Name', 'Editor', 'name');
     this.text(form, 'Job', 'Keep the plans up to date', 'job');
-    const what = this.field(form, 'Instructions').createEl('textarea', { attr: { rows: '5', placeholder: 'How it should work, for every task. Keep lines short. Never change a date.' } });
-    what.value = draft.instructions;
-    what.addEventListener('input', () => { draft.instructions = what.value; this.error.hide(); });
-
-    form.createEl('h3', { cls: 'crosscheck-heading', text: 'Folders' });
+    form.createEl('h2', { cls: 'crosscheck-section', text: 'Folders' });
     form.createDiv({ cls: 'crosscheck-faint', text: 'It can use only these folders and what is inside them. For each task you still choose the notes it gets.' });
+    const all = form.createEl('label', { cls: 'crosscheck-tick' });
+    this.whole = all.createEl('input', { type: 'checkbox', attr: { 'data-field': 'whole-vault' } });
+    const said = all.createDiv();
+    said.createDiv({ text: WHOLE_VAULT });
+    said.createDiv({ cls: 'crosscheck-faint', text: 'Everything Crosscheck may use in this vault, also top-level notes and folders you add later. Your note settings and excluded, protected and hidden folders still apply.' });
+    this.whole.addEventListener('change', () => this.chooseWhole(this.whole.checked));
     this.folders = form.createDiv({ cls: 'crosscheck-folders' });
+    this.wholeNote = form.createDiv({ cls: 'crosscheck-faint', attr: { 'data-whole-note': '' }, text: 'It may add to notes without asking first, and you can undo that. Moves, deletions and removed lines wait for you. New notes go to the top of the vault or beside a note you choose.' });
+    const only = disclosure(form, 'Only some folders');
+    this.some = only.details as HTMLDetailsElement;
+    this.some.setAttribute('data-some', '');
+    this.some.toggleAttribute('open', draft.folders.some(f => !f.whole));
+    button(only.details, { text: 'Add a folder', icon: 'folder-plus', cls: 'crosscheck-quiet crosscheck-add', action: 'add-folder', run: () => this.addFolder() });
     this.drawFolders();
-    button(form, { text: 'Add a folder', icon: 'folder-plus', action: 'add-folder', run: () => this.addFolder() });
-
-    form.createEl('h3', { cls: 'crosscheck-heading', text: 'AI' });
-    form.createDiv({ text: 'Codex' });
-    form.createDiv({ cls: 'crosscheck-faint', text: 'The only one agents can use in this pilot.' });
-    this.model(form);
-
-    form.createEl('h3', { cls: 'crosscheck-heading', text: 'Not available yet' });
-    const later = form.createEl('ul', { cls: 'crosscheck-later' });
-    for (const text of LATER) later.createEl('li', { text });
-
-    if (kind === 'edit') {
-      const box = form.createEl('label', { cls: 'crosscheck-tick' }), on = box.createEl('input', { type: 'checkbox' });
+    const { details, summary } = disclosure(form, 'More');
+    details.setAttribute('data-more', '');
+    this.summary = summary.createSpan({ cls: 'crosscheck-faint' });
+    const more = details.createDiv();
+    const what = this.field(more, 'Instructions').createEl('textarea', { attr: { rows: '3', placeholder: 'How it should work, for every task. Keep lines short. Never change a date.' } });
+    what.value = draft.instructions;
+    what.addEventListener('input', () => { draft.instructions = what.value; this.describe(); this.error.hide(); });
+    this.model(more);
+    if (kind !== 'new') {
+      const box = more.createEl('label', { cls: 'crosscheck-tick' }), on = box.createEl('input', { type: 'checkbox' });
       on.checked = draft.enabled;
-      on.addEventListener('change', () => { draft.enabled = on.checked; this.error.hide(); });
+      on.addEventListener('change', () => { draft.enabled = on.checked; this.describe(); this.error.hide(); });
       box.createSpan({ text: 'This agent may be run' });
-      form.createDiv({ cls: 'crosscheck-faint', text: 'If you save a change, what still waits in its earlier runs can only be left out.' });
+      if (kind === 'edit') form.createDiv({ cls: 'crosscheck-faint', text: 'If you save a change, what still waits in its earlier runs can only be left out.' });
     }
+    more.createDiv({ cls: 'crosscheck-faint', text: 'Agents run with Codex. Web search, commands and cloud are not available yet.' });
+    this.describe();
     this.stale = form.createDiv({ cls: 'crosscheck-notice', attr: { 'data-stale': '', role: 'status' },
       text: 'This agent was changed in another tab. Choose Save to review folder access before replacing the saved version.' });
     this.draw();
@@ -123,7 +155,12 @@ export class AgentForm extends Pane {
     this.stale?.toggle(this.place.kind === 'edit' && !!saved && this.version !== saved.version);
     return !this.finished && (this.place.kind === 'new' || !!saved);
   }
-  focus() { this.name.focus(); }
+  focus() { (this.talk ?? this.name).focus(); }
+
+  private describe() {
+    const { enabled, instructions, model } = this.draft;
+    this.summary.setText([!enabled && 'Turned off', instructions.trim() ? 'Has instructions' : 'No instructions', model || 'default model'].filter(Boolean).join(' · '));
+  }
 
   private field(form: HTMLElement, label: string) {
     const box = form.createEl('label', { cls: 'crosscheck-field' });
@@ -141,7 +178,7 @@ export class AgentForm extends Pane {
   private model(form: HTMLElement) {
     const box = this.field(form, 'Model'), attr = { 'data-field': 'model' };
     const menu = box.createEl('select', { cls: 'dropdown', attr });
-    const choose = (value: string) => { this.draft.model = value; this.error.hide(); };
+    const choose = (value: string) => { this.draft.model = value; this.describe(); this.error.hide(); };
     // Keep the draft usable even if Codex never answers. Refresh only the menu, not a field being typed in.
     let found: ModelChoice[] = [];
     const draw = () => {
@@ -167,28 +204,57 @@ export class AgentForm extends Pane {
 
   private addFolder() {
     const { folders } = this.draft;
-    const free = this.desk.agents.folders().filter(path => !folders.some(f => f.path === path));
-    if (!free.length) { this.wrong('There is no other folder an agent may use.'); return; }
-    new FolderPicker(this.desk.app, free, path => {
-      folders.push({ path, edit: false, create: false });
+    const refused = new Map<string, string>();
+    const free = this.desk.agents.folders((path, reason) => refused.set(path, reason)).filter(path => !folders.some(f => f.path === path));
+    if (!free.length && !refused.size) { this.wrong('There is no other folder an agent may use.'); return; }
+    new FolderPicker(this.desk.app, free, refused, path => {
+      const reason = refused.get(path);
+      if (reason) { this.wrong('Cannot add ' + path + '. ' + reason); return; }
+      // One folder and the whole vault are not both a choice: picking a folder takes the tick away.
+      if (this.draft.folders.some(f => f.whole)) this.chooseWhole(false);
+      // Not the list from before: an answer may have come while the picker was open.
+      if (!this.draft.folders.some(f => f.path === path)) this.draft.folders.push({ path, edit: false, create: false });
       this.drawFolders();
       // The picker gives the focus back to the button when it closes.
-      this.el.win.setTimeout(() => this.folders.findAll('select').at(-1)?.focus(), 0);
+      this.el.win.setTimeout(() => {
+        const { activeElement, body } = this.el.doc;
+        if (activeElement === body || activeElement === this.el.find('[data-action="add-folder"]')) this.folders.findAll('select').at(-1)?.focus();
+      }, 0);
     }).open();
+  }
+
+  /** The whole vault starts as read only. What else it may do, he chooses. */
+  private chooseWhole(on: boolean) {
+    if (on) {
+      this.listed = this.draft.folders.filter(f => !f.whole);
+      this.draft.folders = [{ path: '.', edit: false, create: false, whole: true }];
+    } else {
+      this.draft.folders = [...this.listed, ...this.draft.folders.filter(f => !f.whole && !this.listed.some(old => old.path === f.path))];
+    }
+    this.some.toggleAttribute('open', !on);
+    this.drawFolders();
   }
 
   private drawFolders() {
     const { folders } = this.draft;
     this.folders.empty();
     this.error?.hide();
+    this.talk?.changed();
+    const whole = folders.find(f => f.whole);
+    this.whole.checked = !!whole;
+    this.wholeNote.toggle(!!whole?.edit);
     for (const folder of folders) {
       const row = this.folders.createDiv({ cls: 'crosscheck-folder', attr: { 'data-folder': folder.path } });
-      row.createSpan({ cls: 'crosscheck-path', text: folder.path });
+      icon(row, 'folder');
+      const shown = folder.whole ? WHOLE_VAULT : folder.path;
+      row.createSpan({ cls: 'crosscheck-path', text: shown });
       const select = row.createEl('select', { cls: 'dropdown' });
-      for (const [value, text] of ACCESS) select.createEl('option', { value, text });
+      for (const [value, text] of ACCESS) select.createEl('option', { value, text: value === 'create' ? 'Edit and add notes' : text });
       select.value = folder.create ? 'create' : folder.edit ? 'edit' : 'read';
-      select.addEventListener('change', () => { folder.create = select.value === 'create'; folder.edit = select.value !== 'read'; this.error.hide(); });
-      named(select, `What it may do in ${folder.path}`);
+      select.addEventListener('change', () => { folder.create = select.value === 'create'; folder.edit = select.value !== 'read'; if (folder.whole) this.wholeNote.toggle(folder.edit); this.error.hide(); });
+      named(select, `What it may do in ${shown}`);
+      // The tick above takes the whole vault away.
+      if (folder.whole) continue;
       button(row, { text: '', icon: 'x', cls: 'crosscheck-quiet', label: `Remove ${folder.path}`, run: () => {
         folders.remove(folder);
         this.drawFolders();
@@ -240,8 +306,16 @@ export class AgentForm extends Pane {
 }
 
 class FolderPicker extends FuzzySuggestModal<string> {
-  constructor(app: App, private folders: string[], private choose: (path: string) => void) { super(app); this.setPlaceholder('Choose a folder'); }
-  getItems() { return this.folders; }
+  constructor(app: App, private folders: string[], private refused: Map<string, string>, private choose: (path: string) => void) {
+    super(app);
+    this.setPlaceholder('Choose a folder');
+  }
+  getItems() { return [...this.folders, ...this.refused.keys()]; }
+  renderSuggestion(match: FuzzyMatch<string>, el: HTMLElement) {
+    super.renderSuggestion(match, el);
+    const reason = this.refused.get(match.item);
+    if (reason) el.createDiv({ cls: 'suggestion-note', text: 'Unavailable: ' + reason });
+  }
   getItemText(path: string) { return path; }
   onChooseItem(path: string) { this.choose(path); }
 }

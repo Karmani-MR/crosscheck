@@ -35,11 +35,23 @@ Added AIs are kept in Obsidian's local storage under `crosscheck-own-ais`, and c
 
 1. `prepare` asks the gate for the picked notes and builds the text. The plan it returns can be used once, and only as that same object.
 2. `run` reads the notes again. The text must still be the same. The run is saved as "working" in `runs.json` before Codex starts.
-3. Codex runs as for a chat, with its tools off, with the gate's reply format.
+3. Codex runs as for a chat, with its tools off, with the gate's reply format. Right before it starts, after the sign-in check, `run.ts` asks `stillAllowed`. That is the same check as in step 2, and nothing is waited for between it and the start. If something changed, nothing is sent and the run ends as failed. Anything else that can take a right away belongs in `recheck` in `src/app/agents.ts`.
 4. The run is saved as "changing". The gate checks the whole list of changes, saves its own record and applies them one by one, asking before each whether this very agent may still work.
 5. Approve, leave out and undo go to the gate one change at a time, and only for the record that was on screen.
 
 `runs.json` and the gate's records are in a private folder outside the vault. The gate's record is what counts: `runs.json` only labels it. At a start, "working" and "changing" become "interrupted". The agents, their folders and the switch are in `agents.json` beside it. They are not in local storage, which reaches the disk seconds late: after a crash, a folder right that was just taken away came back.
+
+Each run in `runs.json` holds what is needed to decide whether it may go into a later task:
+
+- `from`: every folder behind it, and `notes`: every note behind it, each with its path and which file it was. Both include what its earlier messages drew on.
+- `sent`: the notes this run itself was given, each with its path and `print`, the SHA-256 of its text. No text of a note is in `runs.json`.
+- `took`: the IDs of the earlier runs that went along.
+
+`src/app/agent-fresh.ts` compares each `print` with the note as it is now, both in the file and in each open editor that holds something else. If one of them differs, only a chain of writes in the gate's records can explain it: made by the same agent, done and not undone, by the run itself or after it began. A note the run itself wrote is compared with what it wrote too. The texts in those records also show whether every line from then is still there, in the same order. If a line was removed or replaced, also with approval, or no such chain explains the difference, the run is out of date, and so is every run that took it along. A run without `sent` or `took`, from before they were kept, is always out of date. `Plan.omitted` names the recent ones. `addBack` lets one in for one text only, and only while its notes are exactly as they were on screen.
+
+## One draft of an agent
+
+`agent-draft.ts` holds the text, the reply format and the check of the answer, without Obsidian. `agent-drafter.ts` runs it like a chat's question, with the same limits on tools and with memory off. Its `noDrafts` is the only rule for which AI may write a draft: none that `locked.ts` locks. The page asks it, `prepare` asks it before it looks at any text, and `write` asks it again. A draft and a run of an agent never overlap: `Agents.holdForDraft` sees to that. `src/ui/agents/describe.ts` is the conversation. It knows the form only through `DraftForm`, and `fill` there is its one way in. The form draws itself again around the conversation, which stays in the page, so the cursor in it is not lost. Suggested folders are a type of their own, `FolderIdea`, because every folder in an `AgentDraft` becomes a right when it is saved.
 
 ## Run states
 
@@ -67,4 +79,5 @@ View types are `crosscheck-page`, `crosscheck-list`, `crosscheck-assistant` and 
 ## Testing
 
 - `npm test`: unit and property tests.
+- `node test/ui/drafting.mjs`: the conversation that drafts an agent, in a headless Chrome with a stand-in for Obsidian and the AI. `CHROME` is the path of the browser.
 - `npm run test:obsidian`: a real Obsidian on Linux with `xvfb`: 1.16.2, or the version in `OBSIDIAN_VERSION`. It uses a throwaway copy of the fictional vault in `test/obsidian/vault`. `test/obsidian/harness.mjs` builds the plugin privately for each run, so runs do not disturb each other.

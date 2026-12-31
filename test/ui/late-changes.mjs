@@ -333,6 +333,12 @@ try {
     }, 'Removed'],
   ]) await attempt(`slow, ${when}: ${what}${by === 'Removed' ? '' : ' changes'}`, async made => {
     const file = when.includes('name') ? await good('newChat') : made, id = by && await own(by), asked = reached();
+    // Both added-AI cases replace only the in-memory list to simulate a change
+    // during a run. Keep the original objects so the next save agrees with disk.
+    if (by) await inStore(store => {
+      const original = store.own;
+      window.restoreOwn = () => { store.own = original; };
+    });
     try {
       await start(file, when, id);
       await change(id);
@@ -359,7 +365,11 @@ try {
       assert.deepEqual((await turns(shown)).map(t => [t.state, t.question]), [...kept, 'answered'].map(state => [state, question]), 'one new turn');
       assert.equal(await cc('question').inputValue(), '');
       assert.deepEqual(since(asked), [what === 'its program' ? 'second tool' : 'first tool']);
-    } finally { await page.evaluate(() => window.resume?.()); await back(); }
+    } finally {
+      await page.evaluate(() => window.resume?.());
+      if (by) await page.evaluate(() => { window.restoreOwn(); window.restoreOwn = undefined; });
+      await back();
+    }
   });
   await attempt('slow, before the note is read: a check of the same AI and its answers elsewhere change nothing', async file => {
     const sent = before(), text = await build(file);

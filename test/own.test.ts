@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { providers } from '../src/providers';
-import { checkAddress, checkSetup, ownAi, readAnswer, readModels, readOwn, starters, type OwnSetup } from '../src/providers/own';
+import { isModelName } from '../src/providers/types';
+import { addressed, checkAddress, checkSetup, checkTyped, ownAi, readAnswer, readModels, readOwn, starters, type OwnSetup } from '../src/providers/own';
 import { findProgram, type Host } from '../src/runtime/locate';
 import { check, listModels, run, type RunInput } from '../src/runtime/run';
 // @ts-expect-error The stand-in is plain JavaScript, shared with the Obsidian tests.
@@ -24,7 +25,7 @@ const host: Host = { env: { PATH: process.env.PATH }, home: box, shellPath: asyn
 const program = (...args: string[]) => ownAi('own-00000001', { kind: 'program', name: 'Mine', file, args });
 const server = (url: string) => ownAi('own-00000002', { kind: 'server', name: 'Local', url });
 const ask = (provider: RunInput['provider'], more: Partial<RunInput> = {}) => run({ provider, prompt: 'hello', timeoutSeconds: 20, graceMs: 150, host, ...more });
-type Kept = { status: string; message: string; partial: string; text: string };
+type Kept = { status: string; message: string; partial: string; text: string; notSent?: true };
 
 test('A server can only be on this computer, however its address is written', () => {
   for (const [typed, kept] of [
@@ -42,7 +43,7 @@ test('A server can only be on this computer, however its address is written', ()
 test('An added AI cannot pass for a built-in one, or carry marks into a page', () => {
   const setup = (name: string): OwnSetup => ({ kind: 'server', name, url: 'http://localhost:1' });
   for (const name of ['Codex', ' claude ', 'PERPLEXITY', '', 'a'.repeat(41), 'x](http://a)', '<b>', 'A · B', 'a\nb', '`$= x`', 'Name (added)', '-x', 'a\u202eb', '![[x]]'])
-    assert.equal(checkSetup(setup(name)).ok, false, JSON.stringify(name));
+    assert.equal(checkTyped(setup(name), []).ok, false, JSON.stringify(name));
   assert.equal(checkSetup(setup('mine'), ['Mine']).ok, false);
   // A lookalike letter gets through, and is marked all the same.
   const cyrillic = checkSetup(setup('Сodex'));
@@ -50,6 +51,23 @@ test('An added AI cannot pass for a built-in one, or carry marks into a page', (
   const ai = ownAi('own-00000001', cyrillic.value);
   assert.equal(ai.name, 'Сodex (added)');
   assert.ok(!providers.some(p => p.name === ai.name || (p.id as string) === ai.id));
+});
+
+test('An added AI outlives a built-in one that later gets the same name, and keeps its task notes', () => {
+  const at = (id: string, name: string) => ({ id, setup: { kind: 'online', name, url: 'https://a.example/v1', key: { secret: 'mine' } } });
+  for (const name of ['Gemini', ...providers.flatMap(p => [p.id, p.name])].filter(it => /^[\w ]+$/.test(it))) {
+    const [ai, ...none] = readOwn([at('own-0123abcd', name)]);
+    assert.deepEqual([ai?.id, ai?.name, none.length], ['own-0123abcd', `${name} (added)`, 0]);
+    // Its key or address can still be changed. Taking such a name for a new one is refused, except for Gemini, which no built-in one is called.
+    assert.ok(checkTyped({ ...ai!.setup, name: ` ${name}` }, [ai!], ai).ok, name);
+    assert.equal(checkTyped(ai!.setup, []).ok, name === 'Gemini', name);
+    assert.equal(addressed(name.toUpperCase(), [ai!]), ai, name);
+    assert.equal(addressed(`${name} (added)`, [ai!]), ai, name);
+  }
+  // Without an added one, a note for Gemini has nobody to go to, whatever is built in.
+  assert.equal(addressed('gemini', []), undefined);
+  for (const p of providers) assert.deepEqual([addressed(p.id, []), addressed(` ${p.name} `, [])], [p, p]);
+  assert.equal(addressed('', []), undefined);
 });
 
 test('What local storage holds is checked again, and what does not fit is left out', () => {
@@ -60,7 +78,24 @@ test('What local storage holds is checked again, and what does not fit is left o
   for (const saved of [null, undefined, 'x', {}]) assert.deepEqual(readOwn(saved), []);
 });
 
+test('Obvious key pastes do not become names, model IDs, paths, arguments, addresses or key references', () => {
+  const program = { kind: 'program' as const, name: 'Mine', file: '/bin/x', args: [] };
+  for (const value of ['sk-' + 'example'.repeat(3), 'gsk_' + 'example'.repeat(3), 'AIza' + 'example'.repeat(4)]) {
+    assert.equal(isModelName(value), false);
+    for (const setup of [
+      { ...program, name: value }, { ...program, file: '/bin/' + value }, { ...program, args: [value] },
+      { kind: 'online' as const, name: 'Mine', url: 'https://example.org/' + value, key: { env: 'MY_KEY' } },
+      { kind: 'online' as const, name: 'Mine', url: 'https://example.org', key: { secret: value } },
+    ]) {
+      const result = checkSetup(setup);
+      assert.ok(!result.ok && !result.message.includes(value));
+    }
+  }
+  assert.ok(!checkSetup({ ...program, args: ['--api-key', 'example'] }).ok);
+});
+
 test('Every starting point is a valid setup once its blanks are filled', () => {
+  assert.equal(new Set(starters.map(s => s.label)).size, starters.length);
   for (const { label, setup } of starters) if (setup.name) assert.ok(checkSetup(setup.kind === 'online' ? { ...setup, key: { secret: 'mine' } } : setup).ok, label);
 });
 
@@ -123,6 +158,22 @@ test('A server gets one message with the text, and nothing else about the user',
     assert.match((await ask(ai) as Kept).message, /Choose a model/);
     assert.equal(it.asked.length, 1);
   } finally { await it.close(); }
+});
+
+test('What may no longer be sent reaches neither an added program nor an added server', async () => {
+  const stillAllowed = () => 'It was taken away.', it = await fakeServer();
+  try {
+    const outcome = await ask(server(it.url), { model: 'm', stillAllowed }) as Kept;
+    assert.deepEqual([outcome.status, outcome.notSent, outcome.message], ['failed', true, 'It was taken away.']);
+    assert.equal(it.asked.length, 0);
+    assert.equal((await ask(server(it.url), { model: 'm', stillAllowed: () => undefined })).status, 'answered');
+  } finally { await it.close(); }
+  if (process.platform === 'win32') return;
+  const log = path.join(box, 'program-log'), env = { ...host.env, FAKE_TOOL_LOG: log };
+  assert.equal((await ask(program('ask'), { stillAllowed, host: { ...host, env } }) as Kept).notSent, true);
+  assert.ok(!existsSync(log));
+  assert.equal((await ask(program('ask'), { stillAllowed: () => undefined, host: { ...host, env } })).status, 'answered');
+  assert.ok(existsSync(log), 'the log would have shown it');
 });
 
 test('Only a whole answer from a server counts', async () => {

@@ -1,6 +1,6 @@
 import { countHidden } from '../../src/hidden';
 import type { App } from 'obsidian';
-import type { Ask, LiveRun, ModelChoice, OrphanRun, OwnSetup, Packet, PageSummary, PageView, ProviderView, Result, Settings, Snapshot, Store, TaskNote } from '../../src/app/store';
+import type { Ask, LiveRun, ModelChoice, OrphanRun, OwnSetup, Packet, PageSummary, PageView, ProviderView, Recipient, Result, Settings, Snapshot, Store, TaskNote } from '../../src/app/store';
 import type { Decision, DecisionId, ItemId, Next, Page, Proposal, ProposalId, Question, Turn, TurnId } from '../../src/page/model';
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
@@ -192,6 +192,12 @@ export class FakeStore implements Store {
   late = false;
   /** Time that `models` and `preview` take, to test what happens meanwhile. */
   slow = { models: 0, preview: 0 };
+  /** Notes that go out with every question, for tests of what Send asks for. */
+  placed: { name: string; text: string; version?: string }[] = [];
+  recipient({ provider: id, model }: Pick<Ask, 'provider' | 'model'>): Recipient | undefined {
+    const p = this.providers.find(it => it.id === id);
+    return p && { provider: id, name: p.name, model, set: p.model, file: p.file, memory: !!p.memory?.used, where: p.where, own: p.own, ai: p };
+  }
   /** The text is not ready before this is done. */
   held?: Promise<void>;
   async preview(ask: Ask): Promise<Result<Packet>> {
@@ -209,10 +215,13 @@ export class FakeStore implements Store {
       // As in the real one, the text depends on who gets it.
       ask.provider === 'codex' ? 'Put your whole answer in "reply".' : 'Write your answer as Markdown.',
       `# ${page.title}\n\nGoal:\n${page.goal}`, `Decided by the user:\n${decided.map(d => `- ${d.id}: ${d.text}`).join('\n')}`,
-      `Open questions:\n${open.map(q => `- ${q.id}: ${q.text}`).join('\n')}`, ...turns.slice(-3).map(t => `[${t.at}] ${t.by} answered:\n${t.reply}`), `Question from the user:\n${ask.question.trim()}`,
+      `Open questions:\n${open.map(q => `- ${q.id}: ${q.text}`).join('\n')}`, ...turns.slice(-3).map(t => `[${t.at}] ${t.by} answered:\n${t.reply}`), ...this.placed.map(note => note.text), `Question from the user:\n${ask.question.trim()}`,
     ].join('\n\n');
+    let end = 0;
+    const notes = this.placed.map(({ name, text: words, version = words }) => { const from = text.indexOf(words, end); end = from + words.length; return { name, version, from, to: end }; });
     return ok({
-      invisible: countHidden([[{ place: 'the goal' }, page.goal], ...turns.slice(-3).map(t => [{ place: `an answer from ${t.by}` }, t.reply] as const), [{ place: 'your question' }, ask.question]]),
+      ...notes.length && { notes },
+      invisible: countHidden([...this.placed.map(note => [{ place: `"${note.name}"` }, note.text] as const), [{ place: 'the goal' }, page.goal], ...turns.slice(-3).map(t => [{ place: `an answer from ${t.by}` }, t.reply] as const), [{ place: 'your question' }, ask.question]]),
       text, omittedTurns: Math.max(0, turns.length - 3), damagedTurns: page.turns.filter(t => t.damaged).length, missingTurns: page.turns.filter(t => t.missing).length, mustShow: !!last && (!!last.damaged || !!last.missing || last.question.endsWith(EDITED)),
       parts: [{ label: 'Goal', characters: page.goal.length }, { label: `${decided.length} decided`, characters: decided.length }, { label: `${open.length} open`, characters: open.length },
         { label: turns.length === 1 ? 'last turn' : `last ${Math.min(3, turns.length)} turns`, characters: turns.length }, { label: 'Question', characters: ask.question.length }],
@@ -220,8 +229,8 @@ export class FakeStore implements Store {
   }
   /** When set, `send` refuses with this sentence. */
   refuse = '';
-  async send(ask: Ask & { packet: string; seen?: boolean }): Promise<Result<TurnId>> {
-    this.calls.push(['send', ask]);
+  async send(ask: Ask & { packet: string; seen?: boolean }, to: Recipient): Promise<Result<TurnId>> {
+    this.calls.push(['send', ask, to]);
     if (this.refuse) return no(this.refuse);
     const built = this.build(ask), edited = built.ok && built.value.text !== ask.packet;
     if (built.ok && built.value.mustShow && !ask.seen) return no('Look at the text of this one first.');
@@ -308,7 +317,7 @@ export class FakeStore implements Store {
   async saveOwn(setup: OwnSetup, model: string, id = 'own-00000001'): Promise<Result<string>> {
     this.calls.push(['saveOwn', setup, model, id]);
     if (this.refuse) return no(this.refuse);
-    const made = provider(id, `${setup.name} (added)`, 'unknown', 'Found. Not tested with a question yet.', { signInCommand: '', installUrl: '', where: setup.kind === 'online' ? `Online, at ${new URL(setup.url).host}` : 'On this computer', limits: 'Crosscheck cannot limit it.', modelUse: 'needed', memory: undefined, model, own: setup });
+    const made = provider(id, `${setup.name} (added)`, 'unknown', 'Found. Not tested with a question yet.', { signInCommand: '', installUrl: '', where: setup.kind === 'program' ? 'On this computer' : `${setup.kind === 'online' ? 'Online' : 'On this computer'}, at ${setup.url}`, limits: 'Crosscheck cannot limit it.', modelUse: 'needed', memory: undefined, model, own: setup });
     this.providers = this.providers.some(p => p.id === id) ? this.providers.map(p => p.id === id ? made : p) : [...this.providers, made];
     this.emit();
     return ok(id);

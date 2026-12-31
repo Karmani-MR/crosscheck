@@ -20,7 +20,8 @@ function waiting(id: TurnId, turn: NewTurn, run: RunMark): Saved {
 }
 
 function completed(id: TurnId, turn: NewTurn, result: TurnResult, page: Page, edits: Edits): Saved {
-  const { at, by, model, question } = turn;
+  const { at, by, question } = turn;
+  const model = result.state === 'answered' && result.model || turn.model;
   const base = { id, at, by, model, question };
   if (result.state !== 'answered') {
     return { ...base, state: result.state, reply: result.partial, message: result.message, proposals: [] };

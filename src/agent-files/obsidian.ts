@@ -1,7 +1,9 @@
 import { join } from 'node:path';
-import type { App, FileSystemAdapter } from 'obsidian';
+import type { App, FileSystemAdapter, TextFileView } from 'obsidian';
 import { FileGate } from './index';
 import { check } from './guard';
+import { disconnected, type AgentPolicy } from './permission';
+import { sharedNotes } from '../app/shared-notes';
 
 // The public API exposes file access but not template settings. Isolate
 // these two plugin-specific shapes and fail closed when their shape changes.
@@ -26,7 +28,16 @@ export function templateFolders(app: App) {
   return [folder, templater].filter((s): s is string => !!s);
 }
 
-export function obsidianFiles(app: App, history: string, localPilot: boolean, protectedPaths: () => string[]) {
+/** What each open editor holds for a note, saved or not. */
+export function openTexts(workspace: Pick<App['workspace'], 'activeEditor' | 'iterateAllLeaves'>, path: string, Editor: typeof TextFileView): string[] {
+  const texts: string[] = [], active = workspace.activeEditor;
+  // A card being edited in a canvas has no tab of its own.
+  if (active?.file?.path === path && active.editor) texts.push(active.editor.getValue());
+  workspace.iterateAllLeaves(({ view }) => { if (view instanceof Editor && view.file?.path === path) texts.push(view.getViewData()); });
+  return texts;
+}
+
+export function obsidianFiles(app: App, history: string, localPilot: boolean, protectedPaths: () => string[], policy?: AgentPolicy) {
   const { vault, workspace } = app;
   const adapter = vault.adapter as FileSystemAdapter;
   check(typeof adapter.getBasePath === 'function', 'A desktop filesystem vault is required.');
@@ -42,14 +53,14 @@ export function obsidianFiles(app: App, history: string, localPilot: boolean, pr
     return found;
   }
   return new FileGate({
-    root, history, localPilot,
+    root, history, localPilot, policy: policy ?? (() => sharedNotes(app) ?? disconnected),
     excluded: () => [vault.configDir, ...templateFolders(app), ...protectedPaths()],
     host: {
       resolvesNote(name, source) {
         const dest = app.metadataCache.getFirstLinkpathDest(name, source);
         return !!dest && dest.extension === 'md' && vault.getFileByPath(dest.path) === dest;
       },
-      parseYaml: (require('obsidian') as typeof import('obsidian')).parseYaml,
+      parseYaml: text => (require('obsidian') as typeof import('obsidian')).parseYaml(text),
       busy(path) {
         verify(path);
         // A card being edited in a canvas has no tab of its own.
@@ -64,6 +75,10 @@ export function obsidianFiles(app: App, history: string, localPilot: boolean, pr
             leaf.view.file !== null)) open = true;
         });
         return open;
+      },
+      drafts(path) {
+        verify(path);
+        return openTexts(workspace, path, (require('obsidian') as typeof import('obsidian')).TextFileView);
       },
       async process(path, compare) {
         const target = file(path);

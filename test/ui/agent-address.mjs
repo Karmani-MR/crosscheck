@@ -22,16 +22,24 @@ try {
     await vault.create(note, text);
     await vault.create(owned, owner);
     store.agents.turnOn(true);
+    // An agent gets no note until the note settings allow Codex, and the finder needs a moment to have read them.
+    if (!store.notes.choose({ scope: 'folders', folders: ['Trips'], excluded: [] }).ok || !store.notes.allow('codex', true).ok) throw new Error('Note choices were not saved');
+    await new Promise(done => setTimeout(done, 1700));
     return store.agents.saveAgent({ name: 'Editor', job: 'Edit', instructions: '', enabled: true, model: '', folders: [{ path: 'Trips', edit: true, create: true }] }).value;
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs'), NOTE, BEFORE, OWNED, OWNER]);
   writeFileSync(script, JSON.stringify({ operations: [
     { kind: 'append', file: path.basename(NOTE), text: ADDED },
     { kind: 'replace', file: path.basename(OWNED), text: LONGER },
   ] }));
-  const started = await page.evaluate(([agent, id, notes]) => {
-    const agents = window.app.plugins.plugins[id].store.agents, prepared = agents.prepare({ agent, task: 'Edit the notes', notes });
-    return prepared.ok ? agents.run(prepared.value) : prepared;
-  }, [agent, manifest.id, [NOTE, OWNED]]);
+  // The second note holds a mail address, so it goes to an agent only once it was looked at and added, for this run.
+  const started = await page.evaluate(async ([agent, id, notes, owned]) => {
+    const agents = window.app.plugins.plugins[id].store.agents, ask = { agent, task: 'Edit the notes', notes }, first = agents.prepare(ask);
+    if (!first.ok) return first;
+    const asked = first.value.skipped.filter(row => row.review), added = asked.map(row => row.review);
+    if (asked.length !== 1 || asked[0].path !== owned || !await agents.openReview(added[0])) return { ok: false, message: 'Expected to add only the note with the mail address: ' + JSON.stringify(first.value.skipped.map(row => row.message)) };
+    const plan = agents.prepare({ ...ask, added });
+    return plan.ok ? agents.run(plan.value) : plan;
+  }, [agent, manifest.id, [NOTE, OWNED], OWNED]);
   assert.ok(started.ok, started.message);
   let run;
   for (let i = 0; i < 300; i++) {

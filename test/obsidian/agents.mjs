@@ -1,7 +1,7 @@
 // An agent run in a real Obsidian with a stand-in for Codex: the switch in the settings, what is sent,
 // changes, Stop, a crash in the middle and Undo after a restart. The private folder is a throwaway one.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ATTRIBUTES, canMark, mark, marks } from '../fixtures/attributes.mjs';
@@ -15,7 +15,13 @@ const tool = value => { rmSync(gate, { force: true }); writeFileSync(script, JSO
 const asked = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1).map(l => JSON.parse(l)) : [];
 const ended = pid => { try { return / Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return true; } };
 
-let o = await open({ env });
+// Existing install with no choices: fresh profiles now start with whole-vault notes.
+const demo = path.join(mkdtempSync(path.join(tmpdir(), 'obsidian-test-')), 'Demo');
+cpSync(path.join(root, 'test/obsidian/vault'), demo, { recursive: true });
+const pluginDir = path.join(demo, '.obsidian/plugins', manifest.id);
+mkdirSync(pluginDir, { recursive: true });
+writeFileSync(path.join(pluginDir, 'data.json'), '{}');
+let o = await open({ vault: demo, env });
 console.log('Obsidian', o.version);
 const agents = (name, ...args) => o.page.evaluate(([id, name, args]) => window.app.plugins.plugins[id].store.agents[name](...args), [manifest.id, name, args]);
 const good = async (name, ...args) => { const r = await agents(name, ...args); assert.ok(r.ok, `${name}: ${r.message}`); return r.value; };
@@ -36,6 +42,7 @@ try {
   step('off, and nothing outside the vault, until the switch in the settings is pressed');
   await o.page.evaluate(([id, file]) => window.app.plugins.plugins[id].store.setProvider('codex', { file }), [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
   assert.equal((await agents('get')).on, false);
+  assert.equal(await o.page.evaluate(id => window.app.plugins.plugins[id].store.freshProfile, manifest.id), false);
   assert.equal(existsSync(state), false);
   const settings = await o.openSettings();
   const toggle = settings.locator('[data-agents="switch"] .checkbox-container'), problem = settings.locator('[data-agents="switch"] [role="alert"]');
@@ -69,9 +76,22 @@ try {
   assert.ok((await agents('notes', agent)).every(p => p.startsWith('Harbor/')));
   assert.equal((await start(agent, 'x', [WEATHER])).ok, false);
 
+  step('the agent switch grants no notes or destination names until the note settings allow them');
+  const noNotes = { ok: false, message: 'Choose which notes Crosscheck may use in settings first.' };
+  assert.deepEqual(await start(agent, 'Read the selection.', [PLAN]), noNotes);
+  assert.deepEqual(await start(agent, 'Make a new note.', []), noNotes);
+  assert.deepEqual((await agents('get')).runs, []);
+  assert.deepEqual(asked(), []);
+
+  const choices = await o.openSettings();
+  await choices.locator('[data-key="scope"] select:not([aria-hidden])').selectOption('whole');
+  await choices.locator('[data-key="ai:codex"][data-permission="off"] .checkbox-container').click();
+  await choices.locator('[data-key="ai:codex"][data-permission="on"]').waitFor();
+  await o.closeSettings();
+
   step('two changes go straight in, one waits, and what was shown is what was sent');
   const before = o.read(PLAN), fleet = o.read(FLEET), weather = o.read(WEATHER);
-  tool({ operations: [{ kind: 'append', file: 'Kayak rental plan.md', text: '- Owner: Ana.' }, { kind: 'create', folder: 'Harbor', name: 'Handoff.md', text: '# Handoff\nCall Ana.' }, { kind: 'delete', file: 'Fleet.md' }] });
+  tool({ reply: 'Ana owns the plan now.', operations: [{ kind: 'append', file: 'Kayak rental plan.md', text: '- Owner: Ana.' }, { kind: 'create', folder: 'Harbor', name: 'Handoff.md', text: '# Handoff\nCall Ana.' }, { kind: 'delete', file: 'Fleet.md' }] });
   const first = await begin(agent, 'Add an owner.', [PLAN, FLEET]);
   await over();
   const sent = asked().at(-1);
@@ -82,10 +102,21 @@ try {
   assert.equal(run.state, 'needs-you', JSON.stringify(run));
   assert.deepEqual(run.changes.map(c => c.state), ['applied', 'applied', 'held']);
   assert.match(o.read(PLAN), /- Owner: Ana\./);
+  assert.equal(run.reply, 'Ana owns the plan now.');
   assert.equal(run.changes[0].steps[0].before, before);
   assert.equal(run.changes[0].steps[0].after, o.read(PLAN));
   assert.equal(o.read(FLEET), fleet);
   await until('the new note is in the vault', () => o.page.evaluate(() => !!window.app.vault.getFileByPath('Harbor/Handoff.md')));
+
+  step('the message goes into the next task while its notes are there, changed by Obsidian or not, and stays out once one was renamed');
+  assert.deepEqual(await agents('latest', agent), [first.id], 'Obsidian writes into the same file');
+  const rename = (from, to) => o.page.evaluate(([from, to]) => window.app.vault.rename(window.app.vault.getFileByPath(from), to), [from, to]);
+  await rename(FLEET, 'Harbor/Boats.md');
+  assert.deepEqual(await agents('latest', agent), []);
+  await rename('Harbor/Boats.md', FLEET);
+  assert.deepEqual(await agents('latest', agent), [first.id]);
+  assert.equal(statSync(path.join(own, 'replies')).mode & 0o777, 0o700);
+  assert.deepEqual(readdirSync(path.join(own, 'replies')).map(f => statSync(path.join(own, 'replies', f)).mode & 0o777), [0o600]);
 
   step('Stop while Codex works ends its process, and no note changes');
   tool({ gate, operations: [{ kind: 'append', file: 'Fleet.md', text: '- Never.' }] });
@@ -111,7 +142,7 @@ try {
   const view = await agents('get');
   assert.deepEqual(view.historyProblems, []);
   assert.deepEqual(view.runs.map(r => r.state), ['interrupted', 'stopped', 'needs-you']);
-  assert.match(view.runs[0].message, /before Codex answered\. No notes were changed/);
+  assert.match(view.runs[0].message, /Your task may or may not have been sent\. Nothing was sent again\. No notes were changed\./);
   assert.equal(asked().length, count);
   assert.equal(o.read(FLEET), fleet);
 
@@ -134,6 +165,7 @@ try {
   if (canMark(path.join(o.vault, FLEET))) for (const name of Object.values(ATTRIBUTES)) mark(path.join(o.vault, FLEET), name);
   await good('approve', first.id, run.version, 2, []);
   assert.equal(existsSync(path.join(o.vault, FLEET)), false);
+  assert.ok(!(await agents('latest', agent)).includes(first.id), 'a note behind it is gone');
   assert.equal((await agents('undo', first.id, run.version, { change: 0 })).ok, false, 'a version from before is refused');
   await good('undo', first.id, (await now()).version, { change: 2 });
   assert.equal(o.read(FLEET), fleet);

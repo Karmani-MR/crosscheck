@@ -2,11 +2,13 @@ import type { Store } from '../app/store';
 import type { Actions } from './actions';
 import { button, fill } from './dom';
 import { drawOrphans } from './orphans';
-import { remedy, usable } from './providers';
+import { remedy, tucked, usable } from './providers';
 
 /** First use, and any tab without a page. Says what this is, then whether the user's tools are ready. */
 export function drawStart(el: HTMLElement, store: Store, actions: Actions) {
   const { providers, pages, orphans } = store.get();
+  // Open stays open when a tool changes and all of this is drawn again.
+  const open = el.querySelector<HTMLDetailsElement>('.crosscheck-absent')?.open;
   fill(el, [providers, pages.length > 0, orphans], () => {
     const box = el.createDiv({ cls: 'crosscheck-start-box' });
     drawOrphans(box, orphans, store);
@@ -32,11 +34,15 @@ export function drawStart(el: HTMLElement, store: Store, actions: Actions) {
       const none = providers.every(p => p.state === 'missing') ? 'No AI tool was found.' : 'No AI tool is ready yet.';
       box.createDiv({ cls: 'crosscheck-start-note', text: `${none} The sample chat works without one. So does your own chat: copy it into any AI, then paste the answer back.` });
     }
+    const absent = providers.filter(p => p.state === 'missing'), rest = tucked(box);
+    rest.el.open = !!open;
+    rest.set(absent, providers.length - absent.length);
     for (const p of providers) {
-      const row = box.createDiv({ cls: 'crosscheck-tool', attr: { 'data-state': p.state } });
+      const row = (p.state === 'missing' ? rest.el : box).createDiv({ cls: 'crosscheck-tool', attr: { 'data-state': p.state } });
       row.createEl('strong', { text: p.name });
       const what = row.createDiv();
       if (usable(p) && p.state !== 'broken') what.setText(p.message); else remedy(what, p, store);
     }
+    box.append(rest.el);
   });
 }

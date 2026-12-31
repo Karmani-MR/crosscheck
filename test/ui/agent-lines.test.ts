@@ -55,5 +55,6 @@ test('characters that do not show are named, and ordinary text is left alone', (
   const codes = (text: string) => reveal(text).flatMap(p => p.code ?? []);
   assert.deepEqual(codes('a\u200bb\u202ec\u00a0d\r\u{e0041}'), ['U+200B', 'U+202E', 'U+00A0', 'U+000D', 'U+E0041']);
   assert.deepEqual(codes('Caf\u00e9 \u2764\ufe0f \u{1f468}\u200d\u{1f469}\u200d\u{1f467} 1\ufe0f\u20e3\tend \u65e5\u672c \u05e9\u05dc\u05d5\u05dd'), []);
+  assert.deepEqual(codes('a\u034fb\u180bc\u3164'), ['U+034F', 'U+180B', 'U+3164']);
   assert.equal(reveal('a\u200bb').map(p => p.text).join(''), 'a\u200bb');
 });

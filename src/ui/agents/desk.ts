@@ -1,13 +1,27 @@
 import { Component, type App } from 'obsidian';
 import type { AgentDraft, Agents, AgentsView } from '../../app/agents-contract';
-import type { ModelChoice } from '../../app/store';
+import type { Drafter } from '../../app/agent-drafter';
+import type { ModelChoice, Store } from '../../app/store';
+import type { Voice } from '../../voice/voice';
+import type { Owned } from './owned';
 
 /** What is open beside the list. `id` is an agent, or a run. */
-export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run'; id: string }
+export interface Place { kind: 'task' | 'new' | 'edit' | 'copy' | 'run' | 'archive'; id: string; /** For a task: go to the box for the next one. */ compose?: boolean }
 
 /** Typed but not used yet. Kept when the tab closes, until Obsidian does. */
-export interface AgentDrafts { tasks: Map<string, { task: string; notes: string[] }[]>; forms: Map<string, FormDraft[]> }
-export interface FormDraft { version: number; fields: AgentDraft }
+export interface TaskDraft {
+  task: string;
+  notes: string[];
+  earlier?: string[];
+  /** Runs started from this draft can still be waiting for approval to delete a chosen note. */
+  pending?: { id: string; notes: string[] }[];
+}
+export interface AgentDrafts { tasks: Map<string, TaskDraft[]>; forms: Map<string, FormDraft[]>; wishes: Map<string, Wish[]> }
+/** What the user was about to tell an AI about an agent, and which AI he picked for it. `asked` is the last one that answered. */
+export interface Wish extends Owned { provider: string; asked?: string; names?: NamesKept }
+/** Which folder names in the form are not the user's own, and who has seen which. `form` is the words they belong to. */
+export interface NamesKept { notHis: Set<string>; seen: Map<string, Set<string>>; form: string }
+export interface FormDraft { version: number; fields: AgentDraft; own?: object }
 
 /** What the parts of the tab may ask of it. */
 export interface Desk {
@@ -15,10 +29,18 @@ export interface Desk {
   agents: Agents;
   models(): Promise<ModelChoice[]>;
   drafts: AgentDrafts;
+  /** What it takes to let an AI write a draft of an agent. */
+  help?: { store: Store; voice: Voice; drafter: Drafter };
   /** Shows a place and puts the focus there. Without one, whatever fits best. */
   go(place?: Place): void;
   /** Tells a screen reader, without moving focus. */
   say(message: string): void;
+  /** An action has appeared or moved. */
+  hold(): void;
+  /** Runs `work`, and holds only if it moved or changed an action, or `changed` then says so. */
+  steady(work: () => void, changed?: () => boolean): void;
+  /** Draws what there is now, and holds only if that moved or changed an action. */
+  redraw(): void;
 }
 
 /** One place. It stays while another is shown, so nothing typed or ticked is lost. */

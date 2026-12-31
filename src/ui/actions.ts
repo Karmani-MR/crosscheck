@@ -2,7 +2,7 @@ import { Events, MarkdownView, Notice, type App, type PaneType, type Plugin } fr
 import type { Result, Store } from '../app/store';
 import { ASSISTANT_VIEW, CrosscheckAssistantView } from './assistant-view';
 import type { Drafts } from './composer';
-import { AGENTS_VIEW } from './agents/view';
+import { AGENTS_VIEW, CrosscheckAgentsView } from './agents/view';
 import { button, tell, Watch } from './dom';
 import { LIST_VIEW } from './list-view';
 import { PagePicker, PasteChatModal } from './modals';
@@ -94,11 +94,13 @@ export class Actions {
   /** The start screen, for when there is no chat to open. */
   async openStart() { await this.openPage(''); }
 
-  async openAgents() {
+  async openAgents(id?: string) {
     const { workspace } = this.app, open = workspace.getLeavesOfType(AGENTS_VIEW)[0], leaf = open ?? workspace.getLeaf('tab');
     if (!open) await leaf.setViewState({ type: AGENTS_VIEW, active: true });
     await workspace.revealLeaf(leaf);
     workspace.setActiveLeaf(leaf, { focus: true });
+    // With an id, its thread, where a task is typed. Without one, a tab that was already open goes back to all agents. Nothing is prepared or run.
+    if (leaf.view instanceof CrosscheckAgentsView && (id || open)) leaf.view.go(id ? { kind: 'task', id } : undefined);
   }
 
   async openList() {

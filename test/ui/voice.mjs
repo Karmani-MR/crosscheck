@@ -421,7 +421,8 @@ try {
     await talk();
     await closePanel();
     await wait(600);
-    assert.equal(await microphones(), 0);
+    assert.equal(await microphones(), 1);
+    await full('mic').click();
     await full('cancel-voice').waitFor();
     await wait(2500);
     assert.equal(await full('question').inputValue(), `Private ${words}`);
@@ -444,6 +445,7 @@ try {
     // Text typed in the full chat after that is not lost when it closes too.
     await talk();
     await closePanel();
+    await full('mic').click();
     await wait(2700);
     await full('question').fill('Typed later');
     await closeFull();
@@ -690,14 +692,14 @@ try {
     assert.deepEqual(await sent(), []);
   });
 
-  await test('closing the panel does the same', async () => {
+  await test('closing the last view while listening discards the recording', async () => {
     await talk();
     await page.evaluate(() => window.app.workspace.getLeavesOfType('crosscheck-assistant')[0].detach());
     await wait(1500);
     assert.equal(await microphones(), 0);
     await panel();
     await cc('question').waitFor();
-    assert.equal(await question(), 'What should the shop do when it rains?');
+    assert.equal(await question(), '');
   });
 
   await test('when its chat is gone, the panel opens another', async () => {

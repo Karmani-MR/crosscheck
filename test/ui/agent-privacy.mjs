@@ -26,6 +26,7 @@ try {
     return store.agents.saveAgent({ name: 'Editor', job: 'Edit the guide', instructions: '', enabled: true, model: '',
       folders: [{ path: 'Trips', edit: true, create: true }] });
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  await o.allowNotes();
   assert.ok(made.ok);
   await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
   await desk.locator('[data-place="task:' + made.value + '"]:visible').click();

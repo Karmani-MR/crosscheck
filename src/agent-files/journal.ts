@@ -106,19 +106,24 @@ export class Journal {
     this.propertyProblem = undefined;
   }
 
+  /** Whether a record of this size has room, in place of the one with that name if there is one. */
+  fits(size: number, name = '') {
+    const names = readdirSync(this.dir);
+    const used = names.filter(n => n !== name).reduce((total, n) => total + lstatSync(join(this.dir, n)).size, 0);
+    // A new run must leave room for result stamps and later Undo messages
+    // on every existing receipt. Updates can use that reserve.
+    const reserve = names.includes(name) ? 0 : 16384 * names.length;
+    return used + size + reserve <= LIMIT;
+  }
+
   save(run: Receipt, initial = false) {
     check(typeof run.id === 'string' && UUID.test(run.id), 'Invalid run ID.');
     check(this.readKey().equals(this.key), lost);
     const body = JSON.stringify(run);
     const bytes = Buffer.from(this.sign(body) + '\n' + body);
     const name = run.id + '.json';
-    const names = readdirSync(this.dir);
-    check(!initial || !names.includes(name), 'A receipt already exists for this run.');
-    const used = names.filter(n => n !== name).reduce((total, n) => total + lstatSync(join(this.dir, n)).size, 0);
-    // A new run must leave room for result stamps and later Undo messages
-    // on every existing receipt. Updates can use that reserve.
-    const reserve = names.includes(name) ? 0 : 16384 * names.length;
-    check(used + bytes.length + reserve <= LIMIT, full);
+    check(!initial || !readdirSync(this.dir).includes(name), 'A receipt already exists for this run.');
+    check(this.fits(bytes.length, name), full);
     // Create the first record exclusively even if another writer won the race.
     this.write(name, bytes, initial);
   }

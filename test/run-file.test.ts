@@ -12,7 +12,7 @@ import { ownAi } from '../src/providers/own';
 import { perplexity } from '../src/providers/perplexity';
 import type { Outcome } from '../src/providers/types';
 import { crashFile } from '../src/app/crash-file';
-import { Leftovers } from '../src/runtime/leftovers';
+import { Leftovers, type Entry } from '../src/runtime/leftovers';
 import { exec, isGone, stopAllNow } from '../src/runtime/process';
 import { run, type RunInput } from '../src/runtime/run';
 
@@ -199,6 +199,42 @@ test('After a crash the next start removes the file, and never one of another op
   control.abort();
   assert.equal((await other).status, 'stopped');
   assert.deepEqual(folders(), []);
+});
+
+test('A refusal right before the start starts nothing and leaves no file with the question', posixOnly, async t => {
+  const { rmSync } = fs, { spawn } = childProcess, prompt = 'Private kayak 🌊';
+  const kept: Entry[][] = [[]], leftovers = new Leftovers({ load: () => kept.at(-1)!, save: entries => { kept.push(entries); } });
+  let started = 0, later = false, waited = false;
+  childProcess.spawn = ((...args: Parameters<typeof spawn>) => { if ((args[1] as string[])[1] !== 'status') { started++; waited = later; } return spawn(...args); }) as typeof spawn;
+  syncBuiltinESMExports();
+  t.after(() => { childProcess.spawn = spawn; fs.rmSync = rmSync; syncBuiltinESMExports(); });
+  /** The question is already in its file when this is asked. */
+  const check = (answer: () => string | undefined) => () => {
+    assert.deepEqual(folders().map(name => readFileSync(path.join(temporary, name, 'question'), 'utf8')), [prompt]);
+    later = false;
+    queueMicrotask(() => { later = true; });
+    return answer();
+  };
+  const no = () => 'A note was changed.', broken = () => { throw new Error(prompt); };
+  for (const provider of [codex, perplexity, mine('ask')]) for (const answer of [no, broken]) {
+    const outcome = await go('echo', { provider, prompt, leftovers, schema: {}, stillAllowed: check(answer) }) as { status: string; notSent?: true; message: string };
+    assert.deepEqual([outcome.status, outcome.notSent, started], ['failed', true, 0], provider.name);
+    // A failed look at the file, above, would also end up as a refusal, but not with this text.
+    assert.match(outcome.message, answer === no ? /^A note was changed\.$/ : /^Crosscheck could not check /);
+    assert.deepEqual([folders(), kept.at(-1)], [[], []], provider.name);
+  }
+  // If it can't be removed at that moment, the next start does it.
+  fs.rmSync = () => { throw new Error('EBUSY'); };
+  syncBuiltinESMExports();
+  await go('echo', { prompt, leftovers, stillAllowed: check(no) });
+  fs.rmSync = rmSync;
+  syncBuiltinESMExports();
+  assert.deepEqual([folders().length, kept.at(-1)!.length, started], [1, 1, 0]);
+  await leftovers.clean();
+  assert.deepEqual([folders(), kept.at(-1)], [[], []]);
+  // Allowed: the program starts before anything else can happen.
+  assert.equal(JSON.parse(text(await go('echo', { prompt, leftovers, stillAllowed: check(() => undefined) }))).prompt, prompt);
+  assert.deepEqual([started, waited, folders(), kept.at(-1)], [1, false, [], []]);
 });
 
 test('A slow disk only makes it slower: every look uses what it read', posixOnly, async t => {
