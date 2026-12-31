@@ -74,7 +74,7 @@ function page() {
     opened.push(() => view.unload());
     view.go({ kind: 'new', id: '' });
     const found = (selector: string) => view.containerEl.querySelector(selector) as HTMLElement & { value: string };
-    assert.ok(found('.crosscheck-agent-form'), 'this is the New Agent form');
+    assert.ok(found('.crosscheck-agent-form'), 'this is the New Teammate form');
     return {
       press: () => found('[data-cc="mic"]').click(),
       words: () => found('[data-field="wish"]').value,

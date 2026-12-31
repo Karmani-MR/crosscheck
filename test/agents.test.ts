@@ -11,8 +11,8 @@ import { FileGate } from '../src/agent-files';
 test('Off until it is turned on, and nothing is kept outside the vault before that', t => {
   const s = setup(t);
   assert.equal(s.agents.get().on, false);
-  refused(s.agents.saveAgent(s.draft), /Turn agents on/);
-  refused(s.agents.prepare({ agent: 'x', task: 'x', notes: [] }), /Turn agents on/);
+  refused(s.agents.saveAgent(s.draft), /Turn teammates on/);
+  refused(s.agents.prepare({ agent: 'x', task: 'x', notes: [] }), /Turn teammates on/);
   assert.equal(existsSync(join(s.dir, 'runs.json')), false);
   assert.equal(existsSync(s.file), false);
 });
@@ -35,7 +35,7 @@ test('What is on screen is what Codex gets, with its tools off, and nothing befo
 test('Changes are made without asking, shown whole, and undone one by one', async t => {
   const s = setup(t, both), { run: done, runId } = await s.go();
   assert.equal(done.state, 'done');
-  assert.equal(done.message, "Changed 1 note. Created 1 note. The agent didn't say whether it finished everything.");
+  assert.equal(done.message, "Changed 1 note. Created 1 note. The teammate didn't say whether it finished everything.");
   assert.match(s.read(monday), /- Owner: Ana\./);
   assert.deepEqual(done.changes[0]!.steps.map(x => [x.path, x.before, x.after]), [[monday, text, s.read(monday)]]);
   assert.equal(done.changes[1]!.steps[0]!.before, null);
@@ -201,7 +201,7 @@ test('Closed after an undo and before its change was marked: the run says undone
   const run = s.last(s.reopen());
   assert.equal(run.changes[0]!.state, 'undone');
   assert.equal(run.changes[0]!.canUndo, false);
-  assert.equal(run.message, "Created 1 note. 1 change was undone. The agent didn't say whether it finished everything.");
+  assert.equal(run.message, "Created 1 note. 1 change was undone. The teammate didn't say whether it finished everything.");
 });
 
 test('Closed in the middle of an undo, and the note edited since: undoing the run does not say that all is undone', async t => {
@@ -229,10 +229,10 @@ test('A note, agent or path of Codex that changed after the text was shown stops
   refused(s.agents.run(first), /already used/);
   const second = plan();
   value(s.agents.saveAgent({ ...s.draft, instructions: 'Other.' }, id));
-  refused(s.agents.run(second), /agent was changed/);
+  refused(s.agents.run(second), /teammate was changed/);
   const third = plan();
   s.setTool('/somewhere/else');
-  refused(s.agents.run(third), /agent was changed/);
+  refused(s.agents.run(third), /teammate was changed/);
   refused(s.agents.prepare({ agent: id, task: 'x', notes: [monday] }), /path set for Codex/);
   refused(s.agents.run({ ...third }), /already used/);
   assert.equal(s.asked(), 0);
@@ -276,7 +276,7 @@ test('One run at a time per agent, and an answer that is no list of changes chan
   const s = setup(t, () => 'Done! I changed Monday.'), id = s.on();
   const plans = [1, 2].map(() => value(s.agents.prepare({ agent: id, task: 'x', notes: [monday] })));
   value(s.agents.run(plans[0]!));
-  refused(s.agents.run(plans[1]!), /This agent is working/);
+  refused(s.agents.run(plans[1]!), /This teammate is working/);
   refused(s.agents.saveAgent({ ...s.draft, name: 'B' }, id), /Stop it first/);
   await s.begun(); s.release(); await s.over();
   assert.equal(s.last().state, 'failed');
@@ -332,7 +332,7 @@ test('A damaged list of agents keeps agents off and is left alone, and a folder 
     writeFileSync(s.file, bad);
     const again = s.reopen();
     assert.equal(again.get().on, false);
-    assert.match(again.get().problem, /list of agents .* cannot be read/);
+    assert.match(again.get().problem, /list of teammates .* cannot be read/);
     refused(again.turnOn(true), /cannot be read/);
     value(again.turnOn(false));
     assert.equal(readFileSync(s.file, 'utf8'), bad);
@@ -348,7 +348,7 @@ test('An agent, a folder taken away and the switch are on the disk at once, and 
   // A folder in place of the file: it cannot be replaced.
   const kept = readFileSync(s.file, 'utf8');
   rmSync(s.file); mkdirSync(s.file);
-  refused(s.agents.saveAgent(s.draft, id), /^The agent could not be saved, so nothing about it changed\. [^/]+\.$/);
+  refused(s.agents.saveAgent(s.draft, id), /^The teammate could not be saved, so nothing about it changed\. [^/]+\.$/);
   assert.deepEqual(readdirSync(s.dir).filter(name => name.startsWith('agents.json.')), []);
   refused(s.agents.saveAgent({ ...s.draft, name: 'Other' }), /could not be saved/);
   refused(s.agents.removeAgent(id), /could not be removed/);
@@ -415,7 +415,7 @@ test('A draft and a run never overlap, in either order', async t => {
   assert.equal(s.asked(), 0);
   done();
   value(s.agents.run(plan()));
-  refused(s.agents.holdForDraft(new AbortController()), /An agent is working/);
+  refused(s.agents.holdForDraft(new AbortController()), /A teammate is working/);
   await s.begun(); s.release(); await s.over();
   const control = new AbortController();
   value(s.agents.holdForDraft(control));

@@ -38,7 +38,7 @@ export class ThreadPane extends Pane {
   constructor(desk: Desk, readonly id: string, readonly archived: boolean) {
     super(desk);
     this.el.addClass('crosscheck-agent-thread');
-    button(this.nav, { text: 'Agents', icon: 'chevron-left', action: 'back', cls: 'crosscheck-quiet', run: () => desk.go() });
+    button(this.nav, { text: 'Teammates', icon: 'chevron-left', action: 'back', cls: 'crosscheck-quiet', run: () => desk.go() });
     if (!archived) {
       this.switcher = this.addChild(new AiSwitch(desk, id));
       this.job.after(this.switcher.el);
@@ -76,7 +76,7 @@ export class ThreadPane extends Pane {
     this.title.setText(agent?.name ?? runs[0]!.agent);
     const face = faceOf(view, this.id, agent?.name ?? runs[0]!.agent);
     fill(this.face, face, () => avatar(this.face, face));
-    this.job.setText(agent?.job ?? (runs[0]!.agentId ? 'This agent was removed. Its earlier runs are still here.' : 'The task record is missing. Only the changes are available.'));
+    this.job.setText(agent?.job ?? (runs[0]!.agentId ? 'This teammate was removed. Its earlier runs are still here.' : 'The task record is missing. Only the changes are available.'));
     this.problem.setText(agent?.problem ?? '');
     this.problem.toggle(!!agent?.problem);
     const current = runs.find(live);

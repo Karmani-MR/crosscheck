@@ -31,7 +31,7 @@ const agents = {
   prepare: () => no('Choose at least one note.'), run: () => { calls.push('run'); return no(''); },
   undo: async () => { calls.push('undo'); return ok(undefined); },
   holdForDraft(control: AbortController) {
-    if (state.working) return no('An agent is working. Wait for it or stop it first.');
+    if (state.working) return no('A teammate is working. Wait for it or stop it first.');
     if (state.holding) return no('Another draft is being written. Wait for it or stop it first.');
     state.holding = control;
     return ok(() => { state.holding = undefined; });

@@ -50,11 +50,11 @@ test('Three agents work at once, each with its own press, receipt and undo; a fo
   await s.seen('a'); await s.seen('b');
   assert.equal(s.sent(), 2);
   const rc = value(s.agents.run(planC));
-  refused(s.agents.run(planD), /3 agents are working/);
+  refused(s.agents.run(planD), /3 teammates are working/);
   assert.equal(s.agents.get().runs.filter(r => r.state === 'working').length, 3);
   refused(s.agents.saveAgent({ ...s.draft, name: 'A2' }, a), /Stop it first/);
   refused(s.agents.removeAgent(b!), /Stop it first/);
-  refused(s.agents.holdForDraft(new AbortController()), /An agent is working/);
+  refused(s.agents.holdForDraft(new AbortController()), /A teammate is working/);
   await s.seen('c');
   s.answer('a', append('Monday.md', 'From A.')); s.answer('b', append('Plan.md', 'From B.')); s.answer('c');
   await Promise.all([ra, rb, rc].map(s.done));

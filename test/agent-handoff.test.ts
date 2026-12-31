@@ -198,7 +198,7 @@ gated('A handoff counts among the three at work, and waits while there is no roo
   const s = await team(t, ['A', 'B', 'C', 'D', 'E']), [, b, c, d, e] = s.ids;
   const id = value(s.agents.handoff({ from: s.from, to: b! }));
   const busy = [[c, 'c'], [d, 'd'], [e, 'e']].map(([agent, name]) => value(s.agents.run(s.plan(agent!, name!))));
-  refused(s.agents.run(s.waiting(id).plan), /3 agents are working/);
+  refused(s.agents.run(s.waiting(id).plan), /3 teammates are working/);
   assert.equal(s.waiting(id).problem, '');
   await s.seen('c'); s.answer('c', says('Fine.')); await s.done(busy[0]!);
   await s.pass(id, 'b', 'Done.');

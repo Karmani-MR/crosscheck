@@ -59,7 +59,7 @@ export class CrosscheckSettings extends PluginSettingTab {
     el.empty();
     el.addClass('crosscheck-settings');
     this.rows.clear();
-    const review = new Setting(el).setName('Let me review the text before each send').setDesc('On: a chat question is sent only after its exact text has been on this screen, and an agent run only after you have read its text. Handoffs between agents always show their text first. Drafting an agent and the Test button follow their own rules. Off: one press sends your question with the notes and memories you allowed, once they are named above the message box. If those names do not all fit on screen, the text is shown first. Perplexity still shows the text first when notes or memories would go. A likely password or characters that do not show also stop the press once: for a chat question in both settings, for an agent run when this is off.').addToggle(toggle => {
+    const review = new Setting(el).setName('Let me review the text before each send').setDesc('On: a chat question is sent only after its exact text has been on this screen, and a teammate run only after you have read its text. Handoffs between teammates always show their text first. Drafting a teammate and the Test button follow their own rules. Off: one press sends your question with the notes and memories you allowed, once they are named above the message box. If those names do not all fit on screen, the text is shown first. Perplexity still shows the text first when notes or memories would go. A likely password or characters that do not show also stop the press once: for a chat question in both settings, for a teammate run when this is off.').addToggle(toggle => {
       toggle.setValue(!!store.get().settings.review).onChange(on => { void store.setSettings({ review: on }); });
       named(toggle.toggleEl, 'Let me review the text before each send');
     });
@@ -405,15 +405,15 @@ export class CrosscheckSettings extends PluginSettingTab {
   private addAgents() {
     const { agents, containerEl: el } = this;
     if (!agents) return;
-    new Setting(el).setName('Agents (pilot)').setHeading();
-    const setting = new Setting(el).setName('Let agents change notes in this vault').setDesc('Off unless you turn it on, for this vault on this computer. An agent gets only the notes you choose. Simple changes are made without asking and can be undone. Moves, deletions and removed lines wait for you. Use a separate vault that is not synced, and keep a copy of it.');
+    new Setting(el).setName('Teammates (pilot)').setHeading();
+    const setting = new Setting(el).setName('Let teammates change notes in this vault').setDesc('Off unless you turn it on, for this vault on this computer. A teammate gets only the notes you choose. Simple changes are made without asking and can be undone. Moves, deletions and removed lines wait for you. Use a separate vault that is not synced, and keep a copy of it.');
     const error = setting.descEl.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' }, text: agents.get().problem });
     const list = el.createDiv({ attr: { 'data-agents': 'list' } });
     setting.addToggle(toggle => {
       const show = () => { const { on, problem } = agents.get(); error.setText(problem); if (toggle.getValue() !== on) toggle.setValue(on); this.drawAgents(list); };
       toggle.setValue(agents.get().on).onChange(on => { if (on !== agents.get().on) agents.turnOn(on); show(); });
       this.stopAgents = agents.subscribe(show);
-      named(toggle.toggleEl, 'Let agents change notes in this vault');
+      named(toggle.toggleEl, 'Let teammates change notes in this vault');
     });
     setting.settingEl.dataset.agents = 'switch';
     this.drawAgents(list);
@@ -432,8 +432,8 @@ export class CrosscheckSettings extends PluginSettingTab {
     }) : [];
     fill(el, [on, rows], () => {
       if (!on) return;
-      new Setting(el).setName('Your agents').setDesc(rows.length ? 'Open an agent to give it a task or review what waits for you.' : 'No agents yet. Open the agents tab to make one.')
-        .addButton(b => b.setButtonText('Open all agents').onClick(() => openAgents()));
+      new Setting(el).setName('Your teammates').setDesc(rows.length ? 'Open a teammate to give it a task or review what waits for you.' : 'No teammates yet. Open the teammates tab to make one.')
+        .addButton(b => b.setButtonText('Open all teammates').onClick(() => openAgents()));
       for (const { id, name, text } of rows) {
         const row = new Setting(el).setName(name).setDesc(text).addButton(b => { b.setButtonText('Open').onClick(() => openAgents(id)); named(b.buttonEl, `Open ${name}`); });
         row.settingEl.dataset.agent = id;

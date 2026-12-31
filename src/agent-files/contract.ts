@@ -95,7 +95,7 @@ export interface Receipt {
   entries: Entry[];
 }
 
-const invalid = 'The agent did not answer in the agreed form.';
+const invalid = 'The teammate did not answer in the agreed form.';
 function exact(obj: object, keys: string[]) {
   return obj && typeof obj === 'object' && Object.keys(obj).length === keys.length &&
     keys.every(k => Object.hasOwn(obj, k));

@@ -229,7 +229,7 @@ test('Without a record of what a run changed, it stays out by itself', async t =
 
 // Lines the agent removed, also with approval
 
-const AGENT = /^Left out: The agent removed or replaced lines in Shop\/Monday\.md\. This reply can quote them\.$/;
+const AGENT = /^Left out: The teammate removed or replaced lines in Shop\/Monday\.md\. This reply can quote them\.$/;
 const replace = (text: string, reply = 'Removed.') => (p: string) => says(reply, op('replace', { file: ids(p).file, text }));
 const approve = async (s: Setup, from = s.agents) => { const run = s.last(from); assert.equal(run.state, 'needs-you'); value(await from.approve(run.id, run.version, 0)); };
 const undo = async (s: Setup, id: string) => value(await s.agents.undo(id, s.agents.get().runs.find(r => r.id === id)!.version, { trash: true }));
@@ -250,7 +250,7 @@ test('An approved removal keeps the message of that very run out, with its reaso
   const next = s.reopen();
   out(look(s, id, {}, next), runId, AGENT);
   const [back] = look(s, id, { earlier: [runId], addBack: [{ run: runId, changed }] }, next).earlier;
-  assert.deepEqual([back!.included, back!.message], [true, 'You added it back. The agent removed or replaced lines in Shop/Monday.md. This reply can quote them.']);
+  assert.deepEqual([back!.included, back!.message], [true, 'You added it back. The teammate removed or replaced lines in Shop/Monday.md. This reply can quote them.']);
 });
 
 test('An approved removal in a later run keeps older messages out, and each one that was given one of them', async t => {
@@ -263,7 +263,7 @@ test('An approved removal in a later run keeps older messages out, and each one 
   assert.deepEqual(s.agents.latest(id), [apart]);
   const shown = look(s, id);
   out(shown, first, AGENT); out(shown, remover, AGENT);
-  out(shown, second, /^Left out: A message from before it went along with it, and that one is out of date\. The agent removed or replaced lines in Shop\/Monday\.md\. This reply can quote them\.$/);
+  out(shown, second, /^Left out: A message from before it went along with it, and that one is out of date\. The teammate removed or replaced lines in Shop\/Monday\.md\. This reply can quote them\.$/);
   // One that saw the note only without the line is fine, also once the agent has added to it.
   const { run: { id: later } } = await again(s, id, p => says('Added.', op('append', { file: ids(p).file, text: '- Line.' })), { notes: [monday], earlier: [] });
   assert.deepEqual(s.agents.latest(id), [later, apart]);
@@ -341,7 +341,7 @@ test('A line removed from a note the agent wrote itself keeps the message that w
   await again(s, id, p => says('Removed.', op('replace', { file: / id="([^"]+)" name="Draft\.md"/.exec(p)![1]!, text: '# Draft\n- Stay.\n' })), { notes: ['Shop/Draft.md'], earlier: [] });
   await approve(s);
   assert.deepEqual(s.agents.latest(id), []);
-  out(look(s, id), runId, /The agent removed or replaced lines in Shop\/Draft\.md/);
+  out(look(s, id), runId, /The teammate removed or replaced lines in Shop\/Draft\.md/);
 });
 
 test('Once Undo has put removed lines back, the messages go along again', async t => {
@@ -533,7 +533,7 @@ for (const [what, change, said = CHANGE] of [
   ['a chosen note opened in a tab', s => { s.busy.add(plan); }],
   ['the right to a folder taken away', s => { s.excluded.push('Shop/April'); }],
   ['a folder no chosen note is in replaced', s => { renameSync(s.path('Archive'), s.path('Old')); mkdirSync(s.path('Archive')); }],
-  ['the agent changed: another path for Codex', s => s.setTool(join(s.dir, 'other')), /The agent was changed or turned off\./],
+  ['the agent changed: another path for Codex', s => s.setTool(join(s.dir, 'other')), /The teammate was changed or turned off\./],
   ['the earlier message left out', s => { value(s.agents.keepOut(s.agents.get().runs.at(-1)!.id, true)); }],
 ] as [string, (s: Setup) => void, RegExp?][]) {
   test(`During the sign-in check, ${what}: nothing is sent, and one sentence says so`, async t => {

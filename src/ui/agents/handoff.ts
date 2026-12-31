@@ -64,7 +64,7 @@ export class HandoffCard extends Row<Handoff> {
     fill(this.body, [item.id, item.plan.text], () => this.drawPlan(item));
     const working = view.runs.filter(live);
     this.busy = working.some(r => r.agentId === item.to) ? item.toAgent + ' is working. Send when it is done.'
-      : working.length >= view.most ? view.most + ' agents are working. Send when one is done.' : '';
+      : working.length >= view.most ? view.most + ' teammates are working. Send when one is done.' : '';
     this.label();
     this.send.toggle(!item.problem);
     this.send.disabled = !!this.busy;
