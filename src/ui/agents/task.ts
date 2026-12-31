@@ -446,7 +446,7 @@ export class TaskPane extends Pane {
       const count = plan.earlier.filter(e => e.included).length;
       const sends = line('Sends', 'Your task, ' + (plan.files.length ? plural(plan.files.length, plan.files.some(f => f.reason) ? 'note' : 'whole note') : 'no notes') + ' and ' +
         (count ? plural(count, 'earlier message') : 'no earlier messages') + ' to ' + this.ai + '.',
-        'Also sent: the agent’s name, job and instructions' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
+        'Also sent: the agent’s name, role, instructions and “ask me first” text' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
       explainMarks(sends, plan);
       // Every memory that goes, word for word, here in the summary: it is read before Run, not somewhere down in the text.
       if (plan.memories.length) {

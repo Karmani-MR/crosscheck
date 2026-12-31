@@ -32,7 +32,7 @@ export const MOST_AT_ONCE = 3;
  * It counts handoffs only: a task the user writes starts at none, also with a handed run among its earlier messages. Every step still takes a press.
  */
 export const MOST_HANDOFFS = 3;
-const LONGEST = { name: 60, job: 300, instructions: 20000, task: 20000 };
+const LONGEST = { name: 60, job: 300, instructions: 20000, ask: 2000, task: 20000 };
 /** A reply is asked to be short. A longer one is kept up to here. */
 const LONGEST_REPLY = 20000;
 /** In characters: for the task and the reply of one earlier message each, and for all earlier messages in a text. */
@@ -63,7 +63,7 @@ export interface Around {
 }
 
 /** `revision` is new after every change but turning it on or off. `tool` stamps the path set for its AI when it was saved. `ai` is absent for Codex. */
-interface Agent { ai?: string; id: string; revision: string; name: string; job: string; instructions: string; model: string; enabled: boolean; tool: string; grants: Grant[] }
+interface Agent { ai?: string; ask?: string; id: string; revision: string; name: string; job: string; instructions: string; model: string; enabled: boolean; tool: string; grants: Grant[] }
 /** `unusable` says that notes were chosen and none of them is in the text. */
 interface Job { agent: Agent; task: string; text: string; memory: string; memoryStill: () => string; preview: Preview; expected: ReturnType<typeof expectedFor>; earlier: string[]; addBack: AddBack; unusable: string; passed?: { run: string; question: string; /** Both agents as they were at the press. */ agents?: string } }
 /** A handoff that waits. In memory only, so none is still there after a restart. */
@@ -216,10 +216,10 @@ export class AgentRuns implements Agents {
     if (!this.on || !gate) return no(OFF);
     if (id !== undefined && !before) return no('This agent was removed.');
     if (before && this.working(before.id)) return no('This agent is working. Stop it first.');
-    const name = draft.name.trim().replace(/\s+/g, ' '), job = draft.job.trim().replace(/\s+/g, ' '), instructions = draft.instructions.trim(), model = draft.model.trim();
+    const name = draft.name.trim().replace(/\s+/g, ' '), job = draft.job.trim().replace(/\s+/g, ' '), instructions = draft.instructions.trim(), model = draft.model.trim(), ask = draft.ask?.trim() ?? before?.ask ?? '';
     if (!name) return no('Give the agent a name.');
-    for (const [part, text] of Object.entries({ name, job, instructions })) {
-      if (text.length > LONGEST[part as keyof typeof LONGEST]) return no(`The ${part} is too long. It can have ${LONGEST[part as keyof typeof LONGEST].toLocaleString('en')} characters.`);
+    for (const [part, text] of Object.entries({ name, job, instructions, ask })) {
+      if (text.length > LONGEST[part as keyof typeof LONGEST]) return no(`The ${part === 'ask' ? '“ask me first” text' : part === 'job' ? 'role' : part} is too long. It can have ${LONGEST[part as keyof typeof LONGEST].toLocaleString('en')} characters.`);
     }
     if (model && !isModelName(model)) return no('That model name has characters that are not allowed.');
     const ai = draft.ai ?? before?.ai ?? codex.id;
@@ -233,7 +233,7 @@ export class AgentRuns implements Agents {
     // Bound again only because the user pressed Save. A folder that was replaced is never taken over silently.
     try { grants = draft.folders.map(f => gate.bind(f.path, f.edit, f.create)); gate.preview(grants, [], []); }
     catch (error) { return no(why(error)); }
-    const agent: Agent = { id: id ?? randomUUID(), revision: '', name, job, instructions, model, enabled: draft.enabled, tool: this.stamp(ai), grants, ...ai !== codex.id && { ai } };
+    const agent: Agent = { id: id ?? randomUUID(), revision: '', name, job, instructions, model, enabled: draft.enabled, tool: this.stamp(ai), grants, ...ai !== codex.id && { ai }, ...ask && { ask } };
     const same = (a: Agent) => JSON.stringify({ ...a, revision: '', enabled: true });
     agent.revision = before && same(before) === same(agent) ? before.revision : randomUUID();
     const agents = before ? this.agents.map(a => a === before ? agent : a) : [...this.agents, agent];
@@ -318,7 +318,7 @@ export class AgentRuns implements Agents {
       const place = (part: HiddenIn['part'], path = '') => ({ part, path }), nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
       const plan: Plan = {
         invisible: countHidden([
-          [place('task'), task], [place('task'), passed?.question ? source!.reply! : ''], [place('instructions'), agent.instructions], [place('role'), `${agent.name}. ${agent.job}`],
+          [place('task'), task], [place('task'), passed?.question ? source!.reply! : ''], [place('instructions'), agent.instructions], [place('instructions'), agent.ask ?? ''], [place('role'), `${agent.name}. ${agent.job}`],
           ...preview.folders.map(f => [place('folder', safePath(f.path)), safePath(nameOf(f.path))] as const), ...preview.files.map(f => [place('note', safePath(f.path)), `${safePath(nameOf(f.path))}\n${f.text}`] as const),
           ...earlier.texts.map(e => [place('earlier', e.run), e.body] as const).reverse(),
         ]),
@@ -958,7 +958,7 @@ export class AgentRuns implements Agents {
       historyProblems: [...new Set([...gate?.historyProblems ?? [], gate?.propertyProblem ?? '', this.logProblem])].filter(Boolean),
       ais: AGENT_AIS.map(({ id, name, adds, where }) => ({ id, name, adds, where })), seconds: RUN_SECONDS, most: MOST_AT_ONCE,
       agents: this.agents.map(({ id, name, job, instructions, model, enabled, grants, ...agent }) => ({
-        id, ai: aiOf(agent).id, version: this.saves.get(id) ?? 0, name, job, instructions, model, enabled, folders: grants.map(({ path, edit, create, scope }) => ({ path, edit, create, ...(scope && { whole: true as const }) })),
+        ...agent.ask && { ask: agent.ask }, id, ai: aiOf(agent).id, version: this.saves.get(id) ?? 0, name, job, instructions, model, enabled, folders: grants.map(({ path, edit, create, scope }) => ({ path, edit, create, ...(scope && { whole: true as const }) })),
         problem: this.cannot({ id, name, job, instructions, model, enabled, grants, ...agent }),
       })),
       runs: this.on ? [...this.runs, ...lost].map(run => this.show(run)).sort((a, b) => b.startedAt - a.startedAt) : [],
@@ -1134,7 +1134,7 @@ const UNREADABLE = 'The list of agents on this computer cannot be read, so agent
 function isAgent(value: unknown): value is Agent {
   const a = value as Agent, text = (...all: unknown[]) => all.every(s => typeof s === 'string');
   return !!a && typeof a === 'object' && text(a.id, a.revision, a.name, a.job, a.instructions, a.model, a.tool) && !!a.id && !!a.revision && typeof a.enabled === 'boolean'
-    && (!a.model || isModelName(a.model)) && (a.ai === undefined || AGENT_AIS.some(it => it.id === a.ai)) && Array.isArray(a.grants) && a.grants.length > 0
+    && (!a.model || isModelName(a.model)) && (a.ask === undefined || text(a.ask)) && (a.ai === undefined || AGENT_AIS.some(it => it.id === a.ai)) && Array.isArray(a.grants) && a.grants.length > 0
     && a.grants.every(g => !!g && text(g.path, g.identity) && typeof g.edit === 'boolean' && typeof g.create === 'boolean'
       && (g.scope === undefined ? g.path !== TOP : g.scope === 'vault' && g.path === TOP));
 }

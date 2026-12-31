@@ -600,6 +600,7 @@
 .crosscheck-tick { display: flex; align-items: baseline; gap: 8px; padding: 4px 0; }
 .crosscheck-tick input { flex: none; align-self: start; margin-top: 3px; }
 .crosscheck-agent-form > .crosscheck-actions { margin-top: 20px; }
+.crosscheck-starters { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; text-align: left; gap: 4px 6px; margin-bottom: 12px; }
 .crosscheck-agent-form .crosscheck-notice { margin-top: 16px; padding: 12px; border-radius: 6px; background: var(--background-secondary); color: var(--text-normal); }
 .crosscheck-disclosure { margin-block: 24px 12px; }
 .crosscheck-disclosure > summary { display: flex; gap: 8px; align-items: center; min-height: 32px; font-weight: var(--font-semibold); cursor: pointer; list-style: none; }

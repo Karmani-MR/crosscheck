@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait } from '../obsidian/harness.mjs';
 
 const theme = process.argv.includes('light') ? 'light' : 'dark';
 const box = mkdtempSync(path.join(tmpdir(), 'agent-switch-')), script = path.join(box, 'script.json'), log = path.join(box, 'asked.jsonl');
-const o = await open({ env: { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: box }, dark: theme === 'dark', size: '1540x1790' }), { page } = o;
+const o = await open({ env: { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: box }, dark: theme === 'dark', size: '1540x1790', review: false }), { page } = o;
 const desk = page.locator('.crosscheck-desk');
 const action = name => desk.locator((name === 'run' ? '[data-run]' : `[data-action="${name}"]`) + ':visible').first();
 const field = name => desk.locator(`[data-field="${name}"]:visible`);
@@ -58,9 +58,7 @@ try {
   const send = async text => {
     await field('task').fill(text);
     await wait(900);
-    await action('run').click();
-    await wait(900);
-    await readThrough(action('run'));
+    assert.equal((await action('run').innerText()).trim(), 'Run Guide editor');
     await action('run').click();
   };
   await action('add-notes').click();

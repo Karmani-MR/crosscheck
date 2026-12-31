@@ -81,6 +81,8 @@ export interface AgentDraft {
   /** What it is for, in a line. It is sent with the instructions. */
   job: string;
   instructions: string;
+  /** When it is to ask in its reply instead of acting. A request to the AI: it widens and enforces nothing. Absent: none. */
+  ask?: string;
   /** Which AI it runs on, one of `AgentsView.ais`. Absent: Codex, or on a change the one it has. */
   ai?: string;
   /** Empty: the AI's own default. */

@@ -6,7 +6,14 @@ import { Describe, type DraftForm } from './describe';
 import { Pane, type Desk, type FormDraft, type Place } from './desk';
 import { disclosure, icon } from './progress';
 
-const EMPTY: AgentDraft = { name: '', job: '', instructions: '', ai: 'codex', model: '', folders: [], enabled: true };
+const EMPTY: AgentDraft = { name: '', job: '', instructions: '', ask: '', ai: 'codex', model: '', folders: [], enabled: true };
+/** Words to start from. Each is only text in the form, to change before Save. */
+const STARTERS = [
+  { name: 'Editor', job: 'Keep notes clear and up to date', instructions: 'Keep lines short. Change only what the task needs.', ask: 'A date, a price or a name would change.' },
+  { name: 'Reviewer', job: 'Check notes for mistakes and gaps', instructions: 'Say what is wrong and where. Change nothing unless the task says to.', ask: 'Any note would change.' },
+  { name: 'Planner', job: 'Turn notes into next steps', instructions: 'List each step with who does it and by when. Say what is not known.', ask: 'A step needs a person or a date that no note names.' },
+  { name: 'Summarizer', job: 'Write short summaries of notes', instructions: 'Keep a summary under ten lines. Put it in a new note where you may make one.', ask: 'Notes disagree with each other.' },
+];
 const ACCESS = [['read', 'Read only'], ['edit', 'Read and edit'], ['create', 'Read, edit and make new notes']] as const;
 
 function accessChanges(saved: AgentDraft, draft: AgentDraft) {
@@ -68,9 +75,9 @@ export class AgentForm extends Pane {
   private current() { return this.desk.agents.get().agents.find(a => a.id === this.place.id); }
 
   private loadSaved(from?: AgentView) {
-    const { name, job, instructions, ai, model, folders, enabled } = from ?? EMPTY;
+    const { name, job, instructions, ask = '', ai, model, folders, enabled } = from ?? EMPTY;
     this.version = from?.version ?? 0;
-    this.draft = { name: this.place.kind === 'copy' ? `${name} copy` : name, job, instructions, ai, model, folders: folders.map(f => ({ ...f })), enabled };
+    this.draft = { name: this.place.kind === 'copy' ? `${name} copy` : name, job, instructions, ask, ai, model, folders: folders.map(f => ({ ...f })), enabled };
     this.start = JSON.stringify(this.draft);
   }
 
@@ -78,7 +85,7 @@ export class AgentForm extends Pane {
 
   /** Puts in what the conversation wrote, or one folder the user pressed there. */
   private fill(change: Parameters<DraftForm['fill']>[0]) {
-    const more = () => this.el.find('.crosscheck-agent-form details[data-more]'), open = more().hasAttribute('open') || change.instructions !== undefined;
+    const more = () => this.el.find('.crosscheck-agent-form details[data-more]'), open = more().hasAttribute('open') || !!change.instructions || !!change.ask;
     this.draft = structuredClone({ ...this.draft, ...change });
     this.render();
     more().toggleAttribute('open', open);
@@ -104,8 +111,9 @@ export class AgentForm extends Pane {
         this.focus();
       } });
     }
+    if (kind === 'new') this.starters(form);
     this.name = this.text(form, 'Name', 'Editor', 'name');
-    this.text(form, 'Job', 'Keep the plans up to date', 'job');
+    this.text(form, 'Role', 'Keep the plans up to date', 'job');
     form.createEl('h2', { cls: 'crosscheck-section', text: 'Folders' });
     form.createDiv({ cls: 'crosscheck-faint', text: 'It can use only these folders and what is inside them. For each task you still choose the notes it gets.' });
     const all = form.createEl('label', { cls: 'crosscheck-tick' });
@@ -126,9 +134,13 @@ export class AgentForm extends Pane {
     details.setAttribute('data-more', '');
     this.summary = summary.createSpan({ cls: 'crosscheck-faint' });
     const more = details.createDiv();
-    const what = this.field(more, 'Instructions').createEl('textarea', { attr: { rows: '3', placeholder: 'How it should work, for every task. Keep lines short. Never change a date.' } });
+    const what = this.field(more, 'Instructions').createEl('textarea', { attr: { rows: '3', 'data-field': 'instructions', placeholder: 'How it should work, for every task. Keep lines short. Never change a date.' } });
     what.value = draft.instructions;
     what.addEventListener('input', () => { draft.instructions = what.value; this.describe(); this.error.hide(); });
+    const when = this.field(more, 'Ask me first when').createEl('textarea', { attr: { rows: '2', 'data-field': 'ask', placeholder: 'A date or a price would change.' } });
+    when.value = draft.ask ?? '';
+    when.addEventListener('input', () => { draft.ask = when.value; this.describe(); this.error.hide(); });
+    more.createDiv({ cls: 'crosscheck-faint', text: 'The AI is asked to, and may not always do it. Moves, deletions and removed lines wait for you whatever is written here.' });
     this.model(more);
     if (kind !== 'new') {
       const box = more.createEl('label', { cls: 'crosscheck-tick' }), on = box.createEl('input', { type: 'checkbox' });
@@ -149,6 +161,24 @@ export class AgentForm extends Pane {
     button(actions, { text: 'Cancel', action: 'cancel', run: () => this.leave(kind === 'new' ? undefined : { kind: 'task', id: this.place.id }) });
   }
 
+  /** Fills in only what is empty or still as another starter left it, so nothing typed is lost. No folder, AI or right is touched. */
+  private starters(form: HTMLElement) {
+    const row = form.createDiv({ cls: 'crosscheck-starters' });
+    named(row, 'Start from a role');
+    row.setAttr('role', 'group');
+    row.createSpan({ cls: 'crosscheck-faint', text: 'Start from a role:' });
+    for (const role of STARTERS) button(row, { text: role.name, cls: 'crosscheck-quiet', action: 'starter', run: () => {
+      const change: Partial<AgentDraft> = {};
+      for (const part of ['name', 'job', 'instructions', 'ask'] as const) {
+        const now = this.draft[part]?.trim() ?? '';
+        if (!now || STARTERS.some(it => it[part] === now)) change[part] = role[part];
+      }
+      this.fill(change);
+      this.talk?.changed();
+      this.el.findAll('[data-action="starter"]').find(el => el.textContent === role.name)?.focus();
+    } });
+  }
+
   draw() {
     const saved = this.current();
     this.stale?.toggle(this.place.kind === 'edit' && !!saved && this.version !== saved.version);
@@ -157,8 +187,8 @@ export class AgentForm extends Pane {
   focus() { (this.talk ?? this.name).focus(); }
 
   private describe() {
-    const { enabled, instructions, model } = this.draft;
-    this.summary.setText([!enabled && 'Turned off', instructions.trim() ? 'Has instructions' : 'No instructions', model || 'default model'].filter(Boolean).join(' · '));
+    const { enabled, instructions, ask, model } = this.draft;
+    this.summary.setText([!enabled && 'Turned off', instructions.trim() ? 'Has instructions' : 'No instructions', ask?.trim() && 'Asks first', model || 'default model'].filter(Boolean).join(' · '));
   }
 
   private field(form: HTMLElement, label: string) {

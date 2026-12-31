@@ -592,7 +592,7 @@ try {
     window.app.workspace.setActiveLeaf(window.firstAgentTab, { focus: true });
   });
   const openAgent = id => place('task:' + id);
-  const instructions = () => pane('.crosscheck-agent-form textarea');
+  const instructions = () => pane('.crosscheck-agent-form [data-field="instructions"]');
   const level = folder => pane(`[data-folder="${folder}"] select`);
   const savedReader = async () => (await engine('get')).agents.find(a => a.id === reader.id);
   const beforeTabs = await savedReader();

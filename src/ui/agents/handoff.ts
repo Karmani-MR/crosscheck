@@ -115,7 +115,7 @@ export class HandoffCard extends Row<Handoff> {
     facts.createDiv({ text: (plan.files.length ? '' : 'No notes sent. ') + (plan.noChanges || (changes.length ? toAgent + ' may ' + changes.join(' and ') + '.' : 'It cannot make new notes.')) });
     const all = this.all = body.createEl('details', { cls: 'crosscheck-everything' });
     all.createEl('summary', { text: 'Show everything sent' });
-    all.createDiv({ cls: 'crosscheck-faint', text: 'Word for word, with the fixed instructions, the job of ' + toAgent + ' and ID numbers. ' + [ai?.adds, ai?.where].filter(Boolean).join(' ') });
+    all.createDiv({ cls: 'crosscheck-faint', text: 'Word for word, with the fixed instructions, the role of ' + toAgent + ' and ID numbers. ' + [ai?.adds, ai?.where].filter(Boolean).join(' ') });
     const exact = all.createDiv({ cls: 'crosscheck-handoff-text', attr: { tabindex: '0', role: 'document' } });
     exact.setText(plan.invisible.length ? markedText(plan.text) : plan.text);
     named(exact, 'The exact text for ' + toAgent);
