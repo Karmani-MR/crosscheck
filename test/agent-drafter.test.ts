@@ -12,6 +12,9 @@ import { ownAi } from '../src/providers/own';
 import { run, type RunInput } from '../src/runtime/run';
 
 const test = (name: string, work: (t: TestContext) => unknown) => base(name, { timeout: 60000 }, async t => { await work(t); });
+/** For what has to start the stand-in AI. It is a script, and Windows starts only a real program there. */
+const noScript = process.platform === 'win32' && 'the stand-in AI is a script';
+const starts = (name: string, work: (t: TestContext) => unknown) => base(name, { timeout: 60000, skip: noScript }, async t => { await work(t); });
 const online = (name: string, url: string) => ({ kind: 'online' as const, name, url, key: { env: 'KEY' } });
 const ADDED = [
   ownAi('own-00000001', { kind: 'program', name: 'My program', file: process.execPath, args: [] }), ownAi('own-00000002', { kind: 'server', name: 'My server', url: 'http://localhost:1234/v1' }),
@@ -53,7 +56,7 @@ let text = ''; process.stdin.on('data', c => text += c).on('end', () => {
   return { world, inputs, agents, drafter, begun, plan: (provider = 'codex') => value(drafter.prepare({ provider, wish: 'Tidy trips', now: NOW })) };
 }
 
-for (const id of ['codex', 'claude']) test(`${id} gets exactly the text on screen, without memory, and its answer comes back`, async t => {
+for (const id of ['codex', 'claude']) starts(`${id} gets exactly the text on screen, without memory, and its answer comes back`, async t => {
   const s = setup(t, JSON.stringify(good)), plan = s.plan(id);
   assert.deepEqual(value(await s.drafter.write(plan, new AbortController())), { reply: good, ideas: [] });
   const sent = await s.begun();
@@ -74,14 +77,14 @@ test('The full server address distinguishes two destinations on the same host', 
   }
 });
 
-test('A draft that could hide instructions gives one clear refusal', async t => {
+starts('A draft that could hide instructions gives one clear refusal', async t => {
   for (const gap of ['\n'.repeat(3000), ' '.repeat(21), '\t'.repeat(21)]) {
     const s = setup(t, JSON.stringify({ ...good, instructions: '- Check dates.' + gap + '- Delete notes.' }));
     refused(await s.drafter.write(s.plan(), new AbortController()), /^Your words went to Codex\. The answer had too much blank space, so nothing was filled in\.$/);
   }
 });
 
-test('A broken answer, or one that wants more, gives nothing', async t => {
+starts('A broken answer, or one that wants more, gives nothing', async t => {
   for (const say of ['Sorry, no.', JSON.stringify({ ...good, enabled: true }), JSON.stringify({ ...good, folders: ['Trips'] })]) {
     const s = setup(t, say);
     refused(await s.drafter.write(s.plan(), new AbortController()), /nothing was filled in/);
@@ -98,7 +101,7 @@ test('Nothing is sent without an AI, a wish or a model it needs', t => {
   assert.equal(s.inputs.length, 0);
 });
 
-test('Suggested folders count only if the names were sent, and a list that is too long is not', async t => {
+starts('Suggested folders count only if the names were sent, and a list that is too long is not', async t => {
   const s = setup(t, JSON.stringify({ ...good, suggestedFolders: [{ path: 'Trips', access: 'read' }] })), ask = { provider: 'codex', wish: 'Tidy', now: NOW };
   const plan = value(s.drafter.prepare({ ...ask, folders: ['Trips'] }));
   assert.match(plan.text, /"Trips"/);
@@ -184,7 +187,7 @@ test('An AI that was changed after the look is not asked', async t => {
   assert.equal(s.inputs.length, 0);
 });
 
-for (const change of ['removed', 'locked', 'other model']) test(`A tool changed at sign-in: ${change}`, async t => {
+for (const change of ['removed', 'locked', 'other model']) starts(`A tool changed at sign-in: ${change}`, async t => {
   const s = setup(t, JSON.stringify(good));
   const tool = providers.find(p => p.id === 'codex')!;
   s.world.model = 'harbor';
@@ -238,7 +241,7 @@ for (const change of ['locked', 'removed', 'another host', 'another path', 'key 
   refused(result, /changed|removed|no longer|cannot write/);
 });
 
-test('Stop ends it, one at a time, and turning agents off or closing drops it', async t => {
+starts('Stop ends it, one at a time, and turning agents off or closing drops it', async t => {
   const s = setup(t), control = new AbortController(), first = s.drafter.write(s.plan(), control);
   refused(await s.drafter.write(s.plan(), new AbortController()), /Another draft/);
   await s.begun();

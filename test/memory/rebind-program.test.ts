@@ -1,7 +1,7 @@
 // Candidate 2, Privacy's design (Dec 30): a changed program pauses his memory and asks once; one click allows that AI only, for exactly the program shown.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DEFAULT_MARK, memoryState, normalSettings, settingsNow, switchSaver } from '../../src/memory/settings';
@@ -79,7 +79,8 @@ test('the local programs file: outside the vault, 0600, a link or a folder is no
     assert.equal(memoryPrograms(vault).was('codex'), '/opt/A/codex', 'after restart');
     const { privateFolder } = load('src/app/agent-log.ts');
     const f = path.join(privateFolder(vault, false), 'memory-programs.json');
-    assert.equal(statSync(f).mode & 0o777, 0o600);
+    // Windows has no owner-only file modes.
+    if (process.platform !== 'win32') assert.equal(statSync(f).mode & 0o777, 0o600);
     assert.ok(!path.relative(vault, f).match(/^[^.]/), 'outside the vault');
     writeFileSync(f, 'not json'); assert.equal(memoryPrograms(vault).was('codex'), undefined, 'unreadable: unknown');
     rmSync(f); writeFileSync(path.join(box, 'elsewhere.json'), JSON.stringify({ codex: '/evil' })); symlinkSync(path.join(box, 'elsewhere.json'), f);
@@ -147,6 +148,22 @@ test('the local programs file: a bad existing file is kept, never replaced; "..n
       assert.ok(!existsSync(path.join(v2, '..notes')), 'nothing made before the check');
     }
   } finally { if (old2 === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old2; rmSync(box2, { recursive: true, force: true }); }
+});
+
+test('the local programs file: a state folder that leads into the vault by another name makes nothing there', { skip: process.platform === 'win32' && 'needs a POSIX system' }, () => {
+  const box = mkdtempSync(path.join(tmpdir(), 'cc-programs4-')), vault = path.join(box, 'Vault'); mkdirSync(path.join(vault, 'in'), { recursive: true });
+  symlinkSync(path.join(vault, 'in'), path.join(box, 'way'));
+  // The Mac takes the folder from HOME, Linux from XDG_STATE_HOME.
+  const old = { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
+  process.env.HOME = process.env.XDG_STATE_HOME = path.join(box, 'way');
+  try {
+    memoryPrograms(vault).remember('codex', '/x');
+    assert.equal(memoryPrograms(vault).was('codex'), undefined);
+    assert.deepEqual(readdirSync(path.join(vault, 'in')), [], 'nothing made in the vault');
+  } finally {
+    for (const [name, value] of Object.entries(old)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    rmSync(box, { recursive: true, force: true });
+  }
 });
 
 test('a paused row (his on, AI changed) has no toggle and no follow-notes: only guarded Allow and Turn off, which saves false', async () => {
