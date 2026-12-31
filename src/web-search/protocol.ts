@@ -88,18 +88,41 @@ async function receive(reply: Reply, signal: AbortSignal, id?: number) {
   return envelope(text, id);
 }
 
-function advertised(result: Record<string, unknown>, name: string) {
+/** Accept only the schema subset we can check locally before disclosing a
+ * query. Never run a pattern or resolve a reference supplied by the peer. */
+function compatible(schema: unknown, query: string) {
+  const metadata = ['title', 'description', 'examples', 'default', 'deprecated'];
+  requireThat(record(schema) && schema.type === 'object' &&
+    Object.keys(schema).every(key => [...metadata, '$schema', 'type', 'properties', 'required', 'additionalProperties'].includes(key)) &&
+    (schema.$schema === undefined || schema.$schema === 'https://json-schema.org/draft/2020-12/schema') &&
+    (schema.additionalProperties === undefined || typeof schema.additionalProperties === 'boolean') &&
+    record(schema.properties) && record(schema.properties.query) &&
+    (schema.required === undefined || (Array.isArray(schema.required) && schema.required.length <= 1 &&
+      schema.required.every(arg => arg === 'query'))));
+  const q = schema.properties.query;
+  requireThat(q.type === 'string' && Object.keys(q).every(key =>
+    [...metadata, 'type', 'minLength', 'maxLength', 'enum', 'const'].includes(key)));
+  const size = [...query].length;
+  for (const key of ['minLength', 'maxLength']) {
+    const n = q[key];
+    if (n !== undefined) requireThat(typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 &&
+      (key === 'minLength' ? size >= n : size <= n));
+  }
+  if ('const' in q) requireThat(q.const === query);
+  if ('enum' in q) requireThat(Array.isArray(q.enum) && q.enum.includes(query));
+}
+
+function advertised(result: Record<string, unknown>, name: string, query: string) {
   requireThat(Array.isArray(result.tools) && result.tools.length <= 128);
   const names = new Set<string>();
   for (const tool of result.tools) {
     requireThat(record(tool) && typeof tool.name === 'string' && !!tool.name && !names.has(tool.name));
     names.add(tool.name);
     if (tool.name !== name) continue;
-    const schema = tool.inputSchema;
-    requireThat(record(schema) && schema.type === 'object' && record(schema.properties) &&
-      record(schema.properties.query) && schema.properties.query.type === 'string' &&
-      (schema.required === undefined || (Array.isArray(schema.required) && schema.required.length <= 1 &&
-        schema.required.every(arg => arg === 'query'))));
+    compatible(tool.inputSchema, query);
+    if (tool.execution !== undefined) requireThat(record(tool.execution) &&
+      Object.keys(tool.execution).every(k => k === 'taskSupport') &&
+      (tool.execution.taskSupport === undefined || tool.execution.taskSupport === 'forbidden' || tool.execution.taskSupport === 'optional'));
     if (tool.annotations !== undefined) requireThat(record(tool.annotations) &&
       (!('destructiveHint' in tool.annotations) || tool.annotations.destructiveHint === false) &&
       (!('readOnlyHint' in tool.annotations) || tool.annotations.readOnlyHint === true));
@@ -139,6 +162,7 @@ export async function exchange(transport: Transport, signal: AbortSignal, endpoi
     record(init.capabilities.tools) && record(info) && typeof info.name === 'string' && info.name.trim() &&
     typeof info.version === 'string' && info.version.trim());
   await post(bodies[1], undefined, version);
-  advertised(await post(bodies[2], 2, version), tool);
+  // Validate exactly the argument in the reviewed, immutable request.
+  advertised(await post(bodies[2], 2, version), tool, JSON.parse(bodies[3]).params.arguments.query);
   return plain(await post(bodies[3], 3, version));
 }

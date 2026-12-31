@@ -236,6 +236,30 @@ test('No query until all handshake, notification, schema and capability checks p
     await refuses(2, raw(packet(2, { tools })));
 });
 
+test('Incompatible tools stop at discovery without disclosing the search query', async () => {
+  const limited = (extra: object) => ({ ...tool, inputSchema: {
+    ...schema, properties: { query: { type: 'string', ...extra } },
+  } });
+  for (const entry of [
+    limited({ maxLength: 3 }), limited({ minLength: 100 }), limited({ minLength: -1 }),
+    limited({ enum: ['other'] }), limited({ const: 'other' }), limited({ pattern: '.*' }),
+    { ...tool, inputSchema: { ...schema, allOf: [{ required: ['location'] }] } },
+    { ...tool, inputSchema: { ...schema, $ref: '#/unsupported' } },
+    { ...tool, execution: { taskSupport: 'required' } },
+  ]) {
+    const { search, calls } = setup((reply, i) => i === 2 ? raw(packet(2, { tools: [entry] })) : reply);
+    search.configure(target);
+    await assert.rejects(search.search(search.preview('Synthetic marker')), /Search failed/);
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every(p => !p.body.includes('Synthetic marker')));
+  }
+  const input = 'a𐐀', supported = { ...limited({ minLength: 2, maxLength: 2, enum: [input] }), execution: { taskSupport: 'optional' } };
+  const { search, calls } = setup((reply, i) => i === 2 ? raw(packet(2, { tools: [supported] })) : reply);
+  search.configure(target);
+  await search.search(search.preview(input));
+  assert.equal(calls.length, 4);
+});
+
 test('Strict JSON-RPC envelopes, response IDs, error handling and size limits', async () => {
   for (const [step, result] of [[0, init], [2, { tools: [tool] }], [3, { content: [] }]] as const) {
     const id = step || 1;
