@@ -66,7 +66,7 @@ interface Waiting { id: string; madeAt: number; from: string; to: string; questi
 type AddBack = { run: string; changed: string }[];
 type Watched = ReturnType<FileGate['watch']>;
 /** One look at the disk, so nothing is read twice for one text. `note` is one that was sent, `own` one that the agent wrote. `gone` are notes that only their name is left of. */
-interface Look { gone: Set<string>; folders: Map<string, string>; names: Map<string, string>; watched?: Watched; blocked?: string; note(path: string): NoteNow; own(path: string): Seen; fresh: Freshness }
+interface Look { gone: Set<string>; folders: Map<string, string>; names: Map<string, string>; watched?: Watched; blocked?: string; /** Which reply files were found whole in this look. */ replies: Map<string, boolean>; note(path: string): NoteNow; own(path: string): Seen; fresh: Freshness }
 interface Active { run: SavedRun; job: Job; control: AbortController; activity: string; written: string[] }
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
@@ -351,15 +351,26 @@ export class AgentRuns implements Agents {
 
   /**
    * Why a run can't be used for what went into it, at any distance: a message behind it is kept out or gone,
-   * or a reply that was passed on can't be read any more or is not the one that was passed. Empty if neither.
+   * or a reply that went into it, passed on or as an earlier message, can't be read any more or is not the one that went. Empty if neither.
+   * The files are read now. `read` keeps what was found, for one look at many runs.
    */
-  private behindProblem(id: string) {
+  private behindProblem(id: string, read = new Map<string, boolean>()) {
+    const holds = (run: SavedRun, hash = run.replyHash ?? (run.reply ? digest(run.reply) : undefined)) => {
+      const key = `${run.id} ${hash}`;
+      if (!read.has(key)) read.set(key, this.log!.holds(run, hash));
+      return read.get(key)!;
+    };
     for (const at of this.lineage([id])) {
       const run = this.runs.find(r => r.id === at);
       if (!run) return 'it draws on a message that is not in the list of runs any more.';
       if (at !== id && keptOut(run)) return 'it draws on a message you keep out.';
       const source = run.handoff && this.runs.find(r => r.id === run.handoff!.run);
-      if (source && !this.log!.holds(source, run.handoff!.hash)) return `it draws on a reply of ${source.agent} that can no longer be read or was changed.`;
+      if (source && !holds(source, run.handoff!.hash)) return `it draws on a reply of ${source.agent} that can no longer be read or was changed.`;
+      for (const prior of run.quoted ?? run.took ?? []) {
+        const before = this.runs.find(r => r.id === prior);
+        // One that never had a reply gave only its task and record.
+        if (before && (run.quoted || before.replyHash !== undefined) && !holds(before)) return `it draws on a reply of ${before.agent} that can no longer be read or was changed.`;
+      }
     }
     return '';
   }
@@ -395,7 +406,7 @@ export class AgentRuns implements Agents {
     const { agent } = job, control = new AbortController();
     if (!this.allowed(agent)) return no(`${CHANGED} Look at the text again.`);
     if (job.unusable) return no(job.unusable);
-    let watched: Watched, from: Origin, notes: NoteBehind[], took: string[], gone: Set<string>;
+    let watched: Watched, from: Origin, notes: NoteBehind[], took: string[], quoted: string[], gone: Set<string>;
     try {
       // Before any question about a note, so that nothing taken away and given back in between goes unnoticed.
       watched = gate.watch(job.preview, job.expected);
@@ -403,13 +414,14 @@ export class AgentRuns implements Agents {
       if (!earlier) return no(changedSince(job));
       if (!gate.hasRoom(all)) return no(NO_ROOM);
       took = earlier.texts.map(e => e.run);
+      quoted = earlier.messages.filter(m => m.included && m.reply).map(m => m.run);
       gone = earlier.gone;
       from = this.origin(job.preview, earlier.from);
       notes = distinct([...earlier.behind, ...gate.sources(job.preview)]);
     } catch { return no(changedSince(job)); }
     if (!gate.takeAdditions(job.preview)) return no('Check the left-out notes again.');
     const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), stage: 'working', message: '', from, notes,
-      sent: job.preview.files.map(({ path, text }) => ({ path, print: fingerprint(text) })), took,
+      sent: job.preview.files.map(({ path, text }) => ({ path, print: fingerprint(text) })), took, quoted,
       ...job.passed && { handoff: this.handedBy(job.passed) } };
     try { log.ready(); log.save([...this.runs, run]); }
     catch (error) { return no(`The run could not be recorded, so it was not started. ${why(error)}`); }
@@ -630,14 +642,14 @@ export class AgentRuns implements Agents {
       const { problem, changed } = this.outcome(agent, run, look);
       // Only as the user saw it when he added it back. After one more change it is out again.
       if (problem && !(changed && addBack.some(a => a.run === run.id && a.changed === changed))) { messages.push(leftOut(run, problem, changed)); continue; }
-      const { body, reply, notes, cuts } = this.retell(run);
+      const { body, reply, quotes, notes, cuts } = this.retell(run);
       // No older one jumps the queue, so what the agent gets has no hidden gap.
       if (full ||= body.length > room) { messages.push(leftOut(run, `earlier messages can have ${EARLIER.all.toLocaleString('en')} characters together. Leave out a newer one to make room.`)); continue; }
       room -= body.length;
       from.push(...run.from!);
       behind.push(...run.notes!);
       texts.unshift({ run: run.id, date: minute(run.started), body, reply });
-      messages.push({ ...named(run), included: true, reply: !!run.reply, notes, size: body.length, changed, message: [problem && `You added it back. ${problem}`, ...cuts].filter(Boolean).join(' ') });
+      messages.push({ ...named(run), included: true, reply: quotes, notes, size: body.length, changed, message: [problem && `You added it back. ${problem}`, ...cuts].filter(Boolean).join(' ') });
     }
     return { texts, left: messages.filter(m => !m.included).length, messages, from, behind };
   }
@@ -678,7 +690,7 @@ export class AgentRuns implements Agents {
     const behind = this.lineage([...this.runs.filter(r => r.agentId === agent.id).map(r => r.id), ...passed]);
     const runs = this.runs.filter(r => behind.has(r.id) && !this.live.has(r.id));
     const seen = (path: string) => { const now = note(path); return !now || 'refused' in now ? NOWHERE : now; };
-    return { gone: new Set(), folders: new Map(), names: new Map(), watched, note, own, fresh: new Freshness(runs, this.receipts, seen, own, run => unclear(run, this.receipts.get(run.id))) };
+    return { gone: new Set(), folders: new Map(), names: new Map(), replies: new Map(), watched, note, own, fresh: new Freshness(runs, this.receipts, seen, own, run => unclear(run, this.receipts.get(run.id))) };
   }
 
   /** `problem` is empty if a run may go along. With `changed`, all that is wrong is that it is out of date, and the user can add it back. */
@@ -711,7 +723,7 @@ export class AgentRuns implements Agents {
     if (this.live.has(run.id)) return 'this run is still working.';
     if (keptOut(run)) return 'you keep this message out.';
     // Its words can repeat what went into it, so keeping a message out holds for all that came of it.
-    const behind = this.behindProblem(run.id);
+    const behind = this.behindProblem(run.id, look.replies);
     if (behind) return behind;
     if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
     const closed = run.from.find(folder => !this.reads(agent, folder, look.folders));
@@ -797,13 +809,15 @@ export class AgentRuns implements Agents {
       return `- ${[entry.kind, names.join(' to ')].filter(Boolean).join(' ')}: ${told(entry)}`;
     });
     const changes = lines.length ? `Changes, from the record:\n${lines.join('\n')}` : noteChanges === 'none' ? 'No notes were changed.' : 'There is no record of its changes.';
-    if (lost(run)) cuts.push('The reply could not be read, so it is not included.');
+    // Its file is read now: a reply that is only still in memory does not go out.
+    const gone = lost(run) || !!run.reply && !this.log!.holds(run, run.replyHash ?? digest(run.reply)), said = gone ? '' : run.reply;
+    if (gone) cuts.push('The reply could not be read, so it is not included.');
     // Words of another agent are never shown as a task the user wrote.
     const passer = run.handoff && this.passedBy(run.handoff.run), others = run.handoff && !run.handoff.own;
     const task = others ? part(`Message from another agent, ${passer?.agent ?? 'Unknown agent'}, which the user passed on`, run.task, passer?.replyLength ?? run.task.length, 'message from another agent')
-      : part('Task', run.task), reply = run.reply ? part('Reply', run.reply, run.replyLength) : lost(run) ? 'The reply could not be read.' : 'There was no reply.';
+      : part('Task', run.task), reply = said ? part('Reply', said, run.replyLength) : gone ? 'The reply could not be read.' : 'There was no reply.';
     const body = [`How it ended: ${ENDED[state]}`, changes, task, reply].join('\n\n');
-    return { body, reply: run.reply ? body.length - reply.length + 'Reply:\n'.length : body.length, notes: [...notes], cuts };
+    return { body, reply: said ? body.length - reply.length + 'Reply:\n'.length : body.length, quotes: !!said, notes: [...notes], cuts };
   }
 
   /** The folders a new run draws on: those of its notes and for new ones, and all that its earlier messages drew on. */
