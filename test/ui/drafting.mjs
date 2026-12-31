@@ -40,7 +40,7 @@ const css = appCss() + readFileSync(path.join(root, 'styles.css'), 'utf8')
 const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--mute-audio'] });
 const errors = [];
 let page;
-async function fresh(width = 900, look = 'light', height = 2400, alone = false) {
+async function fresh(width = 900, look = 'light', height = 2800, alone = false) {
   await page?.close();
   page = await browser.newPage({ viewport: { width, height } });
   // Its clock can be moved on, so no check waits, and none depends on how busy the computer is.
@@ -48,6 +48,9 @@ async function fresh(width = 900, look = 'light', height = 2400, alone = false) 
   await page.route('**', route => route.abort());
   page.on('pageerror', e => errors.push(e.message));
   await page.setContent(`<!doctype html><html lang="en"><body class="theme-${look} mod-macos"></body></html>`);
+  await page.evaluate(() => new MutationObserver(() => {
+    for (const help of document.querySelectorAll('details[data-help]:not([data-opened])')) { help.dataset.opened = ''; help.open = true; }
+  }).observe(document.body, { childList: true, subtree: true }));
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: outputFiles[0].text });
   if (!alone) await page.evaluate(() => window.t.open());
@@ -67,7 +70,12 @@ const blocked = async () => {
 };
 const field = (name, view = 0) => page.locator('.workspace-leaf').nth(view).locator(`.crosscheck-pane:visible [data-field="${name}"]`);
 const instructions = view => page.locator('.workspace-leaf').nth(view ?? 0).locator('.crosscheck-agent-form [data-field="instructions"]');
-const make = view => page.evaluate(i => window.t.views[i].go({ kind: 'new', id: '' }), view ?? 0);
+// The drafting help starts closed. These checks are about what is in it: see agent-roles.mjs for the closed form.
+const make = view => page.evaluate(async i => {
+  window.t.views[i].go({ kind: 'new', id: '' });
+  await new Promise(done => setTimeout(done));
+  document.querySelectorAll('.workspace-leaf')[i]?.querySelector('[data-field="wish"]')?.focus();
+}, view ?? 0);
 const t = fn => page.evaluate(fn);
 const focused = () => page.evaluate(() => document.activeElement.dataset.field ?? document.activeElement.dataset.action ?? document.activeElement.className);
 const say = json => JSON.stringify({ name: 'Trip notes', job: 'Turn rough notes into a clear trip note.', instructions: '- List the date, the guide and the guests.\n- Never change a price or a name.\n- If something is missing, write "ask the shop".', note: 'I assumed one note for each trip.', ...json });
@@ -315,7 +323,7 @@ try {
   // Privacy's two probes: a marker at the end of what Crosscheck adds, far below the fold.
   const MARKER = 'ZZ-BOTTOM-MARKER';
   const probes = {
-    Job: () => at('.crosscheck-agent-form [data-field="job"]').fill('Keep the private plans in order. '.repeat(200) + MARKER),
+    Job: () => at('.crosscheck-form-top [data-field="job"]').fill('Keep the private plans in order. '.repeat(200) + MARKER),
     'the folder list': async () => {
       await page.evaluate(marker => { window.t.state.folders = [...Array.from({ length: 150 }, (_, i) => 'Private/Folder ' + String(i).padStart(3, '0')), marker]; }, MARKER);
       await field('folder-names').check();
@@ -400,7 +408,7 @@ try {
 
   // Changed where it stands, so that what is new has not scrolled past on the way.
   const set = (selector, value, event) => at(selector).evaluate((el, [value, event]) => { el.value = value; el.dispatchEvent(new Event(event, { bubbles: true })); }, [value, event]);
-  for (const [what, change] of [['the words', () => retype('Plan another trip')], ['the form', () => set('.crosscheck-agent-form [data-field="job"]', 'Sort the notes', 'input')], ['the AI', () => set('[data-field="draft-ai"]', 'claude', 'change')]]) await check(`A change to ${what} after the text was shown means it is shown again`, async () => {
+  for (const [what, change] of [['the words', () => retype('Plan another trip')], ['the form', () => set('.crosscheck-form-top [data-field="job"]', 'Sort the notes', 'input')], ['the AI', () => set('[data-field="draft-ai"]', 'claude', 'change')]]) await check(`A change to ${what} after the text was shown means it is shown again`, async () => {
     await start(300, 520);
     await below();
     await create().click();
@@ -451,8 +459,8 @@ try {
 
   await check('A good answer fills in the form below, and nothing else happens', async () => {
     await make();
-    assert.equal(await focused(), 'wish', 'saying it comes first');
-    assert.deepEqual(await page.evaluate(() => [...document.querySelector('.crosscheck-describe').parentElement.children].map(e => e.tagName + (e.className ? '.' + e.className : ''))), ['H1', 'DIV.crosscheck-describe', 'DIV.crosscheck-agent-form']);
+    assert.equal(await focused(), 'wish');
+    assert.deepEqual(await page.evaluate(() => [...document.querySelector('.crosscheck-describe').closest('.crosscheck-pane').children].map(e => e.tagName + (e.className ? '.' + e.className : ''))), ['H1', 'DIV.crosscheck-form-top', 'DETAILS.crosscheck-disclosure crosscheck-help', 'DIV.crosscheck-agent-form']);
     await page.keyboard.type(wish);
     await has(/Codex gets what you wrote here and fixed directions from Crosscheck\.\s+Not sent: your notes, the list of your folders, older messages and other teammates\./);
     const exact = await exactText();

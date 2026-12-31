@@ -174,8 +174,8 @@ try {
   step('make an agent, by keyboard');
   await pane('[data-action="new-agent"]').focus();
   await keys.press('Enter');
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'wish');
-  // The conversation comes first. Without it, the form is filled in as before.
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'name');
+  // Name comes first. The drafting help is closed until it is asked for.
   await pane('[data-field="name"]').focus();
   await keys.type('Editor');
   await keys.press('Tab');
