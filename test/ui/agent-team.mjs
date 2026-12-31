@@ -110,6 +110,38 @@ try {
   check(await box1().inputValue() === 'Is nine too early?', 'typed words were lost on the way back');
   await box1().fill('');
 
+  // Picking from the @ list clears only the "@part". The picked agent's own unsent words stay.
+  const pick = name => team.locator('[data-action="to"]', { hasText: name }).click();
+  // Written in Writer's own thread, so the box on the team page is another agent's and is empty.
+  await team.locator('.crosscheck-roster .crosscheck-person', { hasText: 'Writer' }).locator('[data-action="prepare"]').click();
+  await desk.locator('.crosscheck-agent-thread:visible [data-field="task"]').fill('Writer draft.');
+  await desk.locator('[data-action="back"]:visible').click();
+  await pick('Trip planner');
+  assert.equal(await box1().inputValue(), '');
+  await box1().pressSequentially('@Wri');
+  await team.locator('[data-action="mention"]').click();
+  assert.equal(await box1().inputValue(), 'Writer draft.', 'picking from the @ list erased the draft');
+  // A chip would carry Writer's words over, so the box the "@part" was typed in is read in that agent's thread.
+  const own = async name => {
+    await team.locator('.crosscheck-roster .crosscheck-person', { hasText: name }).locator('[data-action="prepare"]').click();
+    const words = await desk.locator('.crosscheck-agent-thread:visible [data-field="task"]').inputValue();
+    await desk.locator('[data-action="back"]:visible').click();
+    return words;
+  };
+  assert.equal(await own('Trip planner'), '', 'the @part stayed in the box it was typed in');
+  // "@Name " with nothing after it, when that agent has words: nothing stays behind.
+  await team.locator('.crosscheck-roster .crosscheck-person', { hasText: 'Reviewer' }).locator('[data-action="prepare"]').click();
+  await desk.locator('.crosscheck-agent-thread:visible [data-field="task"]').fill('Reviewer draft.');
+  await desk.locator('[data-action="back"]:visible').click();
+  await pick('Writer');
+  await box1().fill('');
+  await pick('Trip planner');
+  await box1().pressSequentially('@Reviewer ');
+  assert.equal(await box1().inputValue(), 'Reviewer draft.');
+  assert.equal(await own('Trip planner'), '', '"@Reviewer " stayed behind');
+  await box1().fill('');
+  await pick('Trip planner');
+
   // A handoff: chosen under the reply, shown whole, sent by one press.
   const handOff = async (to, question) => {
     const turn = team.locator('.crosscheck-turn', { hasText: 'Plan Saturday' }).first();
@@ -135,9 +167,22 @@ try {
   await wait(900);
   await shots('handoff');
 
-  // A double click sends one handoff, and the card that moves up is not sent by it.
+  // One press with "Show everything sent" never opened only opens it. A double click sends nothing either.
+  const sendButton = card => card.locator('[data-action="send-handoff"]');
+  const everything = card => card.locator('.crosscheck-everything').evaluate(e => e.open);
+  assert.equal(await everything(cards.nth(1)), false);
+  assert.equal((await sendButton(cards.nth(1)).innerText()).trim(), 'Check the text');
+  await sendButton(cards.nth(1)).click();
+  await wait(1200);
+  assert.equal(await page.evaluate(() => window.approved.length), 0, 'one press sent a text that was never opened');
+  assert.equal(await everything(cards.nth(1)), true);
+  assert.match(await sendButton(cards.nth(1)).innerText(), /Send to Writer/);
+  await shots('checked', false);
+  // The first card was opened by its "Show everything sent" above, so its button already sends.
+  assert.match(await sendButton(cards.first()).innerText(), /Send to Reviewer/);
+  // The second press sends; a double click sends one handoff, and the card that moves up is not sent by it.
   answer({ reply: 'Nine is fine if everyone checks a life jacket first.', delayMs: 4000, operations: [] });
-  await cards.first().locator('[data-action="send-handoff"]').dblclick();
+  await sendButton(cards.first()).dblclick();
   await wait(1500);
   assert.deepEqual(await page.evaluate(() => window.approved), ['Reviewer'], 'a double click sent more than the one handoff');
   assert.equal(await cards.count(), 1);
@@ -195,11 +240,58 @@ try {
   await wait(1200);
   assert.equal(await cards.count(), 1);
   check(await sent() === before, 'a click after Don’t send sent something');
-  await cards.locator('[data-action="send-handoff"]').focus();
+  await sendButton(cards).focus();
+  await page.keyboard.press('Enter');
+  await wait(1200);
+  assert.equal(await sent(), before, 'one key press sent a text that was never opened');
+  await sendButton(cards).focus();
   await page.keyboard.press('Enter');
   await page.waitForFunction(n => window.approved.length === n + 1, before);
   await settled();
   await wait(1500);
+
+  // Don't send keeps the typed question for the next try.
+  await handOff('Reviewer', 'Keep this question?');
+  await cards.locator('[data-action="cancel-handoff"]').click();
+  await wait(1200);
+  const source = team.locator('.crosscheck-turn', { hasText: 'Plan Saturday' }).first();
+  await source.locator('[data-action="hand-off"]').click();
+  await source.locator('[data-action="handoff-to"]', { hasText: 'Reviewer' }).click();
+  assert.equal(await source.locator('[data-field="handoff-question"]').inputValue(), 'Keep this question?');
+  // A form that is hidden because nobody can take the reply is closed, not just out of sight.
+  await wait(900);
+  await page.evaluate(() => {
+    const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view, get = window.team.get, data = window.team.get();
+    window.team.get = () => ({ ...data, agents: data.agents.map(a => a.name === 'Trip planner' ? a : { ...a, enabled: false }) });
+    view.draw();
+    window.team.get = get;
+  });
+  await wait(900);
+  await page.evaluate(() => window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.draw());
+  await wait(900);
+  assert.equal(await source.locator('[data-action="hand-off"]').getAttribute('aria-expanded'), 'false');
+
+  // A reply too long to keep whole: the card itself says it is cut.
+  answer({ reply: 'Long words. '.repeat(2000), operations: [] });
+  await pick('Reviewer');
+  await send('Say a lot.');
+  await page.waitForFunction(() => window.team.get().runs[0].task === 'Say a lot.');
+  await settled();
+  await wait(1500);
+  const long = team.locator('.crosscheck-turn', { hasText: 'Say a lot.' }).last();
+  await long.locator('[data-action="hand-off"]').click();
+  await long.locator('[data-action="handoff-to"]', { hasText: 'Writer' }).click();
+  await wait(900);
+  await long.locator('[data-action="preview-handoff"]').click();
+  await wait(1200);
+  assert.match(await cards.locator('.crosscheck-cut').innerText(), /Only the first 20,000 of 23,999 characters go to Writer/);
+  const unsent = await sent();
+  await sendButton(cards).dblclick();
+  await wait(1200);
+  assert.equal(await sent(), unsent, 'a double click opened and sent');
+  assert.equal(await everything(cards), true);
+  await cards.locator('[data-action="cancel-handoff"]').click();
+  await wait(1200);
 
   // The held change: Review, then one press approves that one change.
   await team.locator('[data-action="waiting"]').click();

@@ -1059,6 +1059,7 @@
   font-family: var(--font-monospace); font-size: var(--font-ui-smaller); line-height: 1.55; user-select: text;
 }
 .crosscheck-handoff-facts { font-size: var(--font-ui-small); color: var(--text-muted); }
+.crosscheck-cut { margin-bottom: 8px; padding-inline-start: 8px; border-inline-start: 2px solid var(--color-orange); font-size: var(--font-ui-small); }
 .crosscheck-handoff .crosscheck-actions { position: sticky; bottom: 0; margin-top: 8px; padding-block: 8px; background: var(--background-primary); }
 .crosscheck-passed-note { margin-block: 8px; }
 .crosscheck-passed-text { margin-top: 3px; padding: 8px 10px; border: 1px solid var(--background-modifier-border); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: var(--font-ui-small); }

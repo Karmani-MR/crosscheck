@@ -50,8 +50,7 @@ export class RunTurn extends Row<Turn> {
   constructor(private desk: Desk, private team = false) {
     super();
     this.actions = new RunActions(desk, this.said, () => this.next());
-    this.form.hide();
-    this.pass.setAttr('aria-expanded', 'false');
+    this.closeForm();
   }
 
   /** A receipt keeps its room only until the page is left. */
@@ -83,7 +82,7 @@ export class RunTurn extends Row<Turn> {
     }
     if (working) {
       this.bar.hide();
-      this.form.hide();
+      this.closeForm();
       this.written ??= this.running.createDiv({ cls: 'crosscheck-faint' });
       const written = this.written;
       fill(written, [run.written, run.stopping, run.state], () => {
@@ -109,7 +108,7 @@ export class RunTurn extends Row<Turn> {
     lock(this.undo, blocked);
     const passable = !!run.reply && view.agents.some(a => a.id !== run.agentId && a.enabled && !a.problem);
     this.pass.toggle(passable);
-    if (!passable) this.form.hide();
+    if (!passable) this.closeForm();
     this.notice.toggle(blocked && (run.changes.some(c => c.state === 'held') || undoable));
     const failed = run.state !== 'done' && run.state !== 'needs-you';
     // He stopped it himself: a quiet line, not an alarm.
@@ -157,6 +156,12 @@ export class RunTurn extends Row<Turn> {
     });
   }
 
+  private closeForm() {
+    this.pass.setAttr('aria-expanded', 'false');
+    this.form.empty();
+    this.form.hide();
+  }
+
   private handOff() {
     const open = this.pass.getAttribute('aria-expanded') !== 'true';
     this.pass.setAttr('aria-expanded', String(open));
@@ -165,10 +170,8 @@ export class RunTurn extends Row<Turn> {
     if (open) {
       named(this.form.createDiv({ cls: 'crosscheck-faint', text: 'Nothing is sent until you press Send on the next card.' }), 'Hand off');
       handoffForm(this.form, this.desk, this.run, id => {
-        this.pass.setAttr('aria-expanded', 'false');
-        this.form.empty();
-        this.form.hide();
-        this.desk.say('Ready below. Read it, then press Send.');
+        this.closeForm();
+        this.desk.say('Ready below. Read it, then check the text and send.');
         const card = this.el.closest('.crosscheck-desk')?.querySelectorAll<HTMLElement>(`[data-handoff="${id}"]`);
         const shown = [...card ?? []].find(el => el.isShown());
         shown?.focus({ preventScroll: true });

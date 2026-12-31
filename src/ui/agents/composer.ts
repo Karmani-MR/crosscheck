@@ -96,8 +96,10 @@ export class Composer extends Component {
     const to = this.pane!;
     if (words) {
       if (!to.text.trim()) { to.setText(words); from?.setText(''); }
-      else if (text !== undefined) { to.setText(to.text + '\n' + words); from?.setText(''); }
+      else if (text !== undefined) to.setText(to.text + '\n' + words);
     }
+    // "@Name " has done its work and does not stay behind, with or without words after it.
+    if (text !== undefined) from?.setText('');
     this.desk.hold();
   }
 
@@ -118,8 +120,9 @@ export class Composer extends Component {
     for (const agent of matches) {
       const pick = button(this.suggest, { text: '', cls: 'crosscheck-quiet', action: 'mention', run: () => {
         this.suggest.hide();
-        this.choose(agent.id, '');
+        // Only the "@part" goes, from the box it was typed in. The picked agent keeps its own words.
         this.pane!.setText('');
+        this.choose(agent.id, '');
         this.pane!.focus();
         this.desk.say('To ' + agent.name);
       } });
