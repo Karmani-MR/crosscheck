@@ -9,7 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+const ROOT = path.resolve(import.meta.dirname, '../..');
 const load = (rel: string) => import(pathToFileURL(path.join(ROOT, rel)).href);
 
 function makeMemoryEnv() {

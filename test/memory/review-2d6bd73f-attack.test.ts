@@ -11,7 +11,7 @@ import { performance } from 'node:perf_hooks';
 import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
-const REPO = process.env.MEMORY_REPO ?? path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+const REPO = process.env.MEMORY_REPO ?? path.resolve(import.meta.dirname, '../..');
 const load = (rel: string) => import(pathToFileURL(path.join(REPO, rel)).href);
 
 const roots: string[] = [];
