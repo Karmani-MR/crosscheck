@@ -91,7 +91,7 @@ export class Composer extends Component {
   private modelBox = this.bar.createDiv({ cls: 'crosscheck-model-box' });
   private mic: Mic;
   private above?: NotesAbove;
-  private send = button(this.bar, { text: 'Send', icon: 'arrow-up', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', once: true, began: () => ({ ...this.asShown(), waiting: this.waiting || this.shifted }), run: (_, then) => { void this.submit(false, then as Shown | undefined); } });
+  private send = button(this.bar, { text: 'Send', icon: 'arrow-up', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', once: true, began: () => ({ ...this.asShown(), waiting: this.waiting || this.shifted }), run: (_, then) => { void this.submit(false, then as Shown | undefined); }, refused: () => this.held() });
   /** What the text holds that does not show. It stands here also while the text is closed. */
   private hidden = this.el.createDiv({ cls: 'crosscheck-hidden', attr: { 'data-cc': 'hidden', role: 'status' } });
   private foot = this.el.createDiv({ cls: 'crosscheck-foot' });
@@ -791,8 +791,14 @@ export class Composer extends Component {
   }
 
   private async submit(asEdited = false, then = this.asShown()) {
-    if (this.send.disabled || this.waiting || this.view?.run) return;
-    if (then.waiting) { new Notice(REFUSED, 4000); return; }
+    if (this.send.disabled || this.view?.run) return;
+    // The first press is on its way, and this one adds nothing to it.
+    if (this.draft.sending) return;
+    if (this.waiting || then.waiting) {
+      if (then.waiting) new Notice(REFUSED, 4000);
+      this.held();
+      return;
+    }
     // A warning is answered by the press that follows it, and by no later one.
     for (const composer of new Set([this, ...this.draft.shownBy ?? []])) composer.confirmed = '';
     this.error.hide();
@@ -801,6 +807,12 @@ export class Composer extends Component {
     try { await this.deliver(asEdited, then); }
     catch { this.refuse(this.out ? 'Your question was sent, but something went wrong on this screen. Close the chat and open it again.' : 'Your question was not sent.'); }
     finally { this.setSending(false); }
+  }
+
+  /** A press that sends nothing says so here, and it stays: a notice is soon gone. What already says why is left. */
+  private held() {
+    if (this.draft.sending || this.error.isShown()) return;
+    this.warn(this.mic.busy ? 'Nothing was sent, because your spoken words are still being written down. Press Send again.' : 'Nothing was sent, because this had only just changed. Press Send again.');
   }
 
   private setSending(sending: boolean) {

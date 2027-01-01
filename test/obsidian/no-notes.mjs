@@ -22,7 +22,7 @@ async function run(state) {
   page.setDefaultTimeout(10000);
   const cc = name => page.locator(`.workspace-leaf.mod-active [data-cc="${name}"]`);
   const composer = () => page.locator('.workspace-leaf.mod-active .crosscheck-composer').innerText();
-  const until = async (what, test) => { for (let i = 0; i < 100; i++) { if (await test()) return; await wait(100); } await o.shot('no-notes-timeout'); throw new Error(`${state}: timed out: ${what}`); };
+  const until = async (what, test) => { for (let i = 0; i < 100; i++) { if (await test()) return; await wait(100); } await o.shot('no-notes-timeout'); console.log(await page.evaluate(() => window.crosscheckSaid), await composer()); throw new Error(`${state}: timed out: ${what}`); };
   await page.evaluate(([id, file]) => {
     const { store } = window.app.plugins.plugins[id];
     for (const ai of ['codex', 'claude']) store.setProvider(ai, { file });
@@ -37,6 +37,8 @@ async function run(state) {
     if (state === 'withdrawn') { set(notes.choose({ scope: 'whole' })); set(notes.allow('codex', true)); }
   }, [manifest.id, state]);
   await wait(1700);
+  // Kept for a failure: a notice is gone by the time a wait gives up.
+  await page.evaluate(() => { window.crosscheckSaid = []; new MutationObserver(list => { for (const one of list) for (const node of one.addedNodes) if (node.matches?.('.notice, .notice-container')) window.crosscheckSaid.push(node.textContent); }).observe(document.body, { childList: true, subtree: true }); });
   const chat = async () => {
     await page.evaluate(async ([id]) => {
       const { store } = window.app.plugins.plugins[id], made = await store.createPage({ title: 'New chat', goal: '' });
@@ -65,6 +67,30 @@ async function run(state) {
     assert.equal(got().length, before, `${state}: ${what}: nothing was sent`);
   };
 
+  // A press right after the AI changed sends nothing, and says so where it stays. All in one step, so no timing decides it.
+  const early = async () => {
+    for (const how of ['Enter', 'click']) {
+      await chat();
+      await type(`pressed too soon by ${how}`);
+      const before = got().length;
+      await page.evaluate(how => {
+        const at = name => document.querySelector(`.workspace-leaf.mod-active [data-cc="${name}"]`), provider = at('provider'), send = at('send');
+        const swap = ai => { provider.value = ai; provider.dispatchEvent(new Event('change')); };
+        if (how === 'click') send.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, bubbles: true }));
+        swap('claude');
+        if (how === 'click') send.dispatchEvent(new PointerEvent('click', { pointerId: 1, detail: 1, bubbles: true, cancelable: true }));
+        else at('question').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      }, how);
+      await wait(5000);
+      assert.match(await composer(), /Nothing was sent, because this had only just changed\. Press Send again\./, how);
+      assert.equal(got().length, before, `${state}: ${how}: nothing was sent`);
+      await o.shot(`no-notes-early-${how}`);
+      await sends(`the press after an early ${how}`, click);
+      await cc('provider').selectOption('codex');
+      await wait(800);
+    }
+  };
+
   await chat();
   if (state === 'withdrawn') {
     // The line named a note. It may not go now, so this press says that instead of sending something else.
@@ -85,6 +111,7 @@ async function run(state) {
     await chat();
     await type('a first message in another chat');
     await sends('one press sends in a second chat', click);
+    await early();
     // The stops that stay are on screen, and the press after them sends.
     await type('my password is hunter2xyz99');
     await stops('a password', enter, /password or key\. Press Send again/);

@@ -79,6 +79,8 @@ interface ButtonOptions {
   began?(): unknown;
   /** `then` is what `began` gave. Undefined for a press without a beginning, as from a screen reader. */
   run(event: MouseEvent, then?: unknown): void;
+  /** For a press that counts for nothing because what the button said or did changed under it. */
+  refused?(): void;
 }
 
 export const REFUSED = 'That press did nothing, because this had only just changed. Look again before you press.';
@@ -101,7 +103,7 @@ export function cancelPress(el: HTMLElement) {
  * a button can change while it is held, under a wheel or a finger. A screen reader's press has no beginning.
  * Gives what `began` gave for the press that is going through now.
  */
-function pressStart(el: HTMLElement, began?: () => unknown) {
+function pressStart(el: HTMLElement, began?: () => unknown, refused?: () => void) {
   const at: Presses = { pointers: new Map() };
   presses.set(el, at);
   const take = (): Press => ({ said: says(el), then: began?.() });
@@ -126,12 +128,14 @@ function pressStart(el: HTMLElement, began?: () => unknown) {
     if (!going || going.said === says(el)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (event.detail <= 1) new Notice(REFUSED, 4000);
+    if (event.detail > 1) return;
+    new Notice(REFUSED, 4000);
+    refused?.();
   }, true);
   return () => going?.then;
 }
 
-export function button(parent: HTMLElement, { text, icon, key, keyName, action, cls, label, once, began, run }: ButtonOptions) {
+export function button(parent: HTMLElement, { text, icon, key, keyName, action, cls, label, once, began, run, refused }: ButtonOptions) {
   const el = parent.createEl('button', { cls: `crosscheck-button ${cls ?? ''}`, attr: { type: 'button' } });
   if (icon) setIcon(el.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } }), icon);
   if (text) el.createSpan({ text });
@@ -141,7 +145,7 @@ export function button(parent: HTMLElement, { text, icon, key, keyName, action, 
   }
   if (action) el.dataset.action = action;
   if (label) el.setAttr('aria-label', label);
-  const then = pressStart(el, began);
+  const then = pressStart(el, began, refused);
   // `once`, for whatever settles or sends something: the second click of a double click belongs to what was under the first.
   el.addEventListener('click', event => { if (!once || event.detail <= 1) run(event, then()); });
   // A held Enter would press it again and again, also after it has come to mean something else.
