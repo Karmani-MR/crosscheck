@@ -711,6 +711,7 @@ export class Composer extends Component {
     this.notice.toggle(!!words);
     this.above?.warn(words.includes(CAN_MISS));
     this.above?.list.setMemory(packet?.memory ?? '');
+    this.above?.list.setEarlier(!!packet?.parts.some(part => /^last (\d+ )?turns?$/.test(part.label)));
     this.foot.toggle(!quiet || !!this.summary.textContent);
     fill(this.notice, [words, stale, unknown], () => {
       this.noticeName.setText(words);
@@ -870,8 +871,9 @@ export class Composer extends Component {
           return;
         }
       } else {
-        // Never "seen" for Perplexity: the store refuses it anything from notes or memories that was not read.
-        const result = await store.send({ ...ask, packet: text, seen: ask.provider !== 'perplexity', memory: packet.memory ?? '' }, to);
+        // The chips were pressed on, the text was not on screen. So Perplexity gets nothing from notes or memories this way,
+        // and a message edited since the text was built stops it.
+        const result = await store.send({ ...ask, packet: text, chips: ask.provider !== 'perplexity', memory: packet.memory ?? '' }, to);
         done = true;
         if (!result.ok) { this.refuse(result.message); return; }
         this.out = true;
@@ -923,7 +925,7 @@ export class Composer extends Component {
     }
     // The text was built for whoever was set at the press. The store sends it to nobody else.
     // Which memory block stands in the text he saw, so the store can check it is still exactly that one (or that there was none).
-    const result = await store.send({ ...ask, ...edit && { notes: edit.kept }, packet: text, seen: !!edit || shown !== undefined || !!seen, memory: (edit ? edit.memory : packet.memory) ?? '' }, to);
+    const result = await store.send({ ...ask, ...edit && { notes: edit.kept }, packet: text, seen: !!edit || shown !== undefined || !!seen, flagged: packet.mustShow, memory: (edit ? edit.memory : packet.memory) ?? '' }, to);
     done = true;
     if (!result.ok) { this.refuse(result.message); return; }
     this.out = true;

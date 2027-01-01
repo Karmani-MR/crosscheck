@@ -392,7 +392,7 @@ export class LiveStore implements Store {
     return { provider: id, name: ai.name, model: ai.model === 'none' ? '' : model.trim(), set, file, resolvedFile, memory, moved, where: ai.where, own: ai.kind === 'built-in' ? undefined : ai.setup, ai };
   }
 
-  async send(input: Ask & { packet: string; seen?: boolean }, to: Recipient): Promise<Result<TurnId>> {
+  async send(input: Ask & { packet: string; seen?: boolean; chips?: boolean; flagged?: boolean }, to: Recipient): Promise<Result<TurnId>> {
     const file = this.file(input.path), provider = this.provider(input.provider);
     const ask = { ...input, notes: input.notes?.slice(), model: to.model };
     if (!file) return no('This chat no longer exists.');
@@ -448,9 +448,10 @@ export class LiveStore implements Store {
       const noteWhy = checkPerplexityNotes(ask, built.text, built.memory);
       if (noteWhy) return { ok: false, why: noteWhy };
       // The memory block at its own slot: exactly today's, seen, or none from Crosscheck.
-      const memWhy = checkSent(ask.packet, built.text, mem, !!ask.seen);
+      const memWhy = checkSent(ask.packet, built.text, mem, !!(ask.seen || ask.chips));
       if (memWhy) return { ok: false, why: memWhy };
-      if (built.mustShow && !ask.seen) return { ok: false, why: 'The last message was edited or its turn cannot be read. Look at the text of this one first.' };
+      // What he saw before the last message was edited or lost does not count, even if he saw all of it.
+      if (built.mustShow && (!ask.seen || ask.flagged === false)) return { ok: false, why: 'The last message was edited or its turn cannot be read. Look at the text of this one first.' };
       turn.question = asAsked(ask.question, built.text, ask.packet);
       const edit = engine.begin(text, turn, mark, records);
       if (edit.ok) Object.assign(active, { page: parsed.page, waiting: edit.record?.name ?? '', fresh: untouched(parsed.page) && autoNamed(file.basename) });

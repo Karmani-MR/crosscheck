@@ -229,11 +229,11 @@ export class FakeStore implements Store {
   }
   /** When set, `send` refuses with this sentence. */
   refuse = '';
-  async send(ask: Ask & { packet: string; seen?: boolean }, to: Recipient): Promise<Result<TurnId>> {
+  async send(ask: Ask & { packet: string; seen?: boolean; chips?: boolean; flagged?: boolean }, to: Recipient): Promise<Result<TurnId>> {
     this.calls.push(['send', ask, to]);
     if (this.refuse) return no(this.refuse);
     const built = this.build(ask), edited = built.ok && built.value.text !== ask.packet;
-    if (built.ok && built.value.mustShow && !ask.seen) return no('Look at the text of this one first.');
+    if (built.ok && built.value.mustShow && (!ask.seen || ask.flagged === false)) return no('Look at the text of this one first.');
     if (!built.ok) return built;
     const { view } = this.pages.get(ask.path)!;
     const id: TurnId = `t${(view.page?.turns.length ?? 0) + 1}`;

@@ -96,8 +96,8 @@ try {
     await cc('stop').waitFor();
     const [ask] = await sent();
     assert.ok(ask.packet.endsWith('Where do they go?'));
-    // As installed the permission already covers what goes, so the store is not told to hold it back as unread.
-    assert.equal(ask.seen, true);
+    // Changed by the Privacy finding (Dec 31): the press on the line of chips is not a look at the text, so it is told apart.
+    assert.deepEqual([ask.seen, ask.chips], [undefined, true]);
   });
 
   await test('1. text read and then hidden is not replaced behind the user’s back', async () => {

@@ -910,6 +910,7 @@
 /* A short pane keeps the greeting and the message box apart. */
 @container crosscheck (max-height: 520px) { .crosscheck-view .crosscheck-starters { display: none; } .crosscheck-view .crosscheck-hello-title { font-size: var(--font-ui-larger); } }
 .crosscheck-context ul.crosscheck-using-left { margin-top: 8px; }
+.crosscheck-using-earlier { color: var(--text-muted); font-size: var(--font-ui-smaller); padding: 2px 2px 0; }
 .crosscheck-composer details.crosscheck-offer { display: block; margin: 0 2px 4px; font-size: var(--font-ui-small); color: var(--text-muted); }
 .crosscheck-composer details.crosscheck-offer > summary { width: fit-content; max-width: 100%; cursor: pointer; }
 .crosscheck-composer details.crosscheck-offer[open] { max-height: min(30cqh, 220px); overflow-y: auto; }

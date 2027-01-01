@@ -16,6 +16,8 @@ export class ContextList {
   readonly el = createDiv({ cls: 'crosscheck-context', attr: { 'data-cc': 'context' } });
   private groups: ListGroup[] = [];
   private memory = '';
+  /** Whether earlier replies of the chat go along. */
+  private earlier = false;
   /** Whether the compact line's list of what was left out is open. */
   private more = false;
   /** What the chips name, and since when. */
@@ -27,12 +29,18 @@ export class ContextList {
   /** The memory block that goes along, for its chip in the compact line. */
   setMemory(block: string) { if (block === this.memory) return; this.memory = block; this.set(this.groups); }
 
+  /** Crosscheck does not record which notes an earlier reply drew on, so with no note attached it still says they may quote some. */
+  setEarlier(earlier: boolean) { if (earlier === this.earlier) return; this.earlier = earlier; this.set(this.groups); }
+
   set(groups: ListGroup[]) {
     this.groups = groups;
     const compact = this.compact();
     const { el } = this, buttons = () => el.findAll('button'), at = buttons().indexOf(el.doc.activeElement as HTMLElement);
     el.toggleClass('is-compact', compact);
-    fill(el, [groups, compact, compact && [this.memory, this.more]], () => { if (compact) this.line(); else for (const group of groups) this.draw(group); });
+    fill(el, [groups, compact, compact && [this.memory, this.more], this.earlier], () => {
+      if (compact) this.line(); else for (const group of groups) this.draw(group);
+      if (this.earlier && !this.names().notes.length) el.createDiv({ cls: 'crosscheck-using-earlier', text: 'Earlier replies in this chat go along and may quote notes.', attr: { 'data-cc': 'context-earlier' } });
+    });
     const named = JSON.stringify(this.names());
     if (named !== this.named) { this.named = named; this.since = Date.now(); }
     if (at < 0 || el.contains(el.doc.activeElement)) return;
@@ -102,7 +110,7 @@ export class ContextList {
     }
     // No list at all: a quiet way to the reason and the settings, not a paragraph.
     for (const group of this.groups) if (!group.rows.length && group.say && group.actions?.[0]?.label === 'Choose what may be used') {
-      const off = this.press(line, 'No notes', () => this.group(group.id)?.actions?.[0]?.run(), `${group.say} Choose what may be used`);
+      const off = this.press(line, 'No notes attached', () => this.group(group.id)?.actions?.[0]?.run(), `${group.say} Choose what may be used`);
       off.title = group.say;
       off.setAttr('data-cc', 'context-off');
     }

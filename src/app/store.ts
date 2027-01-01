@@ -39,9 +39,11 @@ export interface Store {
   /**
    * Resolves once the question is saved and the run has begun, not when it ends.
    * `seen` says this exact packet was on screen. Without it, a packet marked `mustShow` is refused.
+   * `chips` says he pressed Send on the line naming what goes, without the text. It is not `seen`: it covers notes and memories, never a packet that has to be shown.
+   * `flagged: false` says the packet on screen was not marked `mustShow`, so a mark that came after it refuses the send.
    * `to` is who was set at the press on Send. Nobody else gets it, and nobody at all once the settings say something else.
    */
-  send(ask: Ask & { packet: string; seen?: boolean }, to: Recipient): Promise<Result<TurnId>>;
+  send(ask: Ask & { packet: string; seen?: boolean; chips?: boolean; flagged?: boolean }, to: Recipient): Promise<Result<TurnId>>;
   stop(path: string): void;
   stopOrphan(id: string): void;
 
