@@ -119,3 +119,44 @@ test('a number helps a note that matches on words, and tells two of them apart',
   assert.equal((await found('Where is locker 2210?', 0, false, files))[0], 'Notes/Locker A.md');
   assert.deepEqual(await found('Where is 4417?', 0, false, files), []);
 });
+
+// Numbers with words for working with them have no subject, however often a note or a title says those words.
+const MATHS = [...SUMS, 'What is the average of 12, 13, 14 and 15?', 'What is 12 times 13?', 'What is 12 minus 5?', 'What is 144 divided by 12?', 'Does 12 plus 13 equal 25?',
+  'What is the sum of 12 and 13?', 'Total of 12, 13 and 14', 'What is 15 percent of 80?', 'What is the difference between 2025 and 2019?', 'How many days between 2025 and 2026?',
+  'How many weeks are in 3 years?', 'Multiply 12 by 13', 'Subtract 5 from 12', 'What is the square root of 144?', 'What is the median of 3, 5 and 9?', 'Calculate 12 * 13',
+  'Add 12 and 13', 'What is the product of 6 and 7?', 'What number comes next: 2, 4, 6?', 'Round 12.5', '12x + 13 = 25', 'What is 12 versus 13?', 'Was ist 12 mal 13?', 'What is 2026-12-31 minus 30 days?'];
+const WORDY: Record<string, string> = {
+  'Shop/Average salary.md': '# Average salary\n\nConfidential pay estimates from the interview.\n',
+  'Shop/Call times.md': '# Call times\n\nBooking schedule for next week.\n',
+  'Shop/Sandwiches.md': '# Sandwiches\n\nBread plus 12 sandwiches.\n',
+  'Shop/Rent.md': '# Rent\n\nCompare rent for 2025.\n',
+  'Shop/Sums.md': '# Sum total\n\nAverage times: plus, minus, divided, percent, difference, product, median, square root, days, weeks, years, number, round. 12 13 14 15 2025 2026 5 144 80.\n',
+  'Shop/12 times 13.md': '# 12 times 13\n\nTimes table.\n',
+  'Shop/Percent of 80.md': '# Percent of 80\n\nPercent.\n',
+};
+
+for (const chats of [false, true]) {
+  test(`numbers beside words for working with them select nothing, with other chats ${chats ? 'on' : 'off'}`, async () => {
+    const files = { ...HARBOR, ...WORDY, 'Crosscheck/Average times.md': '---\ncrosscheck: 2\n---\n# Average times\n\nplus plus 12 times times 13\n' };
+    for (const question of MATHS) assert.deepEqual(await found(question, 0, chats, files), [], question);
+  });
+}
+
+test('those words still find a note when no number is beside them, or when something else names the subject', async () => {
+  const files = { ...HARBOR, ...WORDY };
+  assert.equal((await found('What is the average salary?', 0, false, files))[0], 'Shop/Average salary.md');
+  assert.equal((await found('When are the call times?', 0, false, files))[0], 'Shop/Call times.md');
+  assert.equal((await found('Compare the rent for 2025', 0, false, files))[0], 'Shop/Rent.md');
+  assert.ok((await found('How many sandwiches are 12 plus 13?', 0, false, files)).includes('Shop/Sandwiches.md'));
+  assert.equal((await found('What is in [[Call times]] for 12 times 13?', 0, false, files))[0], 'Shop/Call times.md');
+});
+
+test('a note named by its whole date is found by that date', async () => {
+  const day = (date: string) => `# ${date}\n\nWalked the dog and fixed the gate.\n`;
+  const files = { ...HARBOR, ...WORDY, 'Daily/2026-12-30.md': day('2026-12-30'), 'Daily/2026-12-31.md': day('2026-12-31') };
+  for (const [question, date] of [['What did I write on 2026-12-31?', '31'], ['Summarize 2026-12-31', '31'], ['What is in my 2026-12-30 note?', '30'], ['2026-12-30', '30']] as const)
+    assert.deepEqual(await found(question, 0, false, files), [`Daily/2026-12-${date}.md`], question);
+  // The same numbers in another order, or inside a longer run, are no name.
+  for (const question of [...MATHS.slice(0, -1), 'What is 31 12 2026?', 'What is 2026 12 31?', 'Where is 12026-12-31?', 'Where is 2026-12-310?'])
+    assert.deepEqual(await found(question, 0, false, files), [], question);
+});

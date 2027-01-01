@@ -1,4 +1,4 @@
-import { numeric, stem, stopped, words } from './words';
+import { stem, stopped, words } from './words';
 
 const TITLE = 3, HEADING = 1, TAG = 2, FULL = 1.2, LENGTH = 0.5, RARE = 2;
 
@@ -63,23 +63,23 @@ export class WordIndex {
   weight(term: string) { const count = (this.terms.get(term)?.list.length ?? 0) / 2; return Math.log(1 + (this.notes.size - count + 0.5) / (count + 0.5)); }
 
   /**
-   * Only a note that holds a word of the question is found: numbers alone find nothing. Its share is the better of two counts:
-   * with the numbers, held or not, or of the words alone, so that a number no note holds does not drop it. A single word,
-   * once, gets the first count only, or any number would let a passing mention in.
+   * Only a note that holds a subject of the question is found: numbers alone find nothing. Its share is the better of two
+   * counts: of all the terms, held or not, or of the subjects alone, so that a number no note holds does not drop it. A
+   * single subject, once, gets the first count only, or any number would let a passing mention in.
    */
-  search(terms: Iterable<string>, may: (path: string) => boolean): Match[] {
+  search(terms: Iterable<string>, may: (path: string) => boolean, subject: (term: string) => boolean): Match[] {
     const found = new Map<number, Match & { words: number; held: number; often: number }>(), mean = this.total / (this.notes.size || 1);
     let all = 0, allWords = 0;
     for (const term of terms) {
-      const weight = this.weight(term), list = this.terms.get(term)?.list ?? [], number = numeric(term);
+      const weight = this.weight(term), list = this.terms.get(term)?.list ?? [], named = subject(term);
       all += weight;
-      if (!number) allWords += weight;
+      if (named) allWords += weight;
       for (let i = 0; i < list.length; i += 2) {
         const id = list[i]!, note = this.notes.get(id)!, count = list[i + 1]!;
         const match = found.get(id) ?? { path: note.path, score: 0, terms: [], share: 0, passing: true, words: 0, held: 0, often: 0 };
         match.score += weight * count * (FULL + 1) / (count + FULL * (1 - LENGTH + LENGTH * note.length / mean));
         match.share += weight;
-        if (!number) { match.words += weight; match.held++; match.often = Math.max(match.often, count); }
+        if (named) { match.words += weight; match.held++; match.often = Math.max(match.often, count); }
         match.terms.push(term);
         if (match.terms.length > 1 || count > 1 || list.length <= RARE * 2) match.passing = false;
         found.set(id, match);
