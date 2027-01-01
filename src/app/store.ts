@@ -104,7 +104,7 @@ export interface OrganizeProposal {
 }
 /** `again`: nothing was written by the Undo that failed, so it can be pressed again. */
 /** `shows`: whether its note names may still be listed, as exclusions stand now. */
-export interface OrganizeDone { view: OrganizationPreview; shows(): boolean; /** `copies`: the folder outside the vault where Undo of a tag or link keeps the note from before it. The value says where it went, if one was kept. `said`: what is still listed after an Undo. */
+export interface OrganizeDone { view: OrganizationPreview; shows(): boolean; /** `copies`: the folder outside the vault where Undo of a tag or link keeps the note from before it, empty if it can't be used. The value says where it went, if one was kept. `said`: what is still listed after an Undo. */
   copies: string;
   said?: string;
     undo(): Promise<Result<{ at: string; outside: boolean } | undefined> & { again?: boolean }> }

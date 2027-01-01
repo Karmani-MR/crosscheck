@@ -151,7 +151,7 @@ export function organizing(app: App, settings: () => Settings): Organizing {
           async approve(shown: OrganizationPreview): Promise<Result<OrganizeDone>> {
             let receipt: OrganizationReceipt;
             try { receipt = await organization.approve(shown); } catch (error) { return { ok: false, message: why(error) }; }
-            return { ok: true, value: { view: receipt.change, copies: join(privatePath(root()), COPIES), shows: () => sure() && nameable(view.from) && nameable(view.to), async undo(): Promise<Result<typeof copied> & { again?: boolean }> {
+            return { ok: true, value: { view: receipt.change, copies: keepIn() && join(privatePath(root()), COPIES), shows: () => sure() && nameable(view.from) && nameable(view.to), async undo(): Promise<Result<typeof copied> & { again?: boolean }> {
               try { copied = undefined; await organization.undo(receipt); return { ok: true, value: copied }; } catch (error) { return { ok: false, message: why(error), again: organization.canUndo(receipt) }; }
             } } };
           },

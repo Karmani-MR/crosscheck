@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as disk from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { Kept, Untouched } from './organize';
 
 export type Disk = Pick<typeof disk, 'closeSync' | 'fchmodSync' | 'fstatSync' | 'fsyncSync' | 'ftruncateSync' | 'writeSync' | 'linkSync' | 'lstatSync' | 'openSync' | 'readdirSync' | 'readFileSync' | 'renameSync' | 'unlinkSync' | 'writeFileSync'> & { clone(from: string, to: string): void };
@@ -54,13 +54,8 @@ function putBack(fs: Disk, aside: string, path: string) {
   try { fs.linkSync(aside, path); remove(fs, aside); return; } catch (error) {
     if (code(error) === 'EEXIST') throw new Kept(`A save arrived during the change, so nothing was removed. The earlier file is kept as ${it}.`);
   }
-  // Not a taken name but a disk that failed. A plain rename gives the name back, only while nothing stands there.
-  let free = false;
-  try { fs.lstatSync(path); } catch (error) { free = code(error) === 'ENOENT'; }
-  if (free) try { fs.renameSync(aside, path); return; } catch { /* said below */ }
-  throw new Kept(free
-    ? `The note is missing from its name: there is no file called ${short(path)} now. Nothing was deleted. It is ${it}: move it back and name it ${short(path)}.`
-    : `The note could not be given its name back. Nothing was deleted. Look at ${short(path)} and at ${it}.`);
+  // Never a rename instead: it would replace a file saved to the name a moment ago.
+  throw new Kept(`The note could not be given its name back. Nothing was deleted or replaced. It is ${it}. If there is no file called ${short(path)} now, move it back and give it that name.`);
 }
 
 /** Takes away the name `path` only if it is one more name of the file at `other`. Anything else stays where it is. */
@@ -148,15 +143,20 @@ export function restoreNotes(folder: string, root: string, fs: Disk = REAL) {
   for (const name of names) {
     const record = join(folder, name);
     try {
-      const { note, copies, trimmed } = JSON.parse(String(fs.readFileSync(record, 'utf8'))) as Pending;
+      const written = JSON.parse(String(fs.readFileSync(record, 'utf8'))) as Pending;
+      // The paths are taken as they resolve: a note only inside the vault, its files only where Undo puts them.
+      const note = resolve(written.note), trimmed = written.trimmed && resolve(written.trimmed);
       if (!note.startsWith(root + sep)) continue;
+      const copies = written.copies.filter(Boolean).map(at => resolve(at)).filter(at => dirname(at) === resolve(folder) || dirname(at) === dirname(note) && short(at).startsWith('.crosscheck-recovery-'));
+      const from = copies.find(at => taken(fs, at) && fs.lstatSync(at).isFile());
       let there = true;
       try { fs.lstatSync(note); } catch (error) { if (code(error) !== 'ENOENT') continue; there = false; }
       if (!there) {
-        const from = copies.find(at => at && taken(fs, at) && fs.lstatSync(at).isFile());
         if (!from) continue;
         putBack(fs, from, note);
         restored.push(short(note));
+      } else if (from && !same(fs.lstatSync(from, { bigint: true }), fs.lstatSync(note, { bigint: true }))) {
+        failed.push(`There is a file called ${short(note)}, so it was left as it is. An earlier file of that note, from an Undo that did not finish cleanly, is ${dirname(from) === dirname(note) ? `the hidden file ${short(from)} next to it` : `in Crosscheck's private folder: ${from}`}.`);
       }
       // The unfinished trimmed copy. The note's text is in the file that has its name.
       if (trimmed && dirname(trimmed) === dirname(note) && short(trimmed).startsWith('.crosscheck-next-')) remove(fs, trimmed);
@@ -218,7 +218,9 @@ function takeOff(fs: Disk, path: string, was: Buffer, want: Buffer, still: () =>
   } catch (error) {
     remove(fs, trimmed);
     // Throws `Kept`, with its own words, if the name is taken or can't be given back.
-    try { putBack(fs, backup, path); } finally { forget(); }
+    // If this throws, the record stays, so that the next start tries again.
+    putBack(fs, backup, path);
+    forget();
     throw refused(error);
   }
   forget();

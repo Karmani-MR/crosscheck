@@ -211,11 +211,13 @@ export class Organization {
   }
 
   async undo(receipt: OrganizationReceipt): Promise<void> {
-    const plan = this.receipts.get(receipt);
+    let plan = this.receipts.get(receipt);
     check(plan, wait);
     this.begin();
     this.receipts.delete(receipt);
     this.dismiss();
+    // A later Undo can have put a new file with the same words in the note's place. The first press finds it too.
+    plan = this.untouched(plan);
     try { await this.commit(plan); }
     catch (error) {
       // Nothing was written, so the same Undo can be tried again.

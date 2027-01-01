@@ -69,9 +69,26 @@ try {
 
   step('organize: Undo is its own press');
   assert.match(await modal('organize-copy').innerText(), /Undo keeps a full copy .*outside the vault.*undo-copies.*until you delete it/s);
-  await until('Undo is ready', () => modal('organize-undo').isEnabled());
-  await modal('organize-undo').click();
+  assert.equal(await modal('organize-label').innerText(), 'Tag #summer added to Shop/Kayaks.md');
+  // Only as far as the button's place, or not at all: nothing to press until what is kept has been on screen.
+  const warned = () => modal('organize-copy').evaluate(el => { const a = el.getBoundingClientRect(), b = el.closest('.modal').getBoundingClientRect(); return a.top >= b.top - 1 && a.bottom <= Math.min(b.bottom, innerHeight) + 1; });
+  await page.locator('.modal').evaluate(el => { el.scrollTop = 0; });
+  await wait(1100);
+  assert.equal(await warned(), false, 'below the fold at this size');
+  assert.equal(await modal('organize-undo').isDisabled(), true, 'not while it is out of view');
+  await page.locator('.modal').hover();
+  for (let i = 0; i < 40 && !await modal('organize-undo').isEnabled(); i++) { assert.equal(await warned(), false); await page.mouse.wheel(0, 60); await wait(150); }
+  assert.equal(await warned(), true, 'the wheel brought it into view');
+  await page.mouse.wheel(0, -2000);
+  await until('disabled again', () => modal('organize-undo').isDisabled());
+  await modal('organize-copy').focus();
+  await until('the keyboard brings it into view', async () => await warned() && await modal('organize-undo').isEnabled());
+  await o.shot(`features-organize-warned-${light ? 'light' : 'dark'}`);
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-cc')), 'organize-undo');
+  await page.keyboard.press('Enter');
   await until('undone', () => read('Shop/Kayaks.md') === NOTES['Shop/Kayaks.md']);
+  assert.equal(await modal('organize-label').innerText(), 'Tag #summer added to Shop/Kayaks.md', 'still said what was undone');
   await until('it says where the copy is', async () => /from just before Undo is kept outside the vault: .*undo-copies.*Kayaks\.md/s.test(await page.locator('.modal').innerText()));
   await o.shot(`features-organize-undone-${light ? 'light' : 'dark'}`);
 
@@ -87,6 +104,8 @@ try {
   await page.locator('.modal').waitFor({ state: 'detached' });
   await cc('organize').click();
   assert.match(await modal('organize-copy').innerText(), /Undo keeps a full copy/);
+  assert.equal(await modal('organize-undo').isDisabled(), true, 'reopened: not before it was read');
+  await modal('organize-copy').focus();
   await until('Undo is ready', () => modal('organize-undo').isEnabled());
   await modal('organize-undo').click();
   await until('undone', () => read('Shop/Kayaks.md') === NOTES['Shop/Kayaks.md']);

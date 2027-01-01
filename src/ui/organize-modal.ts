@@ -26,6 +26,9 @@ export class OrganizeModal extends Modal {
   private proposal?: OrganizeProposal;
   private wake = 0;
   private look?: () => void;
+  /** One for each Undo that has something to be read first. */
+  private looks = new Set<() => void>();
+  private watch?: ResizeObserver;
 
   constructor(app: App, private organizing: Organizing) { super(app); }
 
@@ -37,7 +40,11 @@ export class OrganizeModal extends Modal {
     const choices = this.organizing.choices();
     if (!choices.ok) { root.createDiv({ cls: 'crosscheck-error', text: choices.message, attr: { role: 'alert' } }); return; }
     const { notes, folders } = choices.value;
-    this.modalEl.addEventListener('scroll', () => this.look?.());
+    const looked = () => { this.look?.(); for (const look of this.looks) look(); };
+    this.modalEl.addEventListener('scroll', looked, true);
+    this.watch = new ResizeObserver(looked);
+    this.watch.observe(this.modalEl);
+    this.watch.observe(root);
 
     const field = <K extends 'select' | 'input'>(parent: HTMLElement, label: string, tag: K, cc: string) => {
       const box = parent.createEl('label', { cls: 'crosscheck-field' });
@@ -145,25 +152,39 @@ export class OrganizeModal extends Modal {
     for (const done_ of history.get(this.app) ?? []) if (done_.shows()) this.record(done, done_);
   }
 
+  /** What was changed stays said in every state of the row. What an Undo answers goes below it. */
   private record(parent: HTMLElement, done: OrganizeDone) {
-    const { view } = done, row = parent.createDiv({ cls: 'crosscheck-organize-row' });
+    const { view } = done, item = parent.createDiv({ cls: 'crosscheck-organize-item' });
+    const added = view.after.slice(view.before.length).trim();
+    item.createDiv({ attr: { 'data-cc': 'organize-label' }, text: view.from !== view.to ? `${DONE[view.kind]} ${view.from} → ${view.to}` : `${view.kind === 'tag' ? 'Tag' : 'Link'} ${added} added to ${view.from}` });
     const folder = view.from.includes('/') ? `the folder ${view.from.slice(0, view.from.lastIndexOf('/'))}` : 'the top folder of the vault';
-    const words = row.createSpan({ text: done.said ?? `${DONE[view.kind]} ${view.from}${view.from === view.to ? '' : ` → ${view.to}`}`, attr: { role: 'status' } });
+    // Said before the button: Undo of a tag or link leaves a second full copy of the note on the disk.
+    const warning = view.from === view.to && done.said === undefined ? item.createDiv({ cls: 'crosscheck-faint', attr: { 'data-cc': 'organize-copy', tabindex: '0', role: 'note' }, text: done.copies
+      ? `Undo keeps a full copy of the note as it is now. It goes outside the vault, to Crosscheck's private folder on this computer: ${done.copies}\nIf it can't be moved there (for example from another disk), it stays as a hidden file in ${folder}. Crosscheck never deletes it: it stays until you delete it.`
+      : `Undo keeps a full copy of the note as it is now, as a hidden file in ${folder}, because Crosscheck can't use its private folder. Crosscheck never deletes it: it stays until you delete it. No record of Undo can be kept either: if Obsidian closes in the middle of it, the note may be left only under that hidden name.` }) : undefined;
+    const row = item.createDiv({ cls: 'crosscheck-organize-row' });
+    const words = item.createDiv({ cls: 'crosscheck-organize-said', text: done.said ?? '', attr: { role: 'status' } });
     if (done.said !== undefined) return;
-    // Said before the press: Undo of a tag or link leaves a second full copy of the note on the disk.
-    const warning = view.from === view.to ? parent.createDiv({ cls: 'crosscheck-faint', attr: { 'data-cc': 'organize-copy' }, text: `Undo keeps a full copy of the note as it is now. It goes outside the vault, to Crosscheck's private folder on this computer: ${done.copies}\nIf it can't be moved there (for example from another disk), it stays as a hidden file in ${folder}. Crosscheck never deletes it: it stays until you delete it.` }) : undefined;
+    let held = true;
+    /** Nothing to undo with while what Undo keeps is not wholly in view. */
+    const seen = () => !warning || inView(this.modalEl, [warning]);
+    const look = () => { undo.disabled = held || !seen(); };
+    const hold = () => { held = true; look(); window.setTimeout(() => { held = false; look(); }, AGAIN); };
     const undo = button(row, { text: 'Undo', once: true, run: async () => {
-      undo.disabled = true;
-      // Left out since it was listed, or not checkable now: it is not named or read, and Undo waits.
+      if (held || !seen()) { look(); return; }
+      held = true;
+      look();
+      // Left out since it was listed, or not checkable now: it is not read, and Undo waits.
       if (!done.shows()) {
         words.setText('That note is left out now, or your exclusions can\u2019t be checked, so nothing was undone.');
-        window.setTimeout(() => { undo.disabled = false; }, AGAIN);
+        hold();
         return;
       }
       const result = await done.undo();
       words.setText(!result.ok ? result.message : `Undone: ${view.to} is as it was before.${result.value ? ` A full copy of the note from just before Undo is ${result.value.outside ? `kept outside the vault: ${result.value.at}` : `the hidden file ${result.value.at} in ${folder}`}\nIt stays until you delete it. It is listed here until Obsidian is closed.` : ''}`);
       // Nothing was written, so the button stays. After a moment, so that a second click lands on nothing.
-      if (!result.ok && result.again) { window.setTimeout(() => { undo.disabled = false; }, AGAIN); return; }
+      if (!result.ok && result.again) { hold(); return; }
+      this.looks.delete(look);
       undo.remove();
       warning?.remove();
       // A hidden file was left, or may have been: that stays listed, so that it can be found.
@@ -171,9 +192,10 @@ export class OrganizeModal extends Modal {
       else history.set(this.app, (history.get(this.app) ?? []).filter(it => it !== done));
     } });
     undo.dataset.cc = 'organize-undo';
-    undo.disabled = true;
-    window.setTimeout(() => { undo.disabled = false; }, AGAIN);
+    this.looks.add(look);
+    if (warning) this.watch?.observe(warning);
+    hold();
   }
 
-  onClose() { this.look = undefined; window.clearTimeout(this.wake); this.proposal?.dismiss(); this.proposal = undefined; this.contentEl.empty(); }
+  onClose() { this.watch?.disconnect(); this.looks.clear(); this.look = undefined; window.clearTimeout(this.wake); this.proposal?.dismiss(); this.proposal = undefined; this.contentEl.empty(); }
 }
