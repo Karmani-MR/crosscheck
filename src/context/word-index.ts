@@ -63,22 +63,25 @@ export class WordIndex {
   weight(term: string) { const count = (this.terms.get(term)?.list.length ?? 0) / 2; return Math.log(1 + (this.notes.size - count + 0.5) / (count + 0.5)); }
 
   search(terms: Iterable<string>, may: (path: string) => boolean): Match[] {
-    const found = new Map<number, Match>(), mean = this.total / (this.notes.size || 1);
+    const found = new Map<number, Match>(), mean = this.total / (this.notes.size || 1), numbers = new Map<number, number>();
     let all = 0;
     for (const term of terms) {
       const weight = this.weight(term), list = this.terms.get(term)?.list ?? [];
-      all += weight;
+      // A number, such as a count or a year, counts for a note that holds it and never against one that does not.
+      const number = /^\p{N}+$/u.test(term);
+      if (!number) all += weight;
       for (let i = 0; i < list.length; i += 2) {
-        const note = this.notes.get(list[i]!)!, count = list[i + 1]!;
-        const match = found.get(list[i]!) ?? { path: note.path, score: 0, terms: [], share: 0, passing: true };
+        const id = list[i]!, note = this.notes.get(id)!, count = list[i + 1]!;
+        const match = found.get(id) ?? { path: note.path, score: 0, terms: [], share: 0, passing: true };
         match.score += weight * count * (FULL + 1) / (count + FULL * (1 - LENGTH + LENGTH * note.length / mean));
         match.share += weight;
+        if (number) numbers.set(id, (numbers.get(id) ?? 0) + weight);
         match.terms.push(term);
         if (match.terms.length > 1 || count > 1 || list.length <= RARE * 2) match.passing = false;
-        found.set(list[i]!, match);
+        found.set(id, match);
       }
     }
-    return [...found.values()].filter(match => may(match.path)).map(match => ({ ...match, share: match.share / all })).sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : 1));
+    return [...found].filter(([, match]) => may(match.path)).map(([id, match]) => ({ ...match, share: match.share / (all + (numbers.get(id) ?? 0)) })).sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : 1));
   }
 }
 
