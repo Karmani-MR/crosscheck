@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readSuggestions, suggestText } from '../src/app/organize-suggest';
+import { newFolder, readSuggestions, suggestText } from '../src/app/organize-suggest';
 import { looksSecret, namedDetail } from '../src/context/private';
 import { hiddenCharacters } from '../src/hidden';
 
@@ -18,10 +18,26 @@ test('the four kinds of change, to names that were sent, are read', () => {
 test('anything else refuses the whole answer', () => {
   for (const bad of [
     { kind: 'delete', note: 'Shop/Kayaks.md', value: 'x' }, { ...tag, note: 'Private/Diary.md' }, { ...tag, extra: 1 }, { ...tag, value: '' },
-    { ...tag, value: 'a\nb' }, { ...tag, value: 'a\u202eb' }, { kind: 'move', note: 'Shop/Tours.md', value: 'New folder' },
+    { ...tag, value: 'a\nb' }, { ...tag, value: 'a\u202eb' }, { kind: 'move', note: 'Shop/Tours.md', value: 'Nowhere/New folder' },
     { kind: 'link', note: 'Shop/Tours.md', value: 'Shop/Tours.md' }, null, 'text',
   ]) assert.equal(readSuggestions(answer(tag, bad), NOTES, FOLDERS), undefined, JSON.stringify(bad));
-  for (const raw of ['', 'Sure! ' + answer(tag), '[]', '{"changes":[],"run":1}', answer(...Array(31).fill(tag))]) assert.equal(readSuggestions(raw, NOTES, FOLDERS), undefined, raw);
+  for (const raw of ['', '[]', '{"changes":[],"run":1}', answer(...Array(31).fill(tag))]) assert.equal(readSuggestions(raw, NOTES, FOLDERS), undefined, raw);
+});
+
+test('a reply in chat words or a code fence is read, if it holds one answer', () => {
+  for (const raw of ['Sure! ' + answer(tag), 'Here you go:\n\n```json\n' + answer(tag) + '\n```\nTell me if {this} helps.', 'A brace { alone, then ' + answer(tag)])
+    assert.deepEqual(readSuggestions(raw, NOTES, FOLDERS), [tag], raw);
+  const quoted = { ...tag, value: 'a}"{b' };
+  assert.deepEqual(readSuggestions('Done. ' + answer(quoted), NOTES, FOLDERS), [quoted]);
+  for (const raw of [`For example ${answer()} but really ${answer(tag)}`, `{"result":${answer(tag)}}`, '{"changes":[],} ' + answer(tag), '{"changes":[', 'No JSON at all.', 'x'.repeat(100_001) + answer(tag)])
+    assert.equal(readSuggestions(raw, NOTES, FOLDERS), undefined, raw.slice(0, 80));
+});
+
+test('a move may name one new folder, at the top or inside a sent one', () => {
+  for (const value of ['Trips', 'Archive/Trips']) assert.ok(newFolder(value, FOLDERS), value);
+  for (const value of ['', 'archive', 'Archive', 'A/B', 'Archive/A/B', '../x', 'Archive/', '/Trips', '.hidden', 'AGENTS', 'Crosscheck answers', 'a*b', 'Trips ']) assert.ok(!newFolder(value, FOLDERS), value);
+  const move = { kind: 'move', note: 'Shop/Tours.md', value: 'Trips' };
+  assert.deepEqual(readSuggestions(answer(move), NOTES, FOLDERS), [move]);
 });
 
 test('the text holds the names and his words', () => {
