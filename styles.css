@@ -1234,3 +1234,13 @@
 .crosscheck-switch-field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .crosscheck-switch-field > span { min-width: 3.5em; color: var(--text-muted); }
 .crosscheck-switch-panel > .crosscheck-error:empty { display: none; }
+
+/* The one button in these windows that goes on: Send, Approve. Obsidian draws window buttons grey. */
+.crosscheck-modal .crosscheck-button.crosscheck-main { background: var(--interactive-accent); color: var(--text-on-accent); }
+.crosscheck-modal .crosscheck-button:disabled { opacity: 0.5; cursor: default; }
+/* A rejected answer or a failed send is not to be missed. */
+.crosscheck-organize [data-cc="ask-error"]:not(:empty) { margin-top: var(--size-4-3); padding: var(--size-4-2) var(--size-4-3); border: 2px solid var(--text-error); border-radius: var(--radius-s); font-weight: var(--font-semibold); }
+.crosscheck-organize .crosscheck-organize-state { justify-content: flex-start; }
+.crosscheck-organize .crosscheck-organize-state .crosscheck-button { margin: var(--size-4-2) 0; }
+.crosscheck-offer-organize { display: flex; flex-wrap: wrap; align-items: center; gap: var(--size-4-2); color: var(--text-muted); font-size: var(--font-ui-small); }
+.crosscheck-web-search [data-cc='web-what'] { margin-bottom: var(--size-4-3); }

@@ -5,6 +5,8 @@ import type { TurnId } from '../page/model';
 import type { Ask, ModelChoice, NoteAt, Packet, PageView, ProviderView, Recipient, Result } from '../app/store';
 import { looksSecret } from '../context/private';
 export { looksSecret };
+import { asksToOrganize } from '../app/organize-ask';
+import { OrganizeModal } from './organize-modal';
 import { button, fill, inFront, list, named, plural, cancelPress, REFUSED } from './dom';
 import { hiddenCharacters } from '../hidden';
 import { drawHidden, hiddenPlaces, hiddenWords } from './hidden';
@@ -86,6 +88,8 @@ export class Composer extends Component {
   /** What of the text has not been on screen yet, so that a press that is refused is no riddle. */
   private unreadLine = this.packetBox.createDiv({ cls: 'crosscheck-unread', attr: { 'data-cc': 'unread' } });
   private spots = this.packetBox.createDiv({ cls: 'crosscheck-hidden-list' });
+  /** Offered when the chat is asked to organize notes, which an AI answering here cannot do. */
+  private offer = this.el.createDiv({ cls: 'crosscheck-offer-organize', attr: { 'data-cc': 'organize-offer' } });
   private question = this.el.createEl('textarea', { cls: 'crosscheck-question-field', attr: { 'data-cc': 'question', rows: '1', placeholder: 'Ask anything' } });
   private bar = this.el.createDiv({ cls: 'crosscheck-bar' });
   private provider = this.bar.createEl('select', { cls: 'dropdown', attr: { 'data-cc': 'provider' } });
@@ -175,7 +179,7 @@ export class Composer extends Component {
     this.send.dataset.cc = 'send';
     this.previewButton.dataset.cc = 'preview';
     this.previewButton.setAttr('aria-expanded', 'false');
-    for (const el of [this.wayIn, this.run, this.help, this.error, this.packetBox]) el.hide();
+    for (const el of [this.wayIn, this.run, this.help, this.error, this.packetBox, this.offer]) el.hide();
     this.question.before(this.mic.line);
     // What went wrong before is no longer the point.
     this.mic.button.addEventListener('click', () => this.error.hide());
@@ -554,7 +558,21 @@ export class Composer extends Component {
     return { path: this.path, provider, model: this.modelOf(provider), question: this.question.value, ...this.above && { notes: this.above.kept() } };
   }
 
+  /** For the words in the box, or else the question asked last, so that it stays after Send. */
+  private drawOffer() {
+    const typed = this.question.value.trim(), wish = typed || this.view?.page?.turns.at(-1)?.question?.trim() || '';
+    const offered = !!this.host.store.organizing && asksToOrganize(wish);
+    this.offer.toggle(offered);
+    fill(this.offer, offered && wish, () => {
+      if (!offered) return;
+      this.offer.createSpan({ text: 'Crosscheck can do this here, one change at a time, each with your approval.' });
+      const open = button(this.offer, { text: 'Organize notes…', icon: 'folder-tree', cls: 'crosscheck-main', once: true, run: () => { const organizing = this.host.store.organizing; if (organizing) new OrganizeModal(this.host.app, organizing, wish).open(); } });
+      open.dataset.cc = 'organize-offer-open';
+    });
+  }
+
   private changed(wait = 0) {
+    this.drawOffer();
     this.version++;
     window.clearTimeout(this.pending);
     this.pending = window.setTimeout(() => { void this.rebuild(); }, wait);
