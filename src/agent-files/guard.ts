@@ -11,6 +11,8 @@ export const digest = (text: string) => createHash('sha256').update(text, 'utf8'
 // Lower case comes first too: upper case alone leaves ẞ as it is, but turns ß into SS.
 export const fold = (s: string) => s.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
 // Only for denying a path or a new name. Never resolve a read, write, grant or Undo by appearance.
+/** The most folders inside one another that may be used. */
+export const MAX_DEPTH = 16;
 const blank = /[\p{Default_Ignorable_Code_Point}\p{Cf}\u2800\u{13441}\u{13442}\u{16fe4}\u{1107f}\u2d7f\u{1bc9d}]/gu;
 export const visibleFold = (s: string) => fold(s.replace(blank, ''));
 class Refusal extends Error {}
@@ -41,7 +43,7 @@ export interface Image {
   mode: number;
 }
 
-function physical(s: BigIntStats) {
+export function physical(s: BigIntStats) {
   check(s.ino > 0n && s.birthtimeNs > 0n, 'This disk cannot identify files reliably.');
   return [s.dev, s.ino, s.birthtimeNs].join(':');
 }
@@ -172,7 +174,7 @@ export class Guard {
     this.allowed(path);
     if (path === TOP) return { scope: 'vault', path, identity: this.vault, edit, create };
     const parts = path.split('/');
-    check(parts.length <= 16, 'Choose a shallower folder.');
+    check(parts.length <= MAX_DEPTH, 'Choose a shallower folder.');
     let dir = this.root, identity = this.vault;
     for (const part of parts) {
       component(part);

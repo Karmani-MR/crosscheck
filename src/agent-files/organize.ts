@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { check, fileOf, folderOf, Guard, joinPath, MAX_NOTE, noteName, proposedName, visibleFold, type Grant, type Image } from './guard';
+import { lstatSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { check, fileOf, folderOf, Guard, joinPath, MAX_NOTE, noteName, physical, proposedName, reserved, visibleFold, MAX_DEPTH, type Grant, type Image } from './guard';
 import { judge, opening } from '../context/gate';
 import { hideKeys } from '../context/private';
 
@@ -36,12 +38,18 @@ export type OrganizationAction =
 export type OrganizationPreview = Readonly<{
   kind: OrganizationAction['kind']; from: string; to: string;
   before: string; after: string; warning: string;
+  /** A folder that approving this change makes first. */
+  makes?: string;
 }>;
 export type OrganizationReceipt = Readonly<{ change: OrganizationPreview }>;
 
 type Location = { path: string; dir: Grant; name: string };
 type Note = Location & { image: Image };
-type Plan = { view: OrganizationPreview; source: Note; destination: Location; link?: Note };
+/** A folder that does not exist yet, one level under one that does. */
+type Planned = { path: string; parent: Grant; name: string };
+type Made = { path: string; identity: string };
+/** `make`: the folder to make first. `made`: the folder this change made, which Undo takes away again if it is empty. */
+type Plan = { view: OrganizationPreview; source: Note; destination: Location; link?: Note; make?: Planned; made?: Made };
 const changed = 'The note, destination or permissions changed. Review a new proposal.';
 const uncertain = 'The change may have been applied. Check the note before trying again. No automatic Undo is available.';
 const invalid = 'Use one selected note and a valid move, rename, tag or link.';
@@ -67,7 +75,7 @@ const latest = (file: string) => { for (let next = successors.get(file); next; n
 /** One coordinator per chat. IDs and local receipts die with the session. */
 export class Organization {
   private notes = new Map<string, Location & { identity: string }>();
-  private folders = new Map<string, Grant>();
+  private folders = new Map<string, Grant | Planned>();
   private current?: Plan;
   private receipts = new WeakMap<OrganizationReceipt, Plan>();
   private writing = false;
@@ -76,7 +84,7 @@ export class Organization {
   private readonly revision: string;
 
   constructor(private guard: Guard, private host: OrganizationHost,
-    selected: readonly string[], destinations: readonly string[]) {
+    selected: readonly string[], destinations: readonly string[], creating?: string) {
     this.revision = host.revision();
     check(!!this.revision && selected.length > 0 && selected.length <= 32 && destinations.length <= 32, invalid);
     for (const path of new Set(selected)) {
@@ -89,6 +97,35 @@ export class Organization {
       check(clean(path) && host.allowed(path, 'destination') === true, invalid);
       this.folders.set(randomUUID(), guard.bind(path, true, true));
     }
+    if (creating !== undefined) {
+      const name = creating.slice(creating.lastIndexOf('/') + 1), parent = folderOf(creating);
+      // The same rules as for a new note's name: visible, unambiguous and not reserved.
+      proposedName(`${name}.md`);
+      check(!reserved(name), invalid);
+      check(joinPath(parent, name) === creating && clean(creating) && host.allowed(creating, 'destination') === true, invalid);
+      // Asked before anything is made: the guard takes no folder deeper than this, also not the one just created.
+      check(creating.split('/').length <= MAX_DEPTH, 'Choose a shallower folder.');
+      const planned = { path: creating, parent: guard.bind(parent, true, true), name };
+      this.absent(planned);
+      this.folders.set(randomUUID(), planned);
+    }
+  }
+
+  /** Nothing in the parent has the new folder's name, or one that looks the same. */
+  private absent(planned: Planned) {
+    this.guard.verify(planned.parent);
+    const key = visibleFold(planned.name);
+    check(!readdirSync(join(this.guard.root, planned.parent.path)).some(other => visibleFold(other) === key),
+      'A folder or file with that name is already there.');
+  }
+
+  /** Only if it is still the folder that was made, and empty: the system refuses to remove any other. */
+  private removeEmpty(made: Made) {
+    try {
+      if (this.guard.bind(made.path, false, false).identity !== made.identity) return false;
+      rmdirSync(join(this.guard.root, made.path));
+      return true;
+    } catch { return false; }
   }
 
   /** Local picker only. Even names require a separate reviewed outbound message to share. */
@@ -139,6 +176,12 @@ export class Organization {
     this.guard.checkNew(at.dir, at.name);
   }
 
+  private vacantIn(make: Planned, path: string) {
+    check(this.host.allowed(path, 'destination') === true && this.host.allowed(path, 'edit') === true &&
+      this.host.busy(path) === false, changed);
+    this.absent(make);
+  }
+
   /** Calling preview invalidates the prior proposal, even if this request is rejected. */
   preview(input: unknown): OrganizationPreview {
     this.dismiss();
@@ -146,20 +189,23 @@ export class Organization {
     check(!this.writing, wait);
     const op = action(structuredClone(input)), source = this.selected(op.note, 'edit');
     const before = source.image.text;
-    let destination: Location = source, link: Note | undefined, after = before, warning = '';
+    let destination: Location = source, link: Note | undefined, make: Planned | undefined, after = before, warning = '';
     if (op.kind === 'rename' || op.kind === 'move') {
       check(this.host.renameExclusive, 'Safe renaming is unavailable in this vault.');
-      const dir = op.kind === 'move' ? this.folders.get(op.folder) : source.dir;
-      check(dir, invalid);
+      const chosen = op.kind === 'move' ? this.folders.get(op.folder) : source.dir;
+      check(chosen, invalid);
+      if ('parent' in chosen) make = chosen;
+      // Until the folder is made, its parent stands in for it.
+      const dir = 'parent' in chosen ? chosen.parent : chosen;
       const name = op.kind === 'rename' ? op.name : source.name;
       // Undo must be able to use the old basename as a new destination.
       this.guard.checkRestorable(source.dir, source.name);
       check(this.host.allowed(source.path, 'destination') === true, changed);
       proposedName(name);
-      const path = joinPath(dir.path, name);
+      const path = joinPath(chosen.path, name);
       check(clean(path) && visibleFold(path) !== visibleFold(source.path), invalid);
       destination = { dir, path, name };
-      this.vacant(destination);
+      if (make) this.vacantIn(make, path); else this.vacant(destination);
       warning = 'Links are not rewritten. Check references to this note after the change.';
     } else {
       let addition: string;
@@ -176,8 +222,8 @@ export class Organization {
       after = before + (before && !before.endsWith('\n') ? eol : '') + addition + eol;
       check(Buffer.byteLength(after) <= MAX_NOTE && clean(after), invalid);
     }
-    const view = Object.freeze({ kind: op.kind, from: source.path, to: destination.path, before, after, warning });
-    this.current = { view, source, destination, link };
+    const view = Object.freeze({ kind: op.kind, from: source.path, to: destination.path, before, after, warning, ...make && { makes: make.path } });
+    this.current = { view, source, destination, link, make };
     return view;
   }
 
@@ -210,7 +256,8 @@ export class Organization {
     } finally { this.end(); }
   }
 
-  async undo(receipt: OrganizationReceipt): Promise<void> {
+  /** For a move that made a folder, says whether that folder is gone again. */
+  async undo(receipt: OrganizationReceipt): Promise<{ folder: string; removed: boolean } | void> {
     let plan = this.receipts.get(receipt);
     check(plan, wait);
     this.begin();
@@ -218,7 +265,10 @@ export class Organization {
     this.dismiss();
     // A later Undo can have put a new file with the same words in the note's place. The first press finds it too.
     plan = this.untouched(plan);
-    try { await this.commit(plan); }
+    try {
+      await this.commit(plan);
+      if (plan.made) return { folder: plan.made.path, removed: this.removeEmpty(plan.made) };
+    }
     catch (error) {
       // Nothing was written, so the same Undo can be tried again.
       if (!(error instanceof Kept) && !(error instanceof Error && error.message === uncertain)) this.receipts.set(receipt, this.untouched(plan));
@@ -234,7 +284,8 @@ export class Organization {
   private end() { this.writing = false; this.quietUntil = performance.now() + 800; }
 
   private async commit(plan: Plan): Promise<Plan> {
-    const { source, destination, view, link } = plan, move = source.path !== destination.path;
+    const { source, view, link, make } = plan, move = source.path !== plan.destination.path;
+    let destination = plan.destination, made: Made | undefined;
     const verify = () => {
       const current = this.read(source, 'edit', source.image.stamp);
       check(current.image.stamp === source.image.stamp && current.image.text === view.before, changed);
@@ -243,13 +294,33 @@ export class Organization {
       if (move) {
         this.guard.checkRestorable(source.dir, source.name);
         check(this.host.allowed(source.path, 'destination') === true, changed);
-        this.vacant(destination);
+        if (make && !made) this.vacantIn(make, destination.path); else this.vacant(destination);
       }
       this.active();
     };
     verify();
     let stamp: string | null = null, started = false;
-    const before = () => { check(!started, changed); verify(); started = true; };
+    const before = () => {
+      check(!started, changed);
+      verify();
+      if (make) {
+        // Not recursive: it fails if anything took the name meanwhile.
+        const folder = join(this.guard.root, make.path);
+        mkdirSync(folder);
+        const which = () => physical(lstatSync(folder, { bigint: true })), own = which();
+        let grant: Grant;
+        // Whatever refuses it now, the folder made a moment ago is not left behind.
+        try { grant = this.guard.bind(make.path, true, true); } catch (error) {
+          // Only that one: another put in its place is not ours to remove.
+          try { if (which() === own) rmdirSync(folder); } catch { /* gone, or no longer empty */ }
+          throw error;
+        }
+        made = { path: make.path, identity: grant.identity };
+        destination = { ...destination, dir: grant };
+        verify();
+      }
+      started = true;
+    };
     const committed = (made?: string) => {
       this.active();
       check(started && !stamp, uncertain);
@@ -272,12 +343,15 @@ export class Organization {
       check(written.image.stamp === stamp && written.image.text === view.after &&
         (!move || !this.guard.exists(source.dir, source.name)), uncertain);
     } catch (error) {
+      // Nothing was moved into it, or else it is not empty and stays.
+      if (made && !stamp) this.removeEmpty(made);
       if (error instanceof Kept || (error instanceof Untouched && !stamp)) throw error;
       throw new Error(started ? uncertain : changed);
     }
+    const { makes: _, ...back } = view;
     return {
-      source: written, destination: source,
-      view: Object.freeze({ ...view, from: view.to, to: view.from, before: view.after, after: view.before }),
+      source: written, destination: source, made,
+      view: Object.freeze({ ...back, from: view.to, to: view.from, before: view.after, after: view.before }),
     };
   }
 }

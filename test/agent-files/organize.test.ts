@@ -1,6 +1,6 @@
 import { test } from './fixture';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -197,4 +197,66 @@ test('no post-write body read after revocation, and no rename if the old name ca
   writeFileSync(d.at(name), 'Temporary example');
   const org = new Organization(d.guard, d.host, [name], []);
   assert.throws(() => org.preview({ ...d.rename, note: org.choices().notes[0]!.id }));
+});
+
+test('a move into a new folder makes it on approval, and Undo removes it only if it is still empty', async () => {
+  for (const left of [false, true]) {
+    const d = demo(), org = new Organization(d.guard, d.host, [d.from], [], 'Archive/Trips'), { notes, folders } = org.choices();
+    const view = org.preview({ kind: 'move', note: notes[0]!.id, folder: folders[0]!.id });
+    assert.deepEqual([view.to, view.makes], ['Archive/Trips/Kayaks.md', 'Archive/Trips']);
+    assert.ok(!existsSync(d.at('Archive/Trips')), 'not before approval');
+    const receipt = await org.approve(view);
+    assert.equal(d.read('Archive/Trips/Kayaks.md'), d.text);
+    if (left) writeFileSync(d.at('Archive/Trips/Mine.md'), 'mine');
+    await wait(850);
+    assert.deepEqual(await org.undo(receipt), { folder: 'Archive/Trips', removed: !left });
+    assert.equal(d.read(d.from), d.text);
+    assert.equal(existsSync(d.at('Archive/Trips')), left);
+    if (left) assert.equal(d.read('Archive/Trips/Mine.md'), 'mine');
+  }
+});
+
+test('a new folder is refused if its name is taken, protected or not a plain name, and none is left after a failed move', async () => {
+  const d = demo();
+  for (const path of ['Archive', 'archive', 'Private/New', 'Nowhere/New', '../Out', '.hidden', 'AGENTS', 'Archive/a/../b', 'Shop/Kayaks.md'])
+    assert.throws(() => new Organization(d.guard, d.host, [d.from], [], path), path);
+  const org = new Organization(d.guard, d.host, [d.from], [], 'Trips'), { notes, folders } = org.choices(), move = { kind: 'move', note: notes[0]!.id, folder: folders[0]!.id };
+  // Taken between the preview and the press: left alone.
+  let view = org.preview(move);
+  mkdirSync(d.at('Trips'));
+  await assert.rejects(org.approve(view));
+  assert.ok(existsSync(d.at('Trips')) && existsSync(d.at(d.from)));
+  rmdirSync(d.at('Trips'));
+  await wait(850);
+  view = org.preview(move);
+  d.host.renameExclusive = async (_from, _to, verify) => { verify(); throw new Error('no'); };
+  await assert.rejects(org.approve(view));
+  assert.ok(!existsSync(d.at('Trips')), 'the empty folder it made is taken away');
+  assert.equal(d.read(d.from), d.text);
+});
+
+test('a new folder deeper than may be used is refused before anything is made', async () => {
+  const d = demo(), parent = Array.from({ length: 16 }, (_, i) => `d${i}`).join('/');
+  mkdirSync(d.at(parent), { recursive: true });
+  assert.throws(() => new Organization(d.guard, d.host, [d.from], [], `${parent}/New`), /shallower/);
+  assert.ok(!existsSync(d.at(`${parent}/New`)));
+  // One level less is allowed, and the move works.
+  const at = `${parent.slice(0, parent.lastIndexOf('/'))}/New`, org = new Organization(d.guard, d.host, [d.from], [], at), { notes, folders } = org.choices();
+  await org.approve(org.preview({ kind: 'move', note: notes[0]!.id, folder: folders[0]!.id }));
+  assert.equal(d.read(`${at}/Kayaks.md`), d.text);
+});
+
+test('when the made folder is refused it is removed, but not a folder put in its place', async () => {
+  for (const replaced of [false, true]) {
+    const d = demo(), org = new Organization(d.guard, d.host, [d.from], [], 'New'), { notes, folders } = org.choices();
+    const change = org.preview({ kind: 'move', note: notes[0]!.id, folder: folders[0]!.id }), bind = d.guard.bind.bind(d.guard);
+    d.guard.bind = (path, edit, create) => {
+      if (path !== 'New' || !existsSync(d.at(path))) return bind(path, edit, create);
+      if (replaced) { renameSync(d.at('New'), d.at('Taken')); mkdirSync(d.at('New')); }
+      throw new Error('refused');
+    };
+    await assert.rejects(async () => org.approve(change));
+    assert.equal(existsSync(d.at('New')), replaced);
+    assert.equal(d.read(d.from), '# Kayaks\r\nA blue one.');
+  }
 });
