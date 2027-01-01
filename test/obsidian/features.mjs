@@ -300,7 +300,7 @@ try {
   assert.equal(got().length, 0, 'nothing goes without Send');
 
   step('first use: a rejected answer is said below Send, in view');
-  const askFor = async (raw, wish) => {
+  const askFor = async (raw, wish, beforeSend) => {
     writeFileSync(script, JSON.stringify({ mode: 'none', raw }));
     await modal('ask-ai').selectOption('codex');
     await modal('ask-wish').fill(wish);
@@ -309,6 +309,7 @@ try {
     await until('Send is ready', () => modal('ask-send').isEnabled());
     const colour = await modal('ask-send').evaluate(el => [getComputedStyle(el).backgroundColor, getComputedStyle(el.closest('.modal').querySelector('[data-cc="ask-show"]')).backgroundColor]);
     assert.notEqual(colour[0], colour[1], 'Send is the primary button');
+    await beforeSend?.();
     await modal('ask-send').click();
   };
   await askFor('I would move the tours somewhere.', 'Put my trips together');
@@ -347,7 +348,30 @@ try {
   assert.doesNotMatch(await modal('ask-row').innerText(), /^Done/);
   assert.ok(await inWindow(modal('organize-preview').locator('.crosscheck-organize-said')), 'where it went back to is in view');
   await o.shot(`features-first-undone-${light ? 'light' : 'dark'}`);
+  assert.equal(await modal('organize-value').locator('option[value="Trips"]').count(), 0, 'the removed folder is not offered');
+  assert.equal(await modal('ask-folder').locator('option[value="Trips"]').count(), 0);
+  // Its name is free again: typed, it is shown as a new folder and not refused as there already.
+  await modal('organize-value').selectOption('/new');
+  await modal('organize-folder-name').fill('Trips');
+  await modal('organize-show').click();
+  assert.match(await modal('organize-makes').innerText(), /^New folder: Trips\n/);
   await closeModal();
+
+  step('first use: a folder that was made after the names were shown is not called new');
+  await cc('organize').click();
+  await modal('organize-ask').evaluate(el => { el.open = true; });
+  await askFor(JSON.stringify({ changes: [{ kind: 'move', note: 'Shop/Tours.md', value: 'Later' }] }), 'Put my trips away', async () => {
+    mkdirSync(path.join(o.vault, 'Later'));
+    await until('Obsidian sees it', () => page.evaluate(() => !!window.app.vault.getAbstractFileByPath('Later')));
+    await until('Send is still ready', () => modal('ask-send').isEnabled());
+  });
+  await until('one suggestion', async () => await modal('ask-row').count() === 1);
+  assert.doesNotMatch(await modal('ask-row').innerText(), /new folder/);
+  await modal('ask-row').locator('button').click();
+  assert.equal(await modal('organize-makes').count(), 0);
+  assert.match(await modal('organize-change').innerText(), /To: Later\/Tours\.md/);
+  await closeModal();
+  rmSync(path.join(o.vault, 'Later'), { recursive: true });
 
   step('first use: a new folder typed by him is kept on Undo if something is in it');
   await cc('question').fill('');

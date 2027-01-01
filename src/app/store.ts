@@ -90,6 +90,8 @@ export interface Organizing {
   readonly ai?: OrganizeSuggest;
   /** The notes and folders that may be changed, for his own picker. */
   choices(): Result<{ notes: string[]; folders: string[] }>;
+  /** Whether a move into this folder would make it: nothing on the disk has its name now. */
+  isNew(folder: string): boolean;
   /** Builds the change and shows nothing to anyone else. `value`: the folder, new name, tag or other note. */
   propose(change: { kind: OrganizationAction['kind']; note: string; value: string }): Result<OrganizeProposal>;
 }

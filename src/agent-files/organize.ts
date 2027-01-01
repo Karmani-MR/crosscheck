@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { check, fileOf, folderOf, Guard, joinPath, MAX_NOTE, noteName, proposedName, reserved, visibleFold, type Grant, type Image } from './guard';
+import { check, fileOf, folderOf, Guard, joinPath, MAX_NOTE, noteName, proposedName, reserved, visibleFold, MAX_DEPTH, type Grant, type Image } from './guard';
 import { judge, opening } from '../context/gate';
 import { hideKeys } from '../context/private';
 
@@ -103,6 +103,8 @@ export class Organization {
       proposedName(`${name}.md`);
       check(!reserved(name), invalid);
       check(joinPath(parent, name) === creating && clean(creating) && host.allowed(creating, 'destination') === true, invalid);
+      // Asked before anything is made: the guard takes no folder deeper than this, also not the one just created.
+      check(creating.split('/').length <= MAX_DEPTH, 'Choose a shallower folder.');
       const planned = { path: creating, parent: guard.bind(parent, true, true), name };
       this.absent(planned);
       this.folders.set(randomUUID(), planned);
@@ -304,7 +306,12 @@ export class Organization {
       if (make) {
         // Not recursive: it fails if anything took the name meanwhile.
         mkdirSync(join(this.guard.root, make.path));
-        const grant = this.guard.bind(make.path, true, true);
+        let grant: Grant;
+        // Whatever refuses it now, the folder made a moment ago is not left behind.
+        try { grant = this.guard.bind(make.path, true, true); } catch (error) {
+          try { rmdirSync(join(this.guard.root, make.path)); } catch { /* not empty, so it is not this one any more */ }
+          throw error;
+        }
         made = { path: make.path, identity: grant.identity };
         destination = { ...destination, dir: grant };
         verify();

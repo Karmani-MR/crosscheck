@@ -29,6 +29,11 @@ test('a reply in chat words or a code fence is read, if it holds one answer', ()
     assert.deepEqual(readSuggestions(raw, NOTES, FOLDERS), [tag], raw);
   const quoted = { ...tag, value: 'a}"{b' };
   assert.deepEqual(readSuggestions('Done. ' + answer(quoted), NOTES, FOLDERS), [quoted]);
+  // Too many spans to look at them all: the first object is not taken while a second could be further on.
+  const many = (n: number) => answer(tag) + ' {}'.repeat(n) + ' ' + answer(quoted);
+  for (const n of [198, 199, 500]) assert.equal(readSuggestions(many(n), NOTES, FOLDERS), undefined, String(n));
+  assert.deepEqual(readSuggestions(answer(tag) + ' {}'.repeat(199), NOTES, FOLDERS), [tag]);
+  assert.equal(readSuggestions(answer(tag) + ' {}'.repeat(200), NOTES, FOLDERS), undefined);
   for (const raw of [`For example ${answer()} but really ${answer(tag)}`, `{"result":${answer(tag)}}`, '{"changes":[],} ' + answer(tag), '{"changes":[', 'No JSON at all.', 'x'.repeat(100_001) + answer(tag)])
     assert.equal(readSuggestions(raw, NOTES, FOLDERS), undefined, raw.slice(0, 80));
 });
