@@ -1,4 +1,4 @@
-import type { MemoryHook } from '../memory/wire';
+import { SWITCH_NONE_NOW, type MemoryHook } from '../memory/wire';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { CHANGE_SCHEMA, parseReply, type Control, type Entry, type FileGate, type Grant, type Preview, type Receipt, type RecoveryControl, type Review } from '../agent-files';
@@ -203,9 +203,14 @@ export class AgentRuns implements Agents {
 
   memoryNote(id: string) {
     const agent = this.agent(id);
-    // Memory words this itself, where its version can. Every preview lists what goes, either way.
-    const memory = this.memory as (MemoryHook & { explain?(ai: string, info: { model: string }): { why: string } }) | undefined;
-    try { return agent ? memory?.explain?.(aiOf(agent).id, { model: agent.model })?.why ?? '' : ''; } catch { return ''; }
+    // Memory words this itself, as for a chat. Every preview lists what goes, either way.
+    try {
+      const { memory } = this, inUse = !!memory?.list?.().length;
+      // No memory was ever held: nothing to say about it.
+      if (!agent || !memory?.explain || !(inUse || memory.held?.())) return '';
+      const { id, name } = aiOf(agent), { gets, why } = memory.explain(id, { model: agent.model }, name);
+      return gets && !inUse ? SWITCH_NONE_NOW : why;
+    } catch { return ''; }
   }
 
   sentText(run: string) { return this.texts.get(run) ?? ''; }

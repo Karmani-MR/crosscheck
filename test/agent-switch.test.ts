@@ -133,6 +133,18 @@ test('Memory forgotten or turned off during the sign-in check keeps a reply that
   assert.equal(await s.duringSignIn(plan, () => {}), plan.text);
 });
 
+test('The switch line about memory names the AI, and says nothing where no memory was ever held', t => {
+  const s = withClaude(t), id = s.on();
+  let held = 0;
+  s.agents.memory = { list: () => Array(held), held: () => held > 0,
+    explain: (_ai: string, _info: unknown, name: string) => ({ gets: false, why: `Memory is turned off for ${name}.` }),
+  } as unknown as NonNullable<typeof s.agents.memory>;
+  value(s.agents.switchAi(id, { ai: 'claude', model: '' }));
+  assert.equal(s.agents.memoryNote(id), '');
+  held = 1;
+  assert.equal(s.agents.memoryNote(id), 'Memory is turned off for Claude.');
+});
+
 test('Only an AI with all its tools off can be chosen, and a switch is refused while the agent works', async t => {
   const s = withClaude(t), id = s.on();
   refused(s.agents.switchAi(id, { ai: 'perplexity', model: '' }), /cannot run on that AI/);
