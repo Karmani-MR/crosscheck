@@ -26,7 +26,8 @@ export async function readThrough(button) {
   }
 }
 
-function app() {
+/** The Obsidian the window tests run, fetched the first time. */
+export function app() {
   if (process.env.OBSIDIAN_APP) return process.env.OBSIDIAN_APP;
   const cache = path.join(root, '.cache', `obsidian-${VERSION}`), file = path.join(cache, 'squashfs-root/obsidian');
   if (existsSync(file)) return file;

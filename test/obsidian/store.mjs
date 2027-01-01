@@ -633,7 +633,8 @@ for (const mode of ['hang', 'fails late']) for (const provider of ['codex', 'cla
     await wait(1000);
     await call('stop', cut);
   }
-  await until('ended', async () => turnsOf(cut)[0]?.state !== 'waiting');
+  // The note is read straight off the disk and can be caught half written, which shows no turn. That is not an end.
+  await until('ended', async () => ![undefined, 'waiting'].includes(turnsOf(cut)[0]?.state));
   const [turn] = turnsOf(cut);
   assert.notEqual(turn.state, 'answered');
   assert.match(turn.reply, /^A hosted calendar is the quickest[^]*Decision: Use a hosted booking calendar\n\nQuestion: Does the calendar take deposits\?$/);

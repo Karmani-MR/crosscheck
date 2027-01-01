@@ -1,19 +1,29 @@
 // The conversation that drafts an agent, alone and above the form, in a headless browser, with a stand-in for the AI. No Obsidian, no window, no microphone.
-// Run with: CHROME="/path/to/chrome" node test/ui/drafting.mjs [folder for screenshots]
-// The defaults are paths on a Mac. On Linux, set CHROME and OBSIDIAN_ASAR="/path/to/obsidian.asar".
+// Run with: node test/ui/drafting.mjs [folder for screenshots]
+// CHROME and OBSIDIAN_ASAR pick a browser and Obsidian's styles. Without them: a Mac's own copies, and on Linux an installed Chrome or
+// Playwright's, and the Obsidian the other window tests run.
 import assert from 'node:assert/strict';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
+import { app } from '../obsidian/harness.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..'), shots = process.argv[2];
-const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const mac = process.platform === 'darwin';
+function installed() {
+  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH ?? path.join(homedir(), '.cache/ms-playwright');
+  const kept = existsSync(cache) ? readdirSync(cache).filter(name => /^chromium-\d+$/.test(name)).sort().reverse() : [];
+  return [chromium.executablePath(), '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+    ...kept.flatMap(name => ['chrome-linux64', 'chrome-linux'].map(inside => path.join(cache, name, inside, 'chrome')))].find(file => existsSync(file));
+}
+const chrome = process.env.CHROME ?? (mac ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : installed());
 if (shots) mkdirSync(shots, { recursive: true });
 
 /** Obsidian's own style sheet, read from an installed copy, because sizes and pictures depend on it. */
 function appCss() {
-  const file = process.env.OBSIDIAN_ASAR ?? '/Applications/Obsidian.app/Contents/Resources/obsidian.asar';
+  const file = process.env.OBSIDIAN_ASAR ?? (mac ? '/Applications/Obsidian.app/Contents/Resources/obsidian.asar' : path.join(path.dirname(app()), 'resources/obsidian.asar'));
   if (!existsSync(file)) { console.error(`Obsidian's own styles are missing, and without them sizes are wrong. No Obsidian at ${file}. Set OBSIDIAN_ASAR to its obsidian.asar.`); process.exit(1); }
   const fd = openSync(file, 'r'), read = (at, length) => { const b = Buffer.alloc(length); readSync(fd, b, 0, length, at); return b; };
   try {
