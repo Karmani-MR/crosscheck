@@ -33,6 +33,8 @@ function demo() {
     tag: { kind: 'tag', note, tag: 'summer' }, link: { kind: 'link', note, target: other }, rename: { kind: 'rename', note, name: 'Boats.md' } };
 }
 const AS_BEFORE = ['Sample.md', 'Tours.md'];
+const copies = (d: { names(): string[]; read(p: string): string }) => d.names().filter(n => n.startsWith('.crosscheck-recovery-')).map(n => d.read(`Shop/${n}`));
+const notes = (d: { names(): string[] }) => d.names().filter(n => !n.startsWith('.crosscheck-recovery-'));
 
 for (const step of ['openSync', 'writeFileSync', 'fsyncSync', 'writeSync'] as const) {
   for (const kind of ['tag', 'link'] as const) {
@@ -60,7 +62,8 @@ for (const step of ['openSync', 'writeFileSync', 'fsyncSync', 'writeSync'] as co
       await wait(850);
       await d.org.undo(receipt);
       assert.equal(d.read('Shop/Sample.md'), TEXT);
-      assert.deepEqual(d.names(), AS_BEFORE);
+      assert.deepEqual(notes(d), AS_BEFORE);
+      assert.deepEqual(copies(d), [view.after], 'Undo keeps what it cut from');
     });
   }
 }
@@ -130,24 +133,20 @@ for (const how of ['in place', 'as a new file']) {
         for (let nth = 1; nth <= 12; nth++) {
           const d = demo(), receipt = await d.org.approve(d.org.preview(d.tag));
           await wait(850);
-          let calls = 0, saved = false, after = '';
-          const order: string[] = [];
+          let calls = 0, saved = false;
           for (const name of STEPS) {
             const plain = (d.fs[name] as (...a: unknown[]) => unknown).bind(null);
             d.fs[name] = ((...a: unknown[]) => {
               const mine = name === step && ++calls === nth;
-              if (mine && side === 'before') { save(d, d.at('Shop/Sample.md'), how); saved = true; order.push('saved'); }
-              order.push(name);
+              if (mine && side === 'before') { save(d, d.at('Shop/Sample.md'), how); saved = true; }
               const out = plain(...a);
-              if (mine && side === 'after') { save(d, d.at('Shop/Sample.md'), how); saved = true; order.push('saved'); }
+              if (mine && side === 'after') { save(d, d.at('Shop/Sample.md'), how); saved = true; }
               return out;
             }) as never;
           }
           await d.org.undo(receipt).catch(() => {});
-          after = order[order.indexOf('saved') + 1] ?? '';
-          // A save into the file between the last look and the cut is the one thing no order of steps can catch.
-          const blind = how === 'in place' && after === 'ftruncateSync';
-          if (saved && !blind) assert.ok(holds(d, NEWER), `${step} ${nth} ${side}: ${d.names().join()}`);
+          // No exception for the moment before the cut: the note is out of the way by then.
+          if (saved) assert.ok(holds(d, NEWER), `${step} ${nth} ${side}: ${d.names().join()}`);
           if (!saved) break;
         }
       }
@@ -176,17 +175,90 @@ test('a tag, a link and their Undo keep the same file, with its creation date, m
   }
 });
 
-test('an addition that stops partway is taken off again, and only that', async () => {
-  const d = demo(), write = d.fs.writeSync;
-  let first = true;
-  d.fs.writeSync = ((fd: number, b: Buffer, at: number) => {
-    if (!first) fail('ENOSPC')();
-    first = false;
-    return write(fd, b, at, 2);
-  }) as never;
-  await assert.rejects(d.org.approve(d.org.preview(d.tag)), /disk is full/);
-  assert.equal(d.read('Shop/Sample.md'), TEXT);
-  assert.deepEqual(d.names(), AS_BEFORE);
+test('an addition that stops partway is left as it is, with the copy, and nothing is cut', async () => {
+  for (const newer of [false, true]) {
+    const d = demo(), write = d.fs.writeSync, path = d.at('Shop/Sample.md');
+    let first = true, cut = 0;
+    d.fs.ftruncateSync = (() => { cut++; }) as never;
+    d.fs.writeSync = ((fd: number, b: Buffer, at: number) => {
+      // Another program can save into the file between the part that got in and the failure.
+      if (!first) { if (newer) writeFileSync(path, TEXT + '#su and what I just typed\n'); fail('ENOSPC')(); }
+      first = false;
+      return write(fd, b, at, 3);
+    }) as never;
+    await assert.rejects(d.org.approve(d.org.preview(d.tag)), /may be at the end of the note\. Nothing was cut off.*hidden file \.crosscheck-recovery-/);
+    assert.equal(cut, 0);
+    assert.equal(d.read('Shop/Sample.md'), newer ? TEXT + '#su and what I just typed\n' : TEXT + '#su');
+    assert.deepEqual(copies(d), [TEXT]);
+  }
+});
+
+test('an addition that can\u2019t be synced is not taken off again, also over a newer save', async () => {
+  for (const newer of [false, true]) {
+    const d = demo(), sync = d.fs.fsyncSync, write = d.fs.writeSync, path = d.at('Shop/Sample.md');
+    const view = d.org.preview(d.tag);
+    let added = false, cut = 0;
+    d.fs.ftruncateSync = (() => { cut++; }) as never;
+    d.fs.writeSync = ((...a: Parameters<typeof write>) => { added = true; return write(...a); }) as never;
+    d.fs.fsyncSync = ((fd: number) => {
+      if (added) { if (newer) writeFileSync(path, view.after + 'Typed since\n'); fail('ENOSPC')(); }
+      sync(fd);
+    }) as never;
+    await assert.rejects(d.org.approve(view), /may be at the end of the note/);
+    assert.equal(cut, 0);
+    assert.equal(d.read('Shop/Sample.md'), newer ? view.after + 'Typed since\n' : view.after);
+    assert.deepEqual(copies(d), [TEXT]);
+  }
+});
+
+test('an Undo that can\u2019t be synced keeps the copy from before it and does not say it worked', async () => {
+  const d = demo(), view = d.org.preview(d.tag), receipt = await d.org.approve(view);
+  const cut = d.fs.ftruncateSync, sync = d.fs.fsyncSync;
+  let done = false;
+  d.fs.ftruncateSync = ((...a: Parameters<typeof cut>) => { done = true; return cut(...a); }) as never;
+  d.fs.fsyncSync = ((fd: number) => { if (done) fail('ENOSPC')(); sync(fd); }) as never;
+  await wait(850);
+  await assert.rejects(d.org.undo(receipt), /Undo could not be finished or checked.*before Undo is the hidden file/);
+  assert.deepEqual(copies(d), [view.after]);
+});
+
+test('a save to the note\u2019s name right before Undo\u2019s cut is not cut', async () => {
+  for (const how of ['in place', 'as a new file']) {
+    const d = demo(), view = d.org.preview(d.tag), receipt = await d.org.approve(view), cut = d.fs.ftruncateSync;
+    const newer = view.after + 'Typed since\n';
+    d.fs.ftruncateSync = ((...a: Parameters<typeof cut>) => {
+      if (how === 'in place') writeFileSync(d.at('Shop/Sample.md'), newer);
+      else { writeFileSync(d.at('Shop/Other.md'), newer); renameSync(d.at('Shop/Other.md'), d.at('Shop/Sample.md')); }
+      return cut(...a);
+    }) as never;
+    await wait(850);
+    await assert.rejects(d.org.undo(receipt), /save arrived during the change.*hidden file \.crosscheck-undo-/);
+    assert.equal(d.read('Shop/Sample.md'), newer);
+    assert.deepEqual(copies(d), [view.after]);
+  }
+});
+
+test('a program that already had the file open can still write before the cut, and the copy has what was there', async () => {
+  const d = demo(), view = d.org.preview(d.tag), receipt = await d.org.approve(view), cut = d.fs.ftruncateSync;
+  const open = disk.openSync(d.at('Shop/Sample.md'), 'r+');
+  // The stated limit: what that write added in the window is not in the copy.
+  d.fs.ftruncateSync = ((...a: Parameters<typeof cut>) => { disk.writeSync(open, NEWER.repeat(20), 0); return cut(...a); }) as never;
+  await wait(850);
+  await assert.rejects(d.org.undo(receipt), /saved again during the change.*hidden file/);
+  disk.closeSync(open);
+  assert.deepEqual(copies(d), [view.after]);
+  assert.ok(d.names().includes('Sample.md'), 'the note has its name back');
+});
+
+test('an Undo on a disk without hard links changes nothing, and one that fails after the note is out of the way puts it back', async () => {
+  for (const step of ['linkSync', 'ftruncateSync'] as const) {
+    const d = demo(), view = d.org.preview(d.tag), receipt = await d.org.approve(view);
+    d.fs[step] = fail(step === 'linkSync' ? 'ENOTSUP' : 'EIO') as never;
+    await wait(850);
+    await assert.rejects(d.org.undo(receipt), step === 'linkSync' ? /cannot undo that without risking/ : /could not be written/);
+    assert.equal(d.read('Shop/Sample.md'), view.after);
+    assert.deepEqual(d.names(), AS_BEFORE);
+  }
 });
 
 test('exclusions that can\u2019t be checked after the write leave an Undo for later, and read nothing', async () => {

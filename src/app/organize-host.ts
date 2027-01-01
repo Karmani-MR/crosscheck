@@ -48,6 +48,8 @@ export function organizing(app: App, settings: () => Settings): Organizing {
     });
     return open;
   };
+  /** The copy the last write kept, which only an Undo of a tag or link does. */
+  let copied: string | undefined;
   const host: OrganizationHost = {
     revision: () => JSON.stringify([root(), kept()]),
     allowed: may,
@@ -58,7 +60,7 @@ export function organizing(app: App, settings: () => Settings): Organizing {
     async process(path, compare, committed) {
       check(may(path, 'edit'), UNSURE);
       const full = join(root(), path), current = readFileSync(full, 'utf8');
-      replaceNote(full, current, compare(current), sure);
+      copied = replaceNote(full, current, compare(current), sure);
       committed();
     },
     // A hard link refuses a name that is taken, which a plain rename would replace. Links in other notes are not rewritten.
@@ -125,8 +127,8 @@ export function organizing(app: App, settings: () => Settings): Organizing {
           async approve(shown: OrganizationPreview): Promise<Result<OrganizeDone>> {
             let receipt: OrganizationReceipt;
             try { receipt = await organization.approve(shown); } catch (error) { return { ok: false, message: why(error) }; }
-            return { ok: true, value: { view: receipt.change, shows: () => sure() && nameable(view.from) && nameable(view.to), async undo(): Promise<Result & { again?: boolean }> {
-              try { await organization.undo(receipt); return { ok: true, value: undefined }; } catch (error) { return { ok: false, message: why(error), again: organization.canUndo(receipt) }; }
+            return { ok: true, value: { view: receipt.change, shows: () => sure() && nameable(view.from) && nameable(view.to), async undo(): Promise<Result<string | undefined> & { again?: boolean }> {
+              try { copied = undefined; await organization.undo(receipt); return { ok: true, value: copied }; } catch (error) { return { ok: false, message: why(error), again: organization.canUndo(receipt) }; }
             } } };
           },
         } };

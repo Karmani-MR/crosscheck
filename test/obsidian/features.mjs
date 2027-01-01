@@ -70,6 +70,8 @@ try {
   await until('Undo is ready', () => modal('organize-undo').isEnabled());
   await modal('organize-undo').click();
   await until('undone', () => read('Shop/Kayaks.md') === NOTES['Shop/Kayaks.md']);
+  await until('it says where the copy is', async () => /from just before Undo is kept as the hidden file \.crosscheck-recovery-/.test(await page.locator('.modal').innerText()));
+  await o.shot(`features-organize-undone-${light ? 'light' : 'dark'}`);
 
   step('organize: changing a field takes the shown change away');
   await ask('Shop/Kayaks.md', 'rename', 'Boats');

@@ -1,5 +1,5 @@
 // The two changes to a file that organizing makes, both to the same file, so that its dates and attributes stay. Text is only ever
-// added at the end, or that end taken off again, and a copy of the old text is on disk until that is done. No name is written over
+// added at the end, or that end taken off again by Undo, and a copy of the old text is on disk first. No name is written over
 // or removed blindly: what stands there is first moved aside and looked at, and a name is only taken with a link, which refuses a
 // taken one. When a save gets in the way, files are kept rather than tidied.
 import { randomBytes } from 'node:crypto';
@@ -13,6 +13,7 @@ const FULL = 'The disk is full, so nothing was changed.';
 const FAILED = 'The note could not be written, so it is as it was.';
 const NEWER = 'The note changed just now, so it was left as it is.';
 const NO_LINKS = 'This disk cannot move or rename a note without risking another file, so nothing was changed. Do it in Obsidian instead.';
+const NO_LINKS_UNDO = 'This disk cannot undo that without risking another file, so nothing was changed. Take the tag or link off in the note instead.';
 const NO_LINK_CODES = /^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EXDEV|EMLINK)$/;
 const code = (error: unknown) => (error as { code?: string } | null)?.code ?? '';
 const refused = (error: unknown) => error instanceof Untouched || error instanceof Kept ? error : new Untouched(/^(ENOSPC|EDQUOT)$/.test(code(error)) ? FULL : FAILED);
@@ -61,50 +62,73 @@ const NOFOLLOW = disk.constants.O_NOFOLLOW ?? 0;
 /**
  * Adds to the end of the note, or takes exactly that end off again for Undo: `next` starts with `current`, or `current` with `next`.
  * The file stays the same file, so its creation date, macOS tags and other attributes stay. Nothing already in it is written over.
- * `still` is asked right before. Throws `Untouched` if the note is as it was, and `Kept` if a save got in the way.
+ * A copy of the text from before is on disk first. `still` is asked right before.
+ *
+ * A write that fails is never rolled back by cutting, which could cut a newer save: the file stays as it is and the copy is kept.
+ * Undo moves the file out of the way before it cuts, and puts it back without replacing anything, so a save made to the note's
+ * name meanwhile stays a file of its own and is not cut. A program that already had the file open can still write into it just
+ * before the cut; so Undo keeps its copy also when it works, and returns the copy's name.
+ *
+ * Throws `Untouched` if the note is as it was, and `Kept` if it may not be.
  */
-export function replaceNote(path: string, current: string, next: string, still: () => boolean, fs: Disk = disk) {
+export function replaceNote(path: string, current: string, next: string, still: () => boolean, fs: Disk = disk): string | undefined {
   const was = Buffer.from(current), want = Buffer.from(next);
   const add = want.length > was.length, [short_, long] = add ? [was, want] : [want, was];
   if (!long.subarray(0, short_.length).equals(short_)) throw new Untouched(FAILED);
-  const recovery = hidden(path, 'recovery'), kept = `A copy of the text from before it is the hidden file ${short(recovery)} next to the note.`;
-  let fd: number | undefined, touched = false;
-  const holds = () => fs.readFileSync(path);
-  /** Whether the name still leads to the file that is open. */
-  const ours = () => same(fs.fstatSync(fd!, { bigint: true }), fs.lstatSync(path, { bigint: true }));
+  const recovery = hidden(path, 'recovery'), copyName = short(recovery);
+  const kept = `A copy of the text from before it is the hidden file ${copyName} next to the note.`;
+  let fd: number | undefined, touched = false, aside: string | undefined;
+  /** Where the open file is right now: its own name, or the hidden one while Undo cuts. */
+  const at = () => aside ?? path;
+  const holds = () => fs.readFileSync(at());
+  const ours = () => same(fs.fstatSync(fd!, { bigint: true }), fs.lstatSync(at(), { bigint: true }));
+  /** Gives the file its name back. A save that took the name meanwhile stays, and both files are kept. */
+  const back = () => { if (aside) { const from = aside; putBack(fs, from, path); aside = undefined; } };
   try {
     copy(fs, recovery, current, Number(fs.lstatSync(path, { bigint: true }).mode & 0o777n));
     // Appending always goes to the end as it is then, also past a save made in the meantime.
     fd = fs.openSync(path, disk.constants.O_RDWR | NOFOLLOW | (add ? disk.constants.O_APPEND : 0));
     const seen = fs.fstatSync(fd, { bigint: true });
     if (!still() || !holds().equals(was) || !ours()) throw new Untouched(NEWER);
-    // A cut must not follow any save, so the file is asked once more right before it.
-    if (!add) {
+    if (add) {
+      touched = true;
+      for (let from = was.length; from < want.length;) from += fs.writeSync(fd, want, from, want.length - from);
+      fs.fsyncSync(fd);
+    } else {
+      // Without hard links the file could not be put back safely, so that is asked first.
+      const probe = hidden(path, 'probe');
+      try { fs.linkSync(path, probe); } catch (error) { throw NO_LINK_CODES.test(code(error)) ? new Untouched(NO_LINKS_UNDO) : error; }
+      remove(fs, probe);
+      const out = hidden(path, 'undo');
+      fs.renameSync(path, out);
+      aside = out;
       const now = fs.fstatSync(fd, { bigint: true });
-      if (now.mtimeNs !== seen.mtimeNs || now.size !== seen.size) throw new Untouched(NEWER);
+      if (!ours() || now.mtimeNs !== seen.mtimeNs || now.size !== seen.size || !holds().equals(was)) throw new Untouched(NEWER);
+      touched = true;
+      fs.ftruncateSync(fd, want.length);
+      fs.fsyncSync(fd);
+      if (!holds().equals(want)) throw new Kept(`The note was saved again during the change. Check it. ${kept}`);
+      back();
     }
-    touched = true;
-    if (add) for (let at = was.length; at < want.length;) at += fs.writeSync(fd, want, at, want.length - at);
-    else fs.ftruncateSync(fd, want.length);
-    fs.fsyncSync(fd);
     if (!ours()) throw new Kept(`The note was replaced by another save during the change, and that save was left as it is. ${kept}`);
     if (!holds().equals(want)) throw new Kept(`The note was saved again during the change. Check it. ${kept}`);
   } catch (error) {
+    // First the name back. This throws `Kept`, with its own words, if a save has taken it.
+    back();
     if (!touched) { remove(fs, recovery); throw refused(error); }
     if (error instanceof Kept) throw error;
-    // Only a part of our own addition is taken off again. Anything else in the file stays.
-    let back = false;
-    try {
-      const now = holds();
-      back = ours() && (now.equals(was) || (add && now.length <= want.length && now.length > was.length && now.equals(want.subarray(0, now.length))));
-      if (back && now.length > was.length) { fs.ftruncateSync(fd!, was.length); fs.fsyncSync(fd!); }
-    } catch { back = false; }
-    if (!back) throw new Kept(`The change could not be finished or checked. Look at the note. ${kept}`);
+    // Nothing is cut or written to put it right. It is only looked at: as it was, or left as it is with the copy.
+    let unchanged = false;
+    try { unchanged = ours() && holds().equals(was); } catch { /* then it counts as changed */ }
+    if (!unchanged) throw new Kept(add
+      ? `The change could not be finished or checked. The tag or link, or a part of it, may be at the end of the note. Nothing was cut off. Look at the note. ${kept}`
+      : `Undo could not be finished or checked. The tag or link may still be on the note, or be gone already. Look at the note. A copy of the text from before Undo is the hidden file ${copyName} next to the note.`);
     remove(fs, recovery);
     throw refused(error);
   } finally {
     if (fd !== undefined) try { fs.closeSync(fd); } catch { /* it is already on disk */ }
   }
+  if (!add) return copyName;
   remove(fs, recovery);
 }
 

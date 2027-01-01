@@ -104,7 +104,8 @@ export interface OrganizeProposal {
 }
 /** `again`: nothing was written by the Undo that failed, so it can be pressed again. */
 /** `shows`: whether its note names may still be listed, as exclusions stand now. */
-export interface OrganizeDone { view: OrganizationPreview; shows(): boolean; undo(): Promise<Result & { again?: boolean }> }
+export interface OrganizeDone { view: OrganizationPreview; shows(): boolean; /** The value names a hidden copy Undo kept next to the note, if it kept one. */
+  undo(): Promise<Result<string | undefined> & { again?: boolean }> }
 
 export interface Snapshot {
   /** False until the pages have been listed. Each provider has its own "checking" state. */

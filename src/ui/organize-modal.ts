@@ -157,7 +157,7 @@ export class OrganizeModal extends Modal {
         return;
       }
       const result = await done.undo();
-      words.setText(result.ok ? `Undone: ${view.to} is as it was before.` : result.message);
+      words.setText(!result.ok ? result.message : `Undone: ${view.to} is as it was before.${result.value ? ` A copy of the note from just before Undo is kept as the hidden file ${result.value} next to it.` : ''}`);
       // Nothing was written, so the button stays. After a moment, so that a second click lands on nothing.
       if (!result.ok && result.again) { window.setTimeout(() => { undo.disabled = false; }, AGAIN); return; }
       undo.remove();
