@@ -116,7 +116,7 @@ export class TaskPane extends Pane {
     el.toggleClass('crosscheck-team-task', !!this.team);
     this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: this.team ? 'Give a task. Type @ to pick a teammate.' : 'Add an owner to each open point and make a handoff note.' } });
     this.task.value = draft.task;
-    this.task.addEventListener('input', () => { draft.task = this.task.value; this.quiet(); this.added = []; this.unsay(); this.later(); });
+    this.task.addEventListener('input', () => { draft.task = this.task.value; this.touched(); this.quiet(); this.added = []; this.unsay(); this.later(); });
     this.quiet();
 
     const files = input.createDiv({ cls: 'crosscheck-task-files' });
@@ -223,6 +223,7 @@ export class TaskPane extends Pane {
   setText(text: string) {
     if (text === this.draft.task && text === this.task.value) return;
     this.task.value = this.draft.task = text;
+    this.touched();
     this.quiet();
     this.added = [];
     this.unsay();
@@ -237,6 +238,9 @@ export class TaskPane extends Pane {
   }
 
   /** In the team feed, nothing about what would be sent is shown until there is something to send. */
+  /** Words touched since a run started are the next task, even when they read the same. */
+  private touched() { for (const item of this.draft.pending ?? []) delete item.task; }
+
   private quiet() { this.el.toggleClass('is-empty', !this.draft.task.trim()); }
 
   /** Never hide a missing-note warning on the strength of a reply, proposal or older deletion. */
@@ -247,6 +251,12 @@ export class TaskPane extends Pane {
       const run = runs.find(r => r.id === item.id);
       if (!run) return false;
       if (live(run)) return true;
+      // It worked: the same words are not left to be run again by accident. A run that failed or was stopped keeps them.
+      if ((run.state === 'done' || run.state === 'needs-you') && draft.task === item.task) {
+        this.task.value = draft.task = '';
+        this.quiet();
+      }
+      delete item.task;
       item.notes = item.notes.filter(path => {
         const change = run.changes.find(c => c.kind === 'delete' && c.steps[0]?.path === path);
         if (change?.state === 'applied' && change.steps[0]?.state === 'done') draft.notes.remove(path);
@@ -502,7 +512,8 @@ export class TaskPane extends Pane {
     this.added = [];
     if (done.ok) {
       const notes = plan.files.filter(file => file.edit).map(file => file.path);
-      if (notes.length) (this.draft.pending ??= []).push({ id: done.value, notes });
+      // The team box is emptied below. The teammate's own box keeps the words until the run has worked.
+      if (notes.length || !this.team) (this.draft.pending ??= []).push({ id: done.value, notes, ...!this.team && { task: this.draft.task } });
       delete this.draft.earlier;
       this.prepared = this.inputs();
       this.addBack = [];

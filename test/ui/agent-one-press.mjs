@@ -239,6 +239,9 @@ try {
 
   // With review on, a handoff is read first. Turning the setting changes the waiting card at once.
   const sends = await count();
+  // Words in the next-task box keep the page as long as it is while a task is being written, so part of the handoff's text is off screen.
+  await team.locator('[data-field="task"]').filter({ visible: true }).fill(WORDS[1]);
+  await wait(900);
   await make('Is the tide table right?');
   await setting(true);
   await wait(900);

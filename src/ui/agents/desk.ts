@@ -13,8 +13,8 @@ export interface TaskDraft {
   task: string;
   notes: string[];
   earlier?: string[];
-  /** Runs started from this draft can still be waiting for approval to delete a chosen note. */
-  pending?: { id: string; notes: string[] }[];
+  /** Runs started from this draft that are not over, or can still be waiting for approval to delete a chosen note. */
+  pending?: { id: string; notes: string[]; task?: string }[];
 }
 export interface AgentDrafts { tasks: Map<string, TaskDraft[]>; forms: Map<string, FormDraft[]>; wishes: Map<string, Wish[]> }
 /** What the user was about to tell an AI about an agent, and which AI he picked for it. `asked` is the last one that answered. */

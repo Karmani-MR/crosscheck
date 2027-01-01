@@ -67,6 +67,10 @@ try {
   await send('Add a life jacket check.');
   await until(async () => (await view()).runs[0]?.state === 'done');
   assert.equal(asked().length, 1);
+  // It worked: back on the teammate, the box is empty.
+  await wait(900);
+  if (!await field('task').count()) await desk.locator('.crosscheck-roster [data-action="prepare"]:visible').first().click();
+  assert.equal(await field('task').inputValue(), '', 'the task that ran is still in the box');
   assert.equal(asked()[0].flavor, 'codex');
 
   // Words in the box stay through the switch.
@@ -117,6 +121,9 @@ try {
   await send('Add a map check.');
   await until(async () => (await view()).runs.length === 3 && (await view()).runs[0].state === 'failed');
   await wait(900);
+  if (!await field('task').count()) await desk.locator('.crosscheck-roster [data-action="prepare"]:visible').first().click();
+  assert.equal(await field('task').inputValue(), 'Add a map check.', 'a failed run lost the words');
+  await wait(900);
   await shot('switch-failed', [900, 300]);
   const count = asked().length;
   await desk.locator('[data-action="switch-after-failure"]:visible').last().click();
@@ -147,6 +154,23 @@ try {
   assert.equal((await view()).runs.length, runs, 'one press ran it on the other AI');
   assert.equal(asked().length, sent);
   assert.match(await thread.innerText(), /Nothing was run yet/);
+  await field('task').fill('');
+
+  // The same words typed again while a run is working are the next task. Its success leaves them.
+  const gate = path.join(box, 'gate');
+  writeFileSync(script, JSON.stringify({ reply: 'Nothing to change.', operations: [], gate }));
+  await field('task').fill('Add a torch check.');
+  await wait(900);
+  await action('run').click();
+  await until(async () => (await view()).runs[0].state === 'working');
+  await wait(900);
+  if (!await field('task').count()) await desk.locator('.crosscheck-roster [data-action="prepare"]:visible').first().click();
+  await field('task').fill('');
+  await field('task').fill('Add a torch check.');
+  writeFileSync(gate, '');
+  await until(async () => (await view()).runs[0].state === 'done');
+  await wait(900);
+  assert.equal(await field('task').inputValue(), 'Add a torch check.', 'words typed during a run were cleared');
   await field('task').fill('');
 
   // An edit form left open over a switch must not put the old AI back unseen.
