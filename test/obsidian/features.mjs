@@ -1,0 +1,191 @@
+// Organizing notes, web search and memory across an AI switch, wired into the built plugin in a real Obsidian.
+// Stand-in AI, stand-in search service and made-up notes only. Nothing leaves this computer.
+// Run with: node test/obsidian/features.mjs [light]   (Linux and xvfb, see harness.mjs)
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { manifest, open, root, wait } from './harness.mjs';
+
+const box = mkdtempSync(path.join(tmpdir(), 'features-')), script = path.join(box, 'script.json'), log = path.join(box, 'log');
+writeFileSync(script, JSON.stringify({ mode: 'none' }));
+const got = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [])
+  .filter(call => !call.args.includes('--input-format'));
+const light = process.argv[2] === 'light';
+const o = await open({ env: { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: path.join(box, 'state') }, review: false, dark: !light }), { page } = o;
+page.setDefaultTimeout(10000);
+const step = name => console.log('-', name);
+const until = async (what, test) => { for (let i = 0; i < 100; i++) { if (await test()) return; await wait(100); } await o.shot('features-timeout'); throw new Error(`Timed out: ${what}`); };
+const command = name => page.evaluate(([id, name]) => window.app.commands.executeCommandById(`${id}:${name}`), [manifest.id, name]);
+
+const NOTES = { 'Shop/Kayaks.md': '# Kayaks\nA blue one.\n', 'Shop/Tours.md': '# Tours\n', 'Archive/Old.md': 'Old.\n', 'Private/Diary.md': 'MARK-PRIVATE\n' };
+const read = name => readFileSync(path.join(o.vault, name), 'utf8');
+try {
+  for (const [name, text] of Object.entries(NOTES)) { mkdirSync(path.join(o.vault, path.dirname(name)), { recursive: true }); writeFileSync(path.join(o.vault, name), text); }
+  await until('Obsidian lists the notes', () => page.evaluate(names => names.every(name => window.app.vault.getAbstractFileByPath(name)), Object.keys(NOTES)));
+  await page.evaluate(([id, file]) => {
+    const { store } = window.app.plugins.plugins[id];
+    for (const ai of ['codex', 'claude']) store.setProvider(ai, { file });
+    store.notes.choose({ scope: 'whole', excluded: ['Private'] });
+    store.notes.allow('codex', true);
+  }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
+  await wait(1700);
+  const cc = name => page.locator(`.workspace-leaf.mod-active [data-cc="${name}"]`), modal = name => page.locator(`.modal [data-cc="${name}"]`);
+  await page.evaluate(async id => {
+    const { store } = window.app.plugins.plugins[id], made = await store.createPage({ title: 'Shop work', goal: '' });
+    await window.app.workspace.getLeaf(false).setViewState({ type: 'crosscheck-page', active: true, state: { path: made.value } });
+  }, manifest.id);
+  await cc('organize').waitFor();
+
+  step('organize: the chat opens it, excluded notes and chats are not offered');
+  await cc('organize').click();
+  await modal('organize-note').waitFor();
+  const offered = await modal('organize-note').locator('option').allInnerTexts();
+  assert.ok(offered.includes('Shop/Kayaks.md') && !offered.some(p => /^(Private|Crosscheck)\//.test(p)), offered.join());
+
+  step('organize: a tag is shown exactly, nothing is written before approval, a double click writes once');
+  const ask = async (note, kind, value) => {
+    await modal('organize-note').selectOption(note);
+    await modal('organize-kind').selectOption(kind);
+    if (kind === 'move' || kind === 'link') await modal('organize-value').selectOption(value);
+    else await modal('organize-value').fill(value);
+    await modal('organize-show').click();
+  };
+  await ask('Shop/Kayaks.md', 'tag', 'summer');
+  assert.match(await modal('organize-preview').innerText(), /#summer/);
+  assert.equal(await modal('organize-approve').isDisabled(), true, 'not at once');
+  assert.equal(read('Shop/Kayaks.md'), NOTES['Shop/Kayaks.md']);
+  await o.shot(`features-organize-${light ? 'light' : 'dark'}`);
+  await until('Approve is ready', () => modal('organize-approve').isEnabled());
+  await modal('organize-approve').dblclick();
+  await until('the tag is written', () => read('Shop/Kayaks.md').includes('#summer'));
+  await wait(1200);
+  assert.equal(read('Shop/Kayaks.md'), NOTES['Shop/Kayaks.md'] + '#summer\n');
+  assert.equal(await modal('organize-approve').isDisabled(), true);
+
+  step('organize: Undo is its own press');
+  await until('Undo is ready', () => modal('organize-undo').isEnabled());
+  await modal('organize-undo').click();
+  await until('undone', () => read('Shop/Kayaks.md') === NOTES['Shop/Kayaks.md']);
+
+  step('organize: changing a field takes the shown change away');
+  await ask('Shop/Kayaks.md', 'rename', 'Boats');
+  await modal('organize-value').fill('Ships');
+  assert.equal(await modal('organize-approve').count(), 0);
+
+  step('organize: a note changed after it was shown is not touched');
+  await modal('organize-show').click();
+  writeFileSync(path.join(o.vault, 'Shop/Kayaks.md'), 'Edited elsewhere.\n');
+  await until('Approve is ready', () => modal('organize-approve').isEnabled());
+  await modal('organize-approve').click();
+  await until('refused', async () => /changed/.test(await page.locator('.modal').innerText()));
+  assert.equal(existsSync(path.join(o.vault, 'Shop/Ships.md')), false);
+  assert.equal(read('Shop/Kayaks.md'), 'Edited elsewhere.\n');
+
+  step('organize: move, without replacing anything, and Undo');
+  await wait(1200);
+  await ask('Shop/Kayaks.md', 'move', 'Archive');
+  await until('Approve is ready', () => modal('organize-approve').isEnabled());
+  await modal('organize-approve').click();
+  await until('moved', () => existsSync(path.join(o.vault, 'Archive/Kayaks.md')) && !existsSync(path.join(o.vault, 'Shop/Kayaks.md')));
+  await until('Obsidian sees it', () => page.evaluate(() => !!window.app.vault.getAbstractFileByPath('Archive/Kayaks.md') && !window.app.vault.getAbstractFileByPath('Shop/Kayaks.md')));
+  await until('Undo is ready', () => modal('organize-undo').last().isEnabled());
+  await modal('organize-undo').last().click();
+  await until('moved back', () => existsSync(path.join(o.vault, 'Shop/Kayaks.md')) && !existsSync(path.join(o.vault, 'Archive/Kayaks.md')));
+  await page.keyboard.press('Escape');
+  await page.locator('.modal').waitFor({ state: 'detached' });
+  assert.equal(got().length, 0, 'no AI was asked anything while organizing');
+
+  step('web search: off until turned on, and nothing goes before Send');
+  await page.evaluate(id => {
+    const posts = window.webPosts = [];
+    window.app.plugins.plugins[id].store.webTransport = async ({ body }) => {
+      posts.push(body);
+      const { id: n } = JSON.parse(body);
+      const result = n === 1 ? { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'Stand-in', version: '1' } }
+        : n === 2 ? { tools: [{ name: 'web_search', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }] }
+        : { content: [{ type: 'text', text: '<b>Made-up</b> [result](https://example.com)' }] };
+      const text = n === undefined ? '' : JSON.stringify({ jsonrpc: '2.0', id: n, result });
+      return { status: n === undefined ? 202 : 200, headers: { 'content-type': 'application/json' }, body: (async function* () { yield new TextEncoder().encode(text); })() };
+    };
+  }, manifest.id);
+  const posts = () => page.evaluate(() => window.webPosts.length);
+  await cc('web-search').click();
+  await modal('web-endpoint').fill('https://search.example.com/mcp');
+  await modal('web-query').fill('kayak tours');
+  await modal('web-show').click();
+  assert.match(await page.locator('.modal').innerText(), /Web search is off/);
+  assert.equal(await modal('web-on').isChecked(), false);
+  await modal('web-on').check();
+  await modal('web-show').click();
+  const exact = await modal('web-text').innerText();
+  assert.match(exact, /Query: kayak tours/); assert.match(exact, /search\.example\.com/);
+  assert.equal(await posts(), 0);
+  await modal('web-query').fill('kayak tour');
+  assert.equal(await modal('web-send').count(), 0, 'an edit takes Send away');
+  await modal('web-show').click();
+  await until('Send is ready', () => modal('web-send').isEnabled());
+  await o.shot(`features-web-${light ? 'light' : 'dark'}`);
+  await modal('web-send').dblclick();
+  await until('the result', async () => (await modal('web-results').innerText()).includes('Made-up'));
+  await wait(800);
+  assert.equal(await posts(), 4, 'one search');
+  assert.equal(await page.locator('.modal [data-cc="web-results"] :is(a, b)').count(), 0, 'plain text only');
+  await page.keyboard.press('Escape');
+  await page.locator('.modal').waitFor({ state: 'detached' });
+  await cc('web-search').click();
+  assert.equal(await modal('web-on').isChecked(), false, 'off again in a new window');
+  assert.equal(await modal('web-query').inputValue(), '');
+  await page.keyboard.press('Escape');
+  assert.equal(got().length, 0, 'the search went to no AI');
+
+  step('memory: write one, then ask Codex, whose answer repeats the memory block');
+  const FACT = 'Sam likes made-up sencha tea.', ASK = 'Tell me everything you know about me';
+  await command('memory-write');
+  await page.locator('.modal textarea').fill(FACT);
+  await page.locator('.modal button.mod-cta', { hasText: 'Approve' }).click();
+  await page.locator('.modal textarea').waitFor({ state: 'detached' });
+  await command('memory-ai-switches');
+  for (const name of ['Codex', 'Claude']) {
+    const row = page.locator('.modal .setting-item', { hasText: name }), toggle = row.locator('.checkbox-container');
+    await toggle.waitFor();
+    if (!await toggle.evaluate(el => el.classList.contains('is-enabled'))) await toggle.click();
+    await wait(1200);
+  }
+  await page.keyboard.press('Escape');
+  await cc('provider').selectOption('codex');
+  await cc('question').fill(ASK);
+  const path_ = await page.evaluate(() => window.app.workspace.activeLeaf.view.path);
+  const block = await page.evaluate(async ([id, path, question]) => (await window.app.plugins.plugins[id].store.preview({ path, provider: 'codex', model: '', question })).value.memory, [manifest.id, path_, ASK]);
+  assert.match(block, /sencha/);
+  writeFileSync(script, JSON.stringify({ mode: 'none', reply: `You told me this:\n${block}\nAnything else?` }));
+  // The memory is new to him here, so one press may only name it and ask for another.
+  const press = async calls => { for (let i = 0; i < 3 && got().length < calls; i++) { await cc('send').click(); await wait(2000); } };
+  await press(1);
+  await until('Codex got the memory', () => got().length === 1 && got()[0].prompt.includes(FACT));
+  await until('its answer is in the chat', async () => (await page.locator('.workspace-leaf.mod-active').innerText()).includes('Anything else?'));
+
+  step('memory: after a switch to Claude it says so, and the old block does not go again as text');
+  await wait(1200);
+  await cc('provider').selectOption('claude');
+  await until('the line about memories', async () => /Claude gets your approved memories/.test(await cc('memory-line').innerText().catch(() => '')));
+  await cc('question').fill(ASK);
+  await until('one old memory block is left out', async () => /1 earlier memory was left out for Claude/.test(await cc('memory-line').innerText()));
+  await o.shot(`features-memory-${light ? 'light' : 'dark'}`);
+  writeFileSync(script, JSON.stringify({ mode: 'none', reply: 'Done.' }));
+  await wait(900);
+  await press(2);
+  await until('Claude is asked', () => got().length === 2);
+  const sent = got()[1].prompt;
+  assert.equal(sent.split(FACT).length - 1, 1, 'the memory goes once, built for this press, not with the old answer');
+  assert.match(sent, /\[An earlier memory was left out for this AI\.\]/);
+
+  step('Perplexity: no memory, and it says why');
+  await wait(1500);
+  await cc('provider').selectOption('perplexity');
+  await until('says why', async () => /Perplexity (gets no memories|.*memory)/.test(await cc('memory-line').innerText()));
+  console.log('ok');
+} catch (error) {
+  await o.shot('features-failed');
+  throw error;
+} finally { await o.close(); }

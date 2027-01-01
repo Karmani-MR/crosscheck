@@ -30,6 +30,8 @@ export interface MemoryHook {
   refresh(): Promise<void>;
   /** `ai` is the provider ID; `info` what decides a lock. Never for the drafter of an agent. */
   prepare(o: { question: string; ai: string; info?: AiInfo }): Prepared;
+  /** The memories as last read. */
+  list?(): readonly unknown[];
   /** After a switch: whether this AI gets memories now, and why not, for Marc. */
   explain?(ai: string, info?: AiInfo, name?: string): { gets: boolean; why: string };
   /** Earlier thread text going again to `ai`: every memory block cut out; today's come only from prepare(). */

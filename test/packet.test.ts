@@ -162,3 +162,14 @@ test('What does not show is counted in every other part of the page too', () => 
   assert.deepEqual(count({ questions: [{ ...item, id: 'q1', text: 'Where?', state: 'closed', answer: text }] }), one('the answered questions'));
   assert.deepEqual(count({ next: [{ ...item, id: 'n1', text, done: false }] }), one('the next steps'));
 });
+
+test('A memory block quoted in an earlier question or reply does not ride along to the next AI', () => {
+  const fence = 'MEMORY-0123456789abcdef', block = `<<<${fence}\n- Sam likes made-up sencha tea.\n${fence}>>>`;
+  const p = page({ turns: [turn(1, { question: `what about this\n${block}`, reply: `You told me:\n${block}\nAnything else?` })] });
+  const built = build(p);
+  assert.ok(!built.text.includes('sencha') && !built.text.includes(fence));
+  assert.match(built.text, /Anything else\?/);
+  assert.equal(built.memoriesCut, 2);
+  assert.ok(!copyText(p, '').includes('sencha'));
+  assert.equal(build(page()).memoriesCut, undefined);
+});

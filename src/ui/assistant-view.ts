@@ -3,6 +3,7 @@ import type { PageView } from '../app/store';
 import { button, fill } from './dom';
 import { PagePicker } from './modals';
 import { CrosscheckPageView } from './page-view';
+import { toolButtons } from './tools';
 
 export const ASSISTANT_VIEW = 'crosscheck-assistant';
 
@@ -36,6 +37,7 @@ export class CrosscheckAssistantView extends CrosscheckPageView {
       const tools = this.header.createDiv({ cls: 'crosscheck-tools' });
       button(tools, { text: '', icon: 'plus', cls: 'crosscheck-quiet', label: 'New chat', run: event => { void this.actions.newInAssistant(event.currentTarget as HTMLElement); } }).dataset.cc = 'new-here';
       button(tools, { text: '', icon: 'maximize-2', cls: 'crosscheck-quiet', label: 'Open the full chat', run: () => { void this.actions.openPage(this.path); } }).dataset.cc = 'full-chat';
+      toolButtons(tools, this.app, this.store);
       button(tools, { text: '', icon: 'sliders-horizontal', cls: 'crosscheck-quiet', label: 'Voice options', run: event => this.options(event) }).dataset.cc = 'voice-options';
     });
   }

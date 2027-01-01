@@ -18,6 +18,8 @@ import { firstReady, label, mayAnswer, remedy, settled, usable, works } from './
 import { openSettings } from './note-modals';
 import { untouched } from '../page/title';
 import { contextNotice } from './context-notice';
+import { READING } from './reading';
+import { leftOut } from '../memory/wire';
 
 /** `notes`: where they stand in `from`. `kept`: every note whose text is in it, and without it nobody knows. */
 interface Edit { text: string; from: string; notes?: readonly NoteAt[]; kept?: Kept[]; /** The memory block in `from`, '' for none. */ memory?: string }
@@ -61,8 +63,6 @@ interface Shown {
 /** By the note itself, not its path. A renamed note keeps its draft, and a new note under a deleted one's name never gets it. */
 export type Drafts = WeakMap<TFile, Draft>;
 
-/** After new text appears, a double click or a second Enter must not send it unread. */
-const READING = 700;
 /** How long a line stands still before it counts as seen. */
 const STILL = 250;
 /** While the text is being scrolled: how long a place has to stay to have been on screen, a few frames. */
@@ -94,7 +94,11 @@ export class Composer extends Component {
   private send = button(this.bar, { text: 'Send', icon: 'arrow-up', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', once: true, began: () => ({ ...this.asShown(), waiting: this.waiting || this.shifted }), run: (_, then) => { void this.submit(false, then as Shown | undefined); }, refused: () => this.held() });
   /** What the text holds that does not show. It stands here also while the text is closed. */
   private hidden = this.el.createDiv({ cls: 'crosscheck-hidden', attr: { 'data-cc': 'hidden', role: 'status' } });
+  /** After a switch of AI or model: whether memories go with it. For him only, never sent. */
+  private memoryLine = this.el.createDiv({ cls: 'crosscheck-memory-line', attr: { 'data-cc': 'memory-line', role: 'status' } });
   private foot = this.el.createDiv({ cls: 'crosscheck-foot' });
+  /** He chose another AI or model here. */
+  private switched = false;
   private summary = this.foot.createSpan({ cls: 'crosscheck-summary' });
   private previewButton = button(this.foot, { text: 'Show the text', cls: 'crosscheck-text', run: () => { void this.togglePreview(); } });
   private elapsed?: HTMLElement;
@@ -197,6 +201,7 @@ export class Composer extends Component {
       if (event.key === 'Escape' && this.wayIn.isShown()) { event.preventDefault(); event.stopPropagation(); this.enterStrip(); }
     });
     this.provider.addEventListener('change', () => {
+      this.switched = true;
       this.draft.provider = this.provider.value;
       this.draft.model = this.draft.defaulted = undefined;
       this.error.hide();
@@ -512,10 +517,12 @@ export class Composer extends Component {
     if (!typing) this.showModel(this.modelOf(p.id));
     const choose = (model: string) => {
       this.modelShown = this.draft.model = model;
+      this.switched = true;
       // Choosing its model is choosing this AI.
       this.draft.provider = p.id;
       this.draft.defaulted = undefined;
       this.host.store.setProvider(p.id, { model });
+      this.drawMemoryLine();
     };
     const again = (typing: boolean, focus: boolean) => { this.modelBox.empty(); this.buildModel(p, found, false, typing); if (focus) this.modelField?.focus(); };
     if (!typing || !field.instanceOf(HTMLInputElement)) {
@@ -729,8 +736,17 @@ export class Composer extends Component {
       if (edited && !stale && !unknown) button(this.packetNote, { text: 'Start again from the chat', run: () => this.startAgain() }).dataset.cc = 'start-again';
     });
     this.drawHidden();
+    this.drawMemoryLine();
     this.drawSend();
     this.lookSoon();
+  }
+
+  private drawMemoryLine() {
+    const { shown, packet } = this, last = this.view?.page?.turns.filter(t => t.state !== 'pasted').at(-1);
+    const moved = !!shown && (this.switched || (!!last && last.by !== shown.name));
+    const words = !shown ? '' : [moved ? this.host.store.memoryNote?.(shown.id, this.modelOf(shown.id)) : '', packet?.memoriesCut ? leftOut(packet.memoriesCut, shown.name) : ''].filter(Boolean).join(' ');
+    this.memoryLine.toggle(!!words);
+    fill(this.memoryLine, words, () => { this.memoryLine.setText(words); });
   }
 
   /** The text goes out as it is. This only says what the user cannot see in it. */

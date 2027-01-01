@@ -1,4 +1,6 @@
 import { FileSystemAdapter, type TAbstractFile, TextFileView, TFile, TFolder, getLinkpath, normalizePath, type Plugin } from 'obsidian';
+import { organizing } from './organize-host';
+import { WebSearchMcp, type Transport } from '../web-search';
 import { REPLY_SCHEMA, type CheckedReply, type Edit, type NewTurn, type Prepared, type Records, type TurnResult } from '../page/contract';
 import { engine } from '../page/engine';
 import { noteLine } from '../page/markdown';
@@ -31,7 +33,7 @@ import { checkSent, hasMemoryText, MEMORY_CHANGED, withMemory, type MemoryHook, 
 import type { AiInfo } from '../context/locked';
 import { checkPerplexityNotes, sentNotes } from './sent-notes';
 import { mayNameForDraft, watchNamesForDraft } from './shared-notes';
-import type { Ask, LiveRun, Packet, PageSummary, PageView, ProviderView, Recipient, Result, Settings, Snapshot, Store, TaskNote } from './store';
+import type { Ask, LiveRun, Packet, PageSummary, PageView, ProviderView, Organizing, Recipient, Result, Settings, Snapshot, Store, TaskNote } from './store';
 
 const RUN_SECONDS = 600;
 const TEST_SECONDS = 120;
@@ -373,6 +375,21 @@ export class LiveStore implements Store {
     await this.memory?.refresh();
     const mem = this.memoryFor(ask.question, provider.id, ask.model);
     return ok(buildPacket({ page: parsed.page, question: ask.question, structure: provider.structure, context: withMemory(added.value.context, mem) }));
+  }
+
+  /** Loaded only when asked for. Tests set `webTransport` to a stand-in, so no real service is asked. */
+  webTransport?: Transport;
+  webSearch() { return new WebSearchMcp({ transport: this.webTransport }); }
+  get organizing(): Organizing { return organizing(this.app, () => this.settings); }
+
+  memoryNote(ai: string, model: string): string {
+    try {
+      const provider = this.provider(ai);
+      if (!provider || !this.memory?.list?.().length || !this.memory.explain) return '';
+      let info: AiInfo;
+      try { info = { ...this.noteChoices?.about(ai), model }; } catch { info = { program: true, model }; }
+      return this.memory.explain(ai, info, provider.name).why;
+    } catch { return ''; }
   }
 
   /** The one memory function, for this AI and model. A lock that can't be read counts as locked. */

@@ -1199,3 +1199,15 @@
   .crosscheck-team .crosscheck-roster .crosscheck-person { margin-bottom: 8px; padding: 9px; }
   .crosscheck-roster .crosscheck-person .crosscheck-job { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
 }
+
+/* Organize notes and web search: what is shown here is exactly what will be written or sent. */
+.crosscheck-verbatim { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow: auto; user-select: text; padding: var(--size-4-2); background: var(--background-secondary); border-radius: var(--radius-s); }
+.crosscheck-organize-paths { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--size-4-2) 0; }
+.crosscheck-organize-row { display: flex; gap: var(--size-4-2); align-items: center; justify-content: space-between; margin-top: var(--size-4-2); overflow-wrap: anywhere; }
+.crosscheck-organize select, .crosscheck-web-search select { max-width: 100%; }
+/* Pinned at the top, so that what appears below never moves a button out from under a press. */
+.modal.crosscheck-organize, .modal.crosscheck-web-search { align-self: flex-start; margin-top: 6vh; max-height: 88vh; overflow-y: auto; }
+.crosscheck-modal label.crosscheck-check { flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--size-4-2); }
+.crosscheck-modal label.crosscheck-check input { width: var(--checkbox-size); flex: none; margin: 0; }
+.crosscheck-organize .modal-content > .crosscheck-faint:first-child, .crosscheck-web-search .modal-content > .crosscheck-faint:first-child { margin-bottom: var(--size-4-3); }
+.crosscheck-memory-line { color: var(--text-muted); font-size: var(--font-ui-smaller); }

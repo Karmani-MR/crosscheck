@@ -1,0 +1,121 @@
+import { Modal, type App } from 'obsidian';
+import type { Organizing, OrganizeDone, OrganizeProposal } from '../app/store';
+import { button } from './dom';
+import { drawHidden } from './hidden';
+import { hiddenCharacters } from '../hidden';
+import { READING } from './reading';
+
+type Kind = 'move' | 'rename' | 'tag' | 'link';
+const KINDS: [Kind, string, string][] = [
+  ['move', 'Move to a folder', 'Folder'], ['rename', 'Rename', 'New name'],
+  ['tag', 'Add a tag', 'Tag'], ['link', 'Add a link to a note', 'Note to link to'],
+];
+const DONE: Record<Kind, string> = { move: 'Moved', rename: 'Renamed', tag: 'Tag added to', link: 'Link added to' };
+
+/** One change at a time: shown as it will be, approved by its own press, and undone by another. Nothing here goes to an AI. */
+export class OrganizeModal extends Modal {
+  private proposal?: OrganizeProposal;
+  private wake = 0;
+
+  constructor(app: App, private organizing: Organizing) { super(app); }
+
+  onOpen() {
+    this.setTitle('Organize notes');
+    this.modalEl.addClass('crosscheck-modal', 'crosscheck-organize');
+    const root = this.contentEl;
+    root.createDiv({ cls: 'crosscheck-faint', text: 'You pick each change. Nothing is sent to an AI. Crosscheck chats, templates and excluded notes are not listed.' });
+    const choices = this.organizing.choices();
+    if (!choices.ok) { root.createDiv({ cls: 'crosscheck-error', text: choices.message, attr: { role: 'alert' } }); return; }
+    const { notes, folders } = choices.value;
+
+    const field = <K extends 'select' | 'input'>(parent: HTMLElement, label: string, tag: K, cc: string) => {
+      const box = parent.createEl('label', { cls: 'crosscheck-field' });
+      box.createSpan({ text: label });
+      return box.createEl(tag, { attr: { 'data-cc': cc, ...tag === 'input' && { type: 'text' }, 'aria-label': label } });
+    };
+    const options = (select: HTMLSelectElement, values: string[], first: string) => {
+      const chosen = select.value;
+      select.empty();
+      select.createEl('option', { text: first, value: '' });
+      for (const value of values) select.createEl('option', { text: value, value });
+      select.value = values.includes(chosen) ? chosen : '';
+    };
+    const find = field(root, 'Find a note', 'input', 'organize-find');
+    const note = field(root, 'Note', 'select', 'organize-note');
+    const kind = field(root, 'Change', 'select', 'organize-kind');
+    for (const [value, text] of KINDS) kind.createEl('option', { text, value });
+    const rest = root.createDiv();
+    let value: HTMLInputElement | HTMLSelectElement;
+    const show = button(root, { text: 'Show the change', run: () => preview() });
+    show.dataset.cc = 'organize-show';
+    const error = root.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
+    const shown = root.createDiv({ attr: { 'data-cc': 'organize-preview' } });
+    const done = root.createDiv({ attr: { 'data-cc': 'organize-done' } });
+
+    /** Anything he changes takes the proposal away, even if he then changes it back. */
+    const drop = () => { this.proposal?.dismiss(); this.proposal = undefined; window.clearTimeout(this.wake); shown.empty(); error.empty(); };
+    const valueField = () => {
+      rest.empty();
+      const [id, , label] = KINDS.find(([id]) => id === kind.value)!;
+      if (id === 'move' || id === 'link') {
+        value = field(rest, label, 'select', 'organize-value');
+        options(value as HTMLSelectElement, id === 'move' ? folders : notes, id === 'move' ? 'Choose a folder' : 'Choose a note');
+      } else value = field(rest, label, 'input', 'organize-value');
+      value.addEventListener('input', drop);
+      value.addEventListener('change', drop);
+    };
+    const list = () => options(note, notes.filter(path => path.toLowerCase().includes(find.value.trim().toLowerCase())), 'Choose a note');
+    find.addEventListener('input', () => { drop(); list(); });
+    note.addEventListener('change', drop);
+    kind.addEventListener('change', () => { drop(); valueField(); });
+    list();
+    valueField();
+
+    const preview = () => {
+      drop();
+      if (!note.value || !value.value.trim()) { error.setText('Choose a note and say what to change.'); return; }
+      const made = this.organizing.propose({ kind: kind.value as Kind, note: note.value, value: value.value.trim() });
+      if (!made.ok) { error.setText(made.message); return; }
+      const proposal = this.proposal = made.value, { view } = proposal;
+      shown.createDiv({ cls: 'crosscheck-organize-paths', text: view.from === view.to ? `Note: ${view.from}` : `From: ${view.from}\nTo: ${view.to}` });
+      const text = (label: string, words: string) => {
+        shown.createDiv({ cls: 'crosscheck-faint', text: label });
+        shown.createEl('pre', { cls: 'crosscheck-verbatim', text: words, attr: { tabindex: '0', 'aria-label': label } });
+        if (hiddenCharacters(words).length) drawHidden(shown.createDiv({ cls: 'crosscheck-hidden-list' }), words);
+      };
+      if (view.before === view.after) text('The note’s text stays as it is', view.before);
+      else { text('Before', view.before); text('After', view.after); }
+      if (view.warning) shown.createDiv({ cls: 'crosscheck-faint', text: view.warning });
+      const approve = button(shown, { text: 'Approve this change', cls: 'crosscheck-main', once: true, run: async () => {
+        if (this.proposal !== proposal) return;
+        this.proposal = undefined;
+        // It stays where it was: a second click must land on nothing, not on whatever moves up.
+        approve.disabled = true;
+        const result = await proposal.approve(view);
+        approve.lastChild!.textContent = result.ok ? 'Approved' : 'Not done';
+        if (!result.ok) { error.setText(result.message); return; }
+        this.record(done, result.value);
+        note.focus();
+      } });
+      approve.dataset.cc = 'organize-approve';
+      // A second press aimed at "Show the change" must not land on this.
+      approve.disabled = true;
+      this.wake = window.setTimeout(() => { approve.disabled = false; }, READING);
+    };
+  }
+
+  private record(parent: HTMLElement, done: OrganizeDone) {
+    const { view } = done, row = parent.createDiv({ cls: 'crosscheck-organize-row' });
+    const words = row.createSpan({ text: `${DONE[view.kind]} ${view.from}${view.from === view.to ? '' : ` → ${view.to}`}`, attr: { role: 'status' } });
+    const undo = button(row, { text: 'Undo', once: true, run: async () => {
+      undo.remove();
+      const result = await done.undo();
+      words.setText(result.ok ? `Undone: ${view.to} is as it was before.` : result.message);
+    } });
+    undo.dataset.cc = 'organize-undo';
+    undo.disabled = true;
+    window.setTimeout(() => { undo.disabled = false; }, READING + 200);
+  }
+
+  onClose() { window.clearTimeout(this.wake); this.proposal?.dismiss(); this.proposal = undefined; this.contentEl.empty(); }
+}

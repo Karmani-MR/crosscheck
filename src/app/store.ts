@@ -3,6 +3,10 @@ import type { Notes } from './notes-contract';
 import type { HiddenKind } from '../hidden';
 import type { ItemId, Page, ProposalId, TurnId } from '../page/model';
 import type { OwnSetup } from '../providers/own';
+import type { OrganizationAction, OrganizationPreview } from '../agent-files/organize';
+import type { WebSearchMcp } from '../web-search';
+
+export type { OrganizationPreview };
 
 export type { OwnSetup };
 export const TEST_PROMPT = 'Reply with the single word: ready';
@@ -18,6 +22,12 @@ export interface Store {
   /** Missing where notes cannot be used at all. */
   readonly notes?: Notes;
   get(): Snapshot;
+  /** Local changes to notes, one approved at a time. Missing where notes cannot be changed. */
+  readonly organizing?: Organizing;
+  /** A web search control of its own. It is off until it is given a service, and reads nothing from the vault or chats. */
+  webSearch?(): WebSearchMcp;
+  /** Whether memories go to this AI and model, as one sentence for him. Empty when there are no memories. Never sent. */
+  memoryNote?(ai: string, model: string): string;
   /** Called after any change. Returns a function that unsubscribes. */
   subscribe(changed: () => void): () => void;
 
@@ -75,6 +85,20 @@ export interface Store {
 
 /** `message` is a finished sentence, ready to show. */
 export type Result<T = undefined> = { ok: true; value: T } | { ok: false; message: string };
+
+export interface Organizing {
+  /** The notes and folders that may be changed, for his own picker. */
+  choices(): Result<{ notes: string[]; folders: string[] }>;
+  /** Builds the change and shows nothing to anyone else. `value`: the folder, new name, tag or other note. */
+  propose(change: { kind: OrganizationAction['kind']; note: string; value: string }): Result<OrganizeProposal>;
+}
+export interface OrganizeProposal {
+  /** Show exactly this. Only this very object can be approved. */
+  view: OrganizationPreview;
+  approve(view: OrganizationPreview): Promise<Result<OrganizeDone>>;
+  dismiss(): void;
+}
+export interface OrganizeDone { view: OrganizationPreview; undo(): Promise<Result> }
 
 export interface Snapshot {
   /** False until the pages have been listed. Each provider has its own "checking" state. */
@@ -214,6 +238,8 @@ export interface Packet {
   notes?: readonly NoteAt[];
   /** The memory block in `text`, '' when none. */
   memory?: string;
+  /** How many memory blocks were cut out of earlier turns. Memory never goes again as text. */
+  memoriesCut?: number;
 }
 
 /** `version` is the same only for the same note with the same text. */
