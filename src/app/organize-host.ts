@@ -121,7 +121,10 @@ export function organizing(app: App, settings: () => Settings, ai?: Omit<Suggest
     return { total, unlisted, notes: notes.sort((a, b) => a.path.localeCompare(b.path)) };
   }
 
+  /** The one test of it, so that what is said beside a suggestion and what the preview shows agree. */
+  const isNew = (folder: string) => { try { return !existsSync(join(root(), folder)); } catch { return false; } };
   const local: Organizing = {
+    isNew,
     choices() {
       if (!ready()) return { ok: false, message: NOT_READY };
       try {
@@ -135,7 +138,7 @@ export function organizing(app: App, settings: () => Settings, ai?: Omit<Suggest
         if (!ready()) return { ok: false, message: sharedNotes(app) ? UNSURE : NOT_READY };
         if (busy(note)) return { ok: false, message: 'That note is open. Close its tab first: Crosscheck does not change a note you may be typing in.' };
         // A folder that is not there yet is made when the move is approved.
-        const creating = kind === 'move' && !existsSync(join(root(), value)) ? value : undefined;
+        const creating = kind === 'move' && isNew(value) ? value : undefined;
         const organization = new Organization(new Guard(root(), kept), host, kind === 'link' ? [note, value] : [note], kind === 'move' && !creating ? [value] : [], creating);
         const { notes, folders } = organization.choices(), id = (path: string) => notes.find(n => n.path === path)!.id;
         const view = organization.preview(kind === 'move' ? { kind, note: id(note), folder: folders[0]!.id }

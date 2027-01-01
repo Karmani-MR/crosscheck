@@ -36,6 +36,15 @@ export function asAsked(question: string, built: string, sent: string) {
   if (sent === built) return asked;
   return `${asked}\n\n${sent.includes(asked) ? EDITED : LEFT_OUT}`;
 }
+/**
+ * The words of a saved question that may be used again: none if he took the question out of what was sent,
+ * and without the note that says the text was edited.
+ */
+export function sentWords(question: string) {
+  const saved = question.trim();
+  if (saved.endsWith(LEFT_OUT)) return '';
+  return saved.endsWith(EDITED) ? saved.slice(0, -EDITED.length).trim() : saved;
+}
 const wasEdited = (question: string) => [EDITED, LEFT_OUT].some(note => question.trimEnd().endsWith(note));
 
 const cut = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}\n[cut here to keep this short]` : text;

@@ -49,7 +49,9 @@ function replyObject(text: string): unknown {
   if (text.length > MOST_REPLY) return;
   const found: unknown[] = [];
   let tries = 0;
-  for (let from = text.indexOf('{'); from >= 0 && tries++ < 200; from = text.indexOf('{', from + 1)) {
+  for (let from = text.indexOf('{'); from >= 0; from = text.indexOf('{', from + 1)) {
+    // Not all of it can be looked at, so a second object could be further on.
+    if (tries++ >= 200) return;
     let depth = 0, quoted = false, end = -1;
     for (let i = from; i < text.length && end < 0; i++) {
       const c = text[i];

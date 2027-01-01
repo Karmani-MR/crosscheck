@@ -234,3 +234,14 @@ test('a new folder is refused if its name is taken, protected or not a plain nam
   assert.ok(!existsSync(d.at('Trips')), 'the empty folder it made is taken away');
   assert.equal(d.read(d.from), d.text);
 });
+
+test('a new folder deeper than may be used is refused before anything is made', async () => {
+  const d = demo(), parent = Array.from({ length: 16 }, (_, i) => `d${i}`).join('/');
+  mkdirSync(d.at(parent), { recursive: true });
+  assert.throws(() => new Organization(d.guard, d.host, [d.from], [], `${parent}/New`), /shallower/);
+  assert.ok(!existsSync(d.at(`${parent}/New`)));
+  // One level less is allowed, and the move works.
+  const at = `${parent.slice(0, parent.lastIndexOf('/'))}/New`, org = new Organization(d.guard, d.host, [d.from], [], at), { notes, folders } = org.choices();
+  await org.approve(org.preview({ kind: 'move', note: notes[0]!.id, folder: folders[0]!.id }));
+  assert.equal(d.read(`${at}/Kayaks.md`), d.text);
+});

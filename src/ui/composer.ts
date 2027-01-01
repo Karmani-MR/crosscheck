@@ -6,6 +6,7 @@ import type { Ask, ModelChoice, NoteAt, Packet, PageView, ProviderView, Recipien
 import { looksSecret } from '../context/private';
 export { looksSecret };
 import { asksToOrganize } from '../app/organize-ask';
+import { sentWords } from '../app/packet';
 import { OrganizeModal } from './organize-modal';
 import { button, fill, inFront, list, named, plural, cancelPress, REFUSED } from './dom';
 import { hiddenCharacters } from '../hidden';
@@ -560,7 +561,9 @@ export class Composer extends Component {
 
   /** For the words in the box, or else the question asked last, so that it stays after Send. */
   private drawOffer() {
-    const typed = this.question.value.trim(), wish = typed || this.view?.page?.turns.at(-1)?.question?.trim() || '';
+    // A question he edited out of the text, or one that is damaged or not here, is not brought back.
+    const last = this.view?.page?.turns.at(-1);
+    const typed = this.question.value.trim(), wish = typed || (last?.missing || last?.damaged ? '' : sentWords(last?.question ?? ''));
     const offered = !!this.host.store.organizing && asksToOrganize(wish);
     this.offer.toggle(offered);
     fill(this.offer, offered && wish, () => {

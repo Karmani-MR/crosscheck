@@ -36,6 +36,8 @@ export class OrganizeModal extends Modal {
   private sending?: AbortController;
   private lookSend?: () => void;
   private resized?: () => void;
+  /** Told when an Undo removed a folder that a move had made. */
+  private removed?: (folder: string) => void;
 
   /** `wish`: what he had typed in the chat, as a start. It is copied, so the chat keeps it. */
   constructor(app: App, private organizing: Organizing, private wish = '') { super(app); }
@@ -188,14 +190,24 @@ export class OrganizeModal extends Modal {
       change.scrollIntoView({ block: 'nearest' });
       this.wake = window.setTimeout(() => { read = true; this.look?.(); }, READING);
     };
+    // A folder that Undo removed is no longer offered, and its name can be used again.
+    this.removed = folder => {
+      const at = folders.indexOf(folder);
+      if (at >= 0) folders.splice(at, 1);
+      if (kind.value === 'move') options(value as HTMLSelectElement, folderList(), 'Choose a folder');
+      for (const option of Array.from(asking?.querySelectorAll<HTMLOptionElement>('[data-cc="ask-folder"] option') ?? [])) if (option.value === folder) option.remove();
+    };
     if (asking) this.asking(asking, folders, (suggestion, chosen) => {
       find.value = '';
       list();
       note.value = suggestion.note;
       kind.value = suggestion.kind;
+      const making = suggestion.kind === 'move' && this.organizing.isNew(suggestion.value);
+      // A folder that is there but was not when this window opened.
+      if (suggestion.kind === 'move' && !making && !folders.includes(suggestion.value)) folders.push(suggestion.value);
       valueField();
       value.value = suggestion.value;
-      if (suggestion.kind === 'move' && !folders.includes(suggestion.value)) {
+      if (making) {
         value.value = NEW;
         value.dispatchEvent(new Event('change'));
         folderName!.value = suggestion.value;
@@ -293,7 +305,7 @@ export class OrganizeModal extends Modal {
         results.createDiv({ cls: 'crosscheck-faint', attr: { role: 'status' }, text: found.value.length ? `${plan.name} suggests these. Nothing is changed yet: look at each one, then approve it or not.` : `${plan.name} suggests no change.` });
         for (const suggestion of found.value) {
           const row = results.createDiv({ cls: 'crosscheck-organize-row', attr: { 'data-cc': 'ask-row' } });
-          const said = `${SUGGEST[suggestion.kind]} ${suggestion.note} → ${suggestion.value}${suggestion.kind === 'move' && !folders.includes(suggestion.value) ? ' (new folder)' : ''}`;
+          const said = `${SUGGEST[suggestion.kind]} ${suggestion.note} → ${suggestion.value}${suggestion.kind === 'move' && this.organizing.isNew(suggestion.value) ? ' (new folder)' : ''}`;
           const words = row.createSpan({ text: said });
           const look = button(row, { text: 'Look', label: `Look at: ${said}`, run: () => review(suggestion, () => {
             look.hide();
@@ -345,6 +357,7 @@ export class OrganizeModal extends Modal {
         return;
       }
       const result = await done.undo();
+      if (result.ok && result.folder?.removed) this.removed?.(result.folder.folder);
       const back = view.from === view.to ? `${view.to} is as it was before.` : `moved back to ${view.from}.`;
       const emptied = result.folder ? result.folder.removed ? ` The new folder ${result.folder.folder} was empty and is removed.` : ` The folder ${result.folder.folder} is kept, as it is not empty or could not be removed.` : '';
       words.setText(!result.ok ? result.message : `Undone: ${back}${emptied}${result.value ? ` A full copy of the note from just before Undo is ${result.value.outside ? `kept outside the vault: ${result.value.at}` : `the hidden file ${result.value.at} in ${folder}`}\nIt stays until you delete it. It is listed here until Obsidian is closed.` : ''}`);
