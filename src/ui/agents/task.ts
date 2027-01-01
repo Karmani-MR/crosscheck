@@ -1,4 +1,5 @@
 import { setIcon } from 'obsidian';
+import { HELD } from './guard';
 import type { AgentRun, AgentView, AgentsView, EarlierMessage, Plan } from '../../app/agents-contract';
 import { WHOLE_VAULT } from '../../app/agents-contract';
 import { notesReading } from '../../app/shared-notes';
@@ -49,6 +50,7 @@ export class TaskPane extends Pane {
   private warning!: HTMLElement;
   private busy!: HTMLElement;
   private error!: HTMLElement;
+  private bar!: HTMLElement;
   /** In the team feed: what goes, in one line. The rest is under Details. */
   private brief?: HTMLElement;
   private fine = '';
@@ -143,7 +145,8 @@ export class TaskPane extends Pane {
     const info = bar.createDiv({ cls: 'crosscheck-faint' });
     this.where = info.createDiv({ cls: 'crosscheck-fine' });
     this.warning = info.createDiv({ cls: 'crosscheck-fine', text: 'Earlier replies can quote notes or memory you did not choose this time.' });
-    this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
+    this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run(), refused: () => this.held() });
+    this.start.addEventListener(HELD, () => this.held());
     this.start.dataset.run = '';
     this.exact = new ExactText(box, info, this.start, () => this.desk.hold(), () => !!this.desk.help?.store.get().settings.review);
     const size = new ResizeObserver(() => this.exact.resized());
@@ -154,6 +157,7 @@ export class TaskPane extends Pane {
     box.append(bar);
     // In the team box the bar stays at the bottom. What a press on Run has to say goes with it, not behind it.
     if (this.team) bar.prepend(this.error);
+    this.bar = bar;
 
     // A note open in another tab can't be used, even if it hasn't changed.
     const { workspace, vault } = this.desk.app, again = () => this.later();
@@ -225,7 +229,12 @@ export class TaskPane extends Pane {
     this.refresh();
   }
   /** Takes back what was said about the last press, and with it a confirmation that waited for a second one. */
-  private unsay() { this.error.setText(''); this.warned = ''; }
+  private unsay() { this.clear(); this.warned = ''; }
+  /** Empties the line about the last press and puts it back where it stands. */
+  private clear() {
+    this.error.setText('');
+    if (!this.team) this.bar.before(this.error);
+  }
 
   /** In the team feed, nothing about what would be sent is shown until there is something to send. */
   private quiet() { this.el.toggleClass('is-empty', !this.draft.task.trim()); }
@@ -467,7 +476,18 @@ export class TaskPane extends Pane {
     this.behind.check();
   }
 
+  /** A press that ran nothing says so beside Run, and it stays: a notice is soon gone. What already says why is left. */
+  private held() {
+    if (this.error.getText()) return;
+    // On the teammate's own page nothing stands under Run, so a line there moves no button from under the pointer.
+    if (!this.team) this.bar.after(this.error);
+    this.error.setText('Nothing was run, because this had only just changed. Press Run again.');
+    this.desk.hold();
+    this.error.scrollIntoView({ block: 'nearest' });
+  }
+
   private run() {
+    this.clear();
     if (this.timer || this.inputs() !== this.prepared) {
       this.takeIn();
       this.refresh();

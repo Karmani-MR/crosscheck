@@ -4,10 +4,12 @@ import { Row, button, fill, list, named, plural } from '../dom';
 import { avatar, faceOf } from './avatar';
 import type { Desk } from './desk';
 import { explainMarks } from './exact';
-import { relabel } from './guard';
+import { HELD, relabel } from './guard';
 import { icon, live } from './progress';
 import { Seen } from './seen';
 import type { AgentRun, Handoff } from '../../app/agents-contract';
+
+const HELD_BACK = 'Nothing was sent, because this had only just changed. Press the button again.';
 
 /** The text of each note as it is in what goes out, in the order of the plan. */
 function notesSent(text: string) {
@@ -24,7 +26,7 @@ export class HandoffCard extends Row<Handoff> {
   private body = this.el.createDiv();
   private problem = this.el.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
   private bar = this.el.createDiv({ cls: 'crosscheck-actions' });
-  private send = button(this.bar, { text: 'Send', icon: 'send-horizontal', cls: 'crosscheck-main', action: 'send-handoff', run: () => this.press() });
+  private send = button(this.bar, { text: 'Send', icon: 'send-horizontal', cls: 'crosscheck-main', action: 'send-handoff', run: () => this.press(), refused: () => this.held() });
   private again = button(this.bar, { text: 'Show the new text', action: 'renew-handoff', run: () => this.renew() });
   private drop = button(this.bar, { text: 'Don’t send', cls: 'crosscheck-quiet', action: 'cancel-handoff', run: () => {
     this.desk.agents.cancelHandoff(this.item.id);
@@ -47,6 +49,7 @@ export class HandoffCard extends Row<Handoff> {
     this.send.dataset.send = '';
     // The buttons stay at the bottom of what shows. What a press has to say stays with them, not under them.
     this.bar.prepend(this.problem);
+    this.send.addEventListener(HELD, () => this.held());
     this.register(() => this.seen.stop());
   }
 
@@ -131,6 +134,7 @@ export class HandoffCard extends Row<Handoff> {
   private press() {
     const { plan, toAgent, problem } = this.item;
     if (problem || this.busy) return;
+    if (this.failed === HELD_BACK) { this.failed = ''; this.problem.setText(''); this.problem.hide(); }
     if (this.reviews) {
       // As for a task: a press opens what goes out, or moves on to what was not shown yet. It cannot also send.
       const seen = this.seen.done;
@@ -143,6 +147,15 @@ export class HandoffCard extends Row<Handoff> {
     this.desk.say(done.ok ? 'Sent to ' + toAgent + '.' : done.message);
     this.desk.redraw();
     if (!done.ok) { this.problem.setText(done.message); this.problem.show(); this.desk.hold(); }
+  }
+
+  /** A press that sent nothing says so on the card, and it stays: a notice is soon gone. What already says why is left. */
+  private held() {
+    if (this.failed || this.item.problem || this.busy) return;
+    this.failed = HELD_BACK;
+    this.problem.setText(this.failed);
+    this.problem.show();
+    this.desk.hold();
   }
 
   private check() {

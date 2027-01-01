@@ -93,6 +93,8 @@ async function cancel(name, checked = false) {
       assert.ok(detail === 2 || held === 'true');
       // A press of its own that the guard refuses is said on screen.
       if (detail === 1) await page.locator('.notice', { hasText: 'That press did nothing' }).first().waitFor({ timeout: 2000 });
+      // For Run it also stays beside the button, after the notice is gone.
+      if (detail === 1 && name === 'run') await page.locator('.crosscheck-error:visible', { hasText: 'Nothing was run, because this had only just changed. Press Run again.' }).first().waitFor({ timeout: 2000 });
       assert.equal(reached, false);
       assert.deepEqual(await snapshot(), before);
       if (name === 'run') assert.equal(await main.locator('.crosscheck-exact-text').isVisible(), false);
