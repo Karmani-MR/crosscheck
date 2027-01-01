@@ -299,6 +299,16 @@ export class NotesConnector implements Connector {
     return why ? { use: 'no', why } : { use: 'yes' };
   }
 
+  /**
+   * Whether the name of this note, and nothing of its text, may go to this AI. The note must be one the finder has read and holds for it,
+   * so one that opted out keeps its name too, and be on the disk as it was read. Nothing is read here.
+   */
+  mayNameNote(path: string, who: Who): boolean {
+    if (this.stale()) return false;
+    return this.guarded(() => !this.closed(who) && !this.path(path, only(who)) && this.followed === this.used && this.finder.holds(path, only(who))
+      && this.shelf.unchanged(path) && !hideKeys(path).keys && !warnings(path, '').details.length && this.finder.safe(), false);
+  }
+
   mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal } {
     const why = this.guarded(() => this.closed(who) ?? this.path(path, only(who)), 'unreadable');
     return why ? { use: 'no', why } : { use: 'yes' };
