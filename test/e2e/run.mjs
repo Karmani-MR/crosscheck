@@ -76,7 +76,10 @@ async function set(field, value) {
   else { await field.fill(value); await field.dispatchEvent('change'); }
 }
 
-/** With `look`, the text has to be shown before it goes, so the first press sends nothing. */
+/**
+ * The harness has review on, so a question whose text is closed is shown first and that press sends nothing.
+ * With `look`, the same is expected although the text is open, because it changed.
+ */
 async function ask(question, { provider, model, answer, look } = {}) {
   if (answer) script(answer);
   if (provider) await set(cc('provider'), provider);
@@ -86,9 +89,9 @@ async function ask(question, { provider, model, answer, look } = {}) {
     await set(cc('model'), model);
   }
   await cc('question').fill(question);
-  const before = runs().length;
+  const before = runs().length, closed = !await o.page.locator('[data-cc="packet"]:visible').count();
   await cc('send').click();
-  if (look) {
+  if (look || closed) {
     await see('[data-cc="notice"]');
     assert.equal(runs().length, before, 'text the user had not seen was sent');
     // Longer than the moment in which a second press is ignored.
@@ -430,7 +433,7 @@ try {
   await see('[data-cc="notice"]');
   // Long enough for a run to start, and longer than the moment in which a second press is ignored.
   await wait(1500);
-  assert.equal(await cc('notice').innerText(), 'The text holds 3 characters that change the reading direction in an answer from Codex. Check it, then send.');
+  assert.equal(await cc('notice').innerText(), 'Nothing was sent yet. The text holds 3 characters that change the reading direction in an answer from Codex. Check it, then send.');
   assert.equal(runs().length, soFar, 'text with hidden characters was sent at the first press');
   const inFull = await cc('packet').inputValue();
   assert.equal(inFull.split('\u202e').length - 1, 3, 'the text on screen lacks the characters it warns about');

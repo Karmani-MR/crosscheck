@@ -18,6 +18,16 @@ const focus = () => page.evaluate(() => { const e = document.activeElement; retu
 const focused = async want => { for (let i = 0; i < 30 && await focus() !== want; i++) await wait(100); assert.equal(await focus(), want); };
 const see = selector => page.locator(`${selector}:visible`).first().waitFor({ timeout: 5000 });
 const question = () => page.locator('[data-cc="question"]:visible').inputValue();
+/** "Show the text" is on in this store: the first Enter shows what would go and sends nothing, a later one sends. */
+const ask = async () => {
+  const before = (await calls('send')).length;
+  await keys.press('Enter');
+  await see('[data-cc="notice"]');
+  assert.equal((await calls('send')).length, before);
+  await wait(800);
+  await keys.press('Enter');
+  await see('[data-cc="stop"]');
+};
 /** Tabs forward until the wanted control has the focus. */
 const tabTo = async want => { for (let i = 0; i < 60; i++) { if (await focus() === want) return; await keys.press('Tab'); } assert.fail(`Tab never reached ${want}, stopped at ${await focus()}`); };
 
@@ -40,8 +50,7 @@ try {
   await keys.type('Check this.');
   await keys.press('Shift+Enter');
   await keys.type('We want a deposit.');
-  await keys.press('Enter');
-  await see('[data-cc="stop"]');
+  await ask();
   const [[, sent]] = await calls('send');
   assert.equal(sent.question, 'Check this.\nWe want a deposit.');
   assert.ok(sent.packet.includes(sent.question));
@@ -242,8 +251,7 @@ try {
     await keys.press('Enter');
     await focused('question');
     await keys.type('Check.');
-    await keys.press('Enter');
-    await see('[data-cc="stop"]');
+    await ask();
     await fake((f, path) => f.finish(path, { reply: 'No.', proposals: [f.proposal(1, 'challenge', 'Winter had <9 trips, 50%% down', { target: 'd1' })] }), path);
     await page.getByText('Winter had <9 trips, 50%% down').locator('visible=true').first().waitFor();
     await see('.crosscheck-line');
@@ -263,8 +271,7 @@ try {
   await keys.press('Enter');
   await focused('question');
   await keys.type('Check.');
-  await keys.press('Enter');
-  await see('[data-cc="stop"]');
+  await ask();
   await fake((f, path) => f.finish(path, { reply: 'It does not hold.', proposals: [f.proposal(1, 'challenge', 'Winter is busy', { target: 'd1' })] }), narrow);
   await see('.crosscheck-line');
   await see('.crosscheck-away');
@@ -392,7 +399,7 @@ try {
   await keys.press('Enter');
   await focused('question');
   await keys.type('Check.');
-  await keys.press('Enter');
+  await ask();
   await see('.crosscheck-ring');
   assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.crosscheck-run .crosscheck-ring')).animationName), 'none');
   await fake(f => f.finish('Crosscheck/Calm.md', { reply: 'No.', proposals: [f.proposal(1, 'challenge', 'Winter is busy', { target: 'd1' })] }));

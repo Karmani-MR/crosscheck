@@ -166,13 +166,9 @@ try {
     assert.equal(await included.count(), 0);
     await exact(plain);
   } else {
-    // Notes are chosen but this AI may not get them: said once, then the question goes without them.
+    // Notes are chosen but this AI may not get them: one press sends the question without them.
     await send.click();
-    await until('said once', async () => /may not get your notes/.test(await page.locator('.workspace-leaf.mod-active .crosscheck-composer').innerText()));
-    await quiet();
-    await wait(900);
-    await send.click();
-    await until('the second press sends a plain question', () => calls().length > sent);
+    await until('one press sends a plain question', () => calls().length > sent);
     const { prompt } = calls()[sent++];
     assert.ok(prompt.includes(ask) && !prompt.includes(mark) && !prompt.includes('DEMO-EXCLUDED'));
     await until('response complete', async () => !await running());

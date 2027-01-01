@@ -78,11 +78,6 @@ export class NotesAbove {
     while (this.source.lack() === BUILDS && this.asked && Date.now() < until) await new Promise(done => { globalThis.setTimeout(done, 200); });
     await this.settle(ask);
   }
-  /** Whether he chose notes that this AI was not allowed to get. */
-  barred(ai: string, model?: string) {
-    const { scope } = this.notes.get().choice;
-    return !!scope && scope !== 'off' && !this.notes.never(ai, model) && this.notes.permission(ai) !== 'on';
-  }
   /** For the time from the press until the question is on its way. */
   same() { const { source } = this, { presses } = source; return () => source.presses === presses ? '' : 'You changed the notes while the question was being saved, so nothing was sent.'; }
   sent(kept: Kept[]) { this.source.sent(kept); }

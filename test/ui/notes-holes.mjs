@@ -9,10 +9,14 @@ const plugin = (fn, arg) => page.evaluate(([src, arg]) => (0, eval)(`(${src})`)(
 const notes = change => plugin((p, change) => p.fake.made.set(change), change);
 const sent = () => plugin(p => p.fake.calls.filter(c => c[0] === 'send').length);
 const until = async (what, is) => { for (let i = 0; i < 60; i++) { if (await is()) return; await wait(100); } throw new Error(`Timed out: ${what}`); };
+/** While notes are still being read, a press that sends at once waits a few seconds for them. */
+const sends = async count => { await until(`sent ${count}`, async () => await sent() >= count); await wait(300); assert.equal(await sent(), count); };
 const note = (name, more = {}) => ({ path: `Shop/${name}.md`, name, from: 'words', reason: 'mentions kayak', state: 'included', personal: [], parts: [], text: `The note ${name} says MARKED.`, size: 40, whole: 40, shortened: false, hidden: 0, unseen: false, origin: 'unknown', print: name, ...more });
 const X = note('X'), KAYAK = { kayak: { notes: [X] } };
 
 let path, number = 0;
+/** As installed: one press sends. The stand-in starts with review on, where every text is shown before it goes. */
+const reviewOff = () => plugin(p => { p.fake.settings.review = false; });
 /** Another view of the same chat, beside what is open. */
 const show = async (split = false) => page.evaluate(async ([path, split]) => { const { workspace } = app, leaf = workspace.getLeaf(split ? 'split' : 'tab'); await leaf.setViewState({ type: 'crosscheck-page', state: { path }, active: true }); workspace.setActiveLeaf(leaf, { focus: true }); (window.views ??= []).push(leaf); }, [path, split]);
 /** The parts of one view, by the order in which they were opened. */
@@ -26,7 +30,7 @@ async function test(name, run) {
   if (!name.includes(only)) return;
   path = `Crosscheck/Hole ${++number}.md`;
   try {
-    await plugin((p, path) => { const { fake: f } = p; delete f.send; f.calls = []; f.held = undefined; f.alike = false; f.slow.preview = 0; f.settings.provider = 'codex'; f.providers.forEach(it => { it.model = it.file = ''; if (it.id === 'claude') it.state = 'answered'; if (it.memory) it.memory.used = false; }); f.made.set({}); window.views = []; return f.add(path, { title: 'Winter storage', goal: 'Dry.', sample: false, decisions: [], questions: [], next: [], turns: [] }); }, path);
+    await plugin((p, path) => { const { fake: f } = p; delete f.send; f.calls = []; f.held = undefined; f.alike = false; f.slow.preview = 0; f.settings.provider = 'codex'; f.settings.review = true; f.providers.forEach(it => { it.model = it.file = ''; if (it.id === 'claude') it.state = 'answered'; if (it.memory) it.memory.used = false; }); f.made.set({}); window.views = []; return f.add(path, { title: 'Winter storage', goal: 'Dry.', sample: false, decisions: [], questions: [], next: [], turns: [] }); }, path);
     await show();
     const a = view(0);
     await a.mark();
@@ -134,6 +138,7 @@ await test('a text that cannot be built does not search without end, not edited'
 
 const LONG = note('Long', { text: Array.from({ length: 200 }, (_, i) => `Shelf ${i}`).join('\n') });
 for (const [what, change] of [['a permission changes', p => p.fake.made.set({ answers: { kayak: { notes: p.fake.made.answers.kayak.notes } } })], ['the address changes', p => p.fake.provider('codex', { where: 'Online, at far.example' })], ['nothing changes', () => {}]]) await test(`a note is read to its end, but ${what} while it is open`, async a => {
+  if (what === 'nothing changes') await reviewOff();
   await notes({ answers: { kayak: { notes: [LONG] } } });
   await a.type('Where is the kayak?');
   await until('it is in the list', () => a.at('context-remove').isVisible());
@@ -212,6 +217,7 @@ await test('restart: no retry and no silent first Send when discovered at the pr
   assert.equal(await sent(), 1);
 });
 await test('restart: a visible reason allows a deliberate note-free Send', async a => {
+  await reviewOff();
   await notes(restart);
   await wait(1000);
   await a.type('Where is it?');
@@ -262,7 +268,7 @@ for (const [reason, change] of Object.entries(REASONS)) {
     await a.press(1);
     assert.equal(await sent(), 1);
   });
-  await test(`${reason}: he had it on screen, so one press sends, also after typing on`, async a => { await notes(change); await wait(900); await a.type('Where is it?'); await a.press(1); assert.equal(await sent(), 1); await plugin((p, path) => p.fake.update(path, { run: null }), path); await paste(undefined, 'And in May?'); await wait(1000); assert.equal(await sent(), 2); });
+  await test(`${reason}: he had it on screen, so one press sends, also after typing on`, async a => { await reviewOff(); await notes(change); await wait(900); await a.type('Where is it?'); await a.press(1); await sends(1); await plugin((p, path) => p.fake.update(path, { run: null }), path); await paste(undefined, 'And in May?'); await sends(2); });
   await test(`${reason}: the list was scrolled away`, async a => {
     // Only the lowest part of the box can be seen.
     await a.at('question').evaluate(el => { const box = el.closest('.crosscheck-composer'); box.style.maxHeight = '90px'; box.scrollTop = box.scrollHeight; });
@@ -300,6 +306,7 @@ await test('a double click is not a second press', async a => { await a.type('Wh
 await test('building, with a note in the list: more may be found', async a => { await paste({ found: { building: true, notes: [X] } }); await wait(1200); assert.equal(await sent(), 0); assert.match(await a.notice(), /More notes may still be found\. Send again to send it as it is\./); });
 await test('an AI that he had allowed is not allowed any more', async a => { await a.type('Where is it?'); await wait(900); await paste({ allowed: false }, ''); await wait(1200); assert.equal(await sent(), 0); assert.match(await a.notice(), NONE); await a.press(1); assert.equal(await sent(), 1); });
 for (const [what, change] of [['off', { scope: 'off' }], ['nothing chosen', { scope: '' }], ['no folder picked', { scope: 'folders', found: { refusal: 'not-chosen' } }], ['never allowed', { allowed: false }], ['never in this version', { never_: 'Codex gets no notes in this version.' }], ['none found', {}]]) await test(`${what}: one press sends`, async () => {
+  await reviewOff();
   // A view that never knew anything else.
   await page.evaluate(() => app.workspace.detachLeavesOfType('crosscheck-page'));
   await page.evaluate(() => { window.views = []; });

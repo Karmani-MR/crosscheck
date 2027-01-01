@@ -94,6 +94,25 @@ function keepCalls(page) {
   };
 }
 
+/** The names the plugin looks for. No window test may reach a real one: it would be started to read its status. */
+const TOOLS = ['codex', 'claude', 'perplexity', 'pplx', 'meta', 'muse', 'agy', 'antigravity', 'llm'];
+
+/**
+ * Obsidian gets a home of its own, no login shell, and a PATH on which a do-nothing stand-in comes before any real
+ * tool. The plugin takes the first one on the PATH, so this holds wherever the real ones are installed.
+ * Folders a test adds to the PATH still come first, for its own stand-ins.
+ */
+function sealed(env, box) {
+  const home = path.join(box, 'home'), decoys = path.join(box, 'decoys');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(decoys, { recursive: true });
+  for (const name of TOOLS) writeFileSync(path.join(decoys, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const usual = (process.env.PATH ?? '').split(path.delimiter);
+  const added = (env.PATH ?? '').split(path.delimiter).filter(folder => folder && !usual.includes(folder));
+  const PATH = [...added, decoys, ...usual].filter(Boolean).join(path.delimiter);
+  return { ...process.env, HOME: home, SHELL: '', ...env, PATH };
+}
+
 /** The plugin is built from `entry` into the throwaway vault, so parallel runs do not share main.js.
  * `env` is added to Obsidian's own environment. `vault` reopens an earlier copy, for restart tests.
  * `args` are more switches for the app, such as a made-up microphone.
@@ -115,7 +134,7 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
 
   const child = spawn('xvfb-run', ['-a', '-s', `-screen 0 ${size}x24`, app(), '--no-sandbox', '--disable-gpu',
     '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', `--remote-debugging-port=${port}`, ...args],
-    { detached: true, stdio: 'ignore', env: { ...process.env, XDG_CONFIG_HOME: config, ...env } });
+    { detached: true, stdio: 'ignore', env: sealed({ XDG_CONFIG_HOME: config, ...env }, box) });
   if (child.pid) started.add(child.pid);
   const url = `http://127.0.0.1:${port}`;
   let browser;

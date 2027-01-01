@@ -27,6 +27,8 @@ const challenged = (path, id, target) => fake((f, [path, id, target]) => f.finis
 try {
   // The stand-in makes the note a moment after the app has started.
   await page.waitForFunction(path => !!window.app.vault.getFileByPath(path), MAIN);
+  // "Show the text" would hold every question for a second press. These steps are about other things.
+  await fake(f => { f.settings.review = false; });
   await fake((f, path) => f.edit(path, p => { for (let i = 3; i < 40; i++) p.questions.push({ id: `q${i}`, text: `Question number ${i}?`, line: 20 + i, restsOn: [], checkAgain: [], state: 'open' }); }), MAIN);
   await page.evaluate(async path => {
     const { workspace } = window.app, leaf = window.moved = workspace.getLeaf('tab');

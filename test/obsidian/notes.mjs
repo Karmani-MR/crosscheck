@@ -124,13 +124,18 @@ assert.ok(!sent.includes('Shop/') && !/Guest|Prices|Diary|"Never"|Elsewhere/.tes
 await wait(1500);
 await o.shot('notes-sent');
 
-step('the next question keeps the note, and the same text needs no second look');
+step('the next question keeps the note, and is shown before it goes');
 await until('the note stays', async () => /sent with your last question/.test((await row(RAIN).innerText())));
 await type('And without thunder?');
 await ready(RAIN);
 await wait(800);
+// With review on, every question is shown before it goes: the first press opens it, the second sends.
 await cc('send').click();
-await until('one press sends it', () => got().length === 2);
+await until('the text is open', () => cc('packet').isVisible());
+await wait(900);
+assert.equal(got().length, 1, 'nothing was sent by the press that opened the text');
+await cc('send').click();
+await until('the second press sends it', () => got().length === 2);
 assert.ok(got()[1].prompt.includes('ALLOWED-RAIN'));
 await wait(1500);
 
@@ -250,7 +255,7 @@ assert.match(await cc('notice').innerText(), /Part of your question was spoken o
 assert.equal(await presses(), 1);
 await wait(1500);
 
-step('a change of what is allowed or excluded asks again, also one that was taken back, and typing does not');
+step('a change of what is allowed or excluded asks again, also one that was taken back');
 for (const [what, change] of [
   ['permission', notes => { notes.allow('codex', false); notes.allow('codex', true); }],
   ['exclusion', notes => { notes.choose({ excluded: ['Private', 'Elsewhere'] }); }],
@@ -263,7 +268,10 @@ for (const [what, change] of [
   await wait(1500);
   await type(`${ASK} Typed by him.`);
   await ready(RAIN);
-  assert.equal(await presses(), 1, 'typing asked again');
+  // With review on, a typed question is shown first, and then goes.
+  assert.equal(await presses(), 0, 'it went before its text was on screen');
+  assert.equal(await presses(), 1, 'the shown text did not go');
+  await wait(1500);
   await type(ASK);
   await ready(RAIN);
   await ui(change);

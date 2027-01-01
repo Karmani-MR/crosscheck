@@ -20,12 +20,13 @@ const testQuestion = async (s, id) => {
   await tool.getByRole('button', { name: 'Send test question' }).click();
 };
 
-// 1. Real tools, exactly as found on this computer.
+// 1. What tools that do not answer look like. Real ones are never reached, see harness.mjs.
 let o = await open();
 console.log('loaded', manifest.id, 'in', await o.page.title());
 let s = await o.openSettings();
 await s.waitForFunction(() => { const r = [...document.querySelectorAll('[data-provider]')]; return r.length && r.every(e => e.dataset.state !== 'checking'); }, null, { timeout: 40000, polling: 200 });
 for (const id of ['perplexity', 'codex', 'claude']) console.log(id, '->', await row(s, id).getAttribute('data-state'), '|', await row(s, id).locator('.setting-item-description').innerText());
+for (const id of ['perplexity', 'codex', 'claude']) assert.equal(await row(s, id).getAttribute('data-state'), 'broken', 'only the stand-in that does nothing is reached');
 await o.shot('settings-dark', s);
 
 // 2. A stand-in tool answers through the real UI.

@@ -117,6 +117,12 @@ try {
   const late = async (press, then) => {
     await none(press, /Added (notes|memories|notes and memories)\. Press Send again\.|What goes with your question changed\. Press Send again\./);
     const names = await chips();
+    // Typing on takes the line about the last press away.
+    const text = await question.inputValue();
+    await question.fill(`${text} `);
+    assert.doesNotMatch(await words(), /Press Send again\./);
+    await question.fill(text);
+    await wait(1500);
     went(await one(then), names);
     return names;
   };
@@ -201,15 +207,11 @@ try {
   await question.fill(SECRET);
   await wait(900);
   await none(click, /looks like it holds a password/);
-  step('notes this AI may not get: the stop is asked again for changed text');
+  step('notes this AI may not get: one press sends, without them');
   await page.evaluate(id => window.app.plugins.plugins[id].store.notes.allow('codex', false), manifest.id);
   await chat();
   await question.fill(PLANET);
   await wait(1500);
-  await none(click, /may not get your notes/);
-  await question.fill('something else first');
-  await wait(1500);
-  await none(click, /may not get your notes/);
   assert.doesNotMatch(await one(click), /MARK-/);
 
   // A small pane: chips that do not all fit on screen name nothing, so the text is opened and read through.

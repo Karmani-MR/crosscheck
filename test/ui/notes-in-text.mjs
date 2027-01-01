@@ -26,7 +26,7 @@ const show = height => page.evaluate(async ([path, height]) => {
 const notes = list => fake((f, [path, list]) => { f.placed = list; f.update(path, {}); }, [path, list]);
 const openText = async () => { await cc('preview').click(); await cc('packet').waitFor(); await read(); };
 const enter = async () => { await cc('question').focus(); await keys.press('Enter'); await read(); };
-const held = async (...words) => { assert.equal((await sent()).length, 0, 'something was sent'); assert.equal(await cc('notice').innerText(), [...words.includes(PASSWORDS) ? ['Nothing was sent yet.'] : [], ...words].join(' ')); };
+const held = async (...words) => { assert.equal((await sent()).length, 0, 'something was sent'); assert.equal(await cc('notice').innerText(), ['Nothing was sent yet.', ...words].join(' ')); };
 const gone = async (count = 1) => { assert.equal((await sent()).length, count); };
 /** Whether these words are on screen. A copy of the field with only the text before them says how far down they are. */
 const lineShown = words => cc('packet').evaluate((el, words) => {
@@ -45,7 +45,7 @@ async function test(name, run, { height, list = [RAIN] } = {}) {
   path = `Crosscheck/Note ${++number}.md`;
   try {
     await fake((f, [path, list]) => {
-      f.calls = []; f.placed = list; f.settings.provider = 'codex'; f.providers.forEach(p => { p.model = p.file = ''; p.where = 'On this computer'; if (p.id === 'claude') p.state = 'answered'; });
+      f.calls = []; f.placed = list; f.settings.provider = 'codex'; f.settings.review = true; f.providers.forEach(p => { p.model = p.file = ''; p.where = 'On this computer'; if (p.id === 'claude') p.state = 'answered'; });
       return f.add(path, { title: 'Winter storage', goal: 'Dry.', sample: false, decisions: [], questions: [], next: [], turns: [] });
     }, [path, list]);
     await show(height);
@@ -148,6 +148,10 @@ try {
     await cc('question').fill('And in summer?');
     await read();
     await enter();
+    // Review is on here: the new text is shown first. It asks for nothing about the note, which was on screen.
+    await gone(1);
+    assert.equal(await cc('notice').innerText(), `Nothing was sent yet. Check the text below, then send. ${PASSWORDS}`);
+    await enter();
     await gone(2);
   });
   await test('open, but the end of the note was not on the screen', async () => {
@@ -199,7 +203,12 @@ try {
     await gone();
   }, { list: [tagged] });
   await test('several notes are counted', async () => { await enter(); await held('Read the 2 notes you have not seen yet in the text below, then press Send again.', PASSWORDS); }, { list: [RAIN, LONG] });
-  await test('without notes there is no word about passwords, and one press is enough', async () => { await enter(); await gone(); }, { list: [] });
+  await test('without notes there is no word about passwords, and one press is enough', async () => {
+    // As installed. The stand-in starts with review on, where every text is shown before it goes.
+    await fake(f => { f.settings.review = false; });
+    await enter();
+    await gone();
+  }, { list: [] });
   await test('hidden characters without notes: no word about passwords', async () => {
     await cc('question').fill('Where\u200b?');
     await enter();

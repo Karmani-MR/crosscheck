@@ -30,8 +30,6 @@ export interface Draft {
   /** The text last on screen for this question, and what it was built for. */
   seen?: { text: string; question: string; provider: string; notes?: readonly NoteAt[]; kept?: Kept[]; memory?: string };
   /** The last change to that text that was not the user's own typing. Every view has to show it before it sends. */
-  /** AIs for which he was told in this chat that they get no notes. */
-  told?: Set<string>;
   unseen?: { why: string; /** Where the new text begins to be another one. */ at: number };
   /** The user's own version of that text, and the text it started from. */
   edit?: Edit;
@@ -187,6 +185,8 @@ export class Composer extends Component {
     this.question.addEventListener('input', () => {
       this.draft.question = this.question.value;
       for (const composer of new Set([this, ...this.draft.shownBy ?? []])) composer.confirmed = '';
+      // "Press Send again" was about the text as it stood.
+      if (this.error.getText().endsWith('Press Send again.')) this.error.hide();
       if (!this.question.value) { this.draft.spoken = false; this.draft.given = undefined; }
       this.changed(this.previewOpen ? 0 : 150);
     });
@@ -847,11 +847,9 @@ export class Composer extends Component {
       && !perplexityHoldsForReview(ask, packet.memory, text);
     if (direct) {
       const hidden = hiddenIn(packet), secret = looksSecret(ask.question);
-      // Taken away since it was shown here, or never given: said once in this chat, then it goes without them.
-      const lack = this.above?.lacks(known), taken = lack?.key === 'ai' ? lack : undefined;
-      const barred = !!taken || (!!this.above?.barred(ask.provider, ask.model) && !draft.told?.has(ask.provider));
-      const reasons = [secret && 'Your question looks like it holds a password or key.', hidden, barred && `${to.name} may not get your notes now, so this would go without them.`].filter(Boolean);
-      const state = reasons.length ? JSON.stringify([this.whom(to), secret && ask.question, hidden && [packet.invisible, rest({ text, question: ask.question })], !!barred]) : '';
+      // No notes is no reason to stop: the chips say what goes. One they named and may not go is caught below.
+      const reasons = [secret && 'Your question looks like it holds a password or key.', hidden].filter(Boolean);
+      const state = reasons.length ? JSON.stringify([this.whom(to), secret && ask.question, hidden && [packet.invisible, rest({ text, question: ask.question })]]) : '';
       if (state && !(this.onScreen && then.confirmed === state)) {
         const sentence = `Nothing was sent yet. ${reasons.join(' ')} Press Send again to send it.`, at = this.nowAt();
         this.refuse(sentence);
@@ -876,8 +874,6 @@ export class Composer extends Component {
         const result = await store.send({ ...ask, packet: text, seen: ask.provider !== 'perplexity', memory: packet.memory ?? '' }, to);
         done = true;
         if (!result.ok) { this.refuse(result.message); return; }
-        taken?.saw();
-        if (barred) (draft.told ??= new Set()).add(ask.provider);
         this.out = true;
         this.delivered(ask, result.value, spoken);
         return;
@@ -905,11 +901,14 @@ export class Composer extends Component {
       : '';
     // The line below Send can be scrolled away, so the count stands in the notice too, and first.
     const put = notes.length && given && then.heard !== given ? 'Part of your question was spoken or put back. Check it, then send.' : '';
+    const changedAgain = again && !holds && !missed && !lack ? 'The text changed after you pressed Send. Check it, then send.' : '';
+    // One line that asks him to look and press again is enough.
+    const asked = /(then send|Send again|before sending)\.$/.test(other || changedAgain);
     // Asked for in the settings: no question goes before its text was on this screen. Said unless another line already asks him to look.
     const look = shown !== undefined ? ''
-      : cramped ? 'Not all of what goes with your question fits on screen. Check the text below, then send.'
-      : this.reviews && !(asks && secret) && !holds && !missed && !put && !lack ? 'Check the text below, then send.' : '';
-    const reasons = [asks && secret && 'Your question looks like it holds a password or key.', holds, missed, put, other || (again && !holds && !missed && !lack ? 'The text changed after you pressed Send. Check it, then send.' : ''), other === look ? '' : look, lack?.text].filter(Boolean);
+      : cramped ? `Not all of what goes with your question fits on screen.${asked ? '' : ' Check the text below, then send.'}`
+      : this.reviews && !asked && !(asks && secret) && !holds && !missed && !put && !lack ? 'Check the text below, then send.' : '';
+    const reasons = [asks && secret && 'Your question looks like it holds a password or key.', holds, missed, put, other || changedAgain, other === look ? '' : look, lack?.text].filter(Boolean);
     const why = reasons.length ? [(notes.length || news || lack || this.reviews || secret || cramped) && 'Nothing was sent yet.', ...reasons, notes.length ? CAN_MISS : holds && !other ? 'Check it, then send.' : ''].filter(Boolean).join(' ') : '';
     if (why || (stale && !asEdited)) {
       const now = this.ask();

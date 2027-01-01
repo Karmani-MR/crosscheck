@@ -29,6 +29,8 @@ try {
   await page.evaluate(([id, file]) => {
     const { store } = window.app.plugins.plugins[id];
     for (const ai of ['codex', 'claude']) store.setProvider(ai, { file });
+    // What is installed is set here, not found on this computer: Perplexity has a path that is no program.
+    store.setProvider('perplexity', { file: '/nothing/here/pplx' });
     store.notes.choose({ scope: 'whole', excluded: [] });
     store.notes.allow('codex', true);
   }, [manifest.id, path.join(root, 'test/fixtures/fake-tool.mjs')]);
@@ -155,14 +157,13 @@ try {
   await wait(900);
   await none(() => send.click(), /Nothing was sent yet/);
 
-  step('an AI that may not get notes stops once and then goes without them');
+  step('an AI that may not get notes: one press sends, without them');
   await chat('Six');
   await cc('provider').selectOption('claude');
   await question.fill(ASK);
   await wait(1500);
-  await none(() => send.click(), /may not get your notes/);
-  await wait(900);
-  assert.doesNotMatch(await one('the second press sends', () => send.click()), /MARK-/);
+  assert.match(await sentence(), /No notes/);
+  assert.doesNotMatch(await one('one press sends', () => send.click()), /MARK-/);
 
   step('with review on, the first press sends nothing');
   await page.evaluate(id => window.app.plugins.plugins[id].store.setSettings({ review: true }), manifest.id);

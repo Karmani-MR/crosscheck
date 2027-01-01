@@ -11,8 +11,13 @@ page.setDefaultTimeout(10000);
 const fake = (fn, arg) => page.evaluate(([src, arg]) => (0, eval)(`(${src})`)(window.app.plugins.plugins.crosscheck.fake, arg), [String(fn), arg]);
 const sent = () => fake(f => f.calls.filter(c => c[0] === 'send').map(c => c[1]));
 const cc = name => page.locator(`[data-cc="${name}"]:visible`).first();
+/**
+ * Shows or hides the text. With review off the button is not on screen until something has opened the text,
+ * so it is clicked in the page. Cases start with review off, as installed, unless they are listed in REVIEWED.
+ */
+const openText = () => page.evaluate(() => document.querySelector('.workspace-leaf.mod-active [data-cc="preview"]').click());
 /** The text is built right after typing, and that can move the button away from under a click. */
-const clickPreview = async () => { await page.evaluate(() => new Promise(done => setTimeout(() => setTimeout(done)))); await cc('preview').click(); };
+const clickPreview = async () => { await page.evaluate(() => new Promise(done => setTimeout(() => setTimeout(done)))); await openText(); };
 const hidden = name => cc(name).waitFor({ state: 'detached' });
 const says = async words => { await cc('notice').filter({ hasText: words }).waitFor(); };
 const nothingSent = async () => { await wait(300); assert.deepEqual((await sent()).map(ask => ask.packet.slice(-60)), [], 'something was sent'); };
@@ -24,6 +29,11 @@ const read = async () => { await wait(800); await page.locator('.workspace-leaf.
 /** The question left. The moment after it is for anything that would wrongly follow. */
 const sentOnce = async () => { for (let i = 0; i < 100 && !(await sent()).length; i++) await wait(100); await wait(500); };
 
+/**
+ * Cases that are about text he has to look at first, run with the review setting on, where every text is shown before it goes.
+ * All others run as installed: review off, one press sends.
+ */
+const REVIEWED = /^(1\. text read and then hidden|4\. one chat in two tabs|9\. the tab moves on, and the text had changed|13\. (?!a draft follows)|14\. another AI after an unedited look, with other text|17\. (characters that do not show are named|pasted and sent)|18\. (a change in another tab|characters added out of sight|in a low pane|characters confirmed))/;
 let path, other;
 const show = (at = path) => page.evaluate(async path => {
   const { workspace } = window.app, leaf = workspace.getLeaf('tab');
@@ -62,8 +72,8 @@ let number = 0;
 async function test(name, run) {
   path = `Crosscheck/Case ${++number}.md`;
   try {
-    await fake((f, path) => { f.calls = []; f.refuse = ''; f.slow = { models: 0, preview: 0 }; f.orphans = []; f.settings.provider = 'codex'; f.providers.forEach(p => { p.model = ''; });
-      return f.add(path, { title: 'Winter storage', goal: 'Keep twelve kayaks dry.', sample: false, decisions: [], questions: [], next: [], turns: [] }); }, path);
+    await fake((f, [path, review]) => { f.calls = []; f.refuse = ''; f.slow = { models: 0, preview: 0 }; f.orphans = []; f.settings.provider = 'codex'; f.settings.review = review; f.providers.forEach(p => { p.model = ''; });
+      return f.add(path, { title: 'Winter storage', goal: 'Keep twelve kayaks dry.', sample: false, decisions: [], questions: [], next: [], turns: [] }); }, [path, REVIEWED.test(name)]);
     other = path.replace('Case', 'Other');
     await fake((f, other) => f.add(other, { title: 'Repair the barn', goal: 'A dry floor.', sample: false, decisions: [], questions: [], next: [], turns: [] }), other);
     await show();
@@ -86,7 +96,8 @@ try {
     await cc('stop').waitFor();
     const [ask] = await sent();
     assert.ok(ask.packet.endsWith('Where do they go?'));
-    assert.ok(!ask.seen, 'nothing was on screen');
+    // As installed the permission already covers what goes, so the store is not told to hold it back as unread.
+    assert.equal(ask.seen, true);
   });
 
   await test('1. text read and then hidden is not replaced behind the user’s back', async () => {
@@ -260,24 +271,28 @@ try {
     const summary = () => page.locator('.workspace-leaf.mod-active .crosscheck-foot').innerText();
     const front = leaf => page.evaluate(n => { const { workspace } = window.app, leaves = workspace.getLeavesOfType('crosscheck-page').slice(-2); workspace.setActiveLeaf(leaves[n], { focus: true }); }, leaf);
     await cc('question').fill('Where do they go?');
-    await cc('preview').click();
+    await openText();
     await cc('packet').fill('ONLY THIS');
-    await cc('preview').click();
+    await openText();
     assert.match(await summary(), /Your edited text is kept/);
     await show();
-    await cc('preview').click();
+    await openText();
     assert.equal(await cc('packet').inputValue(), 'ONLY THIS');
     // Typing in one also shows in the other.
     await cc('packet').fill('ONLY THIS TOO');
     await front(0);
-    await cc('preview').click();
+    await openText();
     assert.equal(await cc('packet').inputValue(), 'ONLY THIS TOO');
-    await cc('preview').click();
+    await openText();
     await front(1);
     await cc('start-again').click();
     await front(0);
     assert.match(await summary(), /Sends goal, question/);
     assert.doesNotMatch(await summary(), /edited/);
+    await cc('send').click();
+    // Review is on here: the text that was built again is shown before it goes.
+    await nothingSent();
+    await read();
     await cc('send').click();
     await cc('stop').waitFor();
     assert.match((await sent())[0].packet, /Keep twelve kayaks dry/);
@@ -1417,7 +1432,7 @@ try {
     assert.ok((await sent())[0].packet.includes(pasted));
   }));
 
-  await test('18. once confirmed, the same characters need no second press for the next question', async () => {
+  await test('18. typing takes the confirmation back: the next question with the same characters is confirmed again', async () => {
     await fake((f, path) => f.edit(path, p => { p.goal = 'Keep\u200b kayaks dry.'; }), path);
     await cc('question').fill('Where do they go?');
     await wait(400);
@@ -1426,6 +1441,9 @@ try {
     await read();
     await cc('question').fill('Where do they go now?');
     await wait(300);
+    await press('send');
+    await nothingSent();
+    await read();
     await press('send');
     await cc('stop').waitFor();
     assert.match((await sent())[0].packet, /go now\?$/);
