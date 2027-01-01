@@ -3,7 +3,8 @@ import type { Kept } from '../context/contract';
 import { CAN_MISS } from '../app/notes-words';
 import type { TurnId } from '../page/model';
 import type { Ask, ModelChoice, NoteAt, Packet, PageView, ProviderView, Recipient, Result } from '../app/store';
-import { hideKeys, warnings } from '../context/private';
+import { looksSecret } from '../context/private';
+export { looksSecret };
 import { button, fill, inFront, list, named, plural, cancelPress, REFUSED } from './dom';
 import { hiddenCharacters } from '../hidden';
 import { drawHidden, hiddenPlaces, hiddenWords } from './hidden';
@@ -1059,9 +1060,6 @@ function unlike(chips: Chips, notes: readonly Kept[], memory: string) {
   const added = [paths.some(path => !chips.notes.includes(path)) && 'notes', block && block !== chips.memory && 'memories'].filter(Boolean);
   return added.length ? `Added ${added.join(' and ')}. Press Send again.` : 'What goes with your question changed. Press Send again.';
 }
-
-/** Something in what he typed that should not leave by accident. */
-export const looksSecret = (text: string) => hideKeys(text).keys > 0 || warnings('', text).details.includes('possible password');
 
 /** For the text as the user edited it, or for the one that was built. */
 function hiddenIn(packet?: Packet, edited?: string) {
