@@ -87,10 +87,28 @@ export interface Store {
 export type Result<T = undefined> = { ok: true; value: T } | { ok: false; message: string };
 
 export interface Organizing {
+  readonly ai?: OrganizeSuggest;
   /** The notes and folders that may be changed, for his own picker. */
   choices(): Result<{ notes: string[]; folders: string[] }>;
   /** Builds the change and shows nothing to anyone else. `value`: the folder, new name, tag or other note. */
   propose(change: { kind: OrganizationAction['kind']; note: string; value: string }): Result<OrganizeProposal>;
+}
+export interface Suggestion { kind: OrganizationAction['kind']; note: string; value: string }
+export interface SuggestPlan {
+  name: string; where: string; adds: string; limits: string; model: string;
+  /** The complete text that is sent. */
+  text: string;
+  notes: readonly string[]; folders: readonly string[];
+  /** Notes of the chosen place whose names stay here. */
+  left: number;
+}
+/** Asking an AI for suggestions. It only gets names, and only gives back suggestions. */
+export interface OrganizeSuggest {
+  ais(): { id: string; name: string }[];
+  /** Sends nothing. `folder` limits the names to one folder. */
+  prepare(ask: { provider: string; wish: string; folder: string }): Result<SuggestPlan>;
+  /** Only for the very plan that was shown, and once. */
+  send(plan: SuggestPlan, control: AbortController): Promise<Result<Suggestion[]>>;
 }
 export interface OrganizeProposal {
   /** Show exactly this. Only this very object can be approved. */
