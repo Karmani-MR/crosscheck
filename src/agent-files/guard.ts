@@ -43,7 +43,7 @@ export interface Image {
   mode: number;
 }
 
-function physical(s: BigIntStats) {
+export function physical(s: BigIntStats) {
   check(s.ino > 0n && s.birthtimeNs > 0n, 'This disk cannot identify files reliably.');
   return [s.dev, s.ino, s.birthtimeNs].join(':');
 }

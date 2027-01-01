@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, rmdirSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { check, fileOf, folderOf, Guard, joinPath, MAX_NOTE, noteName, proposedName, reserved, visibleFold, MAX_DEPTH, type Grant, type Image } from './guard';
+import { check, fileOf, folderOf, Guard, joinPath, MAX_NOTE, noteName, physical, proposedName, reserved, visibleFold, MAX_DEPTH, type Grant, type Image } from './guard';
 import { judge, opening } from '../context/gate';
 import { hideKeys } from '../context/private';
 
@@ -305,11 +305,14 @@ export class Organization {
       verify();
       if (make) {
         // Not recursive: it fails if anything took the name meanwhile.
-        mkdirSync(join(this.guard.root, make.path));
+        const folder = join(this.guard.root, make.path);
+        mkdirSync(folder);
+        const which = () => physical(lstatSync(folder, { bigint: true })), own = which();
         let grant: Grant;
         // Whatever refuses it now, the folder made a moment ago is not left behind.
         try { grant = this.guard.bind(make.path, true, true); } catch (error) {
-          try { rmdirSync(join(this.guard.root, make.path)); } catch { /* not empty, so it is not this one any more */ }
+          // Only that one: another put in its place is not ours to remove.
+          try { if (which() === own) rmdirSync(folder); } catch { /* gone, or no longer empty */ }
           throw error;
         }
         made = { path: make.path, identity: grant.identity };

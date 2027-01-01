@@ -245,3 +245,18 @@ test('a new folder deeper than may be used is refused before anything is made', 
   await org.approve(org.preview({ kind: 'move', note: notes[0]!.id, folder: folders[0]!.id }));
   assert.equal(d.read(`${at}/Kayaks.md`), d.text);
 });
+
+test('when the made folder is refused it is removed, but not a folder put in its place', async () => {
+  for (const replaced of [false, true]) {
+    const d = demo(), org = new Organization(d.guard, d.host, [d.from], [], 'New'), { notes, folders } = org.choices();
+    const change = org.preview({ kind: 'move', note: notes[0]!.id, folder: folders[0]!.id }), bind = d.guard.bind.bind(d.guard);
+    d.guard.bind = (path, edit, create) => {
+      if (path !== 'New' || !existsSync(d.at(path))) return bind(path, edit, create);
+      if (replaced) { renameSync(d.at('New'), d.at('Taken')); mkdirSync(d.at('New')); }
+      throw new Error('refused');
+    };
+    await assert.rejects(async () => org.approve(change));
+    assert.equal(existsSync(d.at('New')), replaced);
+    assert.equal(d.read(d.from), '# Kayaks\r\nA blue one.');
+  }
+});
