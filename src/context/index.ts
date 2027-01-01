@@ -6,7 +6,7 @@ import { cardOf, isBroadAboutMe, OTHER, whose, type Card, type Whose } from './b
 import { originOf } from './origin';
 import { hideKeys, unseen, warnings, type Detail, type Warnings } from './private';
 import { SplitIndex } from './word-index';
-import { asked, idle, stopped, words } from './words';
+import { asked, loneNumber, stopped, words } from './words';
 
 export type { Bounds, Question } from './gate';
 export type { Saved } from './named';
@@ -559,8 +559,7 @@ export class Finder {
     if (!this.onDisk()) return again();
     // The gate of this run, because the finder can be closed or changed at every wait below.
     const run = this.run, building = !!this.work, only = ask.agent?.folders, may = (path: string) => gate.allows(path, only);
-    const terms = asked(ask.question), noSubject = idle(ask.question), weights = new Map([...terms.keys()].map(term => [term, this.index.weight(term)]));
-    const subject = (term: string) => !noSubject(words(terms.get(term) ?? '')[0] ?? '');
+    const terms = asked(ask.question), weights = new Map([...terms.keys()].map(term => [term, this.index.weight(term)]));
     const removed = new Set(ask.removed), seen = new Set<string>(ask.chat ? [ask.chat] : []), notes: Found[] = [], refused: string[] = [];
     // Something that is no number leaves no room, rather than room without end.
     const room = ask.room ?? LIMITS.all;
@@ -615,7 +614,7 @@ export class Finder {
         }
       }
     } else {
-      const all = await this.candidates(ask, terms, subject, may, gate);
+      const all = await this.candidates(ask, terms, may, gate);
       const own = all.filter(one => !this.index.chats.has(one.path)), chats = all.filter(one => this.index.chats.has(one.path));
       let taken = 0;
       const fill = async (list: typeof all, most: number) => {
@@ -626,7 +625,7 @@ export class Finder {
             if (from !== 'words' && from !== 'self') return true;
             if (from === 'self' && (!whose(cardOf(path, text), ask.me)?.mine || originOf(text) !== 'unknown')) return false;
             const now = asked(from === 'self' ? text : `${name}\n${text}`);
-            return found.some(term => subject(term) && now.has(term));
+            return found.some(term => now.has(term));
           };
           if (await take(path, from, reason, undefined, holds)) taken++;
         }
@@ -672,7 +671,7 @@ export class Finder {
     return out;
   }
 
-  private async candidates(ask: Ask, terms: Map<string, string>, subject: (term: string) => boolean, may: (path: string) => boolean, gate: Gate) {
+  private async candidates(ask: Ask, terms: Map<string, string>, may: (path: string) => boolean, gate: Gate) {
     const found = new Map<string, { path: string; score: number; from: From; reasons: string[]; terms: string[] }>();
     const usable = (path: string) => this.index.has(path) && may(path);
     const add = (path: string, score: number, from: From, reason: string, matched: string[] = []) => {
@@ -684,23 +683,20 @@ export class Finder {
 
     // Only his own question can name a note, never an answer or an earlier turn.
     const spoken = ` ${words(ask.question).join(' ')} `, linked = new Set([...ask.question.matchAll(/\[\[([^\]|#\n]+)/g)].map(m => words(nameOf(m[1]!)).join(' ')));
-    // A title of numbers and words for working with them is not named by a sum. A whole date is a name all the same.
-    const noSubject = idle(ask.question);
     for (const path of this.index.paths) {
-      const base = nameOf(path), name = words(base), title = name.join(' ');
-      const dated = /^\d{4}-\d{2}-\d{2}$/.test(base) && new RegExp(`(?<![\\p{N}-])${base}(?![\\p{N}-])`, 'u').test(ask.question);
-      if (name.length && (dated || linked.has(title) || (name.length > 1 && !name.every(word => stopped(word) || noSubject(word)) && spoken.includes(` ${title} `)))) add(path, 2, 'named', 'named in your question');
+      const name = words(nameOf(path)), title = name.join(' ');
+      if (name.length && (linked.has(title) || (name.length > 1 && !name.every(stopped) && spoken.includes(` ${title} `)))) add(path, 2, 'named', 'named in your question');
     }
 
     const near = await this.linked(ask, usable, gate);
     // A second topic may live only in memory. A clear personal question can
     // still match the user's own profile on its first topic. Leave ordinary
     // notes on the usual thresholds; recheck ownership and text in holds.
-    const topics = profileTopics(ask);
+    const topics = profileTopics(ask), lone = loneNumber(ask.question);
     const run = this.run;
     // Notes and saved chats each have their own best match, so a chat that repeats the question cannot set the bar for notes.
     for (const index of [this.index.notes, this.index.chats]) {
-      const matches = index.search(terms.keys(), may, subject);
+      const matches = index.search(terms.keys(), may, lone);
       let best = matches[0]?.score ?? 1;
       // If the bar would leave something out, it has to come from a file that may be used now: properties can be newer than
       // the index. Otherwise nothing is read for it.
@@ -718,7 +714,7 @@ export class Finder {
           const card = topics.size && !found.has(match.path) && this.cards.get(match.path);
           if (card && whose(card, ask.me)?.mine) {
             const matched = match.terms.filter(term => topics.has(term));
-            if (matched.some(subject)) add(match.path, match.score / best, 'self', `your profile mentions ${matched.map(term => terms.get(term)).join(', ')}`, matched);
+            if (matched.length) add(match.path, match.score / best, 'self', `your profile mentions ${matched.map(term => terms.get(term)).join(', ')}`, matched);
           }
           continue;
         }

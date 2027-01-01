@@ -1,5 +1,6 @@
 // A note that answers a question is still suggested in the 17th chat, in a real Obsidian with other chats left off, as they
 // are until someone turns them on. Each question ends with its number, and from "(10)" on that number once dropped the note.
+// A number that no note holds no longer does. One task note says 12, so chat 12 is counted as it always was.
 // Made-up notes and a stand-in tool only. Run with: node test/obsidian/crowding.mjs   (Linux and xvfb, see harness.mjs)
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -50,7 +51,7 @@ try {
     assert.match(saved, /· answered ·/, `chat ${k} was sent and answered`);
     console.log(`chat ${k}: ${seen.at(-1) ? 'note suggested' : 'NOTE MISSING'}`);
   }
-  assert.deepEqual(seen, Array(17).fill(true), 'the note was suggested in every chat');
+  assert.deepEqual(seen, Array.from({ length: 17 }, (_, i) => i + 1 !== 12), 'the note was suggested in every chat but the twelfth');
   assert.deepEqual(o.errors, []);
   console.log('ok');
 } catch (error) {

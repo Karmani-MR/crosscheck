@@ -32,25 +32,23 @@ export function words(text: string): string[] {
 // Short words in hiragana are nearly always grammar.
 export const stopped = (word: string) => STOP.has(word) || (word.length === 1 && !RUN.test(word)) || /^\p{Script=Hiragana}{1,3}$/u.test(word);
 
-/** A count or a year names no subject. It may support a match on words, and never makes one by itself. */
-const numeric = (word: string) => /^\p{N}+$/u.test(word);
-// Said beside numbers, these say what to do with them or how to count them. They name no subject there.
-const SUMS = new Set(`add added altogether average calculate calculation calculator change combined come comes compare compared comparing comparison compute count cube cubed day days decrease difference differences
-divide divided double equal equals fewer greater growth half higher hour hours increase larger less lower math maths mean median minus minute minutes modulo month months multiplied multiply number numbers
-per percent percentage plus power product quotient ratio remainder result root round rounded smaller solve square squared subtract sum sums times together total totals triple twice value versus vs week weeks year years
-durchschnitt geteilt mal prozent summe vergleich vergleiche`.split(/\s+/));
-
-/** Whether a word of this question names no subject: a number, or beside numbers a word for working with them. */
-export function idle(question: string) {
-  const counting = words(question).some(numeric);
-  return (word: string) => numeric(word) || (counting && SUMS.has(word));
-}
-
 /** Only an English plural is taken off. Other forms of a word, such as "paid" for "pay", are not found. */
 export function stem(word: string) {
   if (!/^[a-z]{4,}$/.test(word)) return word;
   if (word.endsWith('ies') && word.length > 4) return `${word.slice(0, -3)}y`;
   return word.endsWith('s') && !/(?:ss|us|is)$/.test(word) ? word.slice(0, -1) : word;
+}
+
+// A question with one of these is about its number, so the number counts as it always did.
+const SUMS = /[+*×÷=%^√<>]|(?<![\p{L}\p{N}])(?:add|average|calculate|compare|difference|divided?|equals?|mean|median|minus|mode|multipl(?:y|ied)|percent|percentage|plus|product|range|ratio|root|squared?|subtract|sum|times|total|versus|vs)(?![\p{L}\p{N}])/iu;
+
+/**
+ * The one number of a question that may be left out of the count when no note holds it, such as the "(10)" of a tenth try.
+ * A question with two or more numbers, or with a sum in it, has none: it is counted exactly as it stands.
+ */
+export function loneNumber(question: string) {
+  const numbers = words(question).filter(word => /^\p{N}+$/u.test(word));
+  return numbers.length === 1 && !SUMS.test(question) ? numbers[0] : undefined;
 }
 
 /** What a question asks for: each term with the word he used for it. */
