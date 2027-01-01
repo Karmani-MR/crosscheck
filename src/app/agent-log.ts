@@ -31,7 +31,7 @@ export interface SavedRun {
   took?: string[];
   /** Those of `took` whose reply went along, not only the task and the record. Without it, as in runs from before, each of them that had a reply counts. */
   quoted?: string[];
-  /** The SHA-256 of each memory line that went with this run, never the words. Its reply can quote them. */
+  /** The SHA-256 of each memory line that went with this run, never the words. Its reply can quote them. Empty if none went. Absent in runs from before: nobody can tell what they got. */
   memory?: string[];
   /**
    * Set when the run began with another agent's reply: that run, how often the work had been passed on, and the SHA-256 of the reply that was passed.

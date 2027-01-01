@@ -147,7 +147,7 @@ export function organizing(app: App, settings: () => Settings, ai?: Omit<Suggest
           ...moves && { links: breaking(view.from, view.to) },
           ...moves && folderPart(view.from) !== folderPart(view.to) && { access: opens
             ? `This changes what AIs may read. They may not read notes in ${folderName(view.from)}, but may read them in ${folderName(view.to)}: after this move, an AI you allowed to read notes can read this one.`
-            : 'What an AI or agent may read goes by folder, so this move can change which of them can read this note.' },
+            : 'What an AI or teammate may read goes by folder, so this move can change which of them can read this note.' },
           dismiss: () => organization.dismiss(),
           async approve(shown: OrganizationPreview): Promise<Result<OrganizeDone>> {
             let receipt: OrganizationReceipt;

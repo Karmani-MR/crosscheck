@@ -644,7 +644,7 @@ test('Runs from before replies open as they are, and are never included: nobody 
   const s = setup(t, both), { id, runId } = await s.go();
   s.close();
   // As 0.3.0 wrote it.
-  const old = saved(s).map(({ reply: _, replyHash: __, from: ___, notes: ____, sent: _____, took: ______, quoted: _______, ...run }: Record<string, unknown>) => run);
+  const old = saved(s).map(({ reply: _, replyHash: __, from: ___, notes: ____, sent: _____, took: ______, quoted: _______, memory: ________, ...run }: Record<string, unknown>) => run);
   assert.deepEqual(Object.keys(old[0]).sort(), ['agent', 'agentId', 'id', 'message', 'model', 'revision', 'stage', 'started', 'task']);
   writeFileSync(runsFile(s), JSON.stringify(old));
   const next = s.reopen();

@@ -287,6 +287,13 @@ export class AgentRuns implements Agents {
     return this.build(ask);
   }
 
+  /**
+   * Who a "yes" was given for: this teammate, on this AI and model, as it is saved now. A left-out note that the user added,
+   * or an out-of-date reply that he added back, goes to nobody else. Switching back gives a new one too.
+   */
+  private toOf(agent: Agent) { return JSON.stringify([agent.id, aiOf(agent).id, agent.model, agent.revision, this.saves.get(agent.id) ?? 0]); }
+  private offered = new WeakMap<Review, string>();
+
   private build(ask: Parameters<Agents['prepare']>[0], passed?: Job['passed']): Result<Plan> {
     const agent = this.agent(ask.agent), { gate } = this, source = passed && this.runs.find(r => r.id === passed.run);
     const task = passed ? passed.question || source?.reply || '' : ask.task.trim();
@@ -297,7 +304,8 @@ export class AgentRuns implements Agents {
     if (!passed && !task) return no('Write a task first.');
     if (task.length > LONGEST.task) return no(`The task is too long. It can have ${LONGEST.task.toLocaleString('en')} characters.`);
     try {
-      const preview = gate.preview(agent.grants, ask.notes, undefined, ask.added, by(agent));
+      const to = this.toOf(agent), preview = gate.preview(agent.grants, ask.notes, undefined, ask.added?.filter(review => this.offered.get(review) === to), by(agent));
+      for (const { review } of preview.skipped ?? []) if (review) this.offered.set(review, to);
       const unusable = ask.notes.length && !preview.files.length ? `None of the chosen notes can be used. ${(preview.skipped ?? [])
         .filter(row => ask.notes.includes(row.path)).map(row => notSent(row.path, row.message)).join(' ')}`.trim() : '';
       // One the user can still add is shown first. Without it nothing runs either.
@@ -429,11 +437,15 @@ export class AgentRuns implements Agents {
   /**
    * A reply can quote the memory its run was given, also through later messages. It goes on only to an AI that is given
    * each of those memories now, for the same words: not with memory off or locked for it, and not once one is forgotten.
+   * A run with no list at all is from a version that did not write one, which is not the same as a run that got none. It goes to nobody.
    */
   private quotesMemory(agent: Agent, run: SavedRun) {
     for (const at of this.lineage([run.id])) {
       const past = this.runs.find(r => r.id === at);
-      if (!past?.memory?.length) continue;
+      // A run that is gone from the list is refused by `behindProblem`.
+      if (!past) continue;
+      if (!past.memory) return `${at === run.id ? 'it is' : 'it draws on a message'} from an earlier version of Crosscheck, which did not record what memory went with it, so it could quote memory that must not go out.`;
+      if (!past.memory.length) continue;
       const now = new Set(memoryLines(this.memoryFor(past.task, agent).block).map(digest));
       if (!past.memory.every(line => now.has(line))) return `it can quote memory that ${aiOf(agent).name} does not get now.`;
     }
@@ -486,7 +498,7 @@ export class AgentRuns implements Agents {
     } catch { return no(changedSince(job)); }
     if (!gate.takeAdditions(job.preview)) return no('Check the left-out notes again.');
     const run: SavedRun = { id: randomUUID(), agentId: agent.id, revision: agent.revision, agent: agent.name, task: job.task, model: agent.model, started: Date.now(), ...agent.ai && { ai: agent.ai }, stage: 'working', message: '', from, notes,
-      sent: job.preview.files.map(({ path, text }) => ({ path, print: fingerprint(text) })), took, quoted, ...job.memory && { memory: memoryLines(job.memory).map(digest) },
+      sent: job.preview.files.map(({ path, text }) => ({ path, print: fingerprint(text) })), took, quoted, memory: memoryLines(job.memory).map(digest),
       ...job.passed && { handoff: this.handedBy(job.passed) } };
     try { log.ready(); log.save([...this.runs, run]); }
     catch (error) { return no(`The run could not be recorded, so it was not started. ${why(error)}`); }
@@ -766,7 +778,7 @@ export class AgentRuns implements Agents {
   /** `problem` is empty if a run may go along. With `changed`, all that is wrong is that it is out of date, and the user can add it back. */
   private outcome(agent: Agent, run: SavedRun, look: Look): { problem: string; changed: string } {
     const problem = this.mayNotGo(agent, run, look), stale = problem ? undefined : look.fresh.of(run);
-    return stale ? { problem: `${stale.what} This ${run.reply ? 'reply' : 'message'} can quote ${stale.quotes}.`, changed: stale.state } : { problem, changed: '' };
+    return stale ? { problem: `${stale.what} This ${run.reply ? 'reply' : 'message'} can quote ${stale.quotes}.`, changed: `${stale.state} ${this.toOf(agent)}` } : { problem, changed: '' };
   }
 
   /** A later reply can repeat a note name from an earlier record of changes, even when no note text went along. */
@@ -795,9 +807,9 @@ export class AgentRuns implements Agents {
     // Its words can repeat what went into it, so keeping a message out holds for all that came of it.
     const behind = this.behindProblem(run.id, look.replies);
     if (behind) return behind;
+    if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
     const unshared = this.quotesMemory(agent, run);
     if (unshared) return unshared;
-    if (!run.from || !run.notes) return 'there is no record of the notes and folders behind it.';
     const closed = run.from.find(folder => !this.reads(agent, folder, look.folders));
     if (closed) return `the teammate may no longer read ${folderLabel(safePath(closed.path))}.`;
     const refusal = (why: string) => { if (vaultProblem(why)) look.blocked = why; return why; };

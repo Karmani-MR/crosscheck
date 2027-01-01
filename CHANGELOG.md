@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- After upgrading, teammate messages from earlier builds are no longer sent with new tasks or passed on, because they do not say what memory went with them.
 - Agents answer in words, beside the changes they make. A task without notes is a plain question and changes nothing.
 - An agent gets its latest messages with the next task, five at most, so you can answer a question it asked. You see each one first and can leave it out. A message stays out by itself once a note or folder behind it is gone or closed to the agent, or says something else than when it was sent, because the reply can quote words you removed. So does every later message that was given that one. The screen says why, and you can add such a message back for one task.
 - Right before Codex starts, Crosscheck checks once more that the agent, its folders and the notes are as they were when you pressed run. If not, nothing is sent.
