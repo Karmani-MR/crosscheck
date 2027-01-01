@@ -5,7 +5,7 @@ import { chooseParts, type Part } from './parts';
 import { cardOf, isBroadAboutMe, OTHER, whose, type Card, type Whose } from './broad';
 import { originOf } from './origin';
 import { hideKeys, unseen, warnings, type Detail, type Warnings } from './private';
-import { WordIndex } from './word-index';
+import { SplitIndex } from './word-index';
 import { asked, stopped, words } from './words';
 
 export type { Bounds, Question } from './gate';
@@ -128,7 +128,7 @@ function profileTopics(ask: Ask) {
 }
 
 const reasons = (path: string, text: string) => { const { details: personal, ...password } = warnings(path, text); return { personal, ...password }; };
-interface Read { name: string; text: string; hidden: number }
+interface Read { name: string; text: string; hidden: number; chat?: true }
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.md$/i, '');
 
 /** How long Obsidian's list may be behind the disk before that is a question, how often a search starts again, and the time between two looks. */
@@ -140,7 +140,7 @@ const PATIENCE = 2000, SEARCHES = 30, moment = () => new Promise<void>(done => s
 const LIMIT = 5000, TRIES = 5, LATE = new Error('This note took too long.');
 
 export class Finder {
-  private index = new WordIndex();
+  private index = new SplitIndex();
   private cards = new Map<string, Card>();
   private gate?: Gate;
   /** The last one, also while the finder is off, and what it was made from. */
@@ -346,7 +346,8 @@ export class Finder {
     if (!this.safe()) return;
     const run = this.run, read = await this.look(path, only);
     if (typeof read === 'string' || !this.safe() || run !== this.run) return;
-    return { ...read, print: digest(read.text), unseen: unseen(read.name + read.text), ...reasons(path, read.text) };
+    const { name, text, hidden } = read;
+    return { name, text, hidden, print: digest(text), unseen: unseen(name + text), ...reasons(path, text) };
   }
 
   /** Whether notes may be given out now. For the moment right before something is sent, with nothing awaited in between. */
@@ -457,7 +458,7 @@ export class Finder {
 
   private forget() {
     this.run++;
-    this.index = new WordIndex();
+    this.index = new SplitIndex();
     this.cards.clear();
     this.waiting.clear();
     this.late.clear();
@@ -496,7 +497,7 @@ export class Finder {
       if (run === this.run) {
         const late = read === 'late' ? (this.late.get(path) ?? 0) + 1 : 0;
         if (late) this.late.set(path, late); else this.late.delete(path);
-        if (typeof read !== 'string') { this.index.put(path, read.name, read.text); this.cards.set(path, cardOf(path, read.text)); }
+        if (typeof read !== 'string') { this.index.put(path, read.name, read.text, read.chat); this.cards.set(path, cardOf(path, read.text)); }
         else { this.unlist(path); if (late && late < TRIES) this.waiting.add(path); }
         this.reading = undefined;
         this.holding.clear();
@@ -518,7 +519,7 @@ export class Finder {
       // Judged again by the text itself, in case the shelf looked at something else.
       if (text === null || !may(opening(text))) return (kind as Kind) === 'unreadable' ? 'unreadable' : 'excluded';
       const name = hideKeys(nameOf(path)), body = hideKeys(text);
-      return { name: name.text, text: body.text, hidden: name.keys + body.keys };
+      return { name: name.text, text: body.text, hidden: name.keys + body.keys, ...((kind as Kind) === 'chat' && { chat: true as const }) };
     } catch (error) { return error === LATE ? 'late' : 'unreadable'; }
   }
 
@@ -613,18 +614,26 @@ export class Finder {
         }
       }
     } else {
+      const all = await this.candidates(ask, terms, may, gate);
+      const own = all.filter(one => !this.index.chats.has(one.path)), chats = all.filter(one => this.index.chats.has(one.path));
       let taken = 0;
-      for (const { path, from, reason, terms: found } of await this.candidates(ask, terms, may, gate)) {
-        if (run !== this.run || taken >= LIMITS.suggested || notes.length >= LIMITS.notes) break;
-        // The note may have changed since it was indexed. Then its reason may no longer hold.
-        const holds = ({ name, text }: Read) => {
-          if (from !== 'words' && from !== 'self') return true;
-          if (from === 'self' && (!whose(cardOf(path, text), ask.me)?.mine || originOf(text) !== 'unknown')) return false;
-          const now = asked(from === 'self' ? text : `${name}\n${text}`);
-          return found.some(term => now.has(term));
-        };
-        if (await take(path, from, reason, undefined, holds)) taken++;
-      }
+      const fill = async (list: typeof all, most: number) => {
+        while (list.length && run === this.run && taken < most && notes.length < LIMITS.notes) {
+          const { path, from, reason, terms: found } = list.shift()!;
+          // The note may have changed since it was indexed. Then its reason may no longer hold.
+          const holds = ({ name, text }: Read) => {
+            if (from !== 'words' && from !== 'self') return true;
+            if (from === 'self' && (!whose(cardOf(path, text), ask.me)?.mine || originOf(text) !== 'unknown')) return false;
+            const now = asked(from === 'self' ? text : `${name}\n${text}`);
+            return found.some(term => now.has(term));
+          };
+          if (await take(path, from, reason, undefined, holds)) taken++;
+        }
+      };
+      // Notes first. Saved chats get the places they leave, and one place in any case, so chats never push out more than that.
+      await fill(own, LIMITS.suggested - (chats.length ? 1 : 0));
+      await fill(chats, LIMITS.suggested);
+      await fill(own, LIMITS.suggested);
     }
     // What may be used changed in the meantime, so nothing from before counts.
     if (run !== this.run || !this.onDisk() || run !== this.run) return again();
@@ -643,6 +652,8 @@ export class Finder {
     // A folder of other people's resumes must not fill the list.
     out.sort((a, b) => a.rank - b.rank || (a.path < b.path ? -1 : 1));
     out.splice(out.filter(one => one.rank < 2).length + OTHERS);
+    // Notes before saved chats, so that chats only get the places notes leave.
+    out.sort((a, b) => Number(this.index.chats.has(a.path)) - Number(this.index.chats.has(b.path)));
     if (out.length >= LIMITS.suggested) return out.slice(0, LIMITS.suggested * 2);
     // Only links from notes that may be used themselves.
     const from = new Map<string, string[]>();
@@ -677,23 +688,39 @@ export class Finder {
       if (name.length && (linked.has(title) || (name.length > 1 && !name.every(stopped) && spoken.includes(` ${title} `)))) add(path, 2, 'named', 'named in your question');
     }
 
-    const near = await this.linked(ask, usable, gate), matches = this.index.search(terms.keys(), may), best = matches[0]?.score ?? 1;
+    const near = await this.linked(ask, usable, gate);
     // A second topic may live only in memory. A clear personal question can
     // still match the user's own profile on its first topic. Leave ordinary
     // notes on the usual thresholds; recheck ownership and text in holds.
     const topics = profileTopics(ask);
-    for (const match of matches) {
-      const link = near.get(match.path);
-      if (match.share < WEAK_SHARE || (((match.passing && match.share < 1) || match.score < best * WEAK_SCORE) && !link)) {
-        const card = topics.size && !found.has(match.path) && this.cards.get(match.path);
-        if (card && whose(card, ask.me)?.mine) {
-          const matched = match.terms.filter(term => topics.has(term));
-          if (matched.length) add(match.path, match.score / best, 'self', `your profile mentions ${matched.map(term => terms.get(term)).join(', ')}`, matched);
+    const run = this.run;
+    // Notes and saved chats each have their own best match, so a chat that repeats the question cannot set the bar for notes.
+    for (const index of [this.index.notes, this.index.chats]) {
+      const matches = index.search(terms.keys(), may);
+      let best = matches[0]?.score ?? 1;
+      // If the bar would leave something out, it has to come from a file that may be used now: properties can be newer than
+      // the index. Otherwise nothing is read for it.
+      if (matches.some(match => match.score < best * WEAK_SCORE)) {
+        best = 1;
+        for (const match of matches) {
+          const fits = this.fits(await this.kind(match.path), gate);
+          if (run !== this.run) return [];
+          if (fits) { best = match.score; break; }
         }
-        continue;
       }
-      add(match.path, match.score / best * Math.min(1, match.share + 0.3), 'words', `mentions ${match.terms.map(term => terms.get(term)).join(', ')}`, match.terms);
-      if (link && link.score === STEP) add(match.path, STEP, 'words', link.reason);
+      for (const match of matches) {
+        const link = near.get(match.path);
+        if (match.share < WEAK_SHARE || (((match.passing && match.share < 1) || match.score < best * WEAK_SCORE) && !link)) {
+          const card = topics.size && !found.has(match.path) && this.cards.get(match.path);
+          if (card && whose(card, ask.me)?.mine) {
+            const matched = match.terms.filter(term => topics.has(term));
+            if (matched.length) add(match.path, match.score / best, 'self', `your profile mentions ${matched.map(term => terms.get(term)).join(', ')}`, matched);
+          }
+          continue;
+        }
+        add(match.path, match.score / best * Math.min(1, match.share + 0.3), 'words', `mentions ${match.terms.map(term => terms.get(term)).join(', ')}`, match.terms);
+        if (link && link.score === STEP) add(match.path, STEP, 'words', link.reason);
+      }
     }
     for (const [path, { score, reason }] of near) if (score > STEP) add(path, score, 'linked', reason);
     return [...found.values()].sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : 1)).map(({ reasons, ...rest }) => ({ ...rest, reason: reasons.join(', ') }));
