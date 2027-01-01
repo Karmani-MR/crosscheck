@@ -60,6 +60,10 @@ function action(input: unknown): OrganizationAction {
   return row as OrganizationAction;
 }
 
+/** Undo of a tag or link leaves a new file at the note's name. Older receipts may still find the note by this. */
+const successors = new Map<string, string>();
+const latest = (file: string) => { for (let next = successors.get(file); next; next = successors.get(file)) file = next; return file; };
+
 /** One coordinator per chat. IDs and local receipts die with the session. */
 export class Organization {
   private notes = new Map<string, Location & { identity: string }>();
@@ -181,7 +185,7 @@ export class Organization {
   private untouched(plan: Plan): Plan {
     try {
       const { source } = plan, stamp = this.guard.noteStamp(source.dir, source.name);
-      if (!stamp || fileOf(stamp) !== fileOf(source.image.stamp)) return plan;
+      if (!stamp || fileOf(stamp) !== latest(fileOf(source.image.stamp))) return plan;
       // The same gate as every other reading: nothing is read that may no longer be.
       const now = this.read(source, 'edit', stamp);
       if (now.image.text === plan.view.before) return { ...plan, source: now };
@@ -249,6 +253,7 @@ export class Organization {
       check(started && !stamp, uncertain);
       stamp = this.guard.noteStamp(destination.dir, destination.name);
       check(stamp && fileOf(stamp) === (made ?? fileOf(source.image.stamp)), uncertain);
+      if (made && made !== fileOf(source.image.stamp)) successors.set(fileOf(source.image.stamp), made);
     };
     let written: Note;
     try {

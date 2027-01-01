@@ -147,7 +147,11 @@ export class OrganizeModal extends Modal {
 
   private record(parent: HTMLElement, done: OrganizeDone) {
     const { view } = done, row = parent.createDiv({ cls: 'crosscheck-organize-row' });
-    const words = row.createSpan({ text: `${DONE[view.kind]} ${view.from}${view.from === view.to ? '' : ` → ${view.to}`}`, attr: { role: 'status' } });
+    const folder = view.from.includes('/') ? `the folder ${view.from.slice(0, view.from.lastIndexOf('/'))}` : 'the top folder of the vault';
+    const words = row.createSpan({ text: done.said ?? `${DONE[view.kind]} ${view.from}${view.from === view.to ? '' : ` → ${view.to}`}`, attr: { role: 'status' } });
+    if (done.said !== undefined) return;
+    // Said before the press: Undo of a tag or link leaves a second full copy of the note on the disk.
+    const warning = view.from === view.to ? parent.createDiv({ cls: 'crosscheck-faint', attr: { 'data-cc': 'organize-copy' }, text: `Undo keeps a full copy of the note as it is now. It goes outside the vault, to Crosscheck's private folder on this computer: ${done.copies}\nIf it can't be moved there (for example from another disk), it stays as a hidden file in ${folder}. Crosscheck never deletes it: it stays until you delete it.` }) : undefined;
     const undo = button(row, { text: 'Undo', once: true, run: async () => {
       undo.disabled = true;
       // Left out since it was listed, or not checkable now: it is not named or read, and Undo waits.
@@ -157,11 +161,14 @@ export class OrganizeModal extends Modal {
         return;
       }
       const result = await done.undo();
-      words.setText(!result.ok ? result.message : `Undone: ${view.to} is as it was before.${result.value ? ` A copy of the note from just before Undo is kept as the hidden file ${result.value} next to it.` : ''}`);
+      words.setText(!result.ok ? result.message : `Undone: ${view.to} is as it was before.${result.value ? ` A full copy of the note from just before Undo is ${result.value.outside ? `kept outside the vault: ${result.value.at}` : `the hidden file ${result.value.at} in ${folder}`}\nIt stays until you delete it. It is listed here until Obsidian is closed.` : ''}`);
       // Nothing was written, so the button stays. After a moment, so that a second click lands on nothing.
       if (!result.ok && result.again) { window.setTimeout(() => { undo.disabled = false; }, AGAIN); return; }
       undo.remove();
-      history.set(this.app, (history.get(this.app) ?? []).filter(it => it !== done));
+      warning?.remove();
+      // A hidden file was left, or may have been: that stays listed, so that it can be found.
+      if (!result.ok || result.value) done.said = words.textContent ?? '';
+      else history.set(this.app, (history.get(this.app) ?? []).filter(it => it !== done));
     } });
     undo.dataset.cc = 'organize-undo';
     undo.disabled = true;

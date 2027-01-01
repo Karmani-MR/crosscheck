@@ -1,12 +1,13 @@
 // The Obsidian side of organizing notes: which notes may be changed, and the one write or rename.
 // Everything is local. No name, preview or result from here goes to an AI or a service.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { getLinkpath, parseYaml, TextFileView, TFolder, type App, type FileSystemAdapter } from 'obsidian';
 import { check, Guard, protectedKey, visibleFold } from '../agent-files/guard';
-import { Organization, type OrganizationHost, type OrganizationPreview, type OrganizationReceipt } from '../agent-files/organize';
+import { Kept, Organization, type OrganizationHost, type OrganizationPreview, type OrganizationReceipt } from '../agent-files/organize';
 import { templateFolders } from '../agent-files/obsidian';
-import { moveNote, replaceNote } from '../agent-files/safe-write';
+import { moveNote, replaceNote, restoreNotes } from '../agent-files/safe-write';
+import { privateFolder, privatePath } from './agent-log';
 import { sharedFinder, sharedNotes } from './shared-notes';
 import type { OrganizeDone, Organizing, OrganizeProposal, Result, Settings } from './store';
 
@@ -14,7 +15,20 @@ const NOT_READY = "Crosscheck can't check your exclusions yet, so it changes no 
 const FAILED = 'That did not work, and nothing more is done. Check the note before you try again.';
 const UNSURE = "Crosscheck can't check your exclusions right now, so nothing was changed. Look at Crosscheck's note settings, then try again.";
 /** Only Crosscheck's own sentences are shown: a disk error can hold a full path. */
-const why = (error: unknown) => error instanceof Error && !(error as { code?: unknown }).code && !/[\\/]/.test(error.message) ? error.message : FAILED;
+// `Kept` words are all our own, and may say where a copy is.
+const why = (error: unknown) => error instanceof Kept || error instanceof Error && !(error as { code?: unknown }).code && !/[\\/]/.test(error.message) ? error.message : FAILED;
+
+const COPIES = 'undo-copies';
+
+/** Gives back notes an interrupted Undo left without their name. Returns what to tell the user. */
+export function recoverOrganizing(app: App): string[] {
+  const adapter = app.vault.adapter as FileSystemAdapter;
+  if (typeof adapter.getBasePath !== 'function') return [];
+  const root = adapter.getBasePath(), folder = privateFolder(root, false);
+  if (!folder) return [];
+  const { restored, failed } = restoreNotes(join(folder, COPIES), root);
+  return [...restored.map(name => `Crosscheck gave the note ${name} its name back after an Undo was interrupted. Check it: the tag or link is still on it.`), ...failed];
+}
 
 export function organizing(app: App, settings: () => Settings): Organizing {
   const adapter = app.vault.adapter as FileSystemAdapter;
@@ -49,7 +63,16 @@ export function organizing(app: App, settings: () => Settings): Organizing {
     return open;
   };
   /** The copy the last write kept, which only an Undo of a tag or link does. */
-  let copied: string | undefined;
+  let copied: { at: string; outside: boolean } | undefined;
+  /** Outside the vault, so that it is not synced with it. Empty if there is no such place, then the copy stays beside the note. */
+  const keepIn = () => {
+    try {
+      const folder = join(privateFolder(root()), COPIES);
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      const real = realpathSync.native(folder);
+      return real.startsWith(realpathSync.native(root()) + sep) ? '' : real;
+    } catch { return ''; }
+  };
   const host: OrganizationHost = {
     revision: () => JSON.stringify([root(), kept()]),
     allowed: may,
@@ -60,8 +83,9 @@ export function organizing(app: App, settings: () => Settings): Organizing {
     async process(path, compare, committed) {
       check(may(path, 'edit'), UNSURE);
       const full = join(root(), path), current = readFileSync(full, 'utf8');
-      copied = replaceNote(full, current, compare(current), sure);
-      committed();
+      const undone = replaceNote(full, current, compare(current), sure, undefined, keepIn);
+      copied = undone && { at: undone.copy, outside: undone.outside };
+      committed(undone?.made);
     },
     // A hard link refuses a name that is taken, which a plain rename would replace. Links in other notes are not rewritten.
     async renameExclusive(from, to, verify, committed) {
@@ -127,7 +151,7 @@ export function organizing(app: App, settings: () => Settings): Organizing {
           async approve(shown: OrganizationPreview): Promise<Result<OrganizeDone>> {
             let receipt: OrganizationReceipt;
             try { receipt = await organization.approve(shown); } catch (error) { return { ok: false, message: why(error) }; }
-            return { ok: true, value: { view: receipt.change, shows: () => sure() && nameable(view.from) && nameable(view.to), async undo(): Promise<Result<string | undefined> & { again?: boolean }> {
+            return { ok: true, value: { view: receipt.change, copies: join(privatePath(root()), COPIES), shows: () => sure() && nameable(view.from) && nameable(view.to), async undo(): Promise<Result<typeof copied> & { again?: boolean }> {
               try { copied = undefined; await organization.undo(receipt); return { ok: true, value: copied }; } catch (error) { return { ok: false, message: why(error), again: organization.canUndo(receipt) }; }
             } } };
           },

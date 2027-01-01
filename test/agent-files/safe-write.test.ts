@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { Guard } from '../../src/agent-files/guard';
 import { Organization, type OrganizationHost } from '../../src/agent-files/organize';
-import { moveNote, replaceNote, type Disk } from '../../src/agent-files/safe-write';
+import { clone, moveNote, replaceNote, restoreNotes, type Disk } from '../../src/agent-files/safe-write';
 
 const fail = (code: string) => () => { throw Object.assign(new Error(`${code}: /a/private/path`), { code }); };
 const TEXT = '# Kayaks\nA blue one.\n';
@@ -18,29 +18,33 @@ function demo() {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'safe-')));
   const at = (p: string) => join(root, p), read = (p: string) => readFileSync(at(p), 'utf8');
   mkdirSync(at('Shop'));
+  const away = realpathSync.native(mkdtempSync(join(tmpdir(), 'kept-')));
   writeFileSync(at('Shop/Sample.md'), TEXT);
   writeFileSync(at('Shop/Tours.md'), 'Trips\n');
-  const fs: { -readonly [K in keyof Disk]: Disk[K] } = { ...disk };
+  const fs: { -readonly [K in keyof Disk]: Disk[K] } = { ...disk, clone };
   const host: OrganizationHost = {
     revision: () => 'one', allowed: () => true, busy: () => false, resolves: () => 'Shop/Tours.md', parseYaml: () => ({}),
-    async process(path, compare, committed) { const current = read(path); replaceNote(at(path), current, compare(current), () => true, fs); committed(); },
+    async process(path, compare, committed) { const current = read(path); committed(replaceNote(at(path), current, compare(current), () => true, fs, () => away)?.made); },
     async renameExclusive(from, to, verify, committed) { verify(); moveNote(at(from), at(to), fs); committed(); },
   };
   const guard = new Guard(root, () => []);
   const org = new Organization(guard, host, ['Shop/Sample.md', 'Shop/Tours.md'], []);
   const [note, other] = org.choices().notes.map(n => n.id);
-  return { org, guard, fs, at, read, host, names: () => readdirSync(at('Shop')).sort(),
+  return { org, guard, fs, at, read, host, away, names: () => readdirSync(at('Shop')).sort(),
     tag: { kind: 'tag', note, tag: 'summer' }, link: { kind: 'link', note, target: other }, rename: { kind: 'rename', note, name: 'Boats.md' } };
 }
 const AS_BEFORE = ['Sample.md', 'Tours.md'];
-const copies = (d: { names(): string[]; read(p: string): string }) => d.names().filter(n => n.startsWith('.crosscheck-recovery-')).map(n => d.read(`Shop/${n}`));
-const notes = (d: { names(): string[] }) => d.names().filter(n => !n.startsWith('.crosscheck-recovery-'));
+/** What Undo kept outside the vault, and any copy left beside the note. */
+const kept = (folder: string) => readdirSync(folder).filter(n => !n.endsWith('.pending'));
+const copies = (d: { away: string; names(): string[]; read(p: string): string }) => [
+  ...kept(d.away).map(n => readFileSync(join(d.away, n), 'utf8')),
+  ...d.names().filter(n => n.startsWith('.crosscheck-recovery-')).map(n => d.read(`Shop/${n}`))];
 
 for (const step of ['openSync', 'writeFileSync', 'fsyncSync', 'writeSync'] as const) {
   for (const kind of ['tag', 'link'] as const) {
     test(`a full disk at ${step} leaves the note whole for a ${kind}, and for its Undo`, async () => {
       const d = demo(), real = d.fs[step];
-      // Undo cuts the added end off, so it writes no new bytes into the note.
+      // Undo writes no new bytes: it cuts a copy.
       const undoFails = step !== 'writeSync';
       d.fs[step] = fail('ENOSPC') as never;
       await assert.rejects(d.org.approve(d.org.preview(d[kind])), { message: 'The disk is full, so nothing was changed.' });
@@ -62,8 +66,8 @@ for (const step of ['openSync', 'writeFileSync', 'fsyncSync', 'writeSync'] as co
       await wait(850);
       await d.org.undo(receipt);
       assert.equal(d.read('Shop/Sample.md'), TEXT);
-      assert.deepEqual(notes(d), AS_BEFORE);
-      assert.deepEqual(copies(d), [view.after], 'Undo keeps what it cut from');
+      assert.deepEqual(d.names(), AS_BEFORE, 'no new file in the vault');
+      assert.deepEqual(copies(d), [view.after], 'Undo keeps the note from before it');
     });
   }
 }
@@ -83,9 +87,9 @@ function save(d: ReturnType<typeof demo>, path: string, how: string) {
   else { writeFileSync(d.at('Shop/Other.md'), NEWER); renameSync(d.at('Shop/Other.md'), path); }
 }
 /** Whether some file, hidden ones too, holds this. */
-const holds = (d: ReturnType<typeof demo>, text: string) => d.names().some(n => d.read(`Shop/${n}`) === text);
+const holds = (d: ReturnType<typeof demo>, text: string) => d.names().some(n => d.read(`Shop/${n}`) === text) || readdirSync(d.away).some(n => readFileSync(join(d.away, n), 'utf8') === text);
 /** Every call the write makes to these, so that a save can be put right before or right after each one. */
-const STEPS = ['openSync', 'fsyncSync', 'linkSync', 'renameSync', 'readFileSync', 'lstatSync', 'fstatSync', 'writeSync', 'ftruncateSync', 'closeSync', 'unlinkSync'] as const;
+const STEPS = ['openSync', 'fsyncSync', 'linkSync', 'renameSync', 'readFileSync', 'lstatSync', 'fstatSync', 'writeSync', 'ftruncateSync', 'closeSync', 'unlinkSync', 'clone'] as const;
 
 for (const op of ['tag', 'link', 'rename'] as const) {
   for (const how of ['in place', 'as a new file']) {
@@ -154,24 +158,64 @@ for (const how of ['in place', 'as a new file']) {
   });
 }
 
-test('a tag, a link and their Undo keep the same file, with its creation date, mode and attributes', async () => {
+test('a tag or link keeps the same file; Undo keeps that file aside, and on a Mac the date and attributes stay on the note', async () => {
   for (const op of ['tag', 'link'] as const) {
     const d = demo(), path = d.at('Shop/Sample.md'), mac = process.platform === 'darwin';
     chmodSync(path, 0o640);
     if (mac) execFileSync('xattr', ['-w', 'com.example.mark', 'kept', path]);
     const was = statSync(path, { bigint: true });
-    const same = () => {
-      const now = statSync(path, { bigint: true });
-      assert.deepEqual([now.ino, now.birthtimeNs, now.mode], [was.ino, was.birthtimeNs, was.mode]);
-      if (mac) assert.equal(execFileSync('xattr', ['-p', 'com.example.mark', path], { encoding: 'utf8' }).trim(), 'kept');
-    };
+    const marked = (at: string) => { if (mac) assert.equal(execFileSync('xattr', ['-p', 'com.example.mark', at], { encoding: 'utf8' }).trim(), 'kept'); };
     await wait(30);
-    const receipt = await d.org.approve(d.org.preview(d[op]));
-    same();
+    const view = d.org.preview(d[op]), receipt = await d.org.approve(view);
+    const added = statSync(path, { bigint: true });
+    assert.deepEqual([added.ino, added.birthtimeNs, added.mode], [was.ino, was.birthtimeNs, was.mode]);
+    marked(path);
     await wait(850);
     await d.org.undo(receipt);
-    same();
+    const now = statSync(path, { bigint: true }), kept = join(d.away, readdirSync(d.away)[0]!);
+    assert.equal(statSync(kept, { bigint: true }).ino, was.ino, 'the file itself was not cut');
+    assert.equal(now.mode, was.mode);
+    if (mac) assert.equal(now.birthtimeNs, was.birthtimeNs);
+    marked(path);
     assert.equal(d.read('Shop/Sample.md'), TEXT);
+    assert.equal(readFileSync(kept, 'utf8'), view.after);
+    assert.deepEqual(d.names(), AS_BEFORE, 'no new file in the vault');
+  }
+});
+
+test('an earlier Undo still works after a later one replaced the file', async () => {
+  const d = demo(), tag = await d.org.approve(d.org.preview(d.tag));
+  await wait(850);
+  const link = await d.org.approve(d.org.preview(d.link));
+  await wait(850);
+  await d.org.undo(link);
+  await wait(850);
+  await d.org.undo(tag).catch(() => {});
+  await wait(850);
+  if (d.org.canUndo(tag)) await d.org.undo(tag);
+  assert.equal(d.read('Shop/Sample.md'), TEXT);
+});
+
+test('a name that can\u2019t be given with a link because the disk fails is given back by rename, or the note is said to be missing', async () => {
+  for (const lost of [false, true]) {
+    const d = demo(), view = d.org.preview(d.tag), receipt = await d.org.approve(view), link = d.fs.linkSync, rename = d.fs.renameSync, path = d.at('Shop/Sample.md');
+    d.fs.linkSync = ((a: string, b: string) => { if (b === path) fail('ENOSPC')(); link(a, b); }) as never;
+    if (lost) d.fs.renameSync = ((a: string, b: string) => { if (b === path) fail('ENOSPC')(); rename(a, b); }) as never;
+    await wait(850);
+    await assert.rejects(d.org.undo(receipt), (error: Error) => {
+      assert.doesNotMatch(error.message, /save arrived/);
+      if (!lost) assert.match(error.message, /disk is full/);
+      else { assert.match(error.message, /missing from its name: there is no file called Sample\.md/); assert.ok(error.message.includes(join(d.away, kept(d.away)[0]!)), 'names the file'); }
+      return true;
+    });
+    if (lost) {
+      assert.deepEqual(copies(d), [view.after]);
+      // The record stayed, so the next start gives the name back.
+      assert.deepEqual(restoreNotes(d.away, d.guard.root), { restored: ['Sample.md'], failed: [] });
+      assert.equal(d.read('Shop/Sample.md'), view.after);
+      assert.deepEqual(readdirSync(d.away), []);
+    }
+    else { assert.equal(d.read('Shop/Sample.md'), view.after); assert.deepEqual(d.names(), AS_BEFORE); assert.deepEqual(readdirSync(d.away), []); }
   }
 });
 
@@ -211,18 +255,19 @@ test('an addition that can\u2019t be synced is not taken off again, also over a 
   }
 });
 
-test('an Undo that can\u2019t be synced keeps the copy from before it and does not say it worked', async () => {
+test('an Undo whose cut copy can\u2019t be synced leaves the note as it was', async () => {
   const d = demo(), view = d.org.preview(d.tag), receipt = await d.org.approve(view);
   const cut = d.fs.ftruncateSync, sync = d.fs.fsyncSync;
   let done = false;
   d.fs.ftruncateSync = ((...a: Parameters<typeof cut>) => { done = true; return cut(...a); }) as never;
   d.fs.fsyncSync = ((fd: number) => { if (done) fail('ENOSPC')(); sync(fd); }) as never;
   await wait(850);
-  await assert.rejects(d.org.undo(receipt), /Undo could not be finished or checked.*before Undo is the hidden file/);
-  assert.deepEqual(copies(d), [view.after]);
+  await assert.rejects(d.org.undo(receipt), /disk is full/);
+  assert.equal(d.read('Shop/Sample.md'), view.after);
+  assert.deepEqual(d.names(), AS_BEFORE);
 });
 
-test('a save to the note\u2019s name right before Undo\u2019s cut is not cut', async () => {
+test('a save to the note\u2019s name during Undo is not touched', async () => {
   for (const how of ['in place', 'as a new file']) {
     const d = demo(), view = d.org.preview(d.tag), receipt = await d.org.approve(view), cut = d.fs.ftruncateSync;
     const newer = view.after + 'Typed since\n';
@@ -232,22 +277,25 @@ test('a save to the note\u2019s name right before Undo\u2019s cut is not cut', a
       return cut(...a);
     }) as never;
     await wait(850);
-    await assert.rejects(d.org.undo(receipt), /save arrived during the change.*hidden file \.crosscheck-undo-/);
+    await assert.rejects(d.org.undo(receipt), /save arrived during the change.*earlier file is kept as the file .*Sample\.md/);
     assert.equal(d.read('Shop/Sample.md'), newer);
     assert.deepEqual(copies(d), [view.after]);
   }
 });
 
-test('a program that already had the file open can still write before the cut, and the copy has what was there', async () => {
-  const d = demo(), view = d.org.preview(d.tag), receipt = await d.org.approve(view), cut = d.fs.ftruncateSync;
-  const open = disk.openSync(d.at('Shop/Sample.md'), 'r+');
-  // The stated limit: what that write added in the window is not in the copy.
-  d.fs.ftruncateSync = ((...a: Parameters<typeof cut>) => { disk.writeSync(open, NEWER.repeat(20), 0); return cut(...a); }) as never;
-  await wait(850);
-  await assert.rejects(d.org.undo(receipt), /saved again during the change.*hidden file/);
-  disk.closeSync(open);
-  assert.deepEqual(copies(d), [view.after]);
-  assert.ok(d.names().includes('Sample.md'), 'the note has its name back');
+test('what a program that already had the file open writes during or after Undo is never lost', async () => {
+  for (const when of ['before the cut', 'after the name is given', 'after Undo']) {
+    const d = demo(), view = d.org.preview(d.tag), receipt = await d.org.approve(view), cut = d.fs.ftruncateSync, link = d.fs.linkSync, path = d.at('Shop/Sample.md');
+    const open = disk.openSync(path, 'a'), late = () => disk.writeSync(open, 'Late words\n');
+    if (when === 'before the cut') d.fs.ftruncateSync = ((...a: Parameters<typeof cut>) => { late(); return cut(...a); }) as never;
+    if (when === 'after the name is given') d.fs.linkSync = ((a: string, b: string) => { link(a, b); if (b === path) late(); }) as never;
+    await wait(850);
+    const ok = await d.org.undo(receipt).then(() => true, () => false);
+    if (when === 'after Undo') late();
+    disk.closeSync(open);
+    assert.equal(ok, when === 'after Undo', when);
+    assert.ok(holds(d, view.after + 'Late words\n'), when);
+  }
 });
 
 test('an Undo on a disk without hard links changes nothing, and one that fails after the note is out of the way puts it back', async () => {
@@ -376,4 +424,47 @@ test('a file saved at the old name while it is renamed is never removed', async 
   await assert.rejects(d.org.approve(d.org.preview(d.rename)), /also a file named Boats\.md/);
   assert.equal(d.read('Shop/Sample.md'), 'Newer\n');
   assert.equal(d.read('Shop/Boats.md'), TEXT);
+});
+
+test('if the file can\u2019t be moved out of the vault, it stays beside the note under a hidden name', async () => {
+  const d = demo(), view = d.org.preview(d.tag), receipt = await d.org.approve(view), rename = d.fs.renameSync;
+  d.fs.renameSync = ((a: string, b: string) => { if (b.startsWith(d.away)) fail('EXDEV')(); rename(a, b); }) as never;
+  await wait(850);
+  await d.org.undo(receipt);
+  assert.equal(d.read('Shop/Sample.md'), TEXT);
+  assert.deepEqual(readdirSync(d.away), []);
+  assert.deepEqual(copies(d), [view.after]);
+  assert.equal(d.names().length, 3);
+});
+
+for (const when of ['before the trimmed copy has the name', 'before the copy is made'] as const) {
+  test(`a crash during Undo ${when} is put right at the next start`, async () => {
+    const d = demo(), view = d.org.preview(d.tag);
+    await d.org.approve(view);
+    const note = d.at('Shop/Sample.md'), script = `
+      const disk = require('node:fs');
+      const { clone, replaceNote } = require(${JSON.stringify(join(process.cwd(), 'src/agent-files/safe-write.ts'))});
+      const die = () => process.kill(process.pid, 'SIGKILL');
+      const fs = { ...disk, clone, linkSync: (a, b) => { if (b === ${JSON.stringify(note)}) die(); disk.linkSync(a, b); } };
+      if (${when === 'before the copy is made'}) fs.clone = die;
+      replaceNote(${JSON.stringify(note)}, ${JSON.stringify(view.after)}, ${JSON.stringify(TEXT)}, () => true, fs, () => ${JSON.stringify(d.away)});`;
+    assert.throws(() => execFileSync(process.execPath, ['--import', 'tsx', '-e', script], { stdio: 'ignore' }), (e: { signal?: string }) => e.signal === 'SIGKILL');
+    assert.equal(d.names().includes('Sample.md'), false);
+    assert.deepEqual(restoreNotes(d.away, d.guard.root), { restored: ['Sample.md'], failed: [] });
+    assert.equal(d.read('Shop/Sample.md'), view.after);
+    assert.deepEqual(d.names(), AS_BEFORE);
+    assert.deepEqual(readdirSync(d.away), []);
+  });
+}
+
+test('the start never puts a note over a file that has its name, and leaves other places alone', () => {
+  const d = demo(), kept = join(d.away, 'old Sample.md');
+  writeFileSync(kept, 'older\n');
+  writeFileSync(join(d.away, 'a.pending'), JSON.stringify({ note: d.at('Shop/Sample.md'), copies: [kept], trimmed: '' }));
+  writeFileSync(join(d.away, 'b.pending'), JSON.stringify({ note: join(tmpdir(), 'elsewhere.md'), copies: [kept], trimmed: '' }));
+  writeFileSync(join(d.away, 'c.pending'), 'not a record');
+  assert.deepEqual(restoreNotes(d.away, d.guard.root), { restored: [], failed: [] });
+  assert.equal(d.read('Shop/Sample.md'), TEXT);
+  assert.equal(readFileSync(kept, 'utf8'), 'older\n');
+  assert.deepEqual(readdirSync(d.away).sort(), ['b.pending', 'c.pending', 'old Sample.md']);
 });

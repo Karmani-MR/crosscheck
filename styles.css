@@ -1206,6 +1206,7 @@
 .crosscheck-organize-row { display: flex; gap: var(--size-4-2); align-items: center; justify-content: space-between; margin-top: var(--size-4-2); overflow-wrap: anywhere; }
 .crosscheck-organize select, .crosscheck-web-search select { max-width: 100%; }
 .crosscheck-organize-added, .crosscheck-web-text { max-height: none; }
+.crosscheck-organize-row span, .crosscheck-organize [data-cc="organize-copy"] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .crosscheck-organize [data-cc="organize-links"] { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Pinned at the top, so that what appears below never moves a button out from under a press. */
 .modal.crosscheck-organize, .modal.crosscheck-web-search { align-self: flex-start; margin-top: 6vh; max-height: 88vh; overflow-y: auto; }

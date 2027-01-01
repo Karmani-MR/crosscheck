@@ -2,7 +2,8 @@
 // Stand-in AI, stand-in search service and made-up notes only. Nothing leaves this computer.
 // Run with: node test/obsidian/features.mjs [light]   (Linux and xvfb, see harness.mjs)
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { manifest, open, root, wait } from './harness.mjs';
@@ -67,11 +68,32 @@ try {
   assert.equal(await modal('organize-approve').isDisabled(), true);
 
   step('organize: Undo is its own press');
+  assert.match(await modal('organize-copy').innerText(), /Undo keeps a full copy .*outside the vault.*undo-copies.*until you delete it/s);
   await until('Undo is ready', () => modal('organize-undo').isEnabled());
   await modal('organize-undo').click();
   await until('undone', () => read('Shop/Kayaks.md') === NOTES['Shop/Kayaks.md']);
-  await until('it says where the copy is', async () => /from just before Undo is kept as the hidden file \.crosscheck-recovery-/.test(await page.locator('.modal').innerText()));
+  await until('it says where the copy is', async () => /from just before Undo is kept outside the vault: .*undo-copies.*Kayaks\.md/s.test(await page.locator('.modal').innerText()));
   await o.shot(`features-organize-undone-${light ? 'light' : 'dark'}`);
+
+  assert.deepEqual(readdirSync(path.join(o.vault, 'Shop')).filter(n => n.startsWith('.')), [], 'no new file in the vault');
+
+  step('organize: a link warns of the copy too, also after reopening, and both copies stay listed');
+  await wait(1200);
+  await ask('Shop/Kayaks.md', 'link', 'Shop/Tours.md');
+  await until('Approve is ready', () => modal('organize-approve').isEnabled());
+  await modal('organize-approve').click();
+  await until('linked', () => read('Shop/Kayaks.md').includes('[[Shop/Tours.md]]'));
+  await page.keyboard.press('Escape');
+  await page.locator('.modal').waitFor({ state: 'detached' });
+  await cc('organize').click();
+  assert.match(await modal('organize-copy').innerText(), /Undo keeps a full copy/);
+  await until('Undo is ready', () => modal('organize-undo').isEnabled());
+  await modal('organize-undo').click();
+  await until('undone', () => read('Shop/Kayaks.md') === NOTES['Shop/Kayaks.md']);
+  await page.keyboard.press('Escape');
+  await page.locator('.modal').waitFor({ state: 'detached' });
+  await cc('organize').click();
+  await until('both copies are listed', async () => (await page.locator('.modal').innerText()).match(/kept outside the vault: /g)?.length === 2);
 
   step('organize: changing a field takes the shown change away');
   await ask('Shop/Kayaks.md', 'rename', 'Boats');
@@ -286,6 +308,18 @@ try {
   await wait(1500);
   await cc('provider').selectOption('perplexity');
   await until('says why', async () => /Perplexity (gets no memories|.*memory)/.test(await cc('memory-line').innerText()));
+  step('organize: a note an interrupted Undo left without its name is back when the plugin starts');
+  const undoCopies = path.join(box, 'state/crosscheck', createHash('sha256').update(await page.evaluate(() => window.app.vault.adapter.getBasePath())).digest('hex').slice(0, 16), 'undo-copies');
+  const note = await page.evaluate(() => `${window.app.vault.adapter.getBasePath()}/Shop/Tours.md`), aside = path.join(undoCopies, 'aside Tours.md'), left = read('Shop/Tours.md');
+  await page.evaluate(id => window.app.plugins.disablePlugin(id), manifest.id);
+  mkdirSync(undoCopies, { recursive: true });
+  renameSync(note, aside);
+  writeFileSync(path.join(undoCopies, 'test.pending'), JSON.stringify({ note, copies: [aside], trimmed: '' }));
+  await page.evaluate(id => window.app.plugins.enablePlugin(id), manifest.id);
+  await until('the note is back', () => existsSync(path.join(o.vault, 'Shop/Tours.md')));
+  assert.equal(read('Shop/Tours.md'), left);
+  assert.deepEqual(readdirSync(undoCopies).filter(n => /pending|aside/.test(n)), []);
+  await until('it says so', async () => /gave the note Tours\.md its name back/.test(await page.locator('.notice-container').innerText().catch(() => '')));
   console.log('ok');
 } catch (error) {
   await o.shot('features-failed');
