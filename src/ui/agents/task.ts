@@ -478,7 +478,8 @@ export class TaskPane extends Pane {
 
   /** A press that ran nothing says so beside Run, and it stays: a notice is soon gone. What already says why is left. */
   private held() {
-    if (this.error.getText()) return;
+    // With the box empty there is nothing that did not run: a press right after a run must not read as if that one failed.
+    if (!this.draft.task.trim() || this.error.getText()) return;
     // On the teammate's own page nothing stands under Run, so a line there moves no button from under the pointer.
     if (!this.team) this.bar.after(this.error);
     this.error.setText('Nothing was run, because this had only just changed. Press Run again.');

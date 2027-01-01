@@ -166,6 +166,10 @@ try {
       await wait(900);
     }
     await warnsThenGoes(run(), team.locator('.crosscheck-composer-box .crosscheck-error').filter({ hasText: 'Nothing was run yet.' }), `Team box, ${JSON.stringify(text)}, round ${round}`);
+    // The box is empty now and Run is gone. A press that still reaches it must not read as if the run had not started.
+    assert.equal(await run().count(), 0, 'Run stays after the box emptied');
+    await team.locator('.crosscheck-composer-box [data-run]').first().dispatchEvent('crosscheck-held');
+    assert.doesNotMatch(await team.locator('.crosscheck-composer-box').first().textContent(), /had only just changed/);
   }
   await shot('stopped');
 
