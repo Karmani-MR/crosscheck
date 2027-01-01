@@ -311,7 +311,7 @@ try {
   }, [remover, name]);
   await act('approve');
   await out(quoting).waitFor();
-  assert.match(await out(quoting).innerText(), /The agent removed or replaced lines in Rentals\/Rates\.md\. This reply can quote them\./);
+  assert.match(await out(quoting).innerText(), /The teammate removed or replaced lines in Rentals\/Rates\.md\. This reply can quote them\./);
   assert.doesNotMatch(await preview.inputValue(), /731/);
   for (const dims of sizes) {
     await size(dims);

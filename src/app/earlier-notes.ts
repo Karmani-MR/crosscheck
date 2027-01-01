@@ -17,7 +17,7 @@ export const notShared = (path: string) => `${safePath(path)} is not shared with
  */
 export function noteProblem({ path, identity, hidden }: NoteBehind, now: NoteNow, reply: boolean, gone = ''): string {
   const quotes = reply ? ' Its reply can quote words from it.' : '';
-  return !now ? `${safePath(path)} ${gone || 'was moved or deleted, or the agent can no longer read it.'}${quotes}`
+  return !now ? `${safePath(path)} ${gone || 'was moved or deleted, or the teammate can no longer read it.'}${quotes}`
     : 'refused' in now || now.personal ? notShared(path)
     : now.identity !== identity ? `${safePath(path)} is not the same file as then.${quotes}`
     // Not only from none to one: a second key could be in the reply just as well.

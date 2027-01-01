@@ -40,7 +40,7 @@ const css = appCss() + readFileSync(path.join(root, 'styles.css'), 'utf8')
 const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--mute-audio'] });
 const errors = [];
 let page;
-async function fresh(width = 900, look = 'light', height = 2400, alone = false) {
+async function fresh(width = 900, look = 'light', height = 2800, alone = false) {
   await page?.close();
   page = await browser.newPage({ viewport: { width, height } });
   // Its clock can be moved on, so no check waits, and none depends on how busy the computer is.
@@ -48,6 +48,9 @@ async function fresh(width = 900, look = 'light', height = 2400, alone = false) 
   await page.route('**', route => route.abort());
   page.on('pageerror', e => errors.push(e.message));
   await page.setContent(`<!doctype html><html lang="en"><body class="theme-${look} mod-macos"></body></html>`);
+  await page.evaluate(() => new MutationObserver(() => {
+    for (const help of document.querySelectorAll('details[data-help]:not([data-opened])')) { help.dataset.opened = ''; help.open = true; }
+  }).observe(document.body, { childList: true, subtree: true }));
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: outputFiles[0].text });
   if (!alone) await page.evaluate(() => window.t.open());
@@ -66,8 +69,13 @@ const blocked = async () => {
   assert.equal(await page.evaluate(() => window.t.asked.length), before, 'nothing goes');
 };
 const field = (name, view = 0) => page.locator('.workspace-leaf').nth(view).locator(`.crosscheck-pane:visible [data-field="${name}"]`);
-const instructions = view => page.locator('.workspace-leaf').nth(view ?? 0).locator('.crosscheck-agent-form textarea');
-const make = view => page.evaluate(i => window.t.views[i].go({ kind: 'new', id: '' }), view ?? 0);
+const instructions = view => page.locator('.workspace-leaf').nth(view ?? 0).locator('.crosscheck-agent-form [data-field="instructions"]');
+// The drafting help starts closed. These checks are about what is in it: see agent-roles.mjs for the closed form.
+const make = view => page.evaluate(async i => {
+  window.t.views[i].go({ kind: 'new', id: '' });
+  await new Promise(done => setTimeout(done));
+  document.querySelectorAll('.workspace-leaf')[i]?.querySelector('[data-field="wish"]')?.focus();
+}, view ?? 0);
 const t = fn => page.evaluate(fn);
 const focused = () => page.evaluate(() => document.activeElement.dataset.field ?? document.activeElement.dataset.action ?? document.activeElement.className);
 const say = json => JSON.stringify({ name: 'Trip notes', job: 'Turn rough notes into a clear trip note.', instructions: '- List the date, the guide and the guests.\n- Never change a price or a name.\n- If something is missing, write "ask the shop".', note: 'I assumed one note for each trip.', ...json });
@@ -120,7 +128,7 @@ try {
   await check('Alone: an answer goes in only through the one function, with the words and nothing else', async () => {
     await bare();
     await ask(wish, say());
-    await has(/Filled in the name, the job and the instructions\. Check the form/);
+    await has(/Filled in the name, the role and the instructions\. Check the form/);
     assert.deepEqual(await b(() => window.bare.fills.map(Object.keys)), [['name', 'job', 'instructions']]);
     assert.deepEqual(await b(() => [window.bare.draft.model, window.bare.draft.folders, window.bare.draft.enabled]), ['kept', [], true]);
     await decide('Trips');
@@ -144,11 +152,11 @@ try {
     await has(/not in the form yet, because you were working there/);
     assert.equal(await b(() => window.bare.fills.length), 0);
     await b(() => { window.bare.inUse = false; window.bare.draft = { ...window.bare.draft, job: 'Mine' }; window.bare.talk.changed(); });
-    await has(/because the job changed since you asked/);
+    await has(/because the role changed since you asked/);
     assert.equal(await at('[data-action="place-draft"]').count(), 0);
     await press('keep-mine');
     assert.deepEqual(await b(() => window.bare.fills.map(Object.keys)), [['name', 'instructions']]);
-    await has(/You changed the job in the meantime, so that stayed/);
+    await has(/You changed the role in the meantime, so that stayed/);
   }, true);
 
   await check('Alone: saved or cancelled, nothing is kept. Closed, the words are, also those under way', async () => {
@@ -315,7 +323,7 @@ try {
   // Privacy's two probes: a marker at the end of what Crosscheck adds, far below the fold.
   const MARKER = 'ZZ-BOTTOM-MARKER';
   const probes = {
-    Job: () => at('.crosscheck-agent-form [data-field="job"]').fill('Keep the private plans in order. '.repeat(200) + MARKER),
+    Job: () => at('.crosscheck-form-top [data-field="job"]').fill('Keep the private plans in order. '.repeat(200) + MARKER),
     'the folder list': async () => {
       await page.evaluate(marker => { window.t.state.folders = [...Array.from({ length: 150 }, (_, i) => 'Private/Folder ' + String(i).padStart(3, '0')), marker]; }, MARKER);
       await field('folder-names').check();
@@ -400,7 +408,7 @@ try {
 
   // Changed where it stands, so that what is new has not scrolled past on the way.
   const set = (selector, value, event) => at(selector).evaluate((el, [value, event]) => { el.value = value; el.dispatchEvent(new Event(event, { bubbles: true })); }, [value, event]);
-  for (const [what, change] of [['the words', () => retype('Plan another trip')], ['the form', () => set('.crosscheck-agent-form [data-field="job"]', 'Sort the notes', 'input')], ['the AI', () => set('[data-field="draft-ai"]', 'claude', 'change')]]) await check(`A change to ${what} after the text was shown means it is shown again`, async () => {
+  for (const [what, change] of [['the words', () => retype('Plan another trip')], ['the form', () => set('.crosscheck-form-top [data-field="job"]', 'Sort the notes', 'input')], ['the AI', () => set('[data-field="draft-ai"]', 'claude', 'change')]]) await check(`A change to ${what} after the text was shown means it is shown again`, async () => {
     await start(300, 520);
     await below();
     await create().click();
@@ -451,15 +459,15 @@ try {
 
   await check('A good answer fills in the form below, and nothing else happens', async () => {
     await make();
-    assert.equal(await focused(), 'wish', 'saying it comes first');
-    assert.deepEqual(await page.evaluate(() => [...document.querySelector('.crosscheck-describe').parentElement.children].map(e => e.tagName + (e.className ? '.' + e.className : ''))), ['H1', 'DIV.crosscheck-describe', 'DIV.crosscheck-agent-form']);
+    assert.equal(await focused(), 'wish');
+    assert.deepEqual(await page.evaluate(() => [...document.querySelector('.crosscheck-describe').closest('.crosscheck-pane').children].map(e => e.tagName + (e.className ? '.' + e.className : ''))), ['H1', 'DIV.crosscheck-form-top', 'DETAILS.crosscheck-disclosure crosscheck-help', 'DIV.crosscheck-agent-form']);
     await page.keyboard.type(wish);
-    await has(/Codex gets what you wrote here and fixed directions from Crosscheck\.\s+Not sent: your notes, the list of your folders, older messages and other agents\./);
+    await has(/Codex gets what you wrote here and fixed directions from Crosscheck\.\s+Not sent: your notes, the list of your folders, older messages and other teammates\./);
     const exact = await exactText();
     assert.ok(exact.endsWith(wish) && !exact.includes('Bookings'));
     await next(say());
     await press('ask-draft');
-    await has(/I assumed one note for each trip\.\s+Filled in the name, the job and the instructions/);
+    await has(/I assumed one note for each trip\.\s+Filled in the name, the role and the instructions/);
     const [asked] = await t(() => window.t.asked);
     assert.deepEqual([asked.provider, asked.prompt, asked.memory], ['codex', exact, false], 'sent is what was shown');
     assert.equal(await field('name').inputValue(), 'Trip notes');
@@ -482,7 +490,7 @@ try {
     await ask('Second wish', say({ name: 'Trips', note: 'Second note.' }));
     await has(/Changed the name\. Check/);
     await field('wish').fill('Third wish');
-    await has(/Codex gets what you wrote here, the name, job and instructions now in the form, your last message with the note it got and fixed directions/);
+    await has(/Codex gets what you wrote here, the name, role and instructions now in the form, your last message with the note it got and fixed directions/);
     const exact = await exactText();
     assert.match(exact, /\{\n "user": "Second wish",\n "note": "Second note\."\n\}/);
     assert.doesNotMatch(exact, /First wish|First note/);
@@ -534,7 +542,7 @@ try {
     assert.equal(await field('folder-names').isChecked(), false);
     await field('wish').fill('Sort the trips');
     await field('folder-names').check();
-    await has(/the 4 folder names in this vault that an agent may use and fixed directions from Crosscheck\.\s+Not sent: your notes, older messages and other agents/);
+    await has(/the 4 folder names in this vault that a teammate may use and fixed directions from Crosscheck\.\s+Not sent: your notes, older messages and other teammates/);
     const exact = await exactText();
     assert.match(exact, /"Bookings\/Archive"/);
     await next(suggest(['Trips', 'edit'], ['Bookings', 'create'], ['Notes', 'read'], ['Secret', 'create'], ['../Outside', 'edit'], ['trips', 'read']));
@@ -989,7 +997,7 @@ try {
     await field('wish').fill('Sort it');
     assert.equal(await field('draft-ai').inputValue(), 'codex', 'a ready one, named before anything is pressed');
     assert.match(await at('[data-action="ask-draft"]').innerText(), /Create with Codex/);
-    await has(/The agent itself runs on Codex\./);
+    await has(/The teammate itself runs on the AI chosen in the form\./);
     await field('draft-ai').focus();
     await page.keyboard.type('Cl');
     await page.keyboard.press('Enter');
@@ -1199,7 +1207,7 @@ try {
     await field('job').fill('Sort Trips.');
     await field('folder-names').check();
     await ask('Look in Bookings/Archive', JSON.stringify({ ...JSON.parse(archive), job: 'Sort TRIPS well.', suggestedFolders: [] }));
-    await has(/Changed the name, the job|Filled in/);
+    await has(/Changed the name, the role|Filled in/);
     await field('folder-names').uncheck();
     await field('draft-ai').selectOption('claude');
     await ask('Shorter', say());
@@ -1287,7 +1295,7 @@ try {
     await field('folder-names').check();
     await t(() => { window.t.state.working = true; });
     await ask('Sort it');
-    await has(/An agent is working/);
+    await has(/A teammate is working/);
     await t(() => { window.t.state.working = false; });
     if (closed) await reopenAll(0);
     await field('draft-ai').selectOption('codex');
@@ -1311,7 +1319,7 @@ try {
       if (between === 'refusal') {
         await t(() => { window.t.state.working = true; });
         await press('ask-draft');
-        await has(/An agent is working/);
+        await has(/A teammate is working/);
         await t(() => { window.t.state.working = false; });
       } else if (between.startsWith('another')) {
         await field('draft-ai').selectOption('codex');
@@ -1339,7 +1347,7 @@ try {
     await has(/not in the form yet/);
     await t(() => { window.t.state.working = true; });
     await ask('Make it shorter');
-    await has(/An agent is working/);
+    await has(/A teammate is working/);
     assert.ok(await at('[data-action="keep-mine"]').isVisible());
     await press('keep-mine');
     assert.equal(await field('name').inputValue(), 'Mine');
@@ -1350,7 +1358,7 @@ try {
     await router();
     await t(() => { window.t.state.working = true; });
     await press('ask-draft');
-    await has(/An agent is working/);
+    await has(/A teammate is working/);
     await t(() => { window.t.providers.splice(window.t.providers.findIndex(p => p.id === 'own-00000004'), 1); window.t.tell(); });
     assert.doesNotMatch(await text(), /AI of this conversation/);
     await has(/The AI you chose here is no longer set up/);
@@ -1645,7 +1653,7 @@ try {
     await press('ask-draft');
     await field('job').fill('Mine');
     await answer(say());
-    await has(/because the job changed since you asked/);
+    await has(/because the role changed since you asked/);
     await field('wish').fill('Next');
     await t(() => window.t.close(0));
     await t(() => window.t.open());
@@ -1660,7 +1668,7 @@ try {
     await field('wish').fill('Tidy\u200b up\u202e');
     await field('job').fill('One\u180b');
     await has(/The text has 4 characters that do not show: U\+180B, U\+034F, U\+200B, U\+202E\. The exact text marks them/);
-    await has(/In the form, the job has characters that do not show: U\+180B/);
+    await has(/In the form, the role has characters that do not show: U\+180B/);
     await press('show-draft-text');
     assert.equal(await at('.crosscheck-exact-text').count(), 0, 'said while it is closed');
     await press('show-draft-text');
@@ -1670,7 +1678,7 @@ try {
     await shot('7-marked-characters');
     await next(suggest(['Notes\u034f', 'read']));
     await press('ask-draft');
-    await has(/Changed the name, the job and the instructions/);
+    await has(/Changed the name, the role and the instructions/);
     const sent = await t(() => window.t.asked[0].prompt);
     assert.ok(sent.includes('Tidy\u200b up\u202e') && sent.includes('"Notes\u034f"'), 'sent as it was written');
     assert.equal(shown, sent.replace(/[\u180b\u034f\u200b\u202e]/g, c => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`));
@@ -1767,10 +1775,10 @@ try {
     assert.equal(await field('name').inputValue(), '');
     assert.equal(await focused(), 'job');
     await page.keyboard.type('My own job');
-    await has(/not in the form yet, because the job changed since you asked/);
+    await has(/not in the form yet, because the role changed since you asked/);
     await press('keep-mine');
     assert.deepEqual([await field('name').inputValue(), await field('job').inputValue()], ['Trip notes', 'My own job']);
-    await has(/You changed the job in the meantime, so that stayed as you wrote it/);
+    await has(/You changed the role in the meantime, so that stayed as you wrote it/);
     assert.equal(await focused(), 'wish');
     await press('undo-draft');
     assert.deepEqual([await field('name').inputValue(), await field('job').inputValue()], ['', 'My own job']);
@@ -1792,7 +1800,7 @@ try {
     await field('job').fill('My own job');
     await field('wish').click();
     await answer(say());
-    await has(/because the job changed/);
+    await has(/because the role changed/);
     await press('use-whole');
     assert.equal(await field('job').inputValue(), 'Turn rough notes into a clear trip note.');
     await press('undo-draft');
@@ -1804,7 +1812,7 @@ try {
     await ask(wish);
     await field('job').fill('My own job');
     await answer(say());
-    await has(/because the job changed/);
+    await has(/because the role changed/);
     await ask('Something else', say({ name: 'Other' }));
     await has(/This answer was not used/);
     assert.equal(await at('[data-action="use-whole"]').count(), 0);
@@ -1820,7 +1828,7 @@ try {
     assert.equal(await field('name').inputValue(), 'Old');
     await has(/is writing/);
     await answer(say());
-    await has(/because the name, the job and the instructions changed since you asked/);
+    await has(/because the name, the role and the instructions changed since you asked/);
     assert.equal(await field('name').inputValue(), 'Old');
     await press('use-whole');
     assert.equal(await field('name').inputValue(), 'Trip notes');
@@ -1920,7 +1928,7 @@ try {
     await make();
     await t(() => { window.t.state.working = true; });
     await ask(wish);
-    await has(/An agent is working/);
+    await has(/A teammate is working/);
     assert.equal(await t(() => window.t.asked.length), 0);
     await t(() => { window.t.state.working = false; });
     await press('ask-draft');
@@ -1936,7 +1944,7 @@ try {
     await field('wish').fill(wish);
     await field('draft-ai').selectOption('claude');
     await has(/Claude gets what you wrote here/);
-    await has(/The agent itself runs on Codex/);
+    await has(/The teammate itself runs on the AI chosen in the form/);
     await next(say());
     await press('ask-draft');
     await has(/Filled in/);
@@ -2380,7 +2388,7 @@ try {
     await page.keyboard.press('Enter');
     assert.equal(await focused(), 'wish');
     assert.match(await field('wish').inputValue(), /kayak trip/);
-    for (const name of ['What should this agent do?', 'AI that writes the draft', 'Let the AI see folder names']) assert.equal(await page.getByLabel(name).count(), 1, name);
+    for (const name of ['What should this teammate do?', 'AI that writes the draft', 'Let the AI see folder names']) assert.equal(await page.getByLabel(name).count(), 1, name);
     await next(say());
     await at('[data-action="ask-draft"]').focus();
     await page.keyboard.press('Enter');

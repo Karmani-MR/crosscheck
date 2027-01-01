@@ -4,10 +4,12 @@ import { Row, button, fill, list, named, plural } from '../dom';
 import { avatar, faceOf } from './avatar';
 import type { Desk } from './desk';
 import { explainMarks } from './exact';
-import { relabel } from './guard';
+import { HELD, relabel } from './guard';
 import { icon, live } from './progress';
 import { Seen } from './seen';
 import type { AgentRun, Handoff } from '../../app/agents-contract';
+
+const HELD_BACK = 'Nothing was sent, because this had only just changed. Press the button again.';
 
 /** The text of each note as it is in what goes out, in the order of the plan. */
 function notesSent(text: string) {
@@ -24,7 +26,7 @@ export class HandoffCard extends Row<Handoff> {
   private body = this.el.createDiv();
   private problem = this.el.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
   private bar = this.el.createDiv({ cls: 'crosscheck-actions' });
-  private send = button(this.bar, { text: 'Send', icon: 'send-horizontal', cls: 'crosscheck-main', action: 'send-handoff', run: () => this.press() });
+  private send = button(this.bar, { text: 'Send', icon: 'send-horizontal', cls: 'crosscheck-main', action: 'send-handoff', run: () => this.press(), refused: () => this.held() });
   private again = button(this.bar, { text: 'Show the new text', action: 'renew-handoff', run: () => this.renew() });
   private drop = button(this.bar, { text: 'Don’t send', cls: 'crosscheck-quiet', action: 'cancel-handoff', run: () => {
     this.desk.agents.cancelHandoff(this.item.id);
@@ -47,6 +49,7 @@ export class HandoffCard extends Row<Handoff> {
     this.send.dataset.send = '';
     // The buttons stay at the bottom of what shows. What a press has to say stays with them, not under them.
     this.bar.prepend(this.problem);
+    this.send.addEventListener(HELD, () => this.held());
     this.register(() => this.seen.stop());
   }
 
@@ -64,7 +67,7 @@ export class HandoffCard extends Row<Handoff> {
     fill(this.body, [item.id, item.plan.text], () => this.drawPlan(item));
     const working = view.runs.filter(live);
     this.busy = working.some(r => r.agentId === item.to) ? item.toAgent + ' is working. Send when it is done.'
-      : working.length >= view.most ? view.most + ' agents are working. Send when one is done.' : '';
+      : working.length >= view.most ? view.most + ' teammates are working. Send when one is done.' : '';
     this.label();
     this.send.toggle(!item.problem);
     this.send.disabled = !!this.busy;
@@ -87,8 +90,8 @@ export class HandoffCard extends Row<Handoff> {
    * What one agent passes to the other is the message, unfolded: the question, the reply, each note and memory.
    * The fixed instructions and the IDs come with it in the whole text, one press away.
    */
-  private drawPlan({ plan, from, toAgent, question }: Handoff) {
-    const body = this.body, view = this.desk.agents.get();
+  private drawPlan({ plan, from, to, toAgent, question }: Handoff) {
+    const body = this.body, view = this.desk.agents.get(), ai = view.ais.find(it => it.id === view.agents.find(a => a.id === to)?.ai);
     const source = view.runs.find(r => r.id === from), reply = source?.reply;
     const passed = body.createDiv({ cls: 'crosscheck-bubble crosscheck-passed' });
     if (question) passed.createDiv({ cls: 'crosscheck-passed-question', text: markedText(question) });
@@ -115,7 +118,7 @@ export class HandoffCard extends Row<Handoff> {
     facts.createDiv({ text: (plan.files.length ? '' : 'No notes sent. ') + (plan.noChanges || (changes.length ? toAgent + ' may ' + changes.join(' and ') + '.' : 'It cannot make new notes.')) });
     const all = this.all = body.createEl('details', { cls: 'crosscheck-everything' });
     all.createEl('summary', { text: 'Show everything sent' });
-    all.createDiv({ cls: 'crosscheck-faint', text: 'Word for word, with the fixed instructions, the job of ' + toAgent + ' and ID numbers. ' + [view.adds, view.where].filter(Boolean).join(' ') });
+    all.createDiv({ cls: 'crosscheck-faint', text: 'Word for word, with the fixed instructions, the role of ' + toAgent + ' and ID numbers. ' + [ai?.adds, ai?.where].filter(Boolean).join(' ') });
     const exact = all.createDiv({ cls: 'crosscheck-handoff-text', attr: { tabindex: '0', role: 'document' } });
     exact.setText(plan.invisible.length ? markedText(plan.text) : plan.text);
     named(exact, 'The exact text for ' + toAgent);
@@ -131,6 +134,7 @@ export class HandoffCard extends Row<Handoff> {
   private press() {
     const { plan, toAgent, problem } = this.item;
     if (problem || this.busy) return;
+    if (this.failed === HELD_BACK) { this.failed = ''; this.problem.setText(''); this.problem.hide(); }
     if (this.reviews) {
       // As for a task: a press opens what goes out, or moves on to what was not shown yet. It cannot also send.
       const seen = this.seen.done;
@@ -143,6 +147,15 @@ export class HandoffCard extends Row<Handoff> {
     this.desk.say(done.ok ? 'Sent to ' + toAgent + '.' : done.message);
     this.desk.redraw();
     if (!done.ok) { this.problem.setText(done.message); this.problem.show(); this.desk.hold(); }
+  }
+
+  /** A press that sent nothing says so on the card, and it stays: a notice is soon gone. What already says why is left. */
+  private held() {
+    if (this.failed || this.item.problem || this.busy) return;
+    this.failed = HELD_BACK;
+    this.problem.setText(this.failed);
+    this.problem.show();
+    this.desk.hold();
   }
 
   private check() {

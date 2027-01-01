@@ -1,6 +1,9 @@
 import { Notice } from 'obsidian';
 import { REFUSED } from '../dom';
 
+/** Sent to a button whose press was refused, so that what it belongs to can say so where it stays. */
+export const HELD = 'crosscheck-held';
+
 // As in chat, give the user time to read what just appeared under the pointer.
 const READING = 700;
 const actions = 'button:is([data-action="approve"], [data-action="leave-out"], [data-action="undo"], [data-action="undo-run"], [data-action="run"], [data-action="check-run"], [data-action="send-handoff"], [data-action="check-handoff"], .crosscheck-history-action, .mod-cta)';
@@ -52,6 +55,7 @@ export class ActionGuard {
         // The rest of a double click is no press of its own, and saying anything about it would ask for one.
         if (e.detail > 1 || button.disabled) return;
         say?.(REFUSED);
+        button.dispatchEvent(new CustomEvent(HELD));
         // It floats over the window, so it moves no button.
         this.notice?.hide();
         this.notice = new Notice(REFUSED, 4000);

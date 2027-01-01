@@ -1,4 +1,5 @@
 import { setIcon } from 'obsidian';
+import { HELD } from './guard';
 import type { AgentRun, AgentView, AgentsView, EarlierMessage, Plan } from '../../app/agents-contract';
 import { WHOLE_VAULT } from '../../app/agents-contract';
 import { notesReading } from '../../app/shared-notes';
@@ -33,6 +34,8 @@ const inTab = new WeakMap<Desk, Map<string, { draft: TaskDraft; panes: number }>
 
 /** The draft and the exact plan are both local to this tab. */
 export class TaskPane extends Pane {
+  /** The name of the agent's AI. */
+  private ai = '';
   private agent?: AgentView;
   private task!: HTMLTextAreaElement;
   private search!: HTMLInputElement;
@@ -47,6 +50,7 @@ export class TaskPane extends Pane {
   private warning!: HTMLElement;
   private busy!: HTMLElement;
   private error!: HTMLElement;
+  private bar!: HTMLElement;
   /** In the team feed: what goes, in one line. The rest is under Details. */
   private brief?: HTMLElement;
   private fine = '';
@@ -99,7 +103,7 @@ export class TaskPane extends Pane {
     if (this.task.value !== this.draft.task) {
       this.task.value = this.draft.task;
       this.added = [];
-      this.error.setText('');
+      this.unsay();
     }
     return true;
   }
@@ -110,9 +114,9 @@ export class TaskPane extends Pane {
     const field = input.createEl('label', { cls: 'crosscheck-field' });
     field.createSpan({ text: 'Next task', cls: this.team ? 'crosscheck-unseen' : '' });
     el.toggleClass('crosscheck-team-task', !!this.team);
-    this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: this.team ? 'Give a task. Type @ to pick an agent.' : 'Add an owner to each open point and make a handoff note.' } });
+    this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: this.team ? 'Give a task. Type @ to pick a teammate.' : 'Add an owner to each open point and make a handoff note.' } });
     this.task.value = draft.task;
-    this.task.addEventListener('input', () => { draft.task = this.task.value; this.quiet(); this.added = []; this.error.setText(''); this.later(); });
+    this.task.addEventListener('input', () => { draft.task = this.task.value; this.quiet(); this.added = []; this.unsay(); this.later(); });
     this.quiet();
 
     const files = input.createDiv({ cls: 'crosscheck-task-files' });
@@ -140,8 +144,9 @@ export class TaskPane extends Pane {
     const bar = createDiv({ cls: 'crosscheck-run-bar' });
     const info = bar.createDiv({ cls: 'crosscheck-faint' });
     this.where = info.createDiv({ cls: 'crosscheck-fine' });
-    this.warning = info.createDiv({ cls: 'crosscheck-fine', text: 'Earlier replies can quote notes you did not choose this time.' });
-    this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
+    this.warning = info.createDiv({ cls: 'crosscheck-fine', text: 'Earlier replies can quote notes or memory you did not choose this time.' });
+    this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run(), refused: () => this.held() });
+    this.start.addEventListener(HELD, () => this.held());
     this.start.dataset.run = '';
     this.exact = new ExactText(box, info, this.start, () => this.desk.hold(), () => !!this.desk.help?.store.get().settings.review);
     const size = new ResizeObserver(() => this.exact.resized());
@@ -152,6 +157,7 @@ export class TaskPane extends Pane {
     box.append(bar);
     // In the team box the bar stays at the bottom. What a press on Run has to say goes with it, not behind it.
     if (this.team) bar.prepend(this.error);
+    this.bar = bar;
 
     // A note open in another tab can't be used, even if it hasn't changed.
     const { workspace, vault } = this.desk.app, again = () => this.later();
@@ -165,19 +171,23 @@ export class TaskPane extends Pane {
     this.register(() => { window.clearTimeout(this.timer); this.behind.stop(); });
   }
 
-  draw({ agents, where, runs, most }: AgentsView) {
+  draw({ agents, ais, runs, most }: AgentsView) {
     const agent = agents.find(a => a.id === this.id);
     if (!agent) return false;
     const changed = JSON.stringify(agent) !== JSON.stringify(this.agent);
+    // A warning was about one send to one AI. After a switch or a save the next press is a first press again.
+    if (this.agent && (agent.ai !== this.agent.ai || agent.model !== this.agent.model || agent.version !== this.agent.version)) this.unsay();
     this.agent = agent;
     fill(this.tools, agent, () => this.drawTools(agent));
-    this.where.setText(where + ' · Codex, ' + (agent.model || 'default model'));
+    const ai = ais.find(it => it.id === agent.ai)!;
+    this.ai = ai.name;
+    this.where.setText(ai.where + ' · ' + ai.name + ', ' + (agent.model || 'default model'));
     const { working, own, full } = this.others(runs, most);
     fill(this.busy, [working.map(r => r.id), own?.id, full], () => {
       if (!working.length) return;
       this.busy.createSpan({ text: own ? own.agent + ' is working. You can prepare its next task, and run it when this run ends.'
-        : full ? most + ' agents are working, the most at once. You can prepare this task and run it when one ends.'
-          : working.map(r => r.agent).join(', ') + (working.length === 1 ? ' is working.' : ' are working.') + ' This agent can run at the same time.' });
+        : full ? most + ' teammates are working, the most at once. You can prepare this task and run it when one ends.'
+          : working.map(r => r.agent).join(', ') + (working.length === 1 ? ' is working.' : ' are working.') + ' This teammate can run at the same time.' });
       const other = working.find(r => r !== own);
       if (!own && other) button(this.busy, { text: 'Open run', cls: 'crosscheck-text', action: 'open-live', run: () => this.desk.go({ kind: 'run', id: other.id }) });
     });
@@ -215,9 +225,17 @@ export class TaskPane extends Pane {
     this.task.value = this.draft.task = text;
     this.quiet();
     this.added = [];
-    this.error.setText('');
+    this.unsay();
     this.refresh();
   }
+  /** Takes back what was said about the last press, and with it a confirmation that waited for a second one. */
+  private unsay() { this.clear(); this.warned = ''; }
+  /** Empties the line about the last press and puts it back where it stands. */
+  private clear() {
+    this.error.setText('');
+    if (!this.team) this.bar.before(this.error);
+  }
+
   /** In the team feed, nothing about what would be sent is shown until there is something to send. */
   private quiet() { this.el.toggleClass('is-empty', !this.draft.task.trim()); }
 
@@ -249,7 +267,7 @@ export class TaskPane extends Pane {
       if (open) tools.scrollIntoView({ block: 'nearest' });
       this.desk.hold();
     } });
-    named(toggle, 'Agent settings and folder access');
+    named(toggle, 'Teammate settings and folder access');
     toggle.setAttr('aria-expanded', 'false');
     tools.hide();
     for (const f of agent.folders) tools.createDiv({ cls: 'crosscheck-faint', text: (f.whole ? WHOLE_VAULT : f.path) + ': ' + (f.create ? 'read, edit and make new notes' : f.edit ? 'read and edit' : 'read only') });
@@ -309,7 +327,7 @@ export class TaskPane extends Pane {
         add.dataset.note = path;
         noteName(add, path);
       }
-      if (!shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: off || (!all.length ? 'There are no notes in the folders of this agent.' : query ? 'No other note has this in its name.' : 'All available notes are selected.') });
+      if (!shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: off || (!all.length ? 'There are no notes in the folders of this teammate.' : query ? 'No other note has this in its name.' : 'All available notes are selected.') });
       if (found.length > shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: plural(found.length - shown.length, 'more note') + '. Type a name to find them.' });
     });
   }
@@ -369,7 +387,7 @@ export class TaskPane extends Pane {
   private chooseEarlier(run?: AgentRun, restore?: EarlierMessage) {
     if (!this.plan) return;
     const ids = this.plan.earlier.map(e => e.run);
-    this.error.setText('');
+    this.unsay();
     if (!run) {
       this.draft.earlier = [];
       this.addBack = [];
@@ -403,7 +421,7 @@ export class TaskPane extends Pane {
     this.plan = made.ok ? made.value : undefined;
     this.problem = made.ok ? '' : made.message;
     if (this.warned && this.warned !== JSON.stringify([this.plan?.text, task])) this.warned = '';
-    const { plan, problem } = this, { adds, runs, most } = this.desk.agents.get(), { own, full } = this.others(runs, most);
+    const { plan, problem } = this, view = this.desk.agents.get(), { runs, most } = view, adds = view.ais.find(it => it.id === view.agents.find(a => a.id === this.id)?.ai)?.adds ?? '', { own, full } = this.others(runs, most);
     this.quiet();
     this.start.disabled = !!own || full || !plan;
     // An added reply may be waiting for room. Never renew consent when the note changes again.
@@ -413,7 +431,7 @@ export class TaskPane extends Pane {
       const count = plan?.earlier.filter(e => e.included).length;
       this.brief.setText(plan ? 'Sends ' + list(['your task', ...plan.files.length ? [plural(plan.files.length, 'note')] : [],
         ...plan.memories.length ? [plural(plan.memories.length, 'memory', 'memories')] : [],
-        ...count ? [plural(count, 'earlier message') + (plan.earlier.some(e => e.included && e.reply) ? ' (may quote other notes)' : '')] : []]) + ' to Codex.' : '');
+        ...count ? [plural(count, 'earlier message') + (plan.earlier.some(e => e.included && e.reply) ? ' (may quote notes or memory)' : '')] : []]) + ' to ' + this.ai + '.' : '');
       this.brief.parentElement!.toggle(!!plan);
       this.el.toggleClass('has-plan', !!plan);
       // Memories, marks and a note that stays behind are read before Run, so they open the rest by themselves.
@@ -438,12 +456,12 @@ export class TaskPane extends Pane {
       const read = plan.files.filter(f => !f.edit).map(f => f.path);
       const count = plan.earlier.filter(e => e.included).length;
       const sends = line('Sends', 'Your task, ' + (plan.files.length ? plural(plan.files.length, plan.files.some(f => f.reason) ? 'note' : 'whole note') : 'no notes') + ' and ' +
-        (count ? plural(count, 'earlier message') : 'no earlier messages') + ' to Codex.',
-        'Also sent: the agent’s name, job and instructions' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
+        (count ? plural(count, 'earlier message') : 'no earlier messages') + ' to ' + this.ai + '.',
+        'Also sent: the teammate’s name, role, instructions and “ask me first” text' + (plan.folders.length ? ', and the names of destination folders' : '') + '. ' + adds);
       explainMarks(sends, plan);
       // Every memory that goes, word for word, here in the summary: it is read before Run, not somewhere down in the text.
       if (plan.memories.length) {
-        const m = line('Memories', `${plan.memories.length === 1 ? '1 memory goes' : `${plan.memories.length} memories go`} with this task, exactly as written here:`, 'You approved these in Crosscheck. Turn memory off for Codex, or forget one, to leave it out.');
+        const m = line('Memories', `${plan.memories.length === 1 ? '1 memory goes' : `${plan.memories.length} memories go`} with this task, exactly as written here:`, `You approved these in Crosscheck. Turn memory off for ${this.ai}, or forget one, to leave it out.`);
         const ul = m.createEl('ul', { attr: { 'data-cc': 'agent-memories' } });
         for (const line of plan.memories) ul.createEl('li', { text: line.replace(/^-\s*/, '') });
       }
@@ -458,7 +476,18 @@ export class TaskPane extends Pane {
     this.behind.check();
   }
 
+  /** A press that ran nothing says so beside Run, and it stays: a notice is soon gone. What already says why is left. */
+  private held() {
+    if (this.error.getText()) return;
+    // On the teammate's own page nothing stands under Run, so a line there moves no button from under the pointer.
+    if (!this.team) this.bar.after(this.error);
+    this.error.setText('Nothing was run, because this had only just changed. Press Run again.');
+    this.desk.hold();
+    this.error.scrollIntoView({ block: 'nearest' });
+  }
+
   private run() {
+    this.clear();
     if (this.timer || this.inputs() !== this.prepared) {
       this.takeIn();
       this.refresh();
@@ -477,7 +506,7 @@ export class TaskPane extends Pane {
       this.prepared = this.inputs();
       this.addBack = [];
       this.exact.reset();
-      this.error.setText('');
+      this.unsay();
       if (!this.team) { this.desk.go({ kind: 'run', id: done.value }); return; }
       this.setText('');
       this.team.sent();

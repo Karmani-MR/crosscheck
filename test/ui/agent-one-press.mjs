@@ -171,6 +171,37 @@ try {
 
   // The same for a follow-up in the agent's own thread.
   await team.locator('.crosscheck-roster [data-action="prepare"]').first().click();
+  // Typing takes the confirmation back, also when the words end up as they were before the text is made again.
+  // With an agent that only reads, the same words make the very same text, so nothing else takes it back.
+  {
+    await desk.locator('[data-action="back"]:visible').click();
+    await wait(900);
+    await team.locator('.crosscheck-roster [data-action="prepare"]').nth(1).click();
+    assert.match(await thread.locator('h1').innerText(), /Reviewer/);
+    const box = thread.locator('[data-field="task"]'), button = thread.locator('[data-run]:visible');
+    const said = thread.locator('.crosscheck-error').filter({ hasText: 'Nothing was run yet.' }).filter({ visible: true });
+    await box.fill(WORDS[1]);
+    await wait(900);
+    const before = await count();
+    await button.click();
+    await said.waitFor();
+    await box.press('End');
+    await box.press('x');
+    await box.press('Backspace');
+    await wait(900);
+    await button.click();
+    await wait(900);
+    assert.equal(await count(), before, 'a confirmation given before typing still sent');
+    await said.waitFor();
+    await button.click();
+    await settled(before + 1);
+    await wait(1500);
+    console.log('Typed and taken back - warned again, then went');
+    await desk.locator('[data-action="back"]:visible').click();
+    await wait(900);
+    if (await thread.count()) { await desk.locator('[data-action="back"]:visible').click(); await wait(900); }
+    await team.locator('.crosscheck-roster [data-action="prepare"]').first().click();
+  }
   for (const text of WORDS) for (const round of [1, 2]) {
     await thread.locator('[data-field="task"]').fill(text);
     await wait(900);

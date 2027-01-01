@@ -24,7 +24,7 @@ const message: Record<Refusal, string> = {
 };
 
 /** A refusal that would be the same for every note, in words for the list of notes. Empty for a refusal of one note. */
-export const noNotes = (reason: string) => reason === message.ai ? 'Codex isn’t allowed notes. Allow it in Settings, under Notes for AIs.'
+export const noNotes = (reason: string, name = 'Codex') => reason === message.ai ? `${name} isn’t allowed notes. Allow it in Settings, under Notes for AIs.`
   : reason === message['not-chosen'] || reason === message.confirm || vaultProblem(reason) ? reason : '';
 
 /** These are not individual exclusions. Dropping one item cannot resolve them. */

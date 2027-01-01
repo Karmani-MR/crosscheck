@@ -48,7 +48,7 @@ export class Node extends Events {
   }
   appendChild(node) { return this.insertBefore(node, null); }
   append(...nodes) { for (const node of nodes) this.appendChild(typeof node === 'string' ? new Text(node) : node); }
-  prepend(node) { this.insertBefore(node, this.childNodes[0] ?? null); }
+  prepend(...nodes) { const first = this.childNodes[0] ?? null; for (const node of nodes) this.insertBefore(node, first); }
   replaceWith(node) { this.parentNode.insertBefore(node, this); this.remove(); }
   before(node) { this.parentNode.insertBefore(node, this); }
   remove() { if (this.parentNode) this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1); this.parentNode = null; }

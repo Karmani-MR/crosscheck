@@ -90,7 +90,7 @@ for (const mode of ['good', 'broken', 'failing', 'hang'] as const) starts(`Nothi
   assert.equal((await done).ok, mode === 'good');
   assert.deepEqual(traces(), []);
   assert.deepEqual(readdirSync(temp), [], 'and the run folder is gone');
-  assert.equal(saved(), before, 'agents, their folders and the switch are as they were');
+  assert.equal(saved(), before, 'teammates, their folders and the switch are as they were');
   assert.deepEqual([agents.get().on, agents.get().agents, agents.get().runs], [true, [], []]);
 });
 

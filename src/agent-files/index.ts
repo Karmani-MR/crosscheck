@@ -64,6 +64,9 @@ export interface Options {
 }
 
 /** One instance per vault, created by the local store, never by a chat or tool. */
+/** Whose permission to ask for: an AI and its model. A bare text is a model of Codex. */
+export type By = string | { ai: string; model?: string };
+
 export class FileGate {
   readonly historyProblems: string[] = [];
   private guard: Guard;
@@ -94,19 +97,20 @@ export class FileGate {
     return this.guard.bind(path, edit, create);
   }
 
-  access(grants: readonly Grant[], model?: string): NoteAccess {
+  access(grants: readonly Grant[], by?: By): NoteAccess {
+    const { ai, model } = typeof by === 'object' ? by : { ai: 'codex', model: by };
     // The whole vault is said with its own field, never with a path: the connector then narrows nothing beyond his note settings.
     const whole = grants.some(g => g.scope === 'vault');
-    return { policy: this.resolvePolicy(), who: { kind: 'agent', ai: 'codex', ...(model && { model }), ...(whole && { whole: true as const }),
+    return { policy: this.resolvePolicy(), who: { kind: 'agent', ai, ...(model && { model }), ...(whole && { whole: true as const }),
       folders: grants.filter(g => !g.scope).map(g => g.path) } };
   }
 
-  preview(grants: readonly Grant[], paths: string[], destinations?: string[], added: readonly Review[] = [], model?: string): Preview {
+  preview(grants: readonly Grant[], paths: string[], destinations?: string[], added: readonly Review[] = [], by?: By): Preview {
     check(grants.length <= 32 && paths.length <= 32 && (destinations?.length ?? 0) <= 32, 'Select fewer files or folders.');
     check(new Set(grants.map(g => fold(g.path))).size === grants.length, 'Choose each folder once.');
     for (const g of grants) this.guard.verify(g);
     const result: Preview = { files: [], folders: [] };
-    const access = this.access(grants, model), additions: Review[] = [];
+    const access = this.access(grants, by), additions: Review[] = [];
     const files = new Map<string, Selected>(), folders = new Map<string, Grant>();
     const skip = (path: string, error: unknown, local = false) => {
       if (!(error instanceof Error) || 'code' in error || (!local && !(error instanceof RefusedNote))) throw error;
@@ -129,7 +133,7 @@ export class FileGate {
       try { verdict = checkUse(access, path, image.text); } catch (error) { skip(path, error); continue; }
       const approved = verdict.use === 'left-out' && added.find(review => {
         const seen = this.reviews.get(review);
-        return seen && seen.opened && seen.access.policy === access.policy && seen.grants === grants && seen.access.who.model === access.who.model &&
+        return seen && seen.opened && seen.access.policy === access.policy && seen.grants === grants && seen.access.who.ai === access.who.ai && seen.access.who.model === access.who.model &&
           seen.path === path && same(seen.image, image) && unchanged(seen.verdict, verdict);
       });
       if (approved) additions.push(approved);
@@ -292,9 +296,9 @@ export class FileGate {
    * For the words on screen only. Whether this AI may be told what became of a note: it may still have the name of the note's folder,
    * and the connector holds nothing against the note but, perhaps, that it is missing. With `gone`, that has to be what it says, and be so on disk.
    */
-  maySayWhatBecame(grants: readonly Grant[], path: string, model?: string, gone = false): boolean {
+  maySayWhatBecame(grants: readonly Grant[], path: string, by?: By, gone = false): boolean {
     try {
-      const { policy, who } = this.access(grants, model), read = policy.mayRead(path, who);
+      const { policy, who } = this.access(grants, by), read = policy.mayRead(path, who);
       if (read.use === 'no' && read.why !== 'missing') return false;
       if (policy.mayName(folderOf(path), who).use !== 'yes') return false;
       return !gone || read.use === 'no' && this.absent(grants, path);
@@ -302,32 +306,32 @@ export class FileGate {
   }
 
   /** For the list on screen of a whole-vault agent: a note that is kept out does not show its name. Reads no note. */
-  listable(grants: readonly Grant[], paths: readonly string[], model?: string) {
+  listable(grants: readonly Grant[], paths: readonly string[], by?: By) {
     return paths.filter(path => {
       try {
         const { grant, name } = this.place(grants, path);
         noteName(name);
         this.guard.verify(grant);
-        return this.guard.exists(grant, name) && !this.refusal(grants, path, model);
+        return this.guard.exists(grant, name) && !this.refusal(grants, path, by);
       } catch { return false; }
     });
   }
 
   /** Why the connector keeps this path from the agent now, or an empty text. Reads nothing. */
-  refusal(grants: readonly Grant[], path: string, model?: string): string {
-    try { checkRead(this.access(grants, model), path); return ''; } catch (error) { return (error as Error).message; }
+  refusal(grants: readonly Grant[], path: string, by?: By): string {
+    try { checkRead(this.access(grants, by), path); return ''; } catch (error) { return (error as Error).message; }
   }
 
   /**
    * How a note that was sent before stands now: read again by the rules of `preview`, with the connector asked about its present text.
    * Throws if it is gone or no longer a note the agent can have. It may be open in a tab. Gives out no text and allows nothing.
    */
-  recall(grants: readonly Grant[], path: string, model?: string, watched?: Watched): { identity: string; print: string; prints: string[]; hidden: number; personal: boolean } | { refused: string } {
-    const { grant, name } = this.place(grants, path), refused = this.refusal(grants, path, model);
+  recall(grants: readonly Grant[], path: string, by?: By, watched?: Watched): { identity: string; print: string; prints: string[]; hidden: number; personal: boolean } | { refused: string } {
+    const { grant, name } = this.place(grants, path), refused = this.refusal(grants, path, by);
     if (refused) return { refused };
     const image = this.look(grant, name);
     try {
-      const access = this.access(grants, model), drafts = this.host.drafts?.(path);
+      const access = this.access(grants, by), drafts = this.host.drafts?.(path);
       // Judge each open editor too. Judge the disk last: only its raw print can
       // match the finder. A draft is never sent here or passed off as a disk read.
       const others = drafts?.filter(text => plain(text) !== plain(image.text)).map(text => checkUse(access, path, text)) ?? [];
@@ -339,10 +343,10 @@ export class FileGate {
     } catch (error) { return { refused: (error as Error).message }; }
   }
 
-  refusalName(grants: readonly Grant[], path: string, model?: string, watched?: Watched): string {
+  refusalName(grants: readonly Grant[], path: string, by?: By, watched?: Watched): string {
     try {
       const grant = this.guard.within(grants, path);
-      const reason = folderProblem(this.access(grants, model), path);
+      const reason = folderProblem(this.access(grants, by), path);
       if (!reason) watched?.folder(grant);
       return reason;
     } catch { return 'Crosscheck cannot check this folder.'; }
@@ -676,10 +680,10 @@ export class FileGate {
   }
 
   /** The UI supplies explicit zero-based decisions on this exact receipt. */
-  async approve(receipt: Receipt, control: Control, indexes: readonly number[], alwaysAllow: readonly string[] = [], grants?: readonly Grant[], model?: string) {
+  async approve(receipt: Receipt, control: Control, indexes: readonly number[], alwaysAllow: readonly string[] = [], grants?: readonly Grant[], by?: By) {
     const { run, chosen } = this.selection(receipt, indexes);
     const held = [...chosen];
-    const access = this.access(grants ?? held.flatMap(e => e.steps.map(s => s.grant)), model);
+    const access = this.access(grants ?? held.flatMap(e => e.steps.map(s => s.grant)), by);
     for (const entry of held) for (const step of entry.steps) {
       if (step.before) checkRead(access, pathOf(step));
       else {

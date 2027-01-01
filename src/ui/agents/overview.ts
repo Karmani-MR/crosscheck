@@ -62,24 +62,24 @@ export class Overview extends Pane {
     const head = this.el.createDiv({ cls: 'crosscheck-team-head' });
     const bar = head.createDiv({ cls: 'crosscheck-pane-head' });
     button(bar, { text: 'Chats', icon: 'chevron-left', cls: 'crosscheck-quiet crosscheck-desk-back', run: chats });
-    this.title = bar.createEl('h1', { text: 'Agents', attr: { tabindex: '-1' } });
-    button(bar, { text: 'New agent', icon: 'plus', action: 'new-agent', run: () => desk.go({ kind: 'new', id: '' }) });
+    this.title = bar.createEl('h1', { text: 'Teammates', attr: { tabindex: '-1' } });
+    button(bar, { text: 'New teammate', icon: 'plus', action: 'new-agent', run: () => desk.go({ kind: 'new', id: '' }) });
     head.createDiv({ cls: 'crosscheck-faint', text: 'Pilot · Use a separate vault that does not sync. Keep a backup.' });
     this.counts = head.createDiv({ cls: 'crosscheck-tally' });
 
     const roster = this.el.createDiv({ cls: 'crosscheck-roster' });
-    this.people = section(roster, 'Your agents');
+    this.people = section(roster, 'Your teammates');
     this.agents = this.addChild(new Rows<PersonInfo>(this.people.body, item => item.id, () => new Person(desk)));
 
     const main = this.el.createDiv({ cls: 'crosscheck-team-main' });
     const scroller = this.scroller = main.createDiv({ cls: 'crosscheck-team-scroll' });
     this.empty = scroller.createDiv({ cls: 'crosscheck-section' });
     this.empty.createEl('h2', { text: 'Give a job once, then run it when you need it' });
-    this.empty.createDiv({ text: 'Choose New agent to get started. You see every line it changes, and can undo it.' });
-    this.archive = section(scroller, 'Removed and unknown agents');
+    this.empty.createDiv({ text: 'Choose New teammate to get started. You see every line it changes, and can undo it.' });
+    this.archive = section(scroller, 'Removed and unknown teammates');
     this.past = this.addChild(new Rows<PersonInfo>(this.archive.body, item => item.id, () => new Person(desk)));
     this.earlier = button(scroller.createDiv({ cls: 'crosscheck-earlier' }), { text: 'Show earlier', cls: 'crosscheck-quiet', action: 'more-runs', run: () => this.more() });
-    this.hint = scroller.createDiv({ cls: 'crosscheck-faint crosscheck-feed-hint', text: 'Nothing yet. Write below what you need done; the agent answers here.' });
+    this.hint = scroller.createDiv({ cls: 'crosscheck-faint crosscheck-feed-hint', text: 'Nothing yet. Write below what you need done; the teammate answers here.' });
     this.feed = scroller.createDiv({ cls: 'crosscheck-feed', attr: { role: 'group', 'aria-label': 'Team messages' } });
     this.items = this.addChild(new Rows<Item>(this.feed, item => item.id, () => {
       const row = new FeedRow(desk, () => this.turns.delete(row));
