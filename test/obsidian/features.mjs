@@ -132,6 +132,21 @@ try {
   await until('Undo is ready', () => modal('organize-undo').first().isEnabled());
   assert.equal(await modal('organize-undo').count(), 2);
 
+  step('organize: a folder left out since is not named in the Undo list');
+  const leaveOut = async folders => {
+    await page.keyboard.press('Escape');
+    await page.locator('.modal').waitFor({ state: 'detached' });
+    await page.evaluate(([id, excluded]) => { window.app.plugins.plugins[id].store.notes.choose({ scope: 'whole', excluded }); window.app.plugins.plugins[id].store.notes.allow('codex', true); }, [manifest.id, folders]);
+    await wait(1700);
+    await cc('organize').click();
+    await modal('organize-note').waitFor();
+  };
+  await leaveOut(['Private', 'Secret', 'Shop']);
+  assert.equal(await modal('organize-undo').count(), 0);
+  assert.doesNotMatch(await page.locator('.modal').innerText(), /Shop\//);
+  await leaveOut(['Private', 'Secret']);
+  assert.equal(await modal('organize-undo').count(), 2, 'back when it is no longer left out');
+
   step('organize: an excluded folder moved outside Obsidian stops every change, before Obsidian knows of it');
   await ask('Shop/Tours.md', 'tag', 'late');
   await until('Approve is ready', () => modal('organize-approve').isEnabled());
@@ -251,6 +266,19 @@ try {
   const sent = got()[1].prompt;
   assert.equal(sent.split(FACT).length - 1, 1, 'the memory goes once, built for this press, not with the old answer');
   assert.match(sent, /\[An earlier memory was left out for this AI\.\]/);
+
+  step('memory: with the only memory gone, the warning about earlier answers stays');
+  await until('the answer', async () => (await page.locator('.workspace-leaf.mod-active').innerText()).includes('Done.'));
+  await page.evaluate(async ([fact, id, path]) => {
+    for (const file of window.app.vault.getMarkdownFiles()) {
+      if (file.path !== path && file.path.includes('Memory') && (await window.app.vault.read(file)).includes(fact)) await window.app.vault.delete(file);
+    }
+    await window.app.plugins.plugins[id].store.preview({ path, provider: 'codex', model: '', question: 'again' });
+  }, [FACT, manifest.id, path_]);
+  await wait(1500);
+  await cc('provider').selectOption('codex');
+  await cc('question').fill(ASK);
+  await until('says so', async () => /No memory is in use right now\..*may repeat facts from your memories/s.test(await cc('memory-line').innerText().catch(() => '')));
 
   step('Perplexity: no memory, and it says why');
   await wait(1500);

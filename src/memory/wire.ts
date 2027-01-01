@@ -32,6 +32,8 @@ export interface MemoryHook {
   prepare(o: { question: string; ai: string; info?: AiInfo }): Prepared;
   /** The memories as last read. */
   list?(): readonly unknown[];
+  /** Whether the book ever held a memory: paused and forgotten ones count, as earlier answers may repeat them. */
+  held?(): boolean;
   /** After a switch: whether this AI gets memories now, and why not, for Marc. */
   explain?(ai: string, info?: AiInfo, name?: string): { gets: boolean; why: string };
   /** Earlier thread text going again to `ai`: every memory block cut out; today's come only from prepare(). */
@@ -45,6 +47,7 @@ export const SWITCH_MODEL = 'This model leaves it open which company gets the te
 export const switchLocked = (name: string) => `Crosscheck shares no memories with ${name} in this version.`;
 export const switchOff = (name: string) => `Memory is turned off for ${name}.`;
 export const switchOn = (name: string) => `${name} gets your approved memories when they match the question.`;
+export const SWITCH_NONE_NOW = 'No memory is in use right now.';
 /** With a switch or memory off: what the cut does not reach. */
 export const RESTATED = 'Only marked memory blocks are left out. Earlier answers are sent as written and may repeat facts from your memories in their own words.';
 /** What stands where an earlier memory block was cut out for an AI that may not get it. */
@@ -163,6 +166,7 @@ export class MemoryWire implements MemoryHook {
 
   /** The memories as last read, for Marc's own lists. Not for sending: prepare() checks again. */
   list(): readonly Memory[] { return this.memories; }
+  held() { return this.book.held(); }
 
   async refresh() {
     if (!this.isReady()) { this.memories = []; this.prints = new Map(); this.read = false; return; }

@@ -56,8 +56,10 @@ export function organizing(app: App, settings: () => Settings): Organizing {
     parseYaml: text => parseYaml(text),
     // Check, write and report in one synchronous step, so nothing else in Obsidian runs in between.
     async process(path, compare, committed) {
+      check(may(path, 'edit'), UNSURE);
       const full = join(root(), path), current = readFileSync(full, 'utf8');
-      committed(replaceNote(full, current, compare(current), sure));
+      replaceNote(full, current, compare(current), sure);
+      committed();
     },
     // A hard link refuses a name that is taken, which a plain rename would replace. Links in other notes are not rewritten.
     async renameExclusive(from, to, verify, committed) {
@@ -69,6 +71,8 @@ export function organizing(app: App, settings: () => Settings): Organizing {
   const ready = () => { if (!sure()) return false; const now = standing('x.md'); return now === 'yes' || now === 'folder' || now === 'missing' || now === 'excluded'; };
 
   const folderPart = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
+  /** A name a note had, or has: still one to list. Its folder is asked too, as the note may be gone from there. */
+  const nameable = (path: string) => listed(path, 'destination') && (!path.includes('/') || listed(folderPart(path).slice(0, -1), 'destination'));
   const folderName = (path: string) => folderPart(path).slice(0, -1) || 'the top of the vault';
   /** Links that would stop pointing at this note, from what Obsidian has read. Notes that are not listed here are only counted. */
   function breaking(from: string, to: string) {
@@ -121,7 +125,7 @@ export function organizing(app: App, settings: () => Settings): Organizing {
           async approve(shown: OrganizationPreview): Promise<Result<OrganizeDone>> {
             let receipt: OrganizationReceipt;
             try { receipt = await organization.approve(shown); } catch (error) { return { ok: false, message: why(error) }; }
-            return { ok: true, value: { view: receipt.change, async undo(): Promise<Result & { again?: boolean }> {
+            return { ok: true, value: { view: receipt.change, shows: () => sure() && nameable(view.from) && nameable(view.to), async undo(): Promise<Result & { again?: boolean }> {
               try { await organization.undo(receipt); return { ok: true, value: undefined }; } catch (error) { return { ok: false, message: why(error), again: organization.canUndo(receipt) }; }
             } } };
           },

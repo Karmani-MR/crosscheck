@@ -15,6 +15,8 @@ const DONE: Record<Kind, string> = { move: 'Moved', rename: 'Renamed', tag: 'Tag
 /** What was done since Obsidian started, so that closing the window loses no Undo. */
 const history = new WeakMap<App, OrganizeDone[]>();
 const LINKS = 8;
+/** Longer than the moment in which the change itself refuses a press (800 ms). */
+const AGAIN = 900;
 
 /** Exactly the characters that will be added, with every line break marked. */
 const marked = (text: string) => text.replace(/\r\n|\n/g, '⏎\n').replace(/\n$/, '');
@@ -139,7 +141,8 @@ export class OrganizeModal extends Modal {
       change.scrollIntoView({ block: 'nearest' });
       this.wake = window.setTimeout(() => { read = true; this.look?.(); }, READING);
     };
-    for (const done_ of history.get(this.app) ?? []) this.record(done, done_);
+    // What he has left out since is not named again. It stays, in case he puts it back.
+    for (const done_ of history.get(this.app) ?? []) if (done_.shows()) this.record(done, done_);
   }
 
   private record(parent: HTMLElement, done: OrganizeDone) {
@@ -147,16 +150,22 @@ export class OrganizeModal extends Modal {
     const words = row.createSpan({ text: `${DONE[view.kind]} ${view.from}${view.from === view.to ? '' : ` → ${view.to}`}`, attr: { role: 'status' } });
     const undo = button(row, { text: 'Undo', once: true, run: async () => {
       undo.disabled = true;
+      // Left out since it was listed, or not checkable now: it is not named or read, and Undo waits.
+      if (!done.shows()) {
+        words.setText('That note is left out now, or your exclusions can\u2019t be checked, so nothing was undone.');
+        window.setTimeout(() => { undo.disabled = false; }, AGAIN);
+        return;
+      }
       const result = await done.undo();
       words.setText(result.ok ? `Undone: ${view.to} is as it was before.` : result.message);
       // Nothing was written, so the button stays. After a moment, so that a second click lands on nothing.
-      if (!result.ok && result.again) { window.setTimeout(() => { undo.disabled = false; }, READING); return; }
+      if (!result.ok && result.again) { window.setTimeout(() => { undo.disabled = false; }, AGAIN); return; }
       undo.remove();
       history.set(this.app, (history.get(this.app) ?? []).filter(it => it !== done));
     } });
     undo.dataset.cc = 'organize-undo';
     undo.disabled = true;
-    window.setTimeout(() => { undo.disabled = false; }, READING + 200);
+    window.setTimeout(() => { undo.disabled = false; }, AGAIN);
   }
 
   onClose() { this.look = undefined; window.clearTimeout(this.wake); this.proposal?.dismiss(); this.proposal = undefined; this.contentEl.empty(); }

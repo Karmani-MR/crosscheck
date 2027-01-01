@@ -103,7 +103,8 @@ export interface OrganizeProposal {
   dismiss(): void;
 }
 /** `again`: nothing was written by the Undo that failed, so it can be pressed again. */
-export interface OrganizeDone { view: OrganizationPreview; undo(): Promise<Result & { again?: boolean }> }
+/** `shows`: whether its note names may still be listed, as exclusions stand now. */
+export interface OrganizeDone { view: OrganizationPreview; shows(): boolean; undo(): Promise<Result & { again?: boolean }> }
 
 export interface Snapshot {
   /** False until the pages have been listed. Each provider has its own "checking" state. */

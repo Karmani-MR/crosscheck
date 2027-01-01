@@ -17,6 +17,7 @@ export class Records {
    */
   /** Forgotten here or in an earlier session. */
   isStopped(id: string) { return this.stopped.has(id); }
+  get held() { return this.file.memories.length + this.file.forgotten.length + this.stopped.size > 0; }
   async stop(id: string) {
     this.file.memories = this.file.memories.filter(m => m.id !== id);
     this.stopped.add(id);

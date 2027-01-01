@@ -23,6 +23,8 @@ export interface OrganizationHost {
 
 /** Thrown by a host when it is sure that the note is as it was. Its words are for the user. */
 export class Untouched extends Error {}
+/** Thrown by a host when a save got in the way and it kept the files instead of choosing. Its words name them. */
+export class Kept extends Error {}
 
 export type OrganizationAction =
   | { kind: 'move'; note: string; folder: string }
@@ -178,8 +180,11 @@ export class Organization {
   /** A write that failed can still have moved the file's change time. The same file with the same words is still the one. */
   private untouched(plan: Plan): Plan {
     try {
-      const { source } = plan, image = this.guard.read(source.dir, source.name);
-      if (image && image.text === plan.view.before && fileOf(image.stamp) === fileOf(source.image.stamp)) return { ...plan, source: { ...source, image } };
+      const { source } = plan, stamp = this.guard.noteStamp(source.dir, source.name);
+      if (!stamp || fileOf(stamp) !== fileOf(source.image.stamp)) return plan;
+      // The same gate as every other reading: nothing is read that may no longer be.
+      const now = this.read(source, 'edit', stamp);
+      if (now.image.text === plan.view.before) return { ...plan, source: now };
     } catch { /* then the next press says what is wrong */ }
     return plan;
   }
@@ -210,7 +215,7 @@ export class Organization {
     try { await this.commit(plan); }
     catch (error) {
       // Nothing was written, so the same Undo can be tried again.
-      if (!(error instanceof Error && error.message === uncertain)) this.receipts.set(receipt, this.untouched(plan));
+      if (!(error instanceof Kept) && !(error instanceof Error && error.message === uncertain)) this.receipts.set(receipt, this.untouched(plan));
       throw error;
     } finally { this.end(); }
   }
@@ -241,7 +246,7 @@ export class Organization {
     const before = () => { check(!started, changed); verify(); started = true; };
     const committed = (made?: string) => {
       this.active();
-      check(started && !stamp && this.host.allowed(destination.path, 'edit') === true, uncertain);
+      check(started && !stamp, uncertain);
       stamp = this.guard.noteStamp(destination.dir, destination.name);
       check(stamp && fileOf(stamp) === (made ?? fileOf(source.image.stamp)), uncertain);
     };
@@ -254,11 +259,13 @@ export class Organization {
         await this.host.process(source.path, text => { check(text === view.before, changed); before(); return view.after; }, committed);
       }
       check(stamp, uncertain);
-      written = this.read(destination, 'edit', stamp);
+      // The write checked itself. If the exclusions can't be checked now, the note is not read again, and Undo waits until they can.
+      written = this.host.allowed(destination.path, 'edit') === true ? this.read(destination, 'edit', stamp)
+        : { ...destination, image: { ...source.image, text: view.after, stamp } };
       check(written.image.stamp === stamp && written.image.text === view.after &&
         (!move || !this.guard.exists(source.dir, source.name)), uncertain);
     } catch (error) {
-      if (error instanceof Untouched && !stamp) throw error;
+      if (error instanceof Kept || (error instanceof Untouched && !stamp)) throw error;
       throw new Error(started ? uncertain : changed);
     }
     return {

@@ -188,7 +188,9 @@ test('no post-write body read after revocation, and no rename if the old name ca
       if (close) d.org.close(); else d.state.allow = false;
       d.guard.read = () => { reads++; return null; };
     };
-    await assert.rejects(d.org.approve(view), /may have been applied/);
+    // Left out after the write: it stands, and its Undo waits. A closed chat keeps no Undo.
+    if (close) await assert.rejects(d.org.approve(view), /may have been applied/);
+    else assert.ok(d.org.canUndo(await d.org.approve(view)));
     assert.equal(reads, 0);
   }
   const d = demo(), name = 'Shop/Key#\uFE0F\u20E3.md';

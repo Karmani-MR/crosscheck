@@ -175,6 +175,8 @@ export class MemoryBook {
   reapprovalCard(id: string, ctx: Context) { return this.serial(() => this._reapprovalCard(id, ctx)); }
   reapprove(id: string, shownText: string, ctx: Context) { return this.serial(() => this._reapprove(id, shownText, ctx)); }
   usable(ctx: GateCtx) { return this.serial(() => this._usable(ctx)); }
+  /** Whether a memory was ever kept here. Records that can't be read count as yes. */
+  held() { return this.records.broken || this.records.held; }
   sourceIsBack(id: string, ctx: Pick<Context, 'standing'>) { return this.serial(() => this._sourceIsBack(id, ctx)); }
   private get here() { return `${this.vaultPath}\n${this.folder}`; }
 

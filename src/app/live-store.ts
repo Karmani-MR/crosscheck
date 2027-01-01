@@ -29,7 +29,7 @@ import { asAsked, buildPacket, copyText } from './packet';
 import type { Choices } from './note-shelf';
 import type { VaultNotes } from './notes';
 import { neverWhy } from './notes-words';
-import { checkSent, hasMemoryText, MEMORY_CHANGED, withMemory, type MemoryHook, type Prepared as MemoryPrepared } from '../memory/wire';
+import { checkSent, hasMemoryText, MEMORY_CHANGED, withMemory, type MemoryHook, type Prepared as MemoryPrepared, SWITCH_NONE_NOW } from '../memory/wire';
 import type { AiInfo } from '../context/locked';
 import { checkPerplexityNotes, sentNotes } from './sent-notes';
 import { mayNameForDraft, watchNamesForDraft } from './shared-notes';
@@ -385,10 +385,13 @@ export class LiveStore implements Store {
   memoryNote(ai: string, model: string): string {
     try {
       const provider = this.provider(ai);
-      if (!provider || !this.memory?.list?.().length || !this.memory.explain) return '';
+      const inUse = !!this.memory?.list?.().length;
+      if (!provider || !this.memory?.explain || !(inUse || this.memory.held?.())) return '';
       let info: AiInfo;
       try { info = { ...this.noteChoices?.about(ai), model }; } catch { info = { program: true, model }; }
-      return this.memory.explain(ai, info, provider.name).why;
+      const { gets, why } = this.memory.explain(ai, info, provider.name);
+      // The last one paused or forgotten: what earlier answers say about it still goes.
+      return gets && !inUse ? SWITCH_NONE_NOW : why;
     } catch { return ''; }
   }
 

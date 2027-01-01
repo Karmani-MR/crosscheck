@@ -1,7 +1,8 @@
 import { test } from './fixture';
 import assert from 'node:assert/strict';
 import * as disk from 'node:fs';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -22,20 +23,23 @@ function demo() {
   const fs: { -readonly [K in keyof Disk]: Disk[K] } = { ...disk };
   const host: OrganizationHost = {
     revision: () => 'one', allowed: () => true, busy: () => false, resolves: () => 'Shop/Tours.md', parseYaml: () => ({}),
-    async process(path, compare, committed) { const current = read(path); committed(replaceNote(at(path), current, compare(current), () => true, fs)); },
+    async process(path, compare, committed) { const current = read(path); replaceNote(at(path), current, compare(current), () => true, fs); committed(); },
     async renameExclusive(from, to, verify, committed) { verify(); moveNote(at(from), at(to), fs); committed(); },
   };
-  const org = new Organization(new Guard(root, () => []), host, ['Shop/Sample.md', 'Shop/Tours.md'], []);
+  const guard = new Guard(root, () => []);
+  const org = new Organization(guard, host, ['Shop/Sample.md', 'Shop/Tours.md'], []);
   const [note, other] = org.choices().notes.map(n => n.id);
-  return { org, fs, at, read, host, names: () => readdirSync(at('Shop')).sort(),
+  return { org, guard, fs, at, read, host, names: () => readdirSync(at('Shop')).sort(),
     tag: { kind: 'tag', note, tag: 'summer' }, link: { kind: 'link', note, target: other }, rename: { kind: 'rename', note, name: 'Boats.md' } };
 }
 const AS_BEFORE = ['Sample.md', 'Tours.md'];
 
-for (const step of ['openSync', 'writeFileSync', 'fsyncSync', 'renameSync'] as const) {
+for (const step of ['openSync', 'writeFileSync', 'fsyncSync', 'writeSync'] as const) {
   for (const kind of ['tag', 'link'] as const) {
     test(`a full disk at ${step} leaves the note whole for a ${kind}, and for its Undo`, async () => {
       const d = demo(), real = d.fs[step];
+      // Undo cuts the added end off, so it writes no new bytes into the note.
+      const undoFails = step !== 'writeSync';
       d.fs[step] = fail('ENOSPC') as never;
       await assert.rejects(d.org.approve(d.org.preview(d[kind])), { message: 'The disk is full, so nothing was changed.' });
       assert.equal(d.read('Shop/Sample.md'), TEXT);
@@ -45,12 +49,14 @@ for (const step of ['openSync', 'writeFileSync', 'fsyncSync', 'renameSync'] as c
       const view = d.org.preview(d[kind]), receipt = await d.org.approve(view);
       assert.equal(d.read('Shop/Sample.md'), view.after);
       assert.deepEqual(d.names(), AS_BEFORE);
-      d.fs[step] = fail('ENOSPC') as never;
-      await wait(850);
-      await assert.rejects(d.org.undo(receipt), /disk is full/);
-      assert.equal(d.read('Shop/Sample.md'), view.after);
-      assert.ok(d.org.canUndo(receipt), 'the Undo is kept');
-      d.fs[step] = real as never;
+      if (undoFails) {
+        d.fs[step] = fail('ENOSPC') as never;
+        await wait(850);
+        await assert.rejects(d.org.undo(receipt), /disk is full/);
+        assert.equal(d.read('Shop/Sample.md'), view.after);
+        assert.ok(d.org.canUndo(receipt), 'the Undo is kept');
+        d.fs[step] = real as never;
+      }
       await wait(850);
       await d.org.undo(receipt);
       assert.equal(d.read('Shop/Sample.md'), TEXT);
@@ -60,29 +66,222 @@ for (const step of ['openSync', 'writeFileSync', 'fsyncSync', 'renameSync'] as c
 }
 
 test('the old text is on disk before the note is touched', async () => {
-  const d = demo(), rename = d.fs.renameSync;
+  const d = demo(), write = d.fs.writeSync;
   let kept: string[] = [];
-  d.fs.renameSync = ((a: string, b: string) => { kept = d.names().filter(n => n.startsWith('.crosscheck-recovery-')).map(n => d.read(`Shop/${n}`)); rename(a, b); }) as never;
+  d.fs.writeSync = ((...a: Parameters<typeof write>) => { kept = d.names().filter(n => n.startsWith('.crosscheck-recovery-')).map(n => d.read(`Shop/${n}`)); return write(...a); }) as never;
   await d.org.approve(d.org.preview(d.tag));
   assert.deepEqual(kept, [TEXT]);
 });
 
-test('a save that arrives during the write is kept, also in the last instant', async () => {
-  for (const [when, how] of [['fsyncSync', 'in place'], ['fsyncSync', 'as a new file'], ['linkSync', 'in place'], ['linkSync', 'as a new file'], ['renameSync', 'in place']] as const) {
-      const d = demo(), real = d.fs[when] as (...a: unknown[]) => unknown;
-      let done = false;
-      d.fs[when] = ((...a: unknown[]) => {
-        if (!done) {
-          done = true;
-          if (how === 'in place') writeFileSync(d.at('Shop/Sample.md'), 'Newer\n');
-          else { writeFileSync(d.at('Shop/Other.md'), 'Newer\n'); renameSync(d.at('Shop/Other.md'), d.at('Shop/Sample.md')); }
+const NEWER = 'Newer\n';
+/** Another program saves at `path`, into the file or as a new one. */
+function save(d: ReturnType<typeof demo>, path: string, how: string) {
+  if (how === 'in place') writeFileSync(path, NEWER);
+  else { writeFileSync(d.at('Shop/Other.md'), NEWER); renameSync(d.at('Shop/Other.md'), path); }
+}
+/** Whether some file, hidden ones too, holds this. */
+const holds = (d: ReturnType<typeof demo>, text: string) => d.names().some(n => d.read(`Shop/${n}`) === text);
+/** Every call the write makes to these, so that a save can be put right before or right after each one. */
+const STEPS = ['openSync', 'fsyncSync', 'linkSync', 'renameSync', 'readFileSync', 'lstatSync', 'fstatSync', 'writeSync', 'ftruncateSync', 'closeSync', 'unlinkSync'] as const;
+
+for (const op of ['tag', 'link', 'rename'] as const) {
+  for (const how of ['in place', 'as a new file']) {
+    for (const at of ['Sample.md', ...op === 'rename' ? ['Boats.md'] : []]) {
+      test(`a save at ${at}, ${how}, before or after any step of a ${op}, is never lost`, async () => {
+        for (const step of STEPS) {
+          for (const side of ['before', 'after']) {
+            for (let nth = 1; nth <= 12; nth++) {
+              const d = demo(), real = d.fs[step] as (...a: unknown[]) => unknown;
+              let calls = 0, saved = false, underway = false;
+              const maybe = () => {
+                // A save into a file needs one to be there.
+                if (how === 'in place' && !d.names().includes(at)) return;
+                // Writing over the only copy left is that program's own doing; with a second copy about, ours must survive.
+                underway = d.names().some(n => n !== at && d.read(`Shop/${n}`) === TEXT) && (d.names().includes('Sample.md') || d.names().some(n => n.startsWith('.crosscheck-moving-')));
+                save(d, d.at(`Shop/${at}`), how);
+                saved = true;
+              };
+              d.fs[step] = ((...a: unknown[]) => {
+                const mine = ++calls === nth;
+                if (mine && side === 'before') maybe();
+                const out = real(...a);
+                if (mine && side === 'after') maybe();
+                return out;
+              }) as never;
+              const ok = await d.org.approve(d.org.preview(d[op])).then(() => true, () => false);
+              if (!saved) continue;
+              const where = `${step} ${nth} ${side}, ${ok ? 'done' : 'refused'}: ${d.names().join()}`;
+              // An addition goes to the end, also the end of a save that just came in.
+              assert.ok(holds(d, NEWER) || op !== 'rename' && d.names().some(n => d.read(`Shop/${n}`).startsWith(NEWER)), `the newer save is gone: ${where}`);
+              // The note as it was, or as it was to be, is somewhere too unless the newer save was made into that very file.
+              if (how === 'as a new file' && at === 'Boats.md' && underway) assert.ok(holds(d, TEXT), `the note is gone: ${where}`);
+            }
+          }
         }
-        return real(...a);
-      }) as never;
-      await assert.rejects(d.org.approve(d.org.preview(d.tag)), /changed just now/, `${when} ${how}`);
-      assert.equal(d.read('Shop/Sample.md'), 'Newer\n');
-      assert.deepEqual(d.names(), AS_BEFORE);
+      });
+    }
   }
+}
+
+for (const how of ['in place', 'as a new file']) {
+  test(`a save ${how} around any step of the Undo of a tag is never lost`, async () => {
+    for (const step of STEPS) {
+      for (const side of ['before', 'after']) {
+        for (let nth = 1; nth <= 12; nth++) {
+          const d = demo(), receipt = await d.org.approve(d.org.preview(d.tag));
+          await wait(850);
+          let calls = 0, saved = false, after = '';
+          const order: string[] = [];
+          for (const name of STEPS) {
+            const plain = (d.fs[name] as (...a: unknown[]) => unknown).bind(null);
+            d.fs[name] = ((...a: unknown[]) => {
+              const mine = name === step && ++calls === nth;
+              if (mine && side === 'before') { save(d, d.at('Shop/Sample.md'), how); saved = true; order.push('saved'); }
+              order.push(name);
+              const out = plain(...a);
+              if (mine && side === 'after') { save(d, d.at('Shop/Sample.md'), how); saved = true; order.push('saved'); }
+              return out;
+            }) as never;
+          }
+          await d.org.undo(receipt).catch(() => {});
+          after = order[order.indexOf('saved') + 1] ?? '';
+          // A save into the file between the last look and the cut is the one thing no order of steps can catch.
+          const blind = how === 'in place' && after === 'ftruncateSync';
+          if (saved && !blind) assert.ok(holds(d, NEWER), `${step} ${nth} ${side}: ${d.names().join()}`);
+          if (!saved) break;
+        }
+      }
+    }
+  });
+}
+
+test('a tag, a link and their Undo keep the same file, with its creation date, mode and attributes', async () => {
+  for (const op of ['tag', 'link'] as const) {
+    const d = demo(), path = d.at('Shop/Sample.md'), mac = process.platform === 'darwin';
+    chmodSync(path, 0o640);
+    if (mac) execFileSync('xattr', ['-w', 'com.example.mark', 'kept', path]);
+    const was = statSync(path, { bigint: true });
+    const same = () => {
+      const now = statSync(path, { bigint: true });
+      assert.deepEqual([now.ino, now.birthtimeNs, now.mode], [was.ino, was.birthtimeNs, was.mode]);
+      if (mac) assert.equal(execFileSync('xattr', ['-p', 'com.example.mark', path], { encoding: 'utf8' }).trim(), 'kept');
+    };
+    await wait(30);
+    const receipt = await d.org.approve(d.org.preview(d[op]));
+    same();
+    await wait(850);
+    await d.org.undo(receipt);
+    same();
+    assert.equal(d.read('Shop/Sample.md'), TEXT);
+  }
+});
+
+test('an addition that stops partway is taken off again, and only that', async () => {
+  const d = demo(), write = d.fs.writeSync;
+  let first = true;
+  d.fs.writeSync = ((fd: number, b: Buffer, at: number) => {
+    if (!first) fail('ENOSPC')();
+    first = false;
+    return write(fd, b, at, 2);
+  }) as never;
+  await assert.rejects(d.org.approve(d.org.preview(d.tag)), /disk is full/);
+  assert.equal(d.read('Shop/Sample.md'), TEXT);
+  assert.deepEqual(d.names(), AS_BEFORE);
+});
+
+test('exclusions that can\u2019t be checked after the write leave an Undo for later, and read nothing', async () => {
+  for (const op of ['tag', 'rename'] as const) {
+    const d = demo(), read = d.guard.read.bind(d.guard), rename = d.host.renameExclusive!, change = d.host.process;
+    let allowed = true, reads = 0;
+    d.host.allowed = () => allowed;
+    d.host.process = async (...a) => { await change(...a); allowed = false; };
+    d.host.renameExclusive = async (...a) => { await rename(...a); allowed = false; };
+    d.guard.read = (...a) => { if (!allowed) reads++; return read(...a); };
+    const receipt = await d.org.approve(d.org.preview(d[op]));
+    assert.equal(reads, 0);
+    allowed = true;
+    d.host.process = change; d.host.renameExclusive = rename;
+    await wait(850);
+    await d.org.undo(receipt);
+    assert.equal(d.read('Shop/Sample.md'), TEXT);
+  }
+});
+
+test('a destination that is no longer this note is left where it is', async () => {
+  for (const step of ['renameSync', 'lstatSync'] as const) {
+    const d = demo(), real = d.fs[step] as (...a: unknown[]) => unknown;
+    let done = false;
+    d.fs[step] = ((...a: unknown[]) => {
+      if (!done && d.names().includes('Boats.md')) { done = true; save(d, d.at('Shop/Boats.md'), 'as a new file'); }
+      return real(...a);
+    }) as never;
+    await assert.rejects(d.org.approve(d.org.preview(d.rename)));
+    assert.equal(d.read('Shop/Boats.md'), NEWER);
+    assert.equal(d.read('Shop/Sample.md'), TEXT);
+  }
+  const d = demo(), rename = d.fs.renameSync;
+  d.fs.renameSync = ((a: string, b: string) => {
+    if (a === d.at('Shop/Sample.md')) { d.fs.renameSync = rename; save(d, d.at('Shop/Boats.md'), 'as a new file'); fail('EACCES')(); }
+    rename(a, b);
+  }) as never;
+  await assert.rejects(d.org.approve(d.org.preview(d.rename)));
+  assert.equal(d.read('Shop/Boats.md'), NEWER);
+  assert.equal(d.read('Shop/Sample.md'), TEXT);
+});
+
+test('a destination saved over after the old name went keeps a copy of the note', async () => {
+  const d = demo(), unlink = d.fs.unlinkSync;
+  d.fs.unlinkSync = ((path: string) => {
+    unlink(path);
+    if (path.includes('.crosscheck-moving-')) save(d, d.at('Shop/Boats.md'), 'as a new file');
+  }) as never;
+  await assert.rejects(d.org.approve(d.org.preview(d.rename)), /A copy of the note is the hidden file/);
+  assert.equal(d.read('Shop/Boats.md'), NEWER);
+  assert.ok(holds(d, TEXT));
+});
+
+test('no denied preview, approval or Undo reads a note', async () => {
+  for (const op of ['tag', 'rename'] as const) {
+    const d = demo(), read = d.guard.read.bind(d.guard), file = d.fs.readFileSync;
+    let reads = 0, allowed = true, busy = false, revision = 'one';
+    d.host.allowed = () => allowed;
+    d.host.busy = () => busy;
+    d.host.revision = () => revision;
+    d.guard.read = (...a) => { reads++; return read(...a); };
+    d.fs.readFileSync = ((...a: Parameters<typeof file>) => { reads++; return file(...a); }) as never;
+    const denials = [() => { allowed = false; }, () => { busy = true; }, () => { revision = '2'; }];
+    const restore = () => { allowed = true; busy = false; revision = 'one'; };
+    // Approval of something shown while it was still allowed.
+    for (const deny of denials) {
+      const view = d.org.preview(d[op]);
+      deny(); reads = 0;
+      await assert.rejects(d.org.approve(view));
+      assert.equal(reads, 0);
+      assert.throws(() => d.org.preview(d[op]));
+      assert.equal(reads, 0);
+      restore(); await wait(850);
+    }
+    const receipt = await d.org.approve(d.org.preview(d[op]));
+    for (const deny of denials) {
+      await wait(850);
+      deny(); reads = 0;
+      await assert.rejects(d.org.undo(receipt));
+      assert.equal(reads, 0, op);
+      restore();
+    }
+  }
+});
+
+test('an Undo that is not allowed reads no note', async () => {
+  const d = demo(), receipt = await d.org.approve(d.org.preview(d.tag));
+  let reads = 0, allowed = true;
+  d.host.allowed = () => allowed;
+  const read = d.guard.read.bind(d.guard);
+  d.guard.read = (...a) => { reads++; return read(...a); };
+  await wait(850);
+  allowed = false;
+  await assert.rejects(d.org.undo(receipt));
+  assert.equal(reads, 0);
 });
 
 test('a rename on a disk without hard links says so and changes nothing', async () => {
@@ -102,7 +301,7 @@ test('a file saved at the old name while it is renamed is never removed', async 
     link(a, b);
     if (first) { first = false; writeFileSync(d.at('Shop/Other.md'), 'Newer\n'); renameSync(d.at('Shop/Other.md'), a); }
   }) as never;
-  await assert.rejects(d.org.approve(d.org.preview(d.rename)), /changed just now/);
+  await assert.rejects(d.org.approve(d.org.preview(d.rename)), /also a file named Boats\.md/);
   assert.equal(d.read('Shop/Sample.md'), 'Newer\n');
-  assert.deepEqual(d.names(), AS_BEFORE);
+  assert.equal(d.read('Shop/Boats.md'), TEXT);
 });
