@@ -1,0 +1,201 @@
+import { Modal, type App } from 'obsidian';
+import type { Organizing, OrganizeDone, OrganizeProposal } from '../app/store';
+import { button } from './dom';
+import { drawHidden } from './hidden';
+import { hiddenCharacters } from '../hidden';
+import { inView, READING } from './reading';
+
+type Kind = 'move' | 'rename' | 'tag' | 'link';
+const KINDS: [Kind, string, string][] = [
+  ['move', 'Move to a folder', 'Folder'], ['rename', 'Rename', 'New name'],
+  ['tag', 'Add a tag', 'Tag'], ['link', 'Add a link to a note', 'Note to link to'],
+];
+const DONE: Record<Kind, string> = { move: 'Moved', rename: 'Renamed', tag: 'Tag added to', link: 'Link added to' };
+
+/** What was done since Obsidian started, so that closing the window loses no Undo. */
+const history = new WeakMap<App, OrganizeDone[]>();
+const LINKS = 8;
+/** Longer than the moment in which the change itself refuses a press (800 ms). */
+const AGAIN = 900;
+
+/** Exactly the characters that will be added, with every line break marked. */
+const marked = (text: string) => text.replace(/\r\n|\n/g, '⏎\n').replace(/\n$/, '');
+
+/** One change at a time: shown as it will be, approved by its own press, and undone by another. Nothing here goes to an AI. */
+export class OrganizeModal extends Modal {
+  private proposal?: OrganizeProposal;
+  private wake = 0;
+  private look?: () => void;
+  /** One for each Undo that has something to be read first. */
+  private looks = new Set<() => void>();
+  private watch?: ResizeObserver;
+
+  constructor(app: App, private organizing: Organizing) { super(app); }
+
+  onOpen() {
+    this.setTitle('Organize notes');
+    this.modalEl.addClass('crosscheck-modal', 'crosscheck-organize');
+    const root = this.contentEl;
+    root.createDiv({ cls: 'crosscheck-faint', text: 'You pick each change. Nothing is sent to an AI. Crosscheck chats, templates and excluded notes are not listed.' });
+    const choices = this.organizing.choices();
+    if (!choices.ok) { root.createDiv({ cls: 'crosscheck-error', text: choices.message, attr: { role: 'alert' } }); return; }
+    const { notes, folders } = choices.value;
+    const looked = () => { this.look?.(); for (const look of this.looks) look(); };
+    this.modalEl.addEventListener('scroll', looked, true);
+    this.watch = new ResizeObserver(looked);
+    this.watch.observe(this.modalEl);
+    this.watch.observe(root);
+
+    const field = <K extends 'select' | 'input'>(parent: HTMLElement, label: string, tag: K, cc: string) => {
+      const box = parent.createEl('label', { cls: 'crosscheck-field' });
+      box.createSpan({ text: label });
+      return box.createEl(tag, { attr: { 'data-cc': cc, ...tag === 'input' && { type: 'text' }, 'aria-label': label } });
+    };
+    const options = (select: HTMLSelectElement, values: string[], first: string) => {
+      const chosen = select.value;
+      select.empty();
+      select.createEl('option', { text: first, value: '' });
+      for (const value of values) select.createEl('option', { text: value, value });
+      select.value = values.includes(chosen) ? chosen : '';
+    };
+    const find = field(root, 'Find a note', 'input', 'organize-find');
+    const note = field(root, 'Note', 'select', 'organize-note');
+    const kind = field(root, 'Change', 'select', 'organize-kind');
+    for (const [value, text] of KINDS) kind.createEl('option', { text, value });
+    const rest = root.createDiv();
+    let value: HTMLInputElement | HTMLSelectElement;
+    const show = button(root, { text: 'Show the change', run: () => preview() });
+    show.dataset.cc = 'organize-show';
+    const error = root.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
+    const shown = root.createDiv({ attr: { 'data-cc': 'organize-preview' } });
+    const done = root.createDiv({ attr: { 'data-cc': 'organize-done' } });
+
+    /** Anything he changes takes the proposal away, even if he then changes it back. */
+    const drop = () => { this.look = undefined; this.proposal?.dismiss(); this.proposal = undefined; window.clearTimeout(this.wake); shown.empty(); error.empty(); };
+    const valueField = () => {
+      rest.empty();
+      const [id, , label] = KINDS.find(([id]) => id === kind.value)!;
+      if (id === 'move' || id === 'link') {
+        value = field(rest, label, 'select', 'organize-value');
+        options(value as HTMLSelectElement, id === 'move' ? folders : notes, id === 'move' ? 'Choose a folder' : 'Choose a note');
+      } else value = field(rest, label, 'input', 'organize-value');
+      value.addEventListener('input', drop);
+      value.addEventListener('change', drop);
+    };
+    const list = () => options(note, notes.filter(path => path.toLowerCase().includes(find.value.trim().toLowerCase())), 'Choose a note');
+    find.addEventListener('input', () => { drop(); list(); });
+    note.addEventListener('change', drop);
+    kind.addEventListener('change', () => { drop(); valueField(); });
+    list();
+    valueField();
+
+    const preview = () => {
+      drop();
+      if (!note.value || !value.value.trim()) { error.setText('Choose a note and say what to change.'); return; }
+      const made = this.organizing.propose({ kind: kind.value as Kind, note: note.value, value: value.value.trim() });
+      if (!made.ok) { error.setText(made.message); return; }
+      const proposal = this.proposal = made.value, { view } = proposal;
+      // What the approval is about stands right above its button. The whole note, which can be long, comes after it.
+      const change = shown.createDiv({ attr: { 'data-cc': 'organize-change' } });
+      const needed: HTMLElement[] = [change.createDiv({ cls: 'crosscheck-organize-paths', text: view.from === view.to ? `Note: ${view.from}` : `From: ${view.from}\nTo: ${view.to}` })];
+      if (view.before !== view.after) {
+        const added = view.after.slice(view.before.length);
+        needed.push(change.createDiv({ cls: 'crosscheck-faint', text: 'Exactly this is added at the end of the note. ⏎ marks a line break.' }));
+        needed.push(change.createEl('pre', { cls: 'crosscheck-verbatim crosscheck-organize-added', text: marked(added), attr: { 'data-cc': 'organize-added', tabindex: '0', 'aria-label': 'Text that will be added' } }));
+        if (hiddenCharacters(added).length) drawHidden(change.createDiv({ cls: 'crosscheck-hidden-list' }), added);
+      }
+      if (proposal.links?.total) {
+        const { total, unlisted, notes } = proposal.links, rest = notes.length - LINKS;
+        needed.push(change.createDiv({ cls: 'crosscheck-error', attr: { 'data-cc': 'organize-links' }, text: [
+          `${total === 1 ? '1 link' : `${total} links`} to this note will break, because Crosscheck does not rewrite links:`,
+          ...notes.slice(0, LINKS).map(n => `${n.path} (${n.count})`),
+          ...rest > 0 ? [`and ${rest} more notes`] : [],
+          ...unlisted ? [`${unlisted} in notes that are not listed here (excluded, templates or Crosscheck's own)`] : [],
+          'Undo makes them work again.',
+        ].join('\n') }));
+      } else if (view.warning) needed.push(change.createDiv({ cls: 'crosscheck-faint', text: 'Obsidian knows of no link that this breaks. Crosscheck does not rewrite links.' }));
+      if (proposal.access) needed.push(change.createDiv({ cls: 'crosscheck-faint', text: proposal.access, attr: { 'data-cc': 'organize-access' } }));
+      const why = change.createDiv({ cls: 'crosscheck-faint', attr: { role: 'status' } });
+      let read = false;
+      const approve = button(change, { text: 'Approve this change', cls: 'crosscheck-main', once: true, run: async () => {
+        if (this.proposal !== proposal || !inView(this.modalEl, needed)) { this.look?.(); return; }
+        this.proposal = undefined;
+        this.look = undefined;
+        // It stays where it was: a second click must land on nothing, not on whatever moves up.
+        approve.disabled = true;
+        const result = await proposal.approve(view);
+        approve.lastChild!.textContent = result.ok ? 'Approved' : 'Not done';
+        if (!result.ok) { error.setText(result.message); return; }
+        history.set(this.app, [...history.get(this.app) ?? [], result.value]);
+        this.record(done, result.value);
+        note.focus();
+      } });
+      approve.dataset.cc = 'organize-approve';
+      // A second press aimed at "Show the change" must not land on this.
+      approve.disabled = true;
+      const text = (label: string, words: string) => {
+        shown.createDiv({ cls: 'crosscheck-faint', text: label });
+        shown.createEl('pre', { cls: 'crosscheck-verbatim', text: words, attr: { tabindex: '0', 'aria-label': label } });
+        if (hiddenCharacters(words).length) drawHidden(shown.createDiv({ cls: 'crosscheck-hidden-list' }), words);
+      };
+      if (view.before === view.after) text('The note’s text stays as it is', view.before);
+      else { text('Before', view.before); text('After', view.after); }
+      this.look = () => {
+        const seen = inView(this.modalEl, needed);
+        approve.disabled = !read || !seen;
+        why.setText(seen ? '' : 'Scroll until everything above this button is in view. Then you can approve.');
+      };
+      change.scrollIntoView({ block: 'nearest' });
+      this.wake = window.setTimeout(() => { read = true; this.look?.(); }, READING);
+    };
+    // What he has left out since is not named again. It stays, in case he puts it back.
+    for (const done_ of history.get(this.app) ?? []) if (done_.shows()) this.record(done, done_);
+  }
+
+  /** What was changed stays said in every state of the row. What an Undo answers goes below it. */
+  private record(parent: HTMLElement, done: OrganizeDone) {
+    const { view } = done, item = parent.createDiv({ cls: 'crosscheck-organize-item' });
+    const added = view.after.slice(view.before.length).trim();
+    item.createDiv({ attr: { 'data-cc': 'organize-label' }, text: view.from !== view.to ? `${DONE[view.kind]} ${view.from} → ${view.to}` : `${view.kind === 'tag' ? 'Tag' : 'Link'} ${added} added to ${view.from}` });
+    const folder = view.from.includes('/') ? `the folder ${view.from.slice(0, view.from.lastIndexOf('/'))}` : 'the top folder of the vault';
+    // Said before the button: Undo of a tag or link leaves a second full copy of the note on the disk.
+    const warning = view.from === view.to && done.said === undefined ? item.createDiv({ cls: 'crosscheck-faint', attr: { 'data-cc': 'organize-copy', tabindex: '0', role: 'note' }, text: done.copies
+      ? `Undo keeps a full copy of the note as it is now. It goes outside the vault, to Crosscheck's private folder on this computer: ${done.copies}\nIf it can't be moved there (for example from another disk), it stays as a hidden file in ${folder}. Crosscheck never deletes it: it stays until you delete it.`
+      : `Undo keeps a full copy of the note as it is now, as a hidden file in ${folder}, because Crosscheck can't use its private folder. Crosscheck never deletes it: it stays until you delete it. No record of Undo can be kept either: if Obsidian closes in the middle of it, the note may be left only under that hidden name.` }) : undefined;
+    const row = item.createDiv({ cls: 'crosscheck-organize-row' });
+    const words = item.createDiv({ cls: 'crosscheck-organize-said', text: done.said ?? '', attr: { role: 'status' } });
+    if (done.said !== undefined) return;
+    let held = true;
+    /** Nothing to undo with while what Undo keeps is not wholly in view. */
+    const seen = () => !warning || inView(this.modalEl, [warning]);
+    const look = () => { undo.disabled = held || !seen(); };
+    const hold = () => { held = true; look(); window.setTimeout(() => { held = false; look(); }, AGAIN); };
+    const undo = button(row, { text: 'Undo', once: true, run: async () => {
+      if (held || !seen()) { look(); return; }
+      held = true;
+      look();
+      // Left out since it was listed, or not checkable now: it is not read, and Undo waits.
+      if (!done.shows()) {
+        words.setText('That note is left out now, or your exclusions can\u2019t be checked, so nothing was undone.');
+        hold();
+        return;
+      }
+      const result = await done.undo();
+      words.setText(!result.ok ? result.message : `Undone: ${view.to} is as it was before.${result.value ? ` A full copy of the note from just before Undo is ${result.value.outside ? `kept outside the vault: ${result.value.at}` : `the hidden file ${result.value.at} in ${folder}`}\nIt stays until you delete it. It is listed here until Obsidian is closed.` : ''}`);
+      // Nothing was written, so the button stays. After a moment, so that a second click lands on nothing.
+      if (!result.ok && result.again) { hold(); return; }
+      this.looks.delete(look);
+      undo.remove();
+      warning?.remove();
+      // A hidden file was left, or may have been: that stays listed, so that it can be found.
+      if (!result.ok || result.value) done.said = words.textContent ?? '';
+      else history.set(this.app, (history.get(this.app) ?? []).filter(it => it !== done));
+    } });
+    undo.dataset.cc = 'organize-undo';
+    this.looks.add(look);
+    if (warning) this.watch?.observe(warning);
+    hold();
+  }
+
+  onClose() { this.watch?.disconnect(); this.looks.clear(); this.look = undefined; window.clearTimeout(this.wake); this.proposal?.dismiss(); this.proposal = undefined; this.contentEl.empty(); }
+}

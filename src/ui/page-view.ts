@@ -12,6 +12,7 @@ import type { Voice } from '../voice/voice';
 import { drawOrphans } from './orphans';
 import { spokenLines } from './spoken';
 import { drawStart } from './start';
+import { toolButtons } from './tools';
 import { DAMAGED, MISSING, NO_VOICE, Thread } from './thread';
 
 export const PAGE_VIEW = 'crosscheck-page';
@@ -302,6 +303,7 @@ export class CrosscheckPageView extends ItemView {
       button(tools, { text: 'Open note', icon: 'file-text', cls: 'crosscheck-quiet', run: () => this.store.openNote(this.path) });
       button(tools, { text: '', icon: 'copy', cls: 'crosscheck-quiet', label: 'Copy chat for any AI', run: event => this.actions.copy(this.path, event.currentTarget as HTMLElement) });
       button(tools, { text: '', icon: 'clipboard-paste', cls: 'crosscheck-quiet', label: 'Paste a chat', run: event => this.actions.paste(this.path, event.currentTarget as HTMLElement) });
+      toolButtons(tools, this.app, this.store);
       if (page?.sample) this.header.createDiv({ cls: 'crosscheck-sample-note', text: added ? 'The shop and the first two answers are made up.' : 'The shop and both answers are made up. No AI was asked.' });
     });
   }

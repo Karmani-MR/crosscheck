@@ -16,6 +16,7 @@ import { closeSettings } from './note-modals';
 import { CrosscheckListView, LIST_VIEW } from './list-view';
 import { CrosscheckPageView, PAGE_VIEW } from './page-view';
 import { CrosscheckSettings } from './settings';
+import { organizeNotes, searchWeb } from './tools';
 
 /** Registers views, commands, the ribbon icon and the settings tab. */
 export function registerUi(plugin: Plugin, store: Store, agents?: Agents, engine: SpeechEngine = yap, notes?: Notes, drafter?: Drafter): void {
@@ -51,6 +52,8 @@ export function registerUi(plugin: Plugin, store: Store, agents?: Agents, engine
   plugin.addCommand({ id: 'open-assistant', name: 'Open the assistant', callback: () => { void actions.openAssistant(); } });
   plugin.addCommand({ id: 'open-list', name: 'Show my chats', callback: () => { void actions.openList(); } });
   plugin.addCommand({ id: 'open-page', name: 'Open a chat', callback: () => actions.pick() });
+  plugin.addCommand({ id: 'organize-notes', name: 'Organize notes', callback: () => organizeNotes(plugin.app, store) });
+  plugin.addCommand({ id: 'search-web', name: 'Search the web', callback: () => searchWeb(plugin.app, store) });
   plugin.addCommand({ id: 'sample-page', name: 'Open a sample chat', callback: () => { void actions.sample(); } });
   plugin.addCommand({ id: 'open-note-as-page', name: 'Open this note in Crosscheck', checkCallback: checking => {
     const path = actions.note();

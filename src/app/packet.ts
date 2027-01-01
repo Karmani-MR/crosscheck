@@ -3,6 +3,7 @@ import { MAX_PROPOSALS, REPLY_FENCE } from '../page/contract';
 import type { Page, Turn } from '../page/model';
 import { countHidden, markedText } from '../hidden';
 import { NEW_CHAT } from '../page/title';
+import { cutMemories } from '../memory/wire';
 import type { Placed } from './sent-notes';
 import type { SentContext } from '../context/contract';
 import type { Packet } from './store';
@@ -41,7 +42,7 @@ const cut = (text: string, limit: number) => text.length > limit ? `${text.slice
 
 export function buildPacket(input: { page: Page; question: string; structure: 'schema' | 'prompt'; context?: SentContext & { placed: Placed[] } }): Packet {
   const { lead, parts: added = [], pieces = [], placed = [] } = input.context ?? {};
-  const { sections, parts, places, omittedTurns, damagedTurns, missingTurns } = describe(input.page);
+  const { sections, parts, places, omittedTurns, damagedTurns, missingTurns, memoriesCut } = describe(input.page);
   const format = input.structure === 'schema'
     ? 'Put your whole answer in "reply" as Markdown, and any changes in "proposals".'
     : `Write your answer as Markdown. If you propose changes, end with one code block tagged ${REPLY_FENCE}, in this form:\n\`\`\`${REPLY_FENCE}\n${EXAMPLE}\n\`\`\``;
@@ -54,7 +55,7 @@ export function buildPacket(input: { page: Page; question: string; structure: 's
   // Counted, not searched for: the question or the page could hold the same words.
   const block = added.find(it => it.name === 'notes')?.block ?? '', after = added.slice(added.findIndex(it => it.name === 'notes') + 1), at = text.length - [block, ...after.map(it => it.block), asked].join('\n\n').length, notes = placed.map(it => ({ ...it, from: at + it.from, to: at + it.to }));
   const memory = memoryAt(text, added, asked), all = [...notes, ...memory.at];
-  return { text, ...all.length && { notes: all }, memory: added.find(it => it.name === 'memory')?.block ?? '', parts: [...parts, ...notes.length ? [{ label: notes.length === 1 ? '1 note' : `${notes.length} notes`, characters: block.length }] : [], ...memory.part, { label: 'Question', characters: input.question.trim().length }], omittedTurns, damagedTurns, missingTurns, mustShow: mustShow(input.page),
+  return { text, ...all.length && { notes: all }, memory: added.find(it => it.name === 'memory')?.block ?? '', parts: [...parts, ...notes.length ? [{ label: notes.length === 1 ? '1 note' : `${notes.length} notes`, characters: block.length }] : [], ...memory.part, { label: 'Question', characters: input.question.trim().length }], omittedTurns, damagedTurns, missingTurns, ...memoriesCut && { memoriesCut }, mustShow: mustShow(input.page),
     invisible: countHidden([...places, ...pieces.map(({ place, text }) => [{ place }, text] as const), [{ place: 'your question' }, input.question.trim()]]) };
 }
 
@@ -102,17 +103,22 @@ function describe(page: Page) {
 
   const usable = page.turns.filter(t => !unread.has(t.id) && (t.state === 'answered' || t.state === 'pasted'));
   const recent: Piece[][] = [];
-  let size = 0;
+  let size = 0, memoriesCut = 0;
   for (const turn of usable.slice(-TURNS).reverse()) {
-    const pieces = describeTurn(turn), { length } = whole(pieces);
+    // A memory block an earlier answer or question repeats is cut out before anything is shortened: forgotten and paused memories must not go again.
+    // Whether a question was in what was sent is read first: the cut can take that note away with the block, and the question would be back.
+    const omitted = turn.question.trimEnd().endsWith(LEFT_OUT);
+    const question = cutMemories(omitted ? LEFT_OUT : turn.question), reply = cutMemories(turn.reply);
+    const pieces = describeTurn({ ...turn, question: question.text, reply: reply.text }), { length } = whole(pieces);
     if (recent.length && size + length > THREAD_LIMIT) break;
     recent.unshift(pieces);
     size += length;
+    memoriesCut += question.removed + reply.removed;
   }
   if (recent.length) add(recent.length === 1 ? 'last turn' : `last ${recent.length} turns`, `Recent turns, oldest first:\n\n${recent.map(whole).join('\n\n')}`, ...recent.flat());
   if (unread.size) sections.push(unread.size === 1 ? 'One turn that could not be read was left out.' : `${unread.size} turns that could not be read were left out.`);
   if (!sections.length) sections.push('(Nothing is on the page yet.)');
-  return { sections, parts, places, omittedTurns: usable.length - recent.length, damagedTurns: damaged, missingTurns: missing };
+  return { sections, parts, places, memoriesCut, omittedTurns: usable.length - recent.length, damagedTurns: damaged, missingTurns: missing };
 }
 
 /** A part of the text, with the name the user knows it by. */

@@ -30,7 +30,64 @@ export interface MemoryHook {
   refresh(): Promise<void>;
   /** `ai` is the provider ID; `info` what decides a lock. Never for the drafter of an agent. */
   prepare(o: { question: string; ai: string; info?: AiInfo }): Prepared;
+  /** The memories as last read. */
+  list?(): readonly unknown[];
+  /** Whether the book ever held a memory: paused and forgotten ones count, as earlier answers may repeat them. */
+  held?(): boolean;
+  /** After a switch: whether this AI gets memories now, and why not, for Marc. */
+  explain?(ai: string, info?: AiInfo, name?: string): { gets: boolean; why: string };
+  /** Earlier thread text going again to `ai`: every memory block cut out; today's come only from prepare(). */
+  forHistory?(ai: string, info: AiInfo | undefined, earlier: string): { text: string; removed: number };
 }
+
+/** For Marc, after a switch. Never sent to an AI. */
+export const SWITCH_NOT_READY = "Memories aren't ready yet, so none go with this question.";
+export const SWITCH_PERPLEXITY = 'Perplexity gets no memories until you read its memory warning and allow it.';
+export const SWITCH_MODEL = 'This model leaves it open which company gets the text, so it gets no memories. Choose a single model.';
+export const switchLocked = (name: string) => `Crosscheck shares no memories with ${name} in this version.`;
+export const switchOff = (name: string) => `Memory is turned off for ${name}.`;
+export const switchOn = (name: string) => `${name} gets your approved memories when they match the question.`;
+export const SWITCH_NONE_NOW = 'No memory is in use right now.';
+/** With a switch or memory off: what the cut does not reach. */
+export const RESTATED = 'Only marked memory blocks are left out. Earlier answers are sent as written and may repeat facts from your memories in their own words.';
+/** What stands where an earlier memory block was cut out for an AI that may not get it. */
+export const SWITCH_CUT = '[An earlier memory was left out for this AI.]';
+/** Above this, the whole earlier text is cut: no slow scan of a huge paste. */
+export const HISTORY_LIMIT = 2_000_000;
+/**
+ * Cuts every memory block out of a text, in one pass. Each fence token opens a cut at the start of its line that ends at the end of the line
+ * of the next same token; with none after it, at the end of the text; a closing fence with no opening before it cuts from the start.
+ */
+export function cutMemories(text: string): { text: string; removed: number } {
+  if (typeof text !== 'string' || text.length > HISTORY_LIMIT) return { text: SWITCH_CUT, removed: 1 };
+  const re = /MEMORY-[0-9a-f]{16}/g, hits: { id: string; at: number }[] = [];
+  for (let m = re.exec(text); m; m = re.exec(text)) hits.push({ id: m[0], at: m.index });
+  if (!hits.length) return { text, removed: 0 };
+  const next = new Map<number, number>(), last = new Map<string, number>();
+  for (let i = hits.length - 1; i >= 0; i--) { const h = hits[i]!, n = last.get(h.id); if (n !== undefined) next.set(i, n); last.set(h.id, i); }
+  // Line breaks found once, so each look-up is a binary search (no slow scan of a long line again and again).
+  const breaks: number[] = []; for (let k = 0; k < text.length; k++) { const c = text.charCodeAt(k); if (c === 10 || c === 13) breaks.push(k); }
+  const after = (at: number) => { let lo = 0, hi = breaks.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (breaks[mid]! < at) lo = mid + 1; else hi = mid; } return lo; };
+  const lineStart = (at: number) => { const i = after(at); return i === 0 ? 0 : breaks[i - 1]! + 1; };
+  const lineEnd = (at: number) => { const i = after(at); return i < breaks.length ? breaks[i]! : text.length; };
+  const cuts: [number, number][] = [], used = new Set<number>();
+  for (let i = 0; i < hits.length; i++) {
+    if (used.has(i)) continue;
+    const h = hits[i]!, j = next.get(i), closing = text.startsWith('>>>', h.at + h.id.length);
+    if (j !== undefined && !closing) { used.add(j); cuts.push([lineStart(h.at), lineEnd(hits[j]!.at + h.id.length)]); }
+    else if (closing) cuts.push([0, lineEnd(h.at + h.id.length)]);
+    else { cuts.push([lineStart(h.at), text.length]); break; } // to the end: nothing after it is kept anyway
+  }
+  cuts.sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const c of cuts) { const m = merged[merged.length - 1]; if (m && c[0] <= m[1]) m[1] = Math.max(m[1], c[1]); else merged.push([...c]); }
+  let out = '', from = 0;
+  for (const [a, b] of merged) { out += text.slice(from, a) + SWITCH_CUT; from = b; }
+  out += text.slice(from);
+  return { text: out, removed: merged.length };
+}
+/** For the preview: how many were cut. */
+export const leftOut = (n: number, name: string) => n === 1 ? `1 earlier memory was left out for ${name}.` : `${n} earlier memories were left out for ${name}.`;
 
 const NONE: Prepared = { block: '', picked: [], lead: l => l, still: () => '' };
 
@@ -109,11 +166,43 @@ export class MemoryWire implements MemoryHook {
 
   /** The memories as last read, for Marc's own lists. Not for sending: prepare() checks again. */
   list(): readonly Memory[] { return this.memories; }
+  held() { return this.book.held(); }
 
   async refresh() {
     if (!this.isReady()) { this.memories = []; this.prints = new Map(); this.read = false; return; }
     try { const u = await this.book.usable(this.ctx); this.memories = u.memories; this.prints = u.prints; this.read = true; }
     catch { this.memories = []; this.prints = new Map(); this.read = false; }
+  }
+
+  /**
+   * After a switch of AI or model: whether this AI gets memories now, and why not, in one plain sentence for Marc. No memory text, no path.
+   * The same checks as prepare(); prepare() still decides what goes. Anything unknown about the AI: no.
+   */
+  explain(ai: string, info?: AiInfo, name = ai): { gets: boolean; why: string } {
+    try {
+      let known: AiInfo | undefined; try { known = this.infoNow(ai); } catch { return { gets: false, why: SWITCH_NOT_READY }; }
+      // What the caller says on top, but an empty value never hides one known now (a model that locks).
+      const now: AiInfo = { ...known }; for (const [k, v] of Object.entries(info ?? {})) if (v !== undefined) (now as Record<string, unknown>)[k] = v;
+      if (!this.isReady()) return { gets: false, why: SWITCH_NOT_READY };
+      if (this.locked(ai, now) !== false) {
+        let itself = true; try { itself = this.locked(ai, { ...now, model: 'any' }) !== false; } catch { itself = true; }
+        // Locked only with this model: the model is the reason. Perplexity itself: its own warning, unless it is an address or a program.
+        if (!itself) return { gets: false, why: SWITCH_MODEL };
+        if (ai === 'perplexity' && !now.address && !now.program) return { gets: false, why: SWITCH_PERPLEXITY };
+        return { gets: false, why: switchLocked(name) };
+      }
+      if (this.memoryOn(ai) !== true) return { gets: false, why: switchOff(name) };
+      return { gets: true, why: switchOn(name) };
+    } catch { return { gets: false, why: SWITCH_NOT_READY }; }
+  }
+
+  /**
+   * Earlier messages of a thread that go again, to any AI. Memory is never carried as text: every memory block in them is cut out and
+   * counted, also for an AI that may get memories (a memory forgotten or paused since must not go again), so today's memories come only from
+   * prepare(). Cut by fence tokens, not by the exact block shape: quoted, indented, CRLF, cut-off or interleaved blocks go whole. Any doubt: more is cut.
+   */
+  forHistory(_ai: string, _info: AiInfo | undefined, earlier: string): { text: string; removed: number } {
+    try { return cutMemories(earlier); } catch { return { text: SWITCH_CUT, removed: 1 }; }
   }
 
   prepare({ question, ai, info: given }: { question: string; ai: string; info?: AiInfo }): Prepared {

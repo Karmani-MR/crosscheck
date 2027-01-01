@@ -22,7 +22,7 @@ const bundle = await build({
     b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'stand-in' }));
     b.onLoad({ filter: /.*/, namespace: 'stand-in' }, () => ({ resolveDir: root, contents: `export * from './test/ui/picker-stand-in.mjs';
       export class TFolder {} export class TextFileView {} export class FileSystemAdapter {}
-      export const normalizePath = p => p; export const getLinkpath = p => p;` }));
+      export const normalizePath = p => p; export const getLinkpath = p => p; export const parseYaml = () => ({});` }));
   } }],
   banner: { js: `import { createRequire } from 'node:module'; const require = createRequire(${JSON.stringify(import.meta.url)});` },
 });
