@@ -14,7 +14,10 @@ const scriptFile = path.join(box, 'script.json'), logFile = path.join(box, 'log.
 const env = { FAKE_TOOL_SCRIPT: scriptFile, FAKE_TOOL_LOG: logFile, TMPDIR: box };
 const script = value => writeFileSync(scriptFile, JSON.stringify(value));
 // The last line can still be on its way into the file.
-const runs = () => existsSync(logFile) ? readFileSync(logFile, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [];
+const started = () => existsSync(logFile) ? readFileSync(logFile, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [];
+// Claude is also started to say which models it has. That run gets exactly this and nothing of the user's, and is no question.
+const MODELS = `${JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } })}\n`;
+const runs = () => started().filter(run => !(run.flavor === 'claude' && run.prompt === MODELS));
 const alive = pid => { try { return !/\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
 
 // Anything that loads from here was not made inert.
@@ -73,7 +76,10 @@ async function set(field, value) {
   else { await field.fill(value); await field.dispatchEvent('change'); }
 }
 
-/** With `look`, the text has to be shown before it goes, so the first press sends nothing. */
+/**
+ * The harness has review on, so a question whose text is closed is shown first and that press sends nothing.
+ * With `look`, the same is expected although the text is open, because it changed.
+ */
 async function ask(question, { provider, model, answer, look } = {}) {
   if (answer) script(answer);
   if (provider) await set(cc('provider'), provider);
@@ -83,9 +89,9 @@ async function ask(question, { provider, model, answer, look } = {}) {
     await set(cc('model'), model);
   }
   await cc('question').fill(question);
-  const before = runs().length;
+  const before = runs().length, closed = !await o.page.locator('[data-cc="packet"]:visible').count();
   await cc('send').click();
-  if (look) {
+  if (look || closed) {
     await see('[data-cc="notice"]');
     assert.equal(runs().length, before, 'text the user had not seen was sent');
     // Longer than the moment in which a second press is ignored.
@@ -163,6 +169,10 @@ try {
   let settings = await o.openSettings();
   const point = async id => {
     const row = settings.locator(`[data-provider="${id}"]`);
+    // Open what a person would open: the line naming the tools that were not found, then Advanced, where the path is.
+    for (const fold of [settings.locator('details.crosscheck-absent', { has: settings.locator(`[data-provider="${id}"]`) }), row.locator('details.crosscheck-advanced')]) {
+      if (await fold.count() && !await fold.evaluate(el => el.open)) await fold.locator(':scope > summary').click();
+    }
     await row.locator('input').fill(tool);
     await row.getByRole('button', { name: 'Check' }).click();
     await settings.waitForSelector(`[data-provider="${id}"]:is([data-state="signed-in"], [data-state="answered"])`, { timeout: 20000 });
@@ -423,7 +433,7 @@ try {
   await see('[data-cc="notice"]');
   // Long enough for a run to start, and longer than the moment in which a second press is ignored.
   await wait(1500);
-  assert.equal(await cc('notice').innerText(), 'The text holds 3 characters that change the reading direction in an answer from Codex. Check it, then send.');
+  assert.equal(await cc('notice').innerText(), 'Nothing was sent yet. The text holds 3 characters that change the reading direction in an answer from Codex. Check it, then send.');
   assert.equal(runs().length, soFar, 'text with hidden characters was sent at the first press');
   const inFull = await cc('packet').inputValue();
   assert.equal(inFull.split('\u202e').length - 1, 3, 'the text on screen lacks the characters it warns about');
@@ -609,7 +619,7 @@ try {
   for (const [name, bytes] of original) assert.deepEqual(now.get(name), bytes, `${name} changed`);
   await o.close();
   o = undefined;
-  for (const { pid } of runs()) assert.ok(!alive(pid), `process ${pid} is still running`);
+  for (const { pid } of started()) assert.ok(!alive(pid), `process ${pid} is still running`);
   assert.deepEqual(readdirSync(box).filter(name => name.startsWith('crosscheck-')), [], 'temporary files remain');
   console.log('ok');
 } catch (error) {
@@ -622,7 +632,7 @@ try {
   process.exitCode = 1;
 } finally {
   await o?.close().catch(() => {});
-  for (const { pid } of runs()) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
+  for (const { pid } of started()) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
   server.close();
   rmSync(box, { recursive: true, force: true, maxRetries: 3 });
 }

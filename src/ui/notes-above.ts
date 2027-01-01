@@ -11,6 +11,8 @@ import { wholeInSight } from './in-sight';
 import { BUILDS, NoteSource, type Asked, type Desk } from './note-source';
 
 interface Screen {
+  /** One line of chips instead of the full list with its reasons. */
+  compact(): boolean;
   changed(): void;
   focus(): void;
   warn(message: string): void;
@@ -21,6 +23,9 @@ interface Screen {
   /** Takes in what he typed up to now, so that it does not count as typed after a change. */
   follow(): void;
 }
+
+/** How long a press waits for notes that are still being read. */
+const READS = 5000;
 
 /** The notes for the question in one view of a chat. Whether he saw what is about to go is the view's own business. */
 export class NotesAbove {
@@ -40,9 +45,10 @@ export class NotesAbove {
 
   constructor(private app: App, private notes: Notes, private screen: Screen) {
     this.source = new NoteSource(notes);
-    this.list = new ContextList(() => screen.focus());
+    this.list = new ContextList(() => screen.focus(), () => screen.compact());
     this.stops = [this.source.subscribe(() => { this.draw(); screen.changed(); }), notes.subscribe(() => { screen.follow(); this.source.again(); })];
   }
+  redraw() { this.draw(); }
   close() { for (const stop of this.stops) stop(); this.source.close(); }
 
   /** Follows the question and the AI as they are now. */
@@ -65,6 +71,12 @@ export class NotesAbove {
     if (done === 'moved') return;
     const news = source.news();
     return done === 'slow' ? 'Your notes are still being searched. Send again to send without waiting.' : news || source.sign !== sign ? 'The notes above the text changed. Check them, then send.' : '';
+  }
+  /** For a press that sends at once: gives a search over notes still being read a little longer, so that it does not go without them unseen. */
+  async complete(ask: Ask) {
+    const until = Date.now() + READS;
+    while (this.source.lack() === BUILDS && this.asked && Date.now() < until) await new Promise(done => { globalThis.setTimeout(done, 200); });
+    await this.settle(ask);
   }
   /** For the time from the press until the question is on its way. */
   same() { const { source } = this, { presses } = source; return () => source.presses === presses ? '' : 'You changed the notes while the question was being saved, so nothing was sent.'; }
@@ -109,7 +121,7 @@ export class NotesAbove {
     // A text he edited stays as it is, so nothing more could be found for it. Its own notes are checked by the store.
     if (!lack || why === known || held && (held.length || lack === BUILDS)) return;
     const text = lack === BUILDS && this.kept().length ? `${lack.says} Send again to send it as it is.` : `This would go without notes. Send again to send it that way. ${lack.says}`;
-    return { text, saw: () => { if (this.why === why) this.saw(why); } };
+    return { key: lack.key, text, saw: () => { if (this.why === why) this.saw(why); } };
   }
 
   private remove(path: string) {

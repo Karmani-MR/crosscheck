@@ -1,4 +1,4 @@
-import { Component, Notice, setIcon, View, type App } from 'obsidian';
+import { Component, Notice, setIcon, type App, View } from 'obsidian';
 import type { Host } from './host';
 import { webAddress } from './read-text';
 import { address, drawText } from './draw-text';
@@ -73,9 +73,69 @@ export class Markdown extends Component {
   }
 }
 
-interface ButtonOptions { text: string; icon?: string; key?: string; keyName?: string; action?: string; cls?: string; label?: string; run(event: MouseEvent): void }
+interface ButtonOptions {
+  text: string; icon?: string; key?: string; keyName?: string; action?: string; cls?: string; label?: string; once?: boolean;
+  /** Taken when a press begins, for what has to be judged as it was then and not at the release. */
+  began?(): unknown;
+  /** `then` is what `began` gave. Undefined for a press without a beginning, as from a screen reader. */
+  run(event: MouseEvent, then?: unknown): void;
+  /** For a press that counts for nothing because what the button said or did changed under it. */
+  refused?(): void;
+}
 
-export function button(parent: HTMLElement, { text, icon, key, keyName, action, cls, label, run }: ButtonOptions) {
+export const REFUSED = 'That press did nothing, because this had only just changed. Look again before you press.';
+
+/** What held when a press began: what the button said, and what `began` gave. */
+interface Press { said: string; then: unknown }
+/** The presses still going on: by pointer, for the click that Enter or Space is about to make, and for a Space not let go yet. */
+interface Presses { pointers: Map<number, Press>; key?: Press; space?: Press }
+const presses = new WeakMap<HTMLElement, Presses>();
+const says = (el: HTMLElement) => JSON.stringify([el.textContent, el.getAttribute('aria-label')]);
+
+/** For a button whose words stay while what it would do changes: a press already going on no longer counts. */
+export function cancelPress(el: HTMLElement) {
+  const at = presses.get(el);
+  for (const press of at ? [...at.pointers.values(), at.key, at.space] : []) if (press) press.said = '';
+}
+
+/**
+ * A press means what was there when it began. One on a button that says something else by the release does nothing:
+ * a button can change while it is held, under a wheel or a finger. A screen reader's press has no beginning.
+ * Gives what `began` gave for the press that is going through now.
+ */
+function pressStart(el: HTMLElement, began?: () => unknown, refused?: () => void) {
+  const at: Presses = { pointers: new Map() };
+  presses.set(el, at);
+  const take = (): Press => ({ said: says(el), then: began?.() });
+  let going: Press | undefined;
+  // While another button is held, pressing and releasing the left button both come as pointermove.
+  const down = (event: PointerEvent) => { if (event.button === 0 && (event.type === 'pointerdown' || event.buttons & 1)) at.pointers.set(event.pointerId, take()); };
+  el.addEventListener('pointerdown', down);
+  el.addEventListener('pointermove', down);
+  el.addEventListener('pointercancel', event => { at.pointers.delete(event.pointerId); });
+  el.addEventListener('keydown', event => {
+    if (event.repeat) return;
+    if (event.key === 'Enter') at.key = take();
+    if (event.key === ' ') at.space = take();
+  });
+  // The click of a Space comes right after this.
+  el.addEventListener('keyup', event => { if (event.key === ' ') { at.key = at.space; at.space = undefined; } });
+  el.addEventListener('blur', () => { at.key = at.space = undefined; });
+  el.addEventListener('click', event => {
+    const { pointerId } = event as PointerEvent;
+    going = event.detail ? at.pointers.get(pointerId) : at.key;
+    if (event.detail) at.pointers.delete(pointerId); else at.key = undefined;
+    if (!going || going.said === says(el)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.detail > 1) return;
+    new Notice(REFUSED, 4000);
+    refused?.();
+  }, true);
+  return () => going?.then;
+}
+
+export function button(parent: HTMLElement, { text, icon, key, keyName, action, cls, label, once, began, run, refused }: ButtonOptions) {
   const el = parent.createEl('button', { cls: `crosscheck-button ${cls ?? ''}`, attr: { type: 'button' } });
   if (icon) setIcon(el.createSpan({ cls: 'crosscheck-icon', attr: { 'aria-hidden': 'true' } }), icon);
   if (text) el.createSpan({ text });
@@ -85,7 +145,9 @@ export function button(parent: HTMLElement, { text, icon, key, keyName, action, 
   }
   if (action) el.dataset.action = action;
   if (label) el.setAttr('aria-label', label);
-  el.addEventListener('click', run);
+  const then = pressStart(el, began, refused);
+  // `once`, for whatever settles or sends something: the second click of a double click belongs to what was under the first.
+  el.addEventListener('click', event => { if (!once || event.detail <= 1) run(event, then()); });
   // A held Enter would press it again and again, also after it has come to mean something else.
   el.addEventListener('keydown', event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); });
   return el;

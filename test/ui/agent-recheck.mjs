@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
 
 const box = mkdtempSync(path.join(tmpdir(), 'agent-recheck-'));
 const script = path.join(box, 'script.json'), log = path.join(box, 'log');
@@ -11,9 +11,11 @@ const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: box 
 const theme = process.argv.includes('light') ? 'light' : 'dark';
 const o = await open({ env, dark: theme === 'dark', size: '1200x800' }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible');
-const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
+// An agent's thread. The team page, with its own task box, is hidden beside it.
+const main = desk.locator('.crosscheck-desk-main');
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible').first();
 const task = desk.locator('[data-field="task"]:visible');
-const start = action('run'), preview = desk.locator('.crosscheck-exact-text');
+const start = action('run'), preview = main.locator('.crosscheck-exact-text');
 try {
   console.log('Obsidian', o.version);
   writeFileSync(script, JSON.stringify({ operations: [] }));
@@ -39,7 +41,7 @@ try {
   const recheck = async (label, expected) => {
     assert.ok((await preview.inputValue()).includes(expected), label);
     // Report every case on an old build without pressing an already armed Run.
-    if ((await start.innerText()).trim() === 'Check the text') await start.click();
+    if ((await start.innerText()).trim() === 'Check the text') await readThrough(start);
     else armed.push(label);
     assert.equal((await start.innerText()).trim(), 'Run Editor');
     assert.equal(await preview.isVisible(), true);
@@ -51,10 +53,10 @@ try {
   await action('add-notes').click();
   await desk.locator('[data-note="Trips/Guide.md"]:visible').click();
   await action('add-notes').click();
-  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('dock.'));
+  await page.waitForFunction(() => document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes('dock.'));
   // The new Trips folder is offered for new notes only once Crosscheck has read it. Until then the text says it may not
   // make new notes (fewer rights, never more), and the later, fuller text has to be checked again. So check the settled text.
-  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Folders where you may make new notes:\n- ') && document.querySelector('.crosscheck-exact-text').value.includes(': Trips'), null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes('Folders where you may make new notes:\n- ') && document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes(': Trips'), null, { timeout: 15000 });
   await recheck('Original note', 'dock.');
 
   const file = path.join(o.vault, 'Trips/Guide.md');
@@ -106,8 +108,10 @@ try {
     assert.equal(existsSync(log), false);
     await o.shot('silent-' + height + '-' + theme);
     if ((await start.innerText()).trim() !== 'Run Editor') {
-      armed.push('Silent edit needs another check at ' + height);
-      await start.click();
+      // A long text takes more presses. None of them sends.
+      await wait(850);
+      await readThrough(start);
+      assert.equal(existsSync(log), false);
     }
   };
   for (const height of [580, 300]) await switchTabs(height, false);

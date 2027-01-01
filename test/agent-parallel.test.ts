@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { AgentRuns } from '../src/app/agents';
-import { monday, op, reply } from './agent-files/fixture';
+import { monday, op, reply, test } from './agent-files/fixture';
 import { refused, setup, value } from './agents-setup';
 
 /**

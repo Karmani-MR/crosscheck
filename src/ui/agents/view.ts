@@ -38,7 +38,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     root.addClasses(['crosscheck-view', 'crosscheck-clean']);
     this.offScreen = root.createDiv({ cls: 'crosscheck-start' });
     this.frame = root.createDiv({ cls: 'crosscheck-desk' });
-    this.guard = new ActionGuard(this.frame);
+    this.guard = new ActionGuard(this.frame, message => this.say(message));
     const sheet = this.frame.createDiv({ cls: 'crosscheck-sheet' });
     this.problems = sheet.createDiv();
     this.overview = this.addChild(new Overview(this, this.chats));
@@ -47,6 +47,14 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     this.back = button(this.main, { text: 'Agents', icon: 'chevron-left', action: 'back', cls: 'crosscheck-quiet crosscheck-desk-back', run: () => this.go() });
     this.status = root.createDiv({ cls: 'crosscheck-live', attr: { 'aria-live': 'polite' } });
     this.register(this.agents.subscribe(() => this.draw()));
+    const { help } = this;
+    if (help) {
+      let review = help.store.get().settings.review;
+      this.register(help.store.subscribe(() => {
+        const now = help.store.get().settings.review;
+        if (now !== review) { review = now; this.draw(); }
+      }));
+    }
     this.draw();
   }
 
@@ -63,13 +71,13 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
       place = { kind: view.agents.some(a => a.id === run.agentId) ? 'task' : 'archive', id: owner(run) };
     }
     if (!this.place && place) {
-      this.scroll = this.frame.scrollTop;
+      this.scroll = this.overview.top;
       this.from = this.overview.el.findAll('button').find(b => b === this.frame.doc.activeElement);
     }
     this.place = place;
     this.draw();
     if (!this.place) {
-      this.frame.scrollTop = this.scroll;
+      this.overview.top = this.scroll;
       if (this.from?.isConnected && this.from.isShown()) this.from.focus();
       else this.overview.focus();
       return;
@@ -84,8 +92,8 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   private draw() {
     // Not the activity, the clock or the notes written so far: those change all the time while an agent works.
     this.steady(() => this.paint(), () => {
-      const { on, agents, runs, most } = this.agents.get(), before = this.stands;
-      this.stands = JSON.stringify([on, this.place, agents, most, runs.map(r => [r.id, r.state, r.version, r.leftOut])]);
+      const view = this.agents.get(), { on, agents, runs, most } = view, before = this.stands;
+      this.stands = JSON.stringify([on, this.place, agents, most, runs.map(r => [r.id, r.state, r.version, r.leftOut]), view.handoffs.map(h => [h.id, h.problem])]);
       return this.stands !== before;
     });
   }
@@ -122,6 +130,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     if (this.place && !this.make(this.place, view)) this.place = undefined;
     for (const [key, pane] of this.panes) pane.el.toggle(!!this.place && key === here);
     this.main.toggle(!!this.place);
+    this.frame.toggleClass('is-team', !this.place);
     this.back.toggle(this.place?.kind !== 'task' && this.place?.kind !== 'archive');
     this.overview.el.toggle(!this.place);
     if (!this.place) this.overview.draw(view);

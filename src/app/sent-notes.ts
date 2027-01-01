@@ -9,6 +9,12 @@ export interface Placed { name: string; version: string; from: number; to: numbe
 interface Asked { model: string; notes?: Kept[]; edited?: boolean }
 interface Sent { context?: SentContext & { placed: Placed[] }; /** Right before the text leaves. Says why it may not, or nothing. It waits for nothing. */ still(): string }
 
+/** Whether this goes to Perplexity with anything from notes or memories in it. Then its text is read first, in every setting. */
+export function perplexityHoldsForReview(ask: { provider: string; notes?: readonly unknown[] }, memory: string | undefined, ...texts: string[]) {
+  return ask.provider === 'perplexity' && !!(ask.notes?.length || memory
+    || texts.some(text => /<\/?notes-[a-f0-9]{16}(?:-\d+)?>|MEMORY-[0-9a-f]{16}/i.test(text)));
+}
+
 /** A Perplexity note grant is not a Send approval. Compare the entire visible
  * packet to the one rebuilt inside the chat edit, not just a note substring.
  * A stale note fence must not survive after the selection has been cleared. */

@@ -1,5 +1,5 @@
 import { Modal, Setting, type App } from 'obsidian';
-import { INACCESSIBLE, MISSING, sameForm, UNREADABLE, UNSAVED, UNSAVED_BEFORE } from '../app/note-rules';
+import { INACCESSIBLE, LOST_PROBLEM, MISSING, sameForm, UNREADABLE, UNSAVED, UNSAVED_BEFORE } from '../app/note-rules';
 import type { Choice, Notes, Question as Asked } from '../app/notes-contract';
 import { CAN_MISS, noteName } from '../app/notes-words';
 import type { Result, Store } from '../app/store';
@@ -138,18 +138,25 @@ export class NotesSettings {
 
     if (problem !== UNREADABLE) this.clearing = false;
     const pendingNames = pendingAis && ais.filter(it => pendingAis.includes(it.id)).map(it => it.name);
-    fill(parts.top, [problem, ready, unknown, this.clearing, cleared, pendingAis && [pendingAis, ais, choice, always, recoveryWarning]], () => {
+    fill(parts.top, [problem, ready, unknown, this.clearing, cleared, cleared && choice.excluded.length, pendingAis && [pendingAis, ais, choice, always, recoveryWarning]], () => {
       if (cleared) {
-        const row = this.row(parts.top, 'cleared').setDesc(cleared === MISSING
-          ? 'Crosscheck can’t find your earlier choices. No notes are used. Add your exclusions again or confirm that you have none.'
-          : `Your choices were cleared, and no notes are used. The old file is kept in Crosscheck's folder on this computer, as "${cleared}".`);
-        row.addButton(b => b.setButtonText('I have no exclusions').onClick(() => { if (!this.draft.exclude.trim()) this.say(notes.acknowledgeNone()); else { this.fold.open = true; this.field.focus(); } }));
+        // Exclusions that are still in force from before make "none" untrue. He can keep them, or remove them below.
+        const kept = choice.excluded.length;
+        const row = this.row(parts.top, 'cleared').setDesc((cleared === MISSING
+          ? `Crosscheck can’t find your earlier choices. No notes are used.${kept ? '' : ' Add your exclusions again or confirm that you have none.'}`
+          : `Your choices were cleared, and no notes are used. The old file is kept in Crosscheck's folder on this computer, as "${cleared}".`)
+          + (kept ? ` ${kept === 1 ? 'One exclusion is' : `${kept} exclusions are`} still in force from before, listed below. Keep ${kept === 1 ? 'it' : 'them'}, or remove what you don't want first.` : ''));
+        row.addButton(b => b.setButtonText(kept ? 'Keep these exclusions' : 'I have no exclusions').onClick(() => {
+          if (this.draft.exclude.trim()) { this.fold.open = true; this.field.focus(); return; }
+          this.say(kept ? notes.keepExclusions() : notes.acknowledgeNone());
+          this.draw();
+        }));
       }
       if (!problem && ready && !unknown) return;
       const setting = this.row(parts.top, 'state'), wrong = problem || (ready ? "Crosscheck can't check your exclusions right now, so it gives out no notes." : '');
       if (wrong) setting.descEl.createDiv({ cls: 'crosscheck-error', text: wrong, attr: { role: 'alert', 'data-cc': 'notes-problem' } });
       else setting.setDesc('Still reading your notes.');
-      if (problem === UNSAVED || problem === UNSAVED_BEFORE) setting.addButton(b => {
+      if (problem === UNSAVED || problem === UNSAVED_BEFORE || problem === LOST_PROBLEM) setting.addButton(b => {
         if (recoveryWarning) setting.descEl.createDiv({ text: recoveryWarning, attr: { role: 'alert' } });
         setting.descEl.createDiv({ text: pendingNames?.length
           ? `Save again will allow notes for ${list(pendingNames)}. Change the switches below first if needed.`

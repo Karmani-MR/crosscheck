@@ -1,12 +1,14 @@
 // A real Obsidian, with a counter in place of launching an agent. Run all cases even on the old form.
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
 
 const o = await open({ dark: true }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible');
-const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
-const start = action('run'), task = desk.locator('[data-field="task"]:visible'), text = desk.locator('.crosscheck-exact-text');
+// An agent's thread. The team page, with its own task box, is hidden beside it.
+const main = desk.locator('.crosscheck-desk-main');
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible').first();
+const start = action('run'), task = desk.locator('[data-field="task"]:visible'), text = main.locator('.crosscheck-exact-text');
 const failures = [];
 try {
   console.log('Obsidian', o.version);
@@ -76,7 +78,7 @@ try {
     await vault.modify(vault.getFileByPath('Guide/Map.md'), 'Updated map.\n');
     workspace.trigger('layout-change');
   });
-  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Updated map.'));
+  await page.waitForFunction(() => document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes('Updated map.'));
   await check('Note text changed', () => start.click());
   for (const change of ['Rights', 'Job']) {
     await close();
@@ -126,7 +128,7 @@ try {
       await vault.modify(vault.getFileByPath('Guide/Map.md'), 'Map with a new route.\n');
       workspace.trigger('layout-change');
     });
-    await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Map with a new route.'));
+    await page.waitForFunction(() => document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes('Map with a new route.'));
   });
   await offscreen('Note added at 300x300', 300, async () => {
     const trail = desk.locator('[data-note="Guide/Trail.md"]:visible'), picker = action('add-notes');
@@ -134,14 +136,14 @@ try {
     await trail.evaluate(el => el.scrollIntoView({ block: 'start' }));
     await trail.click();
     if (await picker.count()) await picker.click();
-    await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Take the south trail.'));
+    await page.waitForFunction(() => document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes('Take the south trail.'));
   });
   // Leave the preview open, scroll away from it and select another note.
   await scrollAway(580);
   if (await action('add-notes').count()) await action('add-notes').click();
   await desk.locator('[data-note="Guide/Pier.md"]:visible').click();
   if (await action('add-notes').count()) await action('add-notes').click();
-  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('Meet at the pier.'));
+  await page.waitForFunction(() => document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes('Meet at the pier.'));
   assert.ok(await text.isVisible());
   assert.ok(await text.evaluate(el => {
     const host = el.closest('.crosscheck-desk');
@@ -154,15 +156,17 @@ try {
     const r = el.getBoundingClientRect();
     return el.ownerDocument.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
   }), 'The check brings the preview into view');
-  assert.equal((await start.innerText()).trim(), 'Run Editor');
   assert.ok(await start.isDisabled());
   const before = await attempts();
   await wait(350);
   await start.evaluate(el => el.click());
   assert.equal(await attempts(), before);
+  await wait(500);
+  await readThrough(start);
+  assert.equal((await start.innerText()).trim(), 'Run Editor');
   // A change during the new guard must not leave Run armed when that guard expires.
   await task.fill('Find the jetty and the pier.');
-  await page.waitForFunction(() => document.querySelector('.crosscheck-exact-text').value.includes('jetty and the pier.'));
+  await page.waitForFunction(() => document.querySelector('.crosscheck-desk-main .crosscheck-exact-text').value.includes('jetty and the pier.'));
   assert.equal((await start.innerText()).trim(), 'Check the text');
   assert.ok(await start.isDisabled());
   assert.ok(await task.evaluate(el => document.activeElement === el));

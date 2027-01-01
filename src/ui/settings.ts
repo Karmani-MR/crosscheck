@@ -59,6 +59,11 @@ export class CrosscheckSettings extends PluginSettingTab {
     el.empty();
     el.addClass('crosscheck-settings');
     this.rows.clear();
+    const review = new Setting(el).setName('Let me review the text before each send').setDesc('On: a chat question is sent only after its exact text has been on this screen, and an agent run only after you have read its text. Handoffs between agents always show their text first. Drafting an agent and the Test button follow their own rules. Off: one press sends your question with the notes and memories you allowed, once they are named above the message box. If those names do not all fit on screen, the text is shown first. Perplexity still shows the text first when notes or memories would go. A likely password or characters that do not show also stop the press once: for a chat question in both settings, for an agent run when this is off.').addToggle(toggle => {
+      toggle.setValue(!!store.get().settings.review).onChange(on => { void store.setSettings({ review: on }); });
+      named(toggle.toggleEl, 'Let me review the text before each send');
+    });
+    review.settingEl.dataset.cc = 'review-setting';
     new Setting(el).setName('AI tools').setDesc('Use an app you already have or add a service. Test shows the question before you send it.').setHeading();
     this.formEl = el.createDiv({ cls: 'crosscheck-own-form' });
     this.formEl.addEventListener('input', () => this.clearApproval());

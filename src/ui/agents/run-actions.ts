@@ -9,7 +9,7 @@ import { ActionGuard } from './guard';
 export function lock(control: HTMLButtonElement, blocked: boolean) {
   if (control.disabled === blocked) return;
   if (blocked && control.doc.activeElement === control) {
-    const row = control.closest<HTMLElement>('.crosscheck-change, .crosscheck-past, .crosscheck-pane');
+    const row = control.closest<HTMLElement>('.crosscheck-change, .crosscheck-turn, .crosscheck-pane');
     if (row) { row.tabIndex = -1; row.focus({ preventScroll: true }); }
   }
   control.disabled = blocked;

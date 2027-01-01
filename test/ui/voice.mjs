@@ -62,7 +62,8 @@ async function test(name, run) {
     await plugin(async (p, path) => {
       p.fake.calls = []; p.engine.files = [];
       Object.assign(p.engine, { missing: false, text: 'What should the shop do when it rains?', wait: 300, fail: '', stuck: false, aborted: 0 });
-      await p.fake.setSettings({ mute: false });
+      // "Show the text" would hold a spoken or typed question for a second press, so it is off here.
+      await p.fake.setSettings({ mute: false, review: false });
       await p.fake.add(path, { title: 'New chat', goal: '', sample: false, decisions: [], questions: [], next: [], turns: [] });
     }, PATH);
     await page.evaluate(() => { window.spoken.length = 0; window.microphone = window.real; window.MediaRecorder = window.realRecorder; window.AudioContext = window.realContext; Date.now = window.realNow; });
@@ -516,6 +517,8 @@ try {
   });
 
   await test('so does the cursor in the text that will be sent', async () => {
+    // The only case here that opens the text, and the button for it is there with the setting on.
+    await settings({ review: true });
     await cc('question').fill('Typed');
     await cc('preview').click();
     await speak(2500);

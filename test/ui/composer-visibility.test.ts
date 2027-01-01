@@ -14,7 +14,7 @@ function fixture() {
   const text = 'line\n'.repeat(500) + '\u200b', note = { from: 0, to: text.length, name: 'Example', version: '1' };
   const to = { provider: 'local', model: 'one' }, packet = { text, notes: [note], invisible: [] };
   const sent: string[] = [], warnings: string[] = [];
-  const store = { recipient: () => to, preview: async () => ({ ok: true, value: packet }),
+  const store = { get: () => ({ settings: { review: true } }), recipient: () => to, preview: async () => ({ ok: true, value: packet }),
     send: async ({ packet }: { packet: string }) => { sent.push(packet); return { ok: false, message: 'refused' }; } };
   const view = Object.create(Composer.prototype);
   let visible = { top: 0, bottom: 100 };
@@ -22,12 +22,12 @@ function fixture() {
     view: () => visible, lines: ({ from, to }: { from: number; to: number }) => ({ top: from, bottom: to }) });
   Object.defineProperties(view, { onScreen: { value: true }, gone: { value: false } });
   Object.assign(view, { host: { store }, draft: { seen: { ...packet, provider: to.provider }, shownBy: new Set([view]) },
-    ask: () => ({ question: 'question', provider: to.provider, model: to.model }), previewOpen: true,
+    ask: () => ({ question: 'question', provider: to.provider, model: to.model }), previewOpen: true, mic: { busy: false },
     packetText: { value: text }, el: { doc: { body: { querySelector: () => null } } }, read: new Set(), inSight,
     look: (_packet: unknown, _ask: unknown, why: string) => { warnings.push(why); view.openedFor = view.nowFor; },
     refuse: () => {} });
   view.openedFor = view.nowFor;
-  return { view, sent, warnings, text, to, note, press: () => view.deliver(false),
+  return { view, sent, warnings, text, to, note, press: () => view.deliver(false, view.asShown()),
     look(top: number, bottom: number) { visible = { top, bottom }; view.lookSoon(); },
     edit(value: string) { view.packetText.value = value; view.draft.edit = { from: text, text: value, notes: [note], kept: [] }; } };
 }
@@ -110,4 +110,18 @@ test('a fully seen original needs no second reading after editing', async () => 
   f.edit('edited');
   await f.press();
   assert.deepEqual(f.sent, ['edited']);
+});
+
+test('a press goes by what had been read when it began, not by what was read while it was held', async () => {
+  const f = fixture();
+  f.look(0, 100);
+  const began = f.view.asShown();
+  f.look(100, f.text.length);
+  assert.equal(f.view.read.size, 1);
+  await f.view.deliver(false, began);
+  assert.equal(f.sent.length, 0);
+  assert.match(f.warnings.at(-1)!, /Read "Example"/);
+  // Characters that do not show still need their own confirmation, which the refused press has given.
+  await f.press();
+  assert.deepEqual(f.sent, [f.text]);
 });

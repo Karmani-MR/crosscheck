@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
 
 const look = process.argv.includes('light') ? 'light' : 'dark';
 const box = mkdtempSync(path.join(tmpdir(), 'agent-screens-'));
@@ -31,16 +31,17 @@ const holdModels = () => page.evaluate(id => {
 const press = async action => {
   const tools = pane('[data-action="agent-tools"][aria-expanded="false"]');
   if (['copy', 'remove', 'edit'].includes(action) && await tools.count()) await tools.click();
-  await pane(`[data-action="${action}"]:visible`).last().click();
+  await pane((action === 'run' ? '[data-run]' : `[data-action="${action}"]`) + ':visible').last().click();
   const more = pane('.crosscheck-agent-form details[data-more]:not([open]) summary');
   if (['edit', 'copy'].includes(action) && await more.count()) await more.click();
 };
 const launch = async () => {
-  const start = pane('[data-action="run"]');
+  const start = pane('[data-run]');
   if ((await start.innerText()).trim() === 'Check the text') {
     await press('run');
     assert.ok(await pane('.crosscheck-exact-text').isVisible());
   }
+  await readThrough(start);
   assert.match(await start.innerText(), /Run /);
   await press('run');
 };
@@ -210,7 +211,7 @@ try {
 
   step('type a task, choose notes and see exactly what goes out');
   assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'task');
-  assert.equal(await pane('[data-action="run"]').isDisabled(), true);
+  assert.equal(await pane('[data-run]').isDisabled(), true);
   assert.match(await text(), /Write a task/);
   await keys.type('Add an owner to each open point.');
   for (const note of [PLAN, FLEET, OPENING, BOOKING]) await choose(note);
@@ -222,7 +223,7 @@ try {
   await noOverflow();
   await shot('task');
   await press('show-text');
-  await pane('[data-action="run"]').scrollIntoViewIfNeeded();
+  await pane('[data-run]').scrollIntoViewIfNeeded();
   await shot('task-end');
 
   step('a note that changed after the look is not sent');
@@ -233,7 +234,7 @@ try {
   const pressOnChange = async text => {
     // Obsidian rereads a changed note after a moment, which can ask for one more look.
     await wait(1500);
-    if (/Check the text/.test(await pane('[data-action="run"]').innerText())) await press('run');
+    await readThrough(pane('[data-run]'));
     await wait(1000);
     await alert.evaluate(el => { el.textContent = ''; });
     await page.evaluate(file => {
@@ -241,7 +242,7 @@ try {
       const ref = window.app.vault.on('modify', changed => {
         if (changed.path !== file) return;
         window.app.vault.offref(ref);
-        const run = [...document.querySelectorAll('[data-action="run"]')].find(b => b.offsetParent);
+        const run = [...document.querySelectorAll('[data-run]')].find(b => b.offsetParent);
         window.pressed = run.textContent;
         run.click();
       });
@@ -260,13 +261,14 @@ try {
     write(text);
     await wait(300);
     await page.evaluate(() => window.app.workspace.trigger('layout-change'));
-    await until('it asks for a new look', async () => /Check the text/.test(await pane('[data-action="run"]').innerText()));
+    await until('it asks for a new look', async () => /Check the text/.test(await pane('[data-run]').innerText()));
   };
   await redraw(`${plan}- Changed\n`);
   await wait(1000);
   await press('run');
   assert.ok((await pane('.crosscheck-exact-text').inputValue()).includes('- Changed'));
-  assert.match(await pane('[data-action="run"]').innerText(), /Run /);
+  await readThrough(pane('[data-run]'));
+  assert.match(await pane('[data-run]').innerText(), /Run /);
   await wait(1000);
   assert.equal(asked().length, 0);
   await redraw(plan);
@@ -411,7 +413,7 @@ try {
   await page.evaluate(async ([from, to]) => {
     const { vault } = window.app;
     await vault.rename(vault.getFileByPath(from), to);
-    [...document.querySelectorAll('.crosscheck-pane [data-action="run"]')].find(b => b.offsetParent).click();
+    [...document.querySelectorAll('.crosscheck-pane [data-run]')].find(b => b.offsetParent).click();
   }, ['Harbor/Boats.md', FLEET]);
   await choice('Harbor/Boats.md').waitFor({ state: 'detached', timeout: 3000 });
   assert.equal(await choice('Harbor/Boats.md').count(), 0);

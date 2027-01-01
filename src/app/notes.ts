@@ -57,6 +57,7 @@ export class VaultNotes implements Notes {
       changed: () => refreshNotes(plugin.app),
       // If this cannot be told, the choices may be old ones.
       unsaved: recoveryMarker(() => plugin.app.loadLocalStorage(this.key(UNSAVED)), value => plugin.app.saveLocalStorage(this.key(UNSAVED), value)),
+      moves: { read: () => plugin.app.loadLocalStorage(this.key('notes-moves')), write: value => plugin.app.saveLocalStorage(this.key('notes-moves'), value) },
       checkQuestions: () => {
         const { shared } = this;
         if (!shared) throw new Error(NOT_READY);
@@ -181,11 +182,15 @@ export class VaultNotes implements Notes {
   retryLoad() { return attempt(() => this.rules.retryLoad()); }
   saveAgain(shown?: readonly string[]) { return attempt(() => this.rules.saveAgain(shown)); }
   acknowledgeNone() { return attempt(() => this.rules.acknowledgeNone()); }
+  keepExclusions() { return attempt(() => this.rules.keepExclusions()); }
 
   confirm({ entry, print }: Question) { return this.ends(shared => shared.confirm(entry, print)); }
 
   async correct(shown: Question): Promise<Result<boolean>> {
     if (this.shared?.needsRestart()) return { ok: false, message: RESTART };
+    // A refused answer takes nothing away either: the question stays, and no notes are used while it does.
+    const current = attempt(() => this.rules.checkAnswer());
+    if (!current.ok) return current;
     const { entry, now, unknown } = shown, { excluded } = this.rules.choice, places = now.filter(it => it !== entry);
     // Something may have gone where Crosscheck cannot tell, or the entry comes from another plugin's setting. Then the old one stays.
     const keeps = unknown || !excluded.includes(entry), next = keeps ? [...excluded, ...places] : excluded.flatMap(it => it === entry ? now : [it]);

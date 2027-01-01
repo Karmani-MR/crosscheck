@@ -10,7 +10,7 @@ const box = mkdtempSync(path.join(tmpdir(), 'agent-overview-')), script = path.j
 const env = { FAKE_TOOL_SCRIPT: script, XDG_STATE_HOME: box };
 const o = await open({ env, dark: theme === 'dark', size: '1540x1790' }), { page } = o;
 const desk = page.locator('.crosscheck-desk');
-const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible').first();
 const press = name => action(name).click();
 const status = () => page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().runs[0], manifest.id);
 const until = async predicate => {
@@ -38,11 +38,13 @@ const shots = async (name, widths = [900, 450, 300]) => {
     await page.evaluate(w => { window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.containerEl.style.width = w + 'px'; }, width);
     await wait(120);
     await page.mouse.move(1, 1);
-    const sheet = desk.locator('.crosscheck-sheet');
     await desk.evaluate(el => { el.scrollTop = 0; });
     const clip = await desk.boundingBox();
     assert.equal(clip.width, width);
-    clip.height = Math.ceil((await sheet.boundingBox()).height);
+    // The team page is a chat that fills the pane; the other screens are sheets that scroll.
+    if (!await desk.evaluate(el => el.classList.contains('is-team'))) {
+      clip.height = Math.ceil((await desk.locator('.crosscheck-sheet:visible').first().boundingBox()).height);
+    }
     await page.screenshot({ clip, path: path.join(root, 'artifacts', name + '-' + width + '-' + theme + '.png') });
     assert.deepEqual(await desk.evaluate(el => [...el.querySelectorAll('*')].filter(e => e.checkVisibility() && e.clientWidth && e.scrollWidth > e.clientWidth + 3 && !e.closest('.crosscheck-unseen, textarea, .crosscheck-live') && getComputedStyle(e).overflowX === 'visible').map(e => [e.className, e.scrollWidth, e.clientWidth])), []);
   }
@@ -92,23 +94,23 @@ try {
   await action('stop').waitFor({timeout: 6000});
   assert.equal(await action('undo-run').isDisabled(), true);
   assert.match(await desk.locator('.crosscheck-person:visible').filter({ hasText: 'Trip planner' }).innerText(), /Working/);
-  const headings = await desk.locator('.crosscheck-desk-list .crosscheck-section > h2:visible')
-    .evaluateAll(els => els.map(el => el.firstChild.textContent));
-  assert.deepEqual(headings.slice(0, 4), ['Needs you', 'Running now', 'Your agents', 'Finished']);
+  assert.deepEqual(await desk.locator('.crosscheck-person:visible strong').allTextContents(), ['Trip planner', 'Editor', 'Booking assistant']);
   await wait(1150);
   await shots('agents');
   // A second agent starts beside the first. Each has its own live row, Stop and status.
   await job(1, 'Draft a welcome note.', [], [], true);
-  const live = desk.locator('.crosscheck-desk-list .crosscheck-live-row:visible'), person = name => desk.locator('.crosscheck-person:visible').filter({ hasText: name });
+  const live = desk.locator('.crosscheck-desk-list .crosscheck-turn.is-working:visible'), person = name => desk.locator('.crosscheck-person:visible').filter({ hasText: name });
   await until(async () => await live.count() === 2);
   assert.match(await person('Trip planner').innerText(), /Working/);
   assert.match(await person('Editor').innerText(), /Working/);
   assert.match(await person('Booking assistant').innerText(), /Finished/);
   assert.equal(await person('Booking assistant').locator('[data-action="stop-agent"]:visible').count(), 0);
   assert.deepEqual(await desk.locator('.crosscheck-tally .crosscheck-badge').allTextContents(), ['1 needs you', '2 running', '4 finished']);
-  assert.match(await desk.locator('.crosscheck-pending .crosscheck-preview:visible').first().innerText(), /season|Removes|Adds/);
-  assert.match(await desk.locator('.crosscheck-past .crosscheck-files:visible').first().innerText(), /Files changed: /);
+  assert.match(await desk.locator('.crosscheck-pending:visible').first().innerText(), /What to bring|First trip|Dock checklist|Guide/);
+  assert.match((await desk.locator('.crosscheck-desk-list .crosscheck-cards:visible').allInnerTexts()).join(), /Friday\.md/);
   await shots('two-at-work');
+  // A narrow roster is faces only; New task stands beside each name when there is room.
+  await page.evaluate(() => { window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.containerEl.style.width = '900px'; });
   await person('Booking assistant').locator('[data-action="compose"]').click();
   assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'task');
   await desk.locator('[data-field="task"]:visible').fill('List the bookings.');
@@ -122,18 +124,19 @@ try {
     agents.get = () => ({ ...data, runs: data.runs.map(r => r.state === 'working' ? { ...r, activity: [...r.activity, 'Reading a note'] } : r) });
     view.draw();
     agents.get = get;
-    const run = [...view.containerEl.querySelectorAll('[data-action="run"]')].find(b => b.checkVisibility());
+    const run = [...view.containerEl.querySelectorAll('[data-run]')].find(b => b.checkVisibility());
     return run.getAttribute('aria-disabled');
   }, manifest.id), null);
   await desk.locator('[data-field="task"]:visible').fill('');
   await press('back');
   assert.equal(await live.count(), 2);
-  // Another run ends, and the Editor's row slides up to where its Stop was. A press right then stops nothing.
+  // Another run ends and the Editor's message grows, so its Stop slides elsewhere. A press right then stops nothing.
   await wait(800);
   await page.evaluate(id => {
     const view = window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view;
     const agents = window.app.plugins.plugins[id].store.agents, get = agents.get, data = agents.get();
-    agents.get = () => ({ ...data, runs: data.runs.map(r => r.task.startsWith('Plan a sunset') ? { ...r, state: 'done' } : r) });
+    agents.get = () => ({ ...data, runs: data.runs.map(r => r.task.startsWith('Plan a sunset') ? { ...r, state: 'done' }
+      : r.task === 'Draft a welcome note.' ? { ...r, task: r.task + '\n\nPlease.' } : r) });
     view.draw();
     window.restoreRuns = () => { agents.get = get; };
   }, manifest.id);
@@ -164,13 +167,14 @@ try {
     window.restoreHistory = () => { agents.get = get; view.draw(); };
   }, manifest.id);
   assert.match(await desk.innerText(), /A history entry could not be read/);
-  const counts = () => desk.locator('.crosscheck-section:visible .crosscheck-count').allTextContents();
-  assert.deepEqual(await counts(), ['20', '', '3', '180']);
-  assert.equal(await desk.locator('.crosscheck-pending:visible').count(), 4);
-  assert.equal(await desk.locator('.crosscheck-past:visible').count(), 2);
-  await press('more-waiting');
-  assert.equal(await desk.locator('.crosscheck-pending:visible').count(), 20);
-  await press('more-waiting');
+  // The newest few and every run with a change that waits; the rest is one press away.
+  const turns = desk.locator('.crosscheck-desk-list .crosscheck-turn:visible');
+  const shown = await turns.count(), waiting = await desk.locator('.crosscheck-pending:visible').count();
+  assert.ok(shown >= 21 && shown < 40, String(shown));
+  assert.ok(waiting >= 20, String(waiting));
+  assert.match(await desk.locator('.crosscheck-tally').innerText(), /\d+ need you/);
+  await press('more-runs');
+  assert.ok(await turns.count() >= shown + 10);
   await page.evaluate(() => window.restoreHistory());
   await desk.locator('[data-place="task:' + setup[2].value + '"]:visible').click();
   await desk.locator('[data-field="task"]:visible').fill('Make a checklist.');
@@ -187,10 +191,8 @@ try {
   await page.keyboard.press('Enter');
   const sunset = () => page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().runs.find(r => r.task.startsWith('Plan a sunset')), manifest.id);
   await until(async () => (await sunset()).state === 'stopped');
-  await desk.locator('.crosscheck-desk-list .crosscheck-running').waitFor({ state: 'hidden' });
+  await live.first().waitFor({ state: 'hidden' });
   assert.equal(await page.evaluate(() => document.activeElement.dataset.place), 'run:' + (await sunset()).id);
-  await press('more-runs');
-  assert.equal(await desk.locator('.crosscheck-past:visible').count(), 6);
   await desk.locator('[data-place="run:' + mixed + '"]:visible').click();
   const turn = desk.locator('[data-turn="' + mixed + '"]:visible');
   const onTurn = action => turn.locator('[data-action="' + action + '"]:visible').first().click();
@@ -219,11 +221,12 @@ try {
   assert.match(o.read('Guide/Dock checklist.md'), /Count life jackets/);
   assert.equal(await action('approve').count(), 1);
   await press('back');
-  await press('review');
-  await press('approve');
+  const inFeed = name => desk.locator('.crosscheck-desk-list [data-turn="' + mixed + '"] [data-action="' + name + '"]:visible').first();
+  await inFeed('review').click();
+  await inFeed('approve').click();
   await until(async () => o.read('Guide/What to bring.md').includes('season: summer'));
-  await until(async () => !await action('review').count());
-  await press('undo-run');
+  await until(async () => !await inFeed('review').count());
+  await inFeed('undo-run').click();
   await modal.getByRole('button', {name:'Undo', exact:true}).click();
   await until(async () => o.read('Guide/What to bring.md').includes('season: spring'));
   await until(async () => /3 changes were undone/.test(await desk.innerText()));
@@ -266,7 +269,7 @@ try {
     const off = agents.subscribe(() => {
       if (!agents.get().runs[0]?.written?.length) return;
       off();
-      const row = document.querySelector('.crosscheck-desk-list .crosscheck-live-row');
+      const row = document.querySelector('.crosscheck-desk-list .crosscheck-turn.is-working');
       window.afterWrite = row.innerText;
       row.querySelector('button[data-action="stop"]').click();
     });

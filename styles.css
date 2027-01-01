@@ -155,7 +155,6 @@
   .crosscheck-frame.is-plain { grid-template-columns: minmax(0, 1fr); }
   .crosscheck-frame.is-plain .crosscheck-thread { grid-area: 4 / 1; }
   .crosscheck-frame.is-plain .crosscheck-composer { grid-area: 5 / 1; }
-  .crosscheck-frame.is-plain :is(.crosscheck-thread, .crosscheck-composer) { padding-inline: max(26px, calc((100% - 720px) / 2)); }
 }
 .crosscheck-empty.is-fresh { display: grid; place-items: center; height: 100%; min-height: 5em; color: var(--text-normal); font-size: 1.4em; font-weight: var(--font-semibold); text-align: center; text-wrap: balance; }
 .crosscheck-frame.is-plain .crosscheck-thread:has(.is-fresh) { height: 100%; }
@@ -214,7 +213,8 @@
 
 /* Thread */
 
-.crosscheck-turns { display: flex; flex-direction: column; gap: 22px; max-width: 760px; }
+.crosscheck-turns { display: flex; flex-direction: column; gap: 22px; max-width: 736px; margin-inline: auto; }
+.crosscheck-turns > .crosscheck-turn { display: flex; flex-direction: column; }
 .crosscheck-turn { border-radius: var(--radius-m); scroll-margin-top: 12px; }
 .crosscheck-view .crosscheck-turn-head {
   display: flex;
@@ -229,15 +229,24 @@
   font-size: var(--font-ui-small);
   font-weight: var(--font-normal);
 }
-.crosscheck-fold { display: flex; margin-inline: -3px; --icon-size: 14px; }
+.crosscheck-fold { display: flex; color: var(--text-faint); --icon-size: 14px; }
+.crosscheck-turn-head:hover .crosscheck-fold { color: var(--text-normal); }
+/* Marks where an answer begins. */
+.crosscheck-avatar { display: flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: color-mix(in srgb, var(--crosscheck-blue) 16%, transparent); color: var(--crosscheck-blue); --icon-size: 14px; }
 .crosscheck-turn.is-open .crosscheck-fold { transform: rotate(90deg); }
 .crosscheck-by { color: var(--text-normal); font-weight: var(--font-semibold); }
 .crosscheck-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crosscheck-time { margin-inline-start: auto; font-variant-numeric: tabular-nums; flex: none; }
-.crosscheck-question { margin: 6px 0 0; padding: 8px 12px; border-radius: var(--radius-m); background: var(--background-secondary); line-height: 1.5; overflow-wrap: anywhere; }
-.crosscheck-turn:not(.is-open) .crosscheck-question { margin-top: 2px; padding: 0; background: none; color: var(--text-muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
-.crosscheck-reply { margin-top: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.crosscheck-reply-tools { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 0 -7px; }
+.crosscheck-question { align-self: flex-end; max-width: 85%; margin: 0 0 8px; padding: 8px 14px; border-radius: 18px; background: color-mix(in srgb, var(--text-normal) 7%, var(--background-primary)); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.crosscheck-question[hidden] { display: none; }
+/* Folding changes nothing above the heading, or the heading would move away from under the pointer. */
+.crosscheck-turn:not(.is-open) .crosscheck-question { color: var(--text-muted); }
+.crosscheck-reply { margin-top: 8px; line-height: 1.6; overflow-wrap: anywhere; }
+.crosscheck-reply-tools { display: flex; flex-wrap: wrap; gap: 2px; margin: 6px 0 0 -7px; }
+.crosscheck-view .crosscheck-reply-tools .crosscheck-button { height: 26px; font-size: var(--font-ui-smaller); }
+/* Older answers show their actions when pointed at or reached with the keyboard. */
+.crosscheck-turn:not(:last-child) .crosscheck-reply-tools:not(.is-reading) { opacity: 0; }
+.crosscheck-turn:not(:last-child):is(:hover, :focus-within) .crosscheck-reply-tools { opacity: 1; }
 
 /* Text from outside, drawn by our own code. */
 .crosscheck-prose { user-select: text; }
@@ -296,15 +305,31 @@
 /* Composer */
 
 /* Help and the packet shrink, so that the question and Send stay in sight. */
-.crosscheck-composer { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 10px 18px 12px; border-top: 1px solid var(--background-modifier-border); background: var(--background-primary); }
-@container crosscheck (min-width: 860px) { .crosscheck-composer { padding-inline: 26px; } }
+.crosscheck-composer {
+  display: flex;
+  flex-direction: column;
+  justify-self: center;
+  width: calc(100% - 20px);
+  max-width: 760px;
+  min-height: 0;
+  margin-bottom: max(10px, var(--crosscheck-under, 0px) + 4px);
+  overflow-y: auto;
+  padding: 10px;
+  border: 1px solid var(--background-modifier-border-hover);
+  border-radius: 20px;
+  background: var(--background-primary-alt);
+}
+.crosscheck-composer:focus-within { border-color: var(--crosscheck-blue); }
 .crosscheck-composer > *, .crosscheck-packet > * { flex: none; }
 .crosscheck-view .crosscheck-way-in { align-self: start; margin-bottom: 8px; color: var(--crosscheck-blue); }
 .crosscheck-way-in:not(.is-below) .crosscheck-icon { display: none; }
 .crosscheck-view .crosscheck-way-in.is-challenge { color: var(--crosscheck-amber); }
+.crosscheck-view .crosscheck-button.crosscheck-way-in { max-width: 100%; min-width: 0; height: auto; min-height: 28px; padding-block: 4px; white-space: normal; text-align: start; }
+.crosscheck-way-in > span:not(.crosscheck-icon) { min-width: 0; }
+.crosscheck-way-in > .crosscheck-key { flex: none; }
 .crosscheck-run { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: var(--font-ui-small); }
 .crosscheck-run-words { display: flex; gap: 8px; flex: 1; min-width: 0; }
-.crosscheck-run-words .crosscheck-by { flex: none; }
+.crosscheck-run-words .crosscheck-by { flex: 0 1 auto; min-width: 0; }
 .crosscheck-activity { overflow: hidden; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
 .crosscheck-elapsed { font-variant-numeric: tabular-nums; }
 .crosscheck-composer > .crosscheck-help { flex: 0 1 auto; min-height: 4.5em; margin: -3px -3px 7px; padding: 3px; overflow-y: auto; line-height: 1.5; font-size: var(--font-ui-small); }
@@ -320,23 +345,24 @@
 .crosscheck-packet-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--font-ui-small); line-height: 1.5; }
 .crosscheck-look { margin-bottom: 8px; padding: 2px 0 2px 10px; border-inline-start: 2px solid var(--crosscheck-blue); font-size: var(--font-ui-small); line-height: 1.5; }
 .crosscheck-look:focus { outline: 2px solid var(--crosscheck-blue); outline-offset: 4px; }
-.crosscheck-question-field { display: block; width: 100%; min-height: 38px; max-height: clamp(38px, 25cqh, 180px); padding: 8px 10px; resize: none; field-sizing: content; line-height: 1.45; }
-.crosscheck-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.crosscheck-question-field { display: block; width: 100%; min-height: 38px; max-height: clamp(38px, 25cqh, 180px); resize: none; field-sizing: content; line-height: 1.45; }
+/* The card shows the focus. */
+.crosscheck-view .crosscheck-composer .crosscheck-question-field { padding: 6px 6px 4px; border: 0; outline: 0; background: none; box-shadow: none; }
+.crosscheck-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 6px; }
 .crosscheck-bar select { max-width: 230px; }
 .crosscheck-model-box { display: flex; flex: 0 1 170px; min-width: 100px; }
 .crosscheck-model-box > * { width: 100%; min-width: 0; }
-@container crosscheck (max-width: 480px) {
-  .crosscheck-bar > select, .crosscheck-model-box { flex: 1 1 100px; min-width: 0; }
-}
 /* A long name wraps, so that its ending stays in sight. */
-.crosscheck-view .crosscheck-send { height: auto; flex: 0 1 auto; min-height: 30px; min-width: 0; margin-inline-start: auto; padding: 4px 14px; line-height: 1.35; white-space: normal; text-align: start; overflow-wrap: anywhere; }
-.crosscheck-send .crosscheck-key { flex: none; }
-.crosscheck-send .crosscheck-icon { display: none; }
-.crosscheck-view .crosscheck-mic { width: 32px; height: 30px; padding: 0; margin-inline-start: auto; }
+.crosscheck-view .crosscheck-send { height: auto; flex: 0 1 auto; min-height: 32px; min-width: 0; margin-inline-start: auto; padding: 4px 14px; border-radius: 16px; line-height: 1.35; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+/* Enter sends. The button says so to screen readers and needs no key drawn on it. */
+.crosscheck-send .crosscheck-key { display: none; }
+.crosscheck-view .crosscheck-mic { width: 32px; height: 32px; padding: 0; margin-inline-start: auto; border-radius: 50%; }
+.crosscheck-view .crosscheck-mic:not(.is-listening) { background: none; box-shadow: none; }
+.crosscheck-view .crosscheck-mic:not(.is-listening):hover { background: var(--background-modifier-hover); }
 .crosscheck-mic ~ .crosscheck-send { margin-inline-start: 0; }
 .crosscheck-mic.is-listening svg { fill: currentColor; }
 .crosscheck-view .crosscheck-mic.is-listening { background: var(--crosscheck-blue); color: var(--crosscheck-on-blue); }
-.crosscheck-foot { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 7px; color: var(--text-muted); font-size: var(--font-ui-smaller); line-height: 1.5; }
+.crosscheck-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; margin: 6px 6px 0; color: var(--text-muted); font-size: var(--font-ui-smaller); line-height: 1.5; }
 .crosscheck-summary:empty { display: none; }
 .crosscheck-hidden { margin-top: 8px; padding-inline-start: 10px; border-inline-start: 2px solid var(--crosscheck-amber); font-size: var(--font-ui-small); line-height: 1.5; overflow-wrap: anywhere; }
 .crosscheck-hidden-list:empty { display: none; }
@@ -367,23 +393,12 @@
 .crosscheck-assistant .crosscheck-tools { flex: none; margin: 0; }
 .crosscheck-assistant .crosscheck-thread { min-height: 100%; padding: 12px 14px 20px; }
 .crosscheck-assistant .crosscheck-thread:has(.is-fresh) { height: 100%; }
-.crosscheck-assistant .crosscheck-composer {
-  margin: 0 10px 10px;
-  padding: 10px;
-  border: 1px solid var(--background-modifier-border-hover);
-  border-radius: 14px;
-  background: var(--background-primary-alt);
-}
-.crosscheck-assistant .crosscheck-composer:focus-within { border-color: var(--crosscheck-blue); }
-/* The card shows the focus. */
-.crosscheck-view.crosscheck-assistant .crosscheck-question-field { min-height: 44px; padding: 4px; border: 0; outline: 0; background: none; box-shadow: none; }
+.crosscheck-view.crosscheck-assistant .crosscheck-question-field { min-height: 44px; }
 .crosscheck-assistant .crosscheck-bar { display: grid; grid-template-columns: minmax(0, auto) minmax(60px, 1fr) auto auto; gap: 4px; margin-top: 6px; }
 /* A long name gets a line of its own, so that its ending stays in sight. */
 .crosscheck-assistant .crosscheck-bar.is-long > select { grid-column: 1 / -1; justify-self: start; }
 .crosscheck-assistant .crosscheck-bar.is-long .crosscheck-model-box { grid-column: 1 / 3; }
-.crosscheck-assistant .crosscheck-bar :is(select, input) { field-sizing: content; height: 32px; padding-inline: 6px 23px; border: 0; background-color: transparent; box-shadow: none; color: var(--text-muted); font-size: var(--font-ui-small); }
-.crosscheck-assistant .crosscheck-bar :is(select, input):hover { background-color: var(--background-modifier-hover); color: var(--text-normal); }
-.crosscheck-assistant .crosscheck-bar > select { max-width: 100%; min-width: 0; color: var(--text-normal); }
+.crosscheck-assistant .crosscheck-bar > select { max-width: 100%; min-width: 0; }
 .crosscheck-assistant .crosscheck-model-box { min-width: 0; }
 .crosscheck-assistant .crosscheck-model-box > * { width: auto; max-width: 100%; }
 /* The AI's name stands right beside it, and screen readers still get the words. */
@@ -391,10 +406,6 @@
 .crosscheck-assistant .crosscheck-send .crosscheck-icon { display: flex; --icon-size: 17px; }
 .crosscheck-assistant .crosscheck-send .crosscheck-key { display: none; }
 .crosscheck-assistant .crosscheck-send > span:not(.crosscheck-icon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.crosscheck-assistant .crosscheck-mic { height: 32px; border-radius: 50%; }
-.crosscheck-assistant .crosscheck-mic:not(.is-listening) { background: none; box-shadow: none; }
-.crosscheck-assistant .crosscheck-mic:not(.is-listening):hover { background: var(--background-modifier-hover); }
-.crosscheck-assistant .crosscheck-foot { margin: 6px 4px 0; }
 
 /* A challenged decision that is out of sight */
 
@@ -454,7 +465,7 @@
 
 .workspace-leaf-content .view-content.crosscheck-list { padding: 8px; }
 .crosscheck-list-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
-.crosscheck-list-empty { padding: 0 8px; color: var(--text-muted); font-size: var(--font-ui-small); line-height: 1.5; }
+.crosscheck-list-empty, .crosscheck-list-none { padding: 0 8px; color: var(--text-muted); font-size: var(--font-ui-small); line-height: 1.5; }
 .crosscheck-list-empty button { margin-top: 10px; }
 .crosscheck-list-group { margin-bottom: 18px; }
 .crosscheck-list-group .crosscheck-heading { padding: 0 8px; margin-bottom: 2px; }
@@ -545,7 +556,6 @@
 .crosscheck-running .crosscheck-icon { color: var(--text-accent); }
 .crosscheck-running .crosscheck-elapsed { color: var(--text-normal); margin-inline-end: 8px; font-size: var(--font-ui-small); }
 .crosscheck-blocked { margin: 6px 0 0 26px; }
-.crosscheck-live-row + .crosscheck-live-row { margin-top: 8px; }
 .crosscheck-tally { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .crosscheck-badge { border: 1px solid var(--background-modifier-border); border-radius: 9px; padding: 1px 8px; font-size: var(--font-ui-smaller); color: var(--text-normal); }
 .crosscheck-badge:empty { display: none; }
@@ -555,8 +565,6 @@
 .crosscheck-badge[data-state="failed"] { border-color: var(--color-red); }
 .crosscheck-badge[data-state="idle"] { color: var(--text-muted); }
 .crosscheck-person[data-state="idle"] strong { color: var(--text-muted); }
-.crosscheck-preview, .crosscheck-files { display: block; color: var(--text-muted); font-size: var(--font-ui-smaller); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.crosscheck-past > .crosscheck-button { min-width: 78px; }
 .crosscheck-person .crosscheck-agent-time { max-width: 45%; overflow-wrap: anywhere; text-align: end; }
 .crosscheck-person .crosscheck-row-link > .crosscheck-icon { color: var(--text-muted); }
 .crosscheck-person .crosscheck-row-link > .crosscheck-icon:last-child { align-self: center; margin-top: 0; }
@@ -702,7 +710,7 @@
 .crosscheck-clean .crosscheck-section:not(:has([data-action="review"][aria-expanded="true"])) :nth-child(1 of .crosscheck-pending:not(.crosscheck-receipt)) [data-action="review"] { background: var(--crosscheck-primary); color: var(--text-on-accent); }
 .crosscheck-desk-list :nth-child(1 of .crosscheck-pending:has([data-action="review"][aria-expanded="true"])) [data-action="approve"]:enabled:not([aria-disabled="true"]),
 .crosscheck-agent-thread :nth-child(1 of .crosscheck-turn:has([data-action="review"][aria-expanded="true"])) :nth-child(1 of .crosscheck-pending:has([data-action="review"][aria-expanded="true"])) [data-action="approve"]:enabled:not([aria-disabled="true"]) { background: var(--crosscheck-primary); color: var(--text-on-accent); }
-.crosscheck-agent-thread:has([data-action="review"][aria-expanded="true"]) .crosscheck-main[data-action="run"]:enabled { background: var(--interactive-normal); color: var(--text-normal); }
+.crosscheck-agent-thread:has([data-action="review"][aria-expanded="true"]) .crosscheck-main[data-run]:enabled { background: var(--interactive-normal); color: var(--text-normal); }
 .crosscheck-result:not(:empty) { margin-top: 24px; }
 .crosscheck-change { scroll-margin-top: 12px; }
 .crosscheck-receipt { padding: 16px; color: var(--text-muted); overflow: auto; background: var(--background-secondary); border-radius: 9px; box-sizing: border-box; }
@@ -848,11 +856,76 @@
 .crosscheck-list .crosscheck-entry { gap: 2px; margin-bottom: 2px; padding: 7px 8px; border-radius: var(--radius-m); }
 .crosscheck-list .crosscheck-entry.is-active .crosscheck-entry-title { font-weight: var(--font-medium); }
 
-/* Chat: a calmer empty page, and a softer box to write in. */
-.crosscheck-empty.is-fresh { font-size: 1.7em; letter-spacing: -0.02em; line-height: 1.3; }
-.crosscheck-view:not(.crosscheck-assistant) .crosscheck-question-field { padding: 10px 12px; border-radius: 12px; }
-.crosscheck-view:not(.crosscheck-assistant) .crosscheck-frame.is-plain .crosscheck-composer { border-top-color: transparent; padding-bottom: 16px; }
-.crosscheck-question { border-radius: 12px; }
+/* ===== CHAT: begin ===== */
+.crosscheck-view:not(.crosscheck-assistant) .crosscheck-header { border-bottom-color: transparent; }
+.crosscheck-view .crosscheck-title h2 { font-size: var(--font-ui-medium); }
+
+/* An empty chat: a greeting and a few ways to start. */
+.crosscheck-empty.is-fresh { align-content: safe center; font-size: var(--font-ui-medium); font-weight: var(--font-normal); }
+.crosscheck-hello { display: grid; justify-items: center; gap: 8px; max-width: 100%; }
+.crosscheck-hello-title { font-size: clamp(1.35em, 1em + 3cqw, 1.85em); font-weight: var(--font-semibold); letter-spacing: -0.02em; line-height: 1.25; }
+.crosscheck-starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
+.crosscheck-view .crosscheck-starter { height: 34px; padding: 0 14px; border: 1px solid var(--background-modifier-border-hover); border-radius: 999px; background: none; box-shadow: none; color: var(--text-normal); }
+.crosscheck-view .crosscheck-starter:hover { background: var(--background-modifier-hover); }
+.crosscheck-starter .crosscheck-icon { color: var(--crosscheck-blue); }
+
+/* In a narrow panel the two pickers stay together, and the microphone and Send get the line below. */
+@container crosscheck-assistant (max-width: 360px) {
+  .crosscheck-assistant .crosscheck-bar::before { content: ''; flex-basis: 100%; order: 1; }
+  .crosscheck-assistant .crosscheck-bar > :is(.crosscheck-mic, .crosscheck-send) { order: 2; }
+}
+@container crosscheck (max-width: 420px) {
+  .crosscheck-view:not(.crosscheck-assistant) .crosscheck-bar::before { content: ''; flex-basis: 100%; order: 1; }
+  .crosscheck-view:not(.crosscheck-assistant) .crosscheck-bar > :is(.crosscheck-mic, .crosscheck-send) { order: 2; }
+}
+
+/* First use: the three steps as cards, everything on one centred line of sight. */
+.crosscheck-start { container-type: inline-size; }
+.crosscheck-start-box { max-width: 640px; }
+.crosscheck-start-box h2 { text-align: center; font-size: 1.7em; letter-spacing: -0.02em; line-height: 1.25; margin-bottom: 20px; }
+.crosscheck-start-box .crosscheck-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 0; list-style: none; }
+.crosscheck-start-box .crosscheck-steps li { padding: 12px 14px; border: 1px solid var(--background-modifier-border); border-radius: 12px; font-size: var(--font-ui-small); }
+.crosscheck-start-box .crosscheck-steps strong { display: block; margin-bottom: 2px; font-size: var(--font-ui-medium); }
+.crosscheck-start-box > .crosscheck-actions { justify-content: center; }
+.crosscheck-start-box > .crosscheck-actions .crosscheck-button { height: 34px; padding: 0 16px; border-radius: 999px; }
+@container (max-width: 520px) { .crosscheck-start-box .crosscheck-steps { grid-template-columns: minmax(0, 1fr); } }
+
+/* Send before there is anything to send: plain grey with readable words, not a faded colour. */
+.crosscheck-view .crosscheck-button.crosscheck-send:disabled { opacity: 1; background: color-mix(in srgb, var(--text-normal) 10%, var(--background-primary)); color: var(--text-muted); }
+
+/* The chat list's search. */
+.crosscheck-list input.crosscheck-search { width: 100%; margin-bottom: 14px; border-radius: var(--radius-m); }
+
+/* What goes with the question: one quiet line of chips. Reasons, texts and Add wait behind a press. */
+.crosscheck-using { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 0 2px; }
+.crosscheck-using:empty { display: none; }
+.crosscheck-context:has(> .crosscheck-using) { flex: 0 1 auto; max-height: min(34cqh, 240px); margin-bottom: 4px; }
+.crosscheck-using-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; min-width: 0; padding: 1px 4px 1px 8px; border: 1px solid var(--background-modifier-border-hover); border-radius: var(--radius-m); background: var(--background-primary); }
+.crosscheck-using-chip.is-memory { padding: 2px 8px; overflow-wrap: anywhere; }
+.crosscheck-view .crosscheck-using-chip > .crosscheck-button { min-width: 0; height: auto; min-height: 22px; padding: 0 3px; color: var(--text-normal); text-align: start; white-space: normal; overflow-wrap: anywhere; text-decoration: none; }
+.crosscheck-view .crosscheck-using-chip > [data-cc='context-remove'] { flex: none; color: var(--text-muted); }
+.crosscheck-view .crosscheck-using > .crosscheck-button { height: auto; min-height: 24px; padding: 0 4px; color: var(--text-muted); }
+.crosscheck-view .crosscheck-using > .crosscheck-button { text-decoration: none; }
+.crosscheck-view .crosscheck-using .crosscheck-button:hover { text-decoration: underline; }
+/* A short pane keeps the greeting and the message box apart. */
+@container crosscheck (max-height: 520px) { .crosscheck-view .crosscheck-starters { display: none; } .crosscheck-view .crosscheck-hello-title { font-size: var(--font-ui-larger); } }
+.crosscheck-context ul.crosscheck-using-left { margin-top: 8px; }
+.crosscheck-using-earlier { color: var(--text-muted); font-size: var(--font-ui-smaller); padding: 2px 2px 0; }
+.crosscheck-composer details.crosscheck-offer { display: block; margin: 0 2px 4px; font-size: var(--font-ui-small); color: var(--text-muted); }
+.crosscheck-composer details.crosscheck-offer > summary { width: fit-content; max-width: 100%; cursor: pointer; }
+.crosscheck-composer details.crosscheck-offer[open] { max-height: min(30cqh, 220px); overflow-y: auto; }
+.crosscheck-turn-sent { margin-top: 6px; color: var(--text-muted); font-size: var(--font-ui-small); }
+.crosscheck-turn-sent > summary { width: fit-content; max-width: 100%; cursor: pointer; }
+.crosscheck-turn-sent > pre { max-height: 320px; margin: 6px 0 0; padding: 8px 10px; overflow: auto; border-radius: var(--radius-m); background: var(--background-secondary); color: var(--text-normal); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--font-ui-smaller); user-select: text; }
+/* With review on, the text to be read keeps a usable height where the pane has room for it. */
+/* In a wide pane the box never gets smaller than a few notes' lines. */
+@container crosscheck (min-width: 740px) { .crosscheck-composer.is-reading > .crosscheck-packet > textarea { min-height: max(9em, min(220px, 36cqh)); } }
+.crosscheck-unread { margin-bottom: 8px; color: var(--crosscheck-amber); font-size: var(--font-ui-small); line-height: 1.5; }
+.crosscheck-unread.is-read { visibility: hidden; }
+.crosscheck-view .crosscheck-unread .crosscheck-button { height: auto; margin-inline-start: 6px; padding: 0 2px; }
+/* While the text is open the greeting and its starters give it their place, so nothing lies over them. */
+.crosscheck-view:has(.crosscheck-composer.is-reading) .crosscheck-empty.is-fresh { display: none; }
+/* ===== CHAT: end ===== */
 
 /* Agents: the list. */
 .crosscheck-desk-list .crosscheck-section > h2, .crosscheck-desk-list > .crosscheck-section h2 { font-size: var(--font-ui-medium); }
@@ -915,24 +988,29 @@
 .crosscheck-own-form > .setting-item-heading + .setting-item:has(select) select { width: 100%; max-width: 100%; }
 .crosscheck-own-form textarea { max-width: 100%; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
 
-/* The model, as a badge. A long exact name is shown in full where there is room. */
+/* Who answers and with which model: two matching pills. A long exact name is shown in full where there is room. */
 .crosscheck-bar .crosscheck-model-box { flex: 0 1 auto; }
-.crosscheck-bar .crosscheck-model-box > :is(select, input) {
+.crosscheck-view .crosscheck-bar > select,
+.crosscheck-view .crosscheck-bar .crosscheck-model-box > :is(select, input) {
   width: auto;
   max-width: 100%;
   field-sizing: content;
-  height: 28px;
-  padding-inline: 10px 24px;
+  height: 30px;
+  padding-block: 0;
+  padding-inline: 12px 26px;
   border: 1px solid var(--background-modifier-border-hover);
   border-radius: 999px;
-  background-color: var(--background-secondary);
+  background-color: var(--background-primary);
   box-shadow: none;
   color: var(--text-normal);
-  font-family: var(--font-monospace);
-  font-size: var(--font-ui-smaller);
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-small);
 }
-.crosscheck-bar .crosscheck-model-box > input { padding-inline-end: 10px; }
-.crosscheck-bar .crosscheck-model-box > :is(select, input):focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
+.crosscheck-view .crosscheck-bar .crosscheck-model-box > input { padding-inline-end: 12px; }
+.crosscheck-view .crosscheck-bar > select:hover,
+.crosscheck-view .crosscheck-bar .crosscheck-model-box > :is(select, input):hover { background-color: var(--background-modifier-hover); }
+.crosscheck-view .crosscheck-bar > select:focus-visible,
+.crosscheck-view .crosscheck-bar .crosscheck-model-box > :is(select, input):focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
 
 /* On an answer: the model that gave it. It wraps and is never cut. */
 .crosscheck-view .crosscheck-turn-head { flex-wrap: wrap; align-items: center; row-gap: 2px; height: auto; min-height: 24px; }
@@ -950,3 +1028,174 @@
 /* In the narrow side pane the model badge goes to the next line rather than being cut short. */
 .crosscheck-assistant .crosscheck-bar { display: flex; flex-wrap: wrap; }
 .crosscheck-assistant .crosscheck-bar > select { flex: 0 1 auto; }
+
+/* ===== Agents: the team (src/ui/agents). Roster, feed, handoffs and the box for the next task. ===== */
+
+.crosscheck-avatar:where([data-colour]) {
+  --crosscheck-face: var(--text-muted);
+  display: inline-flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%;
+  background: color-mix(in srgb, var(--crosscheck-face) 22%, var(--background-primary)); box-shadow: inset 0 0 0 1.5px var(--crosscheck-face);
+  color: var(--text-normal); font-size: 11px; font-weight: var(--font-semibold); line-height: 1; letter-spacing: 0.02em; user-select: none;
+}
+.crosscheck-avatar[data-colour="0"] { --crosscheck-face: var(--color-blue); }
+.crosscheck-avatar[data-colour="1"] { --crosscheck-face: var(--color-purple); }
+.crosscheck-avatar[data-colour="2"] { --crosscheck-face: var(--color-green); }
+.crosscheck-avatar[data-colour="3"] { --crosscheck-face: var(--color-pink); }
+.crosscheck-avatar[data-colour="4"] { --crosscheck-face: var(--color-cyan); }
+.crosscheck-avatar[data-colour="5"] { --crosscheck-face: var(--color-red); }
+
+.crosscheck-sheet:has(> .crosscheck-team:not([style*="display: none"])) { max-width: 940px; }
+/* The team page is a chat: it fills the view, and only the messages scroll. */
+.crosscheck-desk.is-team { overflow: hidden; }
+.crosscheck-desk.is-team > .crosscheck-sheet { box-sizing: border-box; display: flex; flex-direction: column; height: 100%; overflow-y: auto; padding-block: 10px 0; }
+.crosscheck-team:not([style*="display: none"]) { display: flex; flex: 1 1 0; flex-direction: column; min-height: 320px; }
+.crosscheck-team-head { flex: none; }
+/* Words hidden for screen readers are positioned; keep them inside their own part, or they stretch the whole page. */
+.crosscheck-desk.is-team, .crosscheck-team-head, .crosscheck-team-scroll, .crosscheck-composer-box, .crosscheck-roster .crosscheck-person, .crosscheck-roster .crosscheck-person > button { position: relative; }
+.crosscheck-team-head .crosscheck-pane-head { flex-wrap: nowrap; justify-content: flex-start; gap: 8px; margin: 0; }
+.crosscheck-team-head .crosscheck-pane-head > button:last-child { flex: none; }
+.crosscheck-team-head > .crosscheck-faint { font-size: var(--font-ui-smaller); }
+.crosscheck-team-head h1 { flex: 1; }
+.crosscheck-team-head .crosscheck-desk-back { flex: none; margin: 0 0 0 -8px; }
+.crosscheck-tally:empty { display: none; }
+.crosscheck-clean .crosscheck-tally .crosscheck-button.crosscheck-badge { min-height: 0; padding: 1px 10px; border-radius: 999px; font-size: var(--font-ui-smaller); background: color-mix(in srgb, var(--color-orange) 16%, var(--background-primary)); }
+
+/* The roster: who is there and what each one is doing. */
+.crosscheck-roster { flex: none; padding-block: 8px; border-bottom: 1px solid var(--background-modifier-border); }
+.crosscheck-roster .crosscheck-section { margin-top: 0; }
+.crosscheck-roster .crosscheck-section > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.crosscheck-roster .crosscheck-section > div { display: flex; gap: 6px; overflow-x: auto; }
+.crosscheck-team .crosscheck-roster .crosscheck-person {
+  flex: 1 1 108px; min-width: 0; max-width: 100%; margin: 0; padding: 6px 7px; gap: 2px; border: 1px solid var(--background-modifier-border); border-radius: 12px;
+}
+.crosscheck-roster .crosscheck-person .crosscheck-row-link { gap: 7px; }
+.crosscheck-roster .crosscheck-person .crosscheck-info { display: block; }
+.crosscheck-roster .crosscheck-person strong { display: block; font-size: var(--font-ui-small); line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crosscheck-roster .crosscheck-person .crosscheck-job { display: none; }
+.crosscheck-team .crosscheck-person .crosscheck-agent-time { display: block; max-width: none; text-align: start; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crosscheck-person .crosscheck-agent-time[data-state="working"] { color: var(--text-accent); }
+.crosscheck-person .crosscheck-agent-time[data-state="needs"], .crosscheck-person .crosscheck-agent-time[data-state="failed"] { color: var(--text-normal); font-weight: var(--font-semibold); }
+/* A mark on the face as well as the words, so a glance is enough. */
+.crosscheck-person .crosscheck-avatar { position: relative; }
+.crosscheck-person:is([data-state="working"], [data-state="needs"], [data-state="done"], [data-state="failed"]) .crosscheck-avatar::after {
+  content: ''; position: absolute; right: -2px; bottom: -2px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--background-primary); background: var(--color-green);
+}
+.crosscheck-person[data-state="working"] .crosscheck-avatar::after { background: var(--interactive-accent); animation: crosscheck-pulse 1.4s ease-in-out infinite; }
+.crosscheck-person[data-state="needs"] .crosscheck-avatar::after { background: var(--color-orange); }
+.crosscheck-person[data-state="failed"] .crosscheck-avatar::after { background: var(--color-red); }
+@keyframes crosscheck-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .crosscheck-person .crosscheck-avatar::after { animation: none !important; } }
+/* Icons only in the roster; the words are still read out. */
+.crosscheck-clean .crosscheck-roster .crosscheck-person > .crosscheck-button:not(.crosscheck-row-link) { flex: none; min-height: 28px; min-width: 28px; padding: 4px 6px; justify-content: center; }
+.crosscheck-roster .crosscheck-person > .crosscheck-button:not(.crosscheck-row-link) > span:not(.crosscheck-icon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* The feed. */
+.crosscheck-team-main { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; }
+.crosscheck-team-scroll { display: flex; flex: 1 1 0; flex-direction: column; min-height: 72px; overflow-y: auto; padding: 8px 2px 4px; }
+.crosscheck-team-scroll > * { flex: none; }
+.crosscheck-team-scroll > .crosscheck-feed { margin-top: auto; }
+.crosscheck-feed-hint { padding-block: 18px; }
+.crosscheck-feed { display: flex; flex-direction: column; }
+.crosscheck-turn .crosscheck-asked { margin: 0 0 12px; }
+.crosscheck-asked-by { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-bottom: 3px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.crosscheck-asked-by .crosscheck-avatar, .crosscheck-handoff-head .crosscheck-avatar { width: 20px; height: 20px; font-size: 9px; }
+.crosscheck-asked .crosscheck-bubble { margin-bottom: 0; background: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-primary)); }
+.crosscheck-asked.is-passed .crosscheck-bubble-text { white-space: pre-wrap; }
+.crosscheck-bubble-text.is-folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+/* Passed on from one agent to another: from the left, with both names, never looking like the user's own words. */
+.crosscheck-asked.is-passed .crosscheck-asked-by { justify-content: flex-start; color: var(--text-normal); font-weight: var(--font-semibold); }
+.crosscheck-asked.is-passed .crosscheck-bubble { width: auto; max-width: 100%; margin-inline: 26px 0; background: var(--background-primary); border: 1px dashed var(--background-modifier-border); }
+.crosscheck-message { display: flex; gap: 8px; align-items: flex-start; }
+.crosscheck-said { flex: 1; min-width: 0; }
+.crosscheck-clean .crosscheck-author .crosscheck-name { min-height: 0; padding: 0; background: none; box-shadow: none; color: var(--text-normal); font-weight: var(--font-semibold); }
+.crosscheck-author .crosscheck-name:hover span { text-decoration: underline; }
+.crosscheck-turn-running .crosscheck-running { padding: 8px 10px; border-radius: 4px 12px 12px 12px; flex-wrap: wrap; }
+.crosscheck-turn-running .crosscheck-running .crosscheck-row-link { flex-basis: auto; }
+.crosscheck-turn-running .crosscheck-running .crosscheck-row-actions { margin-inline-start: auto; }
+.crosscheck-turn .crosscheck-agent-reply { background: var(--background-secondary); border-radius: 4px 12px 12px 12px; padding: 9px 12px; width: fit-content; max-width: 100%; }
+.crosscheck-turn .crosscheck-agent-reply:not(:empty) ~ .crosscheck-outcome-bar { border-top: 0; padding-top: 0; }
+.crosscheck-turn .crosscheck-outcome { font-size: var(--font-ui-small); color: var(--text-muted); }
+.crosscheck-turn.is-stopped .crosscheck-outcome { font-size: var(--font-ui-smaller); }
+.crosscheck-turn.is-failed .crosscheck-outcome { color: var(--text-normal); border-inline-start: 2px solid var(--color-red); padding-inline-start: 8px; }
+.crosscheck-turn > .crosscheck-outcome { border: 0; }
+.crosscheck-clean .crosscheck-outcome-bar .crosscheck-button { min-height: 28px; padding-block: 3px; }
+/* What it changed, and what waits: one compact card each. */
+.crosscheck-turn .crosscheck-cards > *, .crosscheck-turn .crosscheck-waits > .crosscheck-pending {
+  margin-top: 6px; padding: 4px 10px; border: 1px solid var(--background-modifier-border); border-radius: 10px;
+}
+.crosscheck-turn .crosscheck-waits > .crosscheck-pending:not(.crosscheck-receipt) { border-color: var(--color-orange); }
+.crosscheck-turn .crosscheck-pending .crosscheck-agent-line { padding-block: 5px; }
+
+/* Handoffs: chosen under a reply, then shown whole as a message that waits for one press. */
+.crosscheck-handoff-form { margin-top: 8px; padding: 10px; border: 1px solid var(--background-modifier-border); border-radius: 12px; }
+.crosscheck-handoff-form > * + * { margin-top: 8px; }
+.crosscheck-handoff-form input[type="text"] { display: block; width: 100%; }
+.crosscheck-handoff-notes summary { cursor: pointer; font-size: var(--font-ui-small); }
+.crosscheck-handoff { margin-top: 22px; padding: 12px; border: 1px solid var(--color-orange); border-radius: 12px; }
+.crosscheck-handoff-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.crosscheck-handoff .crosscheck-passed { width: auto; max-width: 100%; margin: 0 0 10px; background: var(--background-primary); border: 1px dashed var(--background-modifier-border); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.crosscheck-passed-question { font-weight: var(--font-semibold); margin-bottom: 8px; }
+.crosscheck-handoff-text {
+  max-height: 40cqh; overflow-y: auto; margin-block: 6px; padding: 10px; border-radius: 8px; background: var(--background-secondary); white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: var(--font-monospace); font-size: var(--font-ui-smaller); line-height: 1.55; user-select: text;
+}
+.crosscheck-handoff-facts { font-size: var(--font-ui-small); color: var(--text-muted); }
+.crosscheck-cut { margin-bottom: 8px; padding-inline-start: 8px; border-inline-start: 2px solid var(--color-orange); font-size: var(--font-ui-small); }
+.crosscheck-handoff .crosscheck-actions { position: sticky; bottom: 0; margin-top: 8px; padding-block: 8px; background: var(--background-primary); }
+.crosscheck-passed-note { margin-block: 8px; }
+.crosscheck-passed-text { margin-top: 3px; padding: 8px 10px; border: 1px solid var(--background-modifier-border); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: var(--font-ui-small); }
+.crosscheck-everything summary { cursor: pointer; margin-top: 8px; font-size: var(--font-ui-small); color: var(--text-muted); }
+.crosscheck-handoff .crosscheck-actions > .crosscheck-error { flex: 1 0 100%; margin: 0; }
+
+/* Chips: who to send to. */
+.crosscheck-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.crosscheck-clean .crosscheck-chips .crosscheck-chip { min-height: 28px; gap: 6px; padding: 2px 10px 2px 3px; border-radius: 999px; }
+.crosscheck-clean .crosscheck-chips .crosscheck-chip[aria-pressed="true"] { background: color-mix(in srgb, var(--interactive-accent) 18%, var(--background-primary)); box-shadow: inset 0 0 0 1.5px var(--interactive-accent); }
+.crosscheck-chip .crosscheck-avatar, .crosscheck-suggest .crosscheck-avatar { width: 22px; height: 22px; font-size: 9px; }
+
+/* The box for the next task stays at the bottom. What it shows about a task scrolls inside it, so the feed stays in reach. */
+.crosscheck-composer-box {
+  flex: 0 1 auto; max-height: 55cqh; min-height: 0; padding-block: 8px 10px; overflow-y: auto;
+  background: var(--background-primary); border-top: 1px solid var(--background-modifier-border);
+}
+.crosscheck-suggest { display: flex; flex-direction: column; align-items: stretch; margin-top: 6px; border: 1px solid var(--background-modifier-border); border-radius: 10px; padding: 4px; }
+.crosscheck-clean .crosscheck-suggest .crosscheck-button { justify-content: flex-start; gap: 8px; }
+.crosscheck-team .crosscheck-next-task { margin-top: 6px; padding: 0; border: 0; }
+.crosscheck-team .crosscheck-next-task .crosscheck-field { margin-top: 0; }
+.crosscheck-team .crosscheck-next-task .crosscheck-field > textarea { min-height: 44px; field-sizing: content; max-height: 30vh; }
+.crosscheck-team .crosscheck-team-task.is-empty .crosscheck-plan { display: none; }
+.crosscheck-team .crosscheck-next-task .crosscheck-plan { margin-top: 8px; }
+.crosscheck-agent-thread .crosscheck-pane-head { justify-content: flex-start; }
+.crosscheck-agent-thread .crosscheck-thread-status { margin-inline-start: auto; }
+
+/* The box says one line about what goes; the rest is under Details. */
+.crosscheck-brief { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: var(--font-ui-smaller); }
+.crosscheck-clean .crosscheck-brief .crosscheck-button { min-height: 0; padding: 0; }
+.crosscheck-team-task.has-plan:not(.show-details) :is(.crosscheck-sent, .crosscheck-fine) { display: none !important; }
+.crosscheck-team-task .crosscheck-run-bar > .crosscheck-error { flex: 1 0 100%; margin: 0; }
+.crosscheck-team-task .crosscheck-run-bar > .crosscheck-error:empty { display: none; }
+.crosscheck-team-task .crosscheck-run-bar { position: sticky; bottom: -10px; background: var(--background-primary); margin-top: 4px; padding-block: 4px; }
+
+/* Narrow: one row of faces with a dot for the state. Names under them; the state is read out. */
+@container crosscheck (max-width: 679px) {
+  .crosscheck-team .crosscheck-roster .crosscheck-person { flex: 0 0 72px; flex-direction: column; align-items: center; gap: 2px; padding: 2px; border: 0; }
+  .crosscheck-clean .crosscheck-roster .crosscheck-person .crosscheck-row-link { flex: none; flex-direction: column; gap: 3px; width: 100%; min-height: 0; padding: 4px 0; }
+  .crosscheck-roster .crosscheck-person .crosscheck-info { width: 100%; text-align: center; }
+  .crosscheck-roster .crosscheck-person strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; font-size: var(--font-ui-smaller); font-weight: 400; }
+  .crosscheck-roster .crosscheck-person .crosscheck-agent-time { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .crosscheck-roster .crosscheck-person > [data-action="compose"] { display: none !important; }
+  .crosscheck-roster .crosscheck-person > [data-action="stop-agent"] > .crosscheck-icon { display: none; }
+  .crosscheck-roster .crosscheck-person > .crosscheck-button[data-action="stop-agent"]:not(.crosscheck-row-link) > span:not(.crosscheck-icon) { position: static; width: auto; height: auto; clip-path: none; font-size: var(--font-ui-smaller); }
+  .crosscheck-team-head > .crosscheck-faint { line-height: 1.3; }
+  .crosscheck-team-head .crosscheck-desk-back > span:not(.crosscheck-icon), .crosscheck-team-head [data-action="new-agent"] > span:not(.crosscheck-icon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+/* Wide: the roster stands at the left, the chat beside it. */
+@container crosscheck (min-width: 680px) {
+  .crosscheck-team:not([style*="display: none"]) { display: grid; grid-template-columns: 224px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); column-gap: 20px; }
+  .crosscheck-team-head { grid-column: 1 / -1; padding-bottom: 8px; border-bottom: 1px solid var(--background-modifier-border); }
+  .crosscheck-roster { min-height: 0; overflow-y: auto; border: 0; }
+  .crosscheck-roster .crosscheck-section > div { display: block; }
+  .crosscheck-team .crosscheck-roster .crosscheck-person { margin-bottom: 8px; padding: 9px; }
+  .crosscheck-roster .crosscheck-person .crosscheck-job { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
+}

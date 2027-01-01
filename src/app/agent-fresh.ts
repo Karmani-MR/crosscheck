@@ -95,7 +95,7 @@ export class Freshness {
         else if (print !== text && losesLines(this.texts.get(print)!, this.texts.get(text)!)) add(`The agent removed or replaced lines in ${safePath(path)}.`, 'them');
       }
     }
-    for (const id of run.took ?? []) {
+    for (const id of [...run.took ?? [], ...run.handoff ? [run.handoff.run] : []]) {
       const before = this.runs.get(id), stale = before ? this.of(before) : { what: 'It is not in the list of runs any more.', quotes: REMOVED, state: 'gone' };
       state.push([id, stale?.state]);
       if (stale) found.push({ what: stale.what.startsWith(THROUGH) ? stale.what : `${THROUGH} ${stale.what}`, quotes: stale.quotes });

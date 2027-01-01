@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
 
 const theme = process.argv.includes('light') ? 'light' : 'dark';
 const box = mkdtempSync(path.join(tmpdir(), 'agent-replies-guards-'));
@@ -14,9 +14,10 @@ const script = path.join(box, 'script.json'), log = path.join(box, 'log');
 const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: box };
 const o = await open({ env, dark: theme === 'dark', size: '1400x1100' }), { page } = o;
 const desk = page.locator('.crosscheck-desk:visible');
-const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
-const taskBox = desk.locator('[data-field="task"]:visible');
-const preview = desk.locator('.crosscheck-exact-text');
+const main = page.locator('.crosscheck-desk:visible :is(.crosscheck-desk-main, .crosscheck-team):visible');
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible').first();
+const taskBox = main.locator('[data-field="task"]:visible');
+const preview = main.locator('.crosscheck-exact-text');
 const start = action('run');
 
 const callsCount = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).length : 0;
@@ -47,7 +48,7 @@ const runViaStore = async (task, notes, reply, operations, delayMs = 0) => {
 };
 
 const checkOutcomeFirst = async (runId, label) => {
-  const row = desk.locator('[data-turn="' + runId + '"]:visible');
+  const row = main.locator('[data-turn="' + runId + '"]:visible');
   const order = await row.evaluate(el => {
     const reply = el.querySelector('.crosscheck-agent-reply');
     const result = el.querySelector('.crosscheck-outcome');
@@ -158,7 +159,7 @@ try {
   // Overview wording for refused, read-only refusal, stopped, and cut-off runs.
   await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
   await desk.waitFor();
-  const moreRecent = desk.locator('button:visible', { hasText: /Show .* more/i });
+  const moreRecent = main.locator('button:visible', { hasText: /Show .* more/i });
   if (await moreRecent.count()) await moreRecent.first().click();
   for (const [label, id, prefix] of [
     ['refused overview', rRefused.id, 'Failed'],
@@ -166,7 +167,8 @@ try {
     ['stopped overview', rStopped.id, 'Stopped'],
     ['cut-off overview', cutId, 'Cut off'],
   ]) {
-    const txt = await desk.locator('[data-place="run:' + id + '"]:visible').innerText();
+    // What the record says of the run, apart from the reply, which may claim anything.
+    const txt = await main.locator('[data-turn="' + id + '"]:visible .crosscheck-outcome').innerText();
     assert.ok(txt.includes(prefix), label + ': ' + txt);
     assert.doesNotMatch(txt, /\b(Changed|Created|Moved|Saved)\s+\d+/i, label + ': ' + txt);
     assert.doesNotMatch(txt, /\bsaved\b/i, label + ': ' + txt);
@@ -176,8 +178,8 @@ try {
   await page.evaluate(runId => {
     window.app.workspace.getLeavesOfType('crosscheck-agents')[0].view.go({ kind: 'run', id: runId });
   }, rHostile.id);
-  await desk.locator('[data-turn="' + rHostile.id + '"]:visible').waitFor();
-  const detailCheck = await desk.locator('[data-turn="' + rHostile.id + '"]:visible .crosscheck-agent-reply').evaluate((el, expected) => {
+  await main.locator('[data-turn="' + rHostile.id + '"]:visible').waitFor();
+  const detailCheck = await main.locator('[data-turn="' + rHostile.id + '"]:visible .crosscheck-agent-reply').evaluate((el, expected) => {
     return {
       xss: window.__xss,
       children: el.childElementCount,
@@ -190,9 +192,9 @@ try {
   // Thread view: hostile reply/task + outcome-above-reply for refused, read-only, mixed, and cut-off.
   await action('back').click();
   await desk.locator('[data-place="task:' + agent.value + '"]:visible').first().click();
-  const threadHostile = await desk.locator('[data-turn="' + rHostile.id + '"]:visible').evaluate((el, [expReply, expTask]) => {
+  const threadHostile = await main.locator('[data-turn="' + rHostile.id + '"]:visible').evaluate((el, [expReply, expTask]) => {
     const reply = el.querySelector('.crosscheck-agent-reply');
-    const bubble = el.querySelector('.crosscheck-bubble');
+    const bubble = el.querySelector('.crosscheck-bubble-text');
     return {
       xss: window.__xss,
       replyChildren: reply.childElementCount,
@@ -222,31 +224,31 @@ try {
   assert.doesNotMatch(ordCut.resultText, /\b(Changed|Created|Moved|Saved)\s+\d+/i);
   assert.doesNotMatch(ordCut.resultText, /\bsaved\b/i);
 
-  const stoppedOutcome = await desk.locator('[data-turn="' + rStopped.id + '"]:visible .crosscheck-outcome').innerText();
+  const stoppedOutcome = await main.locator('[data-turn="' + rStopped.id + '"]:visible .crosscheck-outcome').innerText();
   assert.match(stoppedOutcome, /^Stopped\./);
   assert.doesNotMatch(stoppedOutcome, /\b(Changed|Created|Moved|Saved)\s+\d+/i);
 
   // 3. Scrolled-away Leave out and Add back while exact text stays open.
   await taskBox.fill('Check scrolled-away exact text.');
-  await desk.locator('[data-earlier]:visible').first().waitFor();
-  assert.equal(await desk.locator('[data-omitted="' + cutId + '"] .crosscheck-reply-line').innerText(),
+  await main.locator('[data-earlier]:visible').first().waitFor();
+  assert.equal(await main.locator('[data-omitted="' + cutId + '"] .crosscheck-reply-line').innerText(),
     'Reply: I changed and saved everything[U+200C] cleanly!');
 
-  const earlierHostile = await desk.locator('.crosscheck-history').evaluate(el => ({
+  const earlierHostile = await main.locator('.crosscheck-history').evaluate(el => ({
     xss: window.__xss,
     dangerous: el.querySelectorAll('[data-earlier] :is(a, img, script, iframe, svg, style, object, embed), [data-option] :is(a, img, script, iframe, svg, style, object, embed)').length,
   }));
   assert.deepEqual(earlierHostile, { xss: undefined, dangerous: 0 });
 
   await desk.evaluate(el => { el.style.height = '420px'; el.style.overflowY = 'scroll'; });
-  await start.click();
+  await readThrough(start);
   assert.equal(await preview.isVisible(), true);
   assert.equal((await start.innerText()).trim(), 'Run Planner');
   assert.ok((await preview.inputValue()).includes('Quote from Behind: boat code 42.'));
 
   await desk.evaluate(el => { el.scrollTop = 0; });
   await wait(800);
-  const behindRow = desk.locator('[data-earlier="' + rBehind.id + '"]');
+  const behindRow = main.locator('[data-earlier="' + rBehind.id + '"]');
   await behindRow.locator('[data-action="omit-one"]').scrollIntoViewIfNeeded();
   const scrolledOut = await preview.evaluate(el => {
     const r = el.getBoundingClientRect(), d = el.closest('.crosscheck-desk').getBoundingClientRect();
@@ -262,6 +264,8 @@ try {
   await wait(800);
   await start.click();
   assert.equal(callsCount(), beforeCalls, 'First press after scrolled-away Leave out must not send');
+  await wait(850);
+  await readThrough(start);
   assert.equal((await start.innerText()).trim(), 'Run Planner');
   const inView = await preview.evaluate(el => {
     const r = el.getBoundingClientRect(), d = el.closest('.crosscheck-desk').getBoundingClientRect();
@@ -271,10 +275,10 @@ try {
 
   await desk.evaluate(el => { el.scrollTop = 0; });
   await wait(800);
-  await desk.locator('.crosscheck-history summary').scrollIntoViewIfNeeded();
-  await desk.locator('.crosscheck-history summary').click();
+  await main.locator('.crosscheck-history summary').scrollIntoViewIfNeeded();
+  await main.locator('.crosscheck-history summary').click();
   await wait(800);
-  const addBackBtn = desk.locator('[data-option="' + rBehind.id + '"] button');
+  const addBackBtn = main.locator('[data-option="' + rBehind.id + '"] button');
   await addBackBtn.scrollIntoViewIfNeeded();
   const scrolledOutBeforeAddBack = await preview.evaluate(el => {
     const r = el.getBoundingClientRect(), d = el.closest('.crosscheck-desk').getBoundingClientRect();
@@ -290,6 +294,7 @@ try {
   assert.equal(callsCount(), beforeCalls, 'First press after scrolled-away Add back must not send');
   const expectedWithBehind = await preview.inputValue();
   await wait(800);
+  await readThrough(start);
   writeFileSync(script, JSON.stringify({ reply: 'Sent after add back.', operations: [], delayMs: 0 }));
   await start.click();
   await until(async () => callsCount() === beforeCalls + 1, 'send after add back');
@@ -298,9 +303,9 @@ try {
 
   // 4. Replaced note behind an earlier message while exact text is checked and closed.
   await taskBox.fill('Check replaced behind note.');
-  await desk.locator('[data-earlier="' + rBehind.id + '"]').waitFor();
+  await main.locator('[data-earlier="' + rBehind.id + '"]').waitFor();
   await wait(800);
-  await start.click();
+  await readThrough(start);
   assert.ok((await preview.inputValue()).includes('Quote from Behind: boat code 42.'));
   await wait(800);
   await action('show-text').click();
@@ -318,11 +323,13 @@ try {
   await start.click();
   assert.equal(callsCount(), beforeSwap, 'Replaced note behind earlier message must stop the press');
   await wait(500);
-  assert.match(await desk.locator('.crosscheck-plan [role="alert"]:visible').innerText(), /Look at the text again|changed/i);
+  assert.match(await main.locator('.crosscheck-plan [role="alert"]:visible').innerText(), /Look at the text again|changed/i);
   assert.equal(await preview.isVisible(), true);
   assert.ok(!(await preview.inputValue()).includes('Quote from Behind: boat code 42.'));
   const expectedAfterSwap = await preview.inputValue();
   await wait(800);
+  await readThrough(start);
+  assert.equal(callsCount(), beforeSwap, 'Reading the new text sends nothing');
   const crossTabReply = 'Unique cross-tab reply token 9173.';
   writeFileSync(script, JSON.stringify({ reply: crossTabReply, operations: [], delayMs: 0 }));
   await start.click();
@@ -346,9 +353,9 @@ try {
   await wait(450);
 
   await taskBox.fill('Check cross-tab keepOut.');
-  await desk.locator('[data-earlier="' + crossTabRun.id + '"]:visible').waitFor();
+  await main.locator('[data-earlier="' + crossTabRun.id + '"]:visible').waitFor();
   await wait(800);
-  await start.click();
+  await readThrough(start);
   assert.equal((await start.innerText()).trim(), 'Run Planner');
   const tab1Before = await preview.inputValue();
   assert.ok(tab1Before.includes(crossTabReply), 'Tab 1 preview must contain the target non-empty reply before keepOut');
@@ -373,10 +380,10 @@ try {
 
   // 6. Silent invisible-character disk edit opens marked preview (armed); tab switch forgets the check.
   await action('add-notes').click();
-  await desk.locator('[data-note="Shop/Launch.md"]').click();
+  await main.locator('[data-note="Shop/Launch.md"]').click();
   await action('add-notes').click();
   await wait(400);
-  await start.click();
+  await readThrough(start);
   assert.equal((await start.innerText()).trim(), 'Run Planner');
   await wait(800);
   await action('show-text').click();
@@ -389,7 +396,10 @@ try {
   assert.equal(callsCount(), beforeInv);
   assert.equal(await preview.isVisible(), true);
   assert.match(await preview.inputValue(), /the\[U\+200B\] east ramp/);
-  assert.equal((await start.innerText()).trim(), 'Run Planner', 'Refusal opens marked preview and arms Run before tab switch');
+  await wait(850);
+  await readThrough(start);
+  assert.equal(callsCount(), beforeInv);
+  assert.equal((await start.innerText()).trim(), 'Run Planner', 'The new marked text is read to the end, so Run is armed before the tab switch');
   await page.evaluate(() => window.app.workspace.setActiveLeaf(window.otherTab, { focus: true }));
   await desk.waitFor({ state: 'hidden' });
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -408,9 +418,9 @@ try {
   try {
     // 7a. Failed Leave out: message is dropped from this task, alert warns it could not be saved, leftOut stays true in memory.
     await wait(800);
-    await desk.locator('[data-earlier="' + leaveOutTarget.id + '"] [data-action="omit-one"]').click();
+    await main.locator('[data-earlier="' + leaveOutTarget.id + '"] [data-action="omit-one"]').click();
     await wait(300);
-    const leaveErr = await desk.locator('.crosscheck-plan [role="alert"]:visible').innerText();
+    const leaveErr = await main.locator('.crosscheck-plan [role="alert"]:visible').innerText();
     assert.match(leaveErr, /This message is out now, but that could not be saved, so it can be back after a restart\./);
     assert.equal((await start.innerText()).trim(), 'Check the text');
     assert.equal((await runs()).find(x => x.id === leaveOutTarget.id).leftOut, true);
@@ -418,11 +428,11 @@ try {
 
     // 7b. Failed Add back: stays out alert shown, leftOut stays true, reply stays out of exact text.
     await wait(800);
-    await desk.locator('.crosscheck-history summary').click();
+    await main.locator('.crosscheck-history summary').click();
     await wait(800);
-    await desk.locator('[data-option="' + crossTabRun.id + '"] button').click();
+    await main.locator('[data-option="' + crossTabRun.id + '"] button').click();
     await wait(300);
-    const addErr = await desk.locator('.crosscheck-plan [role="alert"]:visible').innerText();
+    const addErr = await main.locator('.crosscheck-plan [role="alert"]:visible').innerText();
     assert.match(addErr, /This message stays out, because the change could not be saved\./);
     const excludedRun = (await runs()).find(x => x.id === crossTabRun.id);
     assert.equal(excludedRun.leftOut, true);

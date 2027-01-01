@@ -153,7 +153,7 @@ test('memory folder follows the configured chat folder and is protected', () => 
 });
 
 const box = realpathSync(mkdtempSync(path.join(tmpdir(), 'memory-gate-'))); after(() => rmSync(box, { recursive: true, force: true }));
-test('an agent given the whole chat folder can neither read nor write a memory', () => {
+test('an agent given the whole chat folder can neither read nor write a memory', { skip: !process.getuid && 'agents need a POSIX system' }, () => {
   mkdirSync(path.join(box, 'Crosscheck/Memory'), { recursive: true });
   writeFileSync(path.join(box, 'Crosscheck/Memory/Memory x.md'), 'Fact');
   writeFileSync(path.join(box, 'Crosscheck/Chat.md'), 'Chat');

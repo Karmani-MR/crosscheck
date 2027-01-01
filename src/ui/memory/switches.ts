@@ -29,7 +29,8 @@ export class PerplexityMemoryWarning extends Modal {
     for (const text of WARNING_WORDS) this.contentEl.createEl('p', { text });
     const row = this.contentEl.createDiv({ cls: 'modal-button-container' });
     const cancel = new ButtonComponent(row).setButtonText(CANCEL).setCta().onClick(() => { this.choice.cancel(); this.close(); });
-    new ButtonComponent(row).setButtonText(ALLOW).setWarning().onClick(async () => {
+    new ButtonComponent(row).setButtonText(ALLOW).setWarning().onClick(async event => {
+      if (event.detail > 1) return;
       let ok = false; try { ok = await this.choice.allow(); } catch { ok = false; }
       if (!ok) new Notice('Nothing was allowed: the program for Perplexity changed, or the choice could not be saved. Read the warning again.');
       this.close();
@@ -127,7 +128,7 @@ export class MemorySwitchesModal extends Modal {
   onOpen() {
     this.modalEl.addClass('crosscheck-modal');
     this.setTitle('Which AIs may get memories');
-    this.contentEl.createEl('p', { cls: 'crosscheck-faint', text: 'Approved memories can go with your question to the AIs switched on here. In a new vault Codex and Claude start on; other AIs get them only when they may get notes. You still see every memory in the text before it is sent.' });
+    this.contentEl.createEl('p', { cls: 'crosscheck-faint', text: 'Approved memories can go with your question to the AIs switched on here. In a new vault Codex and Claude start on; another AI follows its notes permission until you set its switch, and one you switch on gets approved memories even if it may not get notes. With review on, and always for Perplexity, you see them in the text first. Otherwise they are named above the message box before a press sends them.' });
     drawSwitches(this.app, this.contentEl.createDiv(), this.store, this.settings, this.save, this.notesOn, this.accept, this.current, this.binding);
   }
   onClose() { this.contentEl.empty(); }

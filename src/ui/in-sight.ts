@@ -25,6 +25,18 @@ export class InSight {
     this.field.scrollTop = Math.max(0, top - 8);
   }
 
+  /** Scrolls to the first line of this part that has not been on screen yet. */
+  showUnseen(part: Part & { key: string }) {
+    const { top } = this.lines(part);
+    this.field.scrollTop = Math.max(0, top + this.reached(part.key) - 8);
+  }
+
+  private reached(key: string) {
+    let reached = 0;
+    for (const it of [...this.seen.get(key) ?? []].sort((a, b) => a.top - b.top)) if (it.top <= reached + 1) reached = Math.max(reached, it.bottom);
+    return reached;
+  }
+
   /** Notes what of these parts is on screen now. Gives the ones of which every line has been there by now, at once or one after the other. */
   look(parts: readonly (Part & { key: string })[]): string[] {
     const view = this.view();
@@ -37,9 +49,7 @@ export class InSight {
       // From the part's own start, because what stands above it can change.
       if (to > from) seen.push({ top: from - top, bottom: to - top });
       this.seen.set(part.key, seen);
-      let reached = 0;
-      for (const it of seen.sort((a, b) => a.top - b.top)) if (it.top <= reached + 1) reached = Math.max(reached, it.bottom);
-      return reached >= bottom - top - 1 ? [part.key] : [];
+      return this.reached(part.key) >= bottom - top - 1 ? [part.key] : [];
     });
   }
 

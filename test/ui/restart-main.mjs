@@ -11,6 +11,12 @@ const { page } = o;
 page.setDefaultTimeout(8000);
 const permission = () => page.evaluate(() => app.plugins.plugins.crosscheck.store.notes.permission('codex'));
 try {
+  // A fresh install starts with the whole vault on. This walk starts from everything off.
+  assert.equal(await permission(), 'on');
+  assert.equal(await page.evaluate(() => {
+    const { notes } = app.plugins.plugins.crosscheck.store;
+    return notes.allow('codex', false).ok && notes.choose({ scope: 'off' }).ok;
+  }), true);
   assert.equal(await permission(), 'off');
   await page.evaluate(async () => {
     const { workspace } = app, store = app.plugins.plugins.crosscheck.store;
@@ -31,7 +37,7 @@ try {
     }
     assert.match(await cc('context').innerText(), expected);
   };
-  await state(/None are used until you choose/);
+  await state(/Off\. None are used/);
   let s = await o.openSettings();
   await s.locator('[data-key="scope"] select:not([aria-hidden])').selectOption('whole');
   await o.closeSettings();

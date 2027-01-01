@@ -1,16 +1,20 @@
 import { Component, Notice, type TFile } from 'obsidian';
 import type { Kept } from '../context/contract';
 import { CAN_MISS } from '../app/notes-words';
+import type { TurnId } from '../page/model';
 import type { Ask, ModelChoice, NoteAt, Packet, PageView, ProviderView, Recipient, Result } from '../app/store';
-import { button, fill, inFront, list, named, plural } from './dom';
+import { hideKeys, warnings } from '../context/private';
+import { button, fill, inFront, list, named, plural, cancelPress, REFUSED } from './dom';
 import { hiddenCharacters } from '../hidden';
 import { drawHidden, hiddenPlaces, hiddenWords } from './hidden';
 import type { Host } from './host';
-import { InSight } from './in-sight';
+import { InSight, type Part } from './in-sight';
 import { Mic } from './mic';
 import { NotesAbove } from './notes-above';
+import { inside, type Chips } from './context-list';
+import { perplexityHoldsForReview } from '../app/sent-notes';
 import { modelOptions, OTHER, showModel, typedModel } from './model-menu';
-import { firstReady, label, mayAnswer, remedy, settled, usable } from './providers';
+import { firstReady, label, mayAnswer, remedy, settled, usable, works } from './providers';
 import { openSettings } from './note-modals';
 import { untouched } from '../page/title';
 import { contextNotice } from './context-notice';
@@ -44,6 +48,16 @@ export interface Draft {
   /** Where it is on screen: nowhere after its tab closed or moved on, twice if the page is open twice. */
   shownBy?: Set<Composer>;
 }
+/** What a press on Send goes by, taken when it begins: reading on while the button is held is not enough. */
+interface Shown {
+  read: Set<string>; editedLook?: { key: string; complete: boolean }; confirmed: string; looked: Draft['unseen']; heard?: object;
+  /** Why notes are missing, as far as it was on screen. */
+  known: string;
+  open: boolean; openedFor: string;
+  /** Send was not available for a moment. */
+  waiting: boolean;
+  chips?: Chips;
+}
 /** By the note itself, not its path. A renamed note keeps its draft, and a new note under a deleted one's name never gets it. */
 export type Drafts = WeakMap<TFile, Draft>;
 
@@ -51,6 +65,10 @@ export type Drafts = WeakMap<TFile, Draft>;
 const READING = 700;
 /** How long a line stands still before it counts as seen. */
 const STILL = 250;
+/** While the text is being scrolled: how long a place has to stay to have been on screen, a few frames. */
+const SHOWN = 40;
+/** How long a chip has to have stood there before a press can count as made with it in view. */
+const CHIPS = 300;
 
 /** The question, who answers it, and exactly what will be sent: once the text was on screen, only that text goes out. */
 export class Composer extends Component {
@@ -64,6 +82,8 @@ export class Composer extends Component {
   private notice = this.packetBox.createDiv({ cls: 'crosscheck-look', attr: { 'data-cc': 'notice', role: 'group', tabindex: '-1' } });
   private packetNote = this.packetBox.createDiv({ cls: 'crosscheck-packet-note' });
   private packetText = this.packetBox.createEl('textarea', { attr: { 'data-cc': 'packet', spellcheck: 'false' } });
+  /** What of the text has not been on screen yet, so that a press that is refused is no riddle. */
+  private unreadLine = this.packetBox.createDiv({ cls: 'crosscheck-unread', attr: { 'data-cc': 'unread' } });
   private spots = this.packetBox.createDiv({ cls: 'crosscheck-hidden-list' });
   private question = this.el.createEl('textarea', { cls: 'crosscheck-question-field', attr: { 'data-cc': 'question', rows: '1', placeholder: 'Ask anything' } });
   private bar = this.el.createDiv({ cls: 'crosscheck-bar' });
@@ -71,7 +91,7 @@ export class Composer extends Component {
   private modelBox = this.bar.createDiv({ cls: 'crosscheck-model-box' });
   private mic: Mic;
   private above?: NotesAbove;
-  private send = button(this.bar, { text: 'Send', icon: 'arrow-up', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', run: () => { void this.submit(); } });
+  private send = button(this.bar, { text: 'Send', icon: 'arrow-up', key: 'Enter', keyName: '↵', cls: 'crosscheck-main crosscheck-send', once: true, began: () => ({ ...this.asShown(), waiting: this.waiting || this.shifted }), run: (_, then) => { void this.submit(false, then as Shown | undefined); }, refused: () => this.held() });
   /** What the text holds that does not show. It stands here also while the text is closed. */
   private hidden = this.el.createDiv({ cls: 'crosscheck-hidden', attr: { 'data-cc': 'hidden', role: 'status' } });
   private foot = this.el.createDiv({ cls: 'crosscheck-foot' });
@@ -91,6 +111,13 @@ export class Composer extends Component {
   /** True for a moment after the text on screen changed. */
   private reading = false;
   private wake = 0;
+  /** True for a moment after a press that only said why it did not send. */
+  private paused = false;
+  private pause = 0;
+  /** True for a moment after what goes with the question, or who gets it, changed: a press on the button may have been aimed at what was there before. */
+  private shifted = false;
+  private shift = 0;
+  private attached?: string;
   /** The change in `draft.unseen` that this view has shown. */
   private looked?: Draft['unseen'];
   /** The same for `draft.given`. */
@@ -130,7 +157,7 @@ export class Composer extends Component {
     this.send.before(this.mic.button);
     const { store, app } = host;
     if (!store.notes) return;
-    const above = this.above = new NotesAbove(app, store.notes, { changed: () => this.changed(), focus: () => this.focus(), warn: message => this.warn(message), reader: () => { const opened = this.nowFor; return (name, version) => { const to = this.recipient(); if (to && opened === this.whom(to)) this.read.add(this.noteKey(to, { name, version })); }; }, drop: () => this.startAgain(), follow: () => this.follow() });
+    const above = this.above = new NotesAbove(app, store.notes, { compact: () => !this.reviews, changed: () => { this.watchSet(); this.changed(); }, focus: () => this.focus(), warn: message => this.warn(message), reader: () => { const opened = this.nowFor; return (name, version) => { const to = this.recipient(); if (to && opened === this.whom(to)) this.read.add(this.noteKey(to, { name, version })); }; }, drop: () => this.startAgain(), follow: () => this.follow() });
     this.packetBox.before(above.list.el);
     this.register(() => above.close());
   }
@@ -157,12 +184,16 @@ export class Composer extends Component {
     this.question.value = this.draft.question;
     this.question.addEventListener('input', () => {
       this.draft.question = this.question.value;
+      for (const composer of new Set([this, ...this.draft.shownBy ?? []])) composer.confirmed = '';
+      // "Press Send again" was about the text as it stood.
+      if (this.error.getText().endsWith('Press Send again.')) this.error.hide();
       if (!this.question.value) { this.draft.spoken = false; this.draft.given = undefined; }
       this.changed(this.previewOpen ? 0 : 150);
     });
     this.question.addEventListener('keydown', event => {
       if (event.isComposing) return;
-      if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (!event.repeat) void this.submit(); }
+      // Enter waits out a change of chips or AI just as the button does.
+      if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (!event.repeat) void this.submit(false, { ...this.asShown(), waiting: this.waiting || this.shifted }); }
       if (event.key === 'Escape' && this.wayIn.isShown()) { event.preventDefault(); event.stopPropagation(); this.enterStrip(); }
     });
     this.provider.addEventListener('change', () => {
@@ -171,7 +202,7 @@ export class Composer extends Component {
       this.error.hide();
       void this.host.store.setSettings({ provider: this.provider.value });
       this.drawProviders();
-      for (const composer of this.draft.shownBy ?? []) { composer.drawProviders(); composer.changed(); }
+      for (const composer of this.draft.shownBy ?? []) { composer.drawProviders(); composer.watchSet(); composer.changed(); }
     });
     this.packetText.addEventListener('input', () => {
       // Without `kept` nobody knows which notes it holds, and then it is never sent.
@@ -189,10 +220,21 @@ export class Composer extends Component {
       }
       window.clearTimeout(this.pending);
       window.clearTimeout(this.wake);
+      window.clearTimeout(this.pause);
+      window.clearTimeout(this.shift);
       window.clearTimeout(this.glance);
     });
     // Scrolling does not bubble.
-    this.el.addEventListener('scroll', () => this.lookSoon(), true);
+    this.el.addEventListener('scroll', event => {
+      this.lookSoon();
+      if (event.target !== this.packetText) return;
+      // Ordinary scrolling never stands still for long. A place that stayed for some frames was shown all the same.
+      const at = this.packetText.scrollTop;
+      this.el.win.setTimeout(() => { if (this.packetText.scrollTop === at) this.lookNow(); }, SHOWN);
+    }, true);
+    this.unreadLine.createSpan();
+    this.unreadLine.hide();
+    button(this.unreadLine, { text: 'Show the next part', cls: 'crosscheck-text', run: () => { const [next] = this.unread(); if (next) this.inSight.showUnseen(next); this.lookSoon(); } }).dataset.cc = 'show-unread';
     // Whoever comes back to this view has to look again.
     const size = new ResizeObserver(() => { if (!this.onScreen) { this.looked = this.heard = undefined; this.confirmed = ''; } this.lookSoon(); });
     size.observe(this.el);
@@ -200,7 +242,14 @@ export class Composer extends Component {
     this.startClock();
     this.register(this.el.onWindowMigrated(() => this.startClock()));
     this.register(() => this.stopClock?.());
-    this.register(this.host.store.subscribe(() => { this.drawProviders(); this.drawSetup(); }));
+    let reviewed = this.reviews;
+    this.register(this.host.store.subscribe(() => {
+      this.drawProviders(); this.drawSetup();
+      if (reviewed === this.reviews) return;
+      reviewed = this.reviews;
+      this.above?.redraw();
+      this.drawPacket();
+    }));
     if (this.host.store.notes) this.register(this.host.store.notes.subscribe(() => this.drawSetup()));
     this.drawSetup();
     this.register(this.host.voice.subscribe(() => this.drawSend()));
@@ -211,7 +260,7 @@ export class Composer extends Component {
   set(view: PageView) {
     this.view = view;
     // A chat with history is now known to be one.
-    if (view.page?.turns.length) this.drawProviders();
+    if (view.page && (view.page.turns.length || !this.draft.provider)) this.drawProviders();
     this.drawSetup();
     const { run } = view, { store } = this.host;
     this.run.toggle(!!run);
@@ -223,7 +272,7 @@ export class Composer extends Component {
       words.createSpan({ cls: 'crosscheck-by', text: run.stopping ? `Stopping ${name}` : `${name} is working` });
       if (run.activity) words.createSpan({ cls: 'crosscheck-activity', text: run.activity });
       this.elapsed = this.run.createSpan({ cls: 'crosscheck-elapsed', attr: { 'data-cc': 'elapsed', 'aria-label': `Time so far. It gives up after ${plural(Math.round(run.timeoutSeconds / 60), 'minute')}.` } });
-      const stop = button(this.run, { text: 'Stop', run: () => { store.stop(this.path); this.question.focus(); } });
+      const stop = button(this.run, { text: 'Stop', icon: 'square', run: () => { store.stop(this.path); this.question.focus(); } });
       stop.dataset.cc = 'stop';
       stop.disabled = run.stopping;
     });
@@ -236,13 +285,17 @@ export class Composer extends Component {
     const { store } = this.host, page = this.view?.page;
     const fresh = !!page && !this.view?.run && untouched(page);
     const offer = fresh ? store.contextOffer?.() : undefined;
-    const notice = fresh ? contextNotice(store.notes, !!offer, store.contextNotice) : '';
+    // Without review, a standing report that access is on says nothing he can act on. A problem and the offer still show.
+    const notice = !fresh ? '' : this.reviews || offer ? contextNotice(store.notes, !!offer, store.contextNotice) : store.contextNotice ?? '';
     this.setup.toggle(!!offer || !!notice);
-    fill(this.setup, [offer, notice], () => {
+    fill(this.setup, [offer, notice, this.reviews], () => {
       if (!offer && !notice) return;
-      this.setup.createSpan({ text: notice + ' ' });
+      // One line until he asks. Turn on stands below the whole text, so it cannot be pressed unread.
+      const box = offer && !this.reviews ? this.setup.createEl('details', { cls: 'crosscheck-offer' }) : this.setup;
+      if (box !== this.setup) box.createEl('summary', { text: 'Let AIs use your notes?' });
+      box.createSpan({ text: notice + ' ' });
       if (!offer) return;
-      const turn = this.setup.createEl('button', { text: 'Turn on', attr: { 'data-cc': 'turn-on-context', type: 'button' } });
+      const turn = box.createEl('button', { text: 'Turn on', attr: { 'data-cc': 'turn-on-context', type: 'button' } });
       turn.addEventListener('keydown', event => { if (event.repeat) event.preventDefault(); });
       turn.addEventListener('click', async event => {
         if (turn.disabled || event.detail > 1 || !turn.isConnected || !this.setup.contains(turn)
@@ -267,6 +320,18 @@ export class Composer extends Component {
   get wayInEl() { return this.wayIn; }
 
   focus() { this.question.focus(); }
+
+  private get reviews() { return !!this.host.store.get().settings.review; }
+  private watchSet() {
+    const now = JSON.stringify([this.provider.value, this.above?.kept().map(it => [it.path, it.print])]), before = this.attached;
+    this.attached = now;
+    if (before === undefined || before === now || this.reviews) return;
+    this.shifted = true;
+    cancelPress(this.send);
+    window.clearTimeout(this.shift);
+    this.shift = window.setTimeout(() => { this.shifted = false; this.drawSend(); }, READING);
+    this.drawSend();
+  }
 
   private get path() { return this.file?.path ?? this.host.path; }
   /** Also true when another note has its name now. */
@@ -354,7 +419,10 @@ export class Composer extends Component {
   private get chosen(): ProviderView | undefined {
     const { providers, settings } = this.host.store.get();
     const wanted = this.draft.provider ?? settings.provider;
-    return providers.find(p => p.id === wanted) ?? firstReady(providers);
+    const found = providers.find(p => p.id === wanted);
+    // An empty chat does not open on an AI that can't answer while another one is ready.
+    const idle = !this.draft.provider && !!this.view?.page && !this.view.page.turns.length && found && (!usable(found) || found.state === 'broken') && providers.some(works);
+    return (idle ? undefined : found) ?? firstReady(providers);
   }
 
   /** The one in the list, which is the one a press sends to. */
@@ -380,7 +448,9 @@ export class Composer extends Component {
     const held = providers.find(p => p.id === draft.provider), removed = !!draft.provider && !held && providers.length > 0;
     const tell = removed && (used || !draft.defaulted);
     // A default in an empty chat that can't answer any more gives way. So does an AI that was removed, with its model.
-    if (removed || draft.defaulted && !used && held && !settled(held, providers)) draft.provider = draft.model = draft.defaulted = undefined;
+    // An AI the chat only fell to, not one picked here, does not hold a chat with nothing typed or said while it can't answer and another is ready.
+    const stuck = draft.defaulted !== undefined && !draft.question.trim() && !draft.edit && !!held && !usable(held) && !this.view?.page?.turns.length && providers.some(works);
+    if (removed || stuck || draft.defaulted && !used && held && !settled(held, providers)) draft.provider = draft.model = draft.defaulted = undefined;
     const chosen = this.chosen;
     if (tell && chosen) this.warn(`The AI chosen for this chat was removed. It would now go to ${chosen.name}.`);
     fill(this.provider, providers.map(label), () => providers.forEach(p => this.provider.createEl('option', { value: p.id, text: inShort(label(p)), title: label(p) })));
@@ -444,7 +514,7 @@ export class Composer extends Component {
       this.modelShown = this.draft.model = model;
       // Choosing its model is choosing this AI.
       this.draft.provider = p.id;
-      this.draft.defaulted = false;
+      this.draft.defaulted = undefined;
       this.host.store.setProvider(p.id, { model });
     };
     const again = (typing: boolean, focus: boolean) => { this.modelBox.empty(); this.buildModel(p, found, false, typing); if (focus) this.modelField?.focus(); };
@@ -529,6 +599,8 @@ export class Composer extends Component {
   private lookAgain(why: string) {
     this.why = why;
     this.reading = true;
+    // The same words on the button, for another text: a press that began before does not send it.
+    for (const el of [this.send, this.notice.querySelector<HTMLButtonElement>('[data-cc="as-edited"]')]) if (el) cancelPress(el);
     window.clearTimeout(this.wake);
     this.wake = window.setTimeout(() => { this.reading = false; this.drawSend(); }, READING);
   }
@@ -543,25 +615,48 @@ export class Composer extends Component {
     window.clearTimeout(this.glance);
     this.glance = window.setTimeout(() => {
       if (this.onScreen && this.above?.glance(STILL)) this.lookSoon();
-      const { seen, edit } = this.draft;
-      if (!this.previewOpen || !this.openedFor || this.openedFor !== this.nowFor || !this.onScreen) return;
-      // A dialog can cover it.
-      const to = this.recipient();
-      if (!to || this.el.doc.body.querySelector('.modal-container')) return;
-      if (edit) {
-        if (!edit.notes?.some(note => !this.read.has(this.noteKey(to, note))) || !same(this.packetText.value, edit.text)) return;
-        const key = this.editKey(to, edit);
-        if (this.editedLook?.key !== key) {
-          // Keep only the current text, not a copy of every keystroke.
-          if (this.editedLook) this.inSight.forget(this.editedLook.key);
-          this.editedLook = { key, complete: false };
-        }
-        if (!this.editedLook.complete) this.editedLook.complete = this.inSight.look([{ key, from: 0, to: this.packetText.value.length }]).includes(key);
-        return;
-      }
-      if (!seen?.notes?.length || to.provider !== seen.provider || !same(this.packetText.value, seen.text)) return;
-      for (const key of this.inSight.look(seen.notes.map(note => ({ ...inField(note, seen.text), key: this.noteKey(to, note) })))) this.read.add(key);
+      this.lookNow();
     }, STILL);
+  }
+
+  /** The parts of the open text that still have to be on screen before it can be sent. */
+  private unread(): (Part & { key: string; name: string })[] {
+    const { seen, edit } = this.draft, to = this.recipient();
+    if (!this.previewOpen || !this.openedFor || this.openedFor !== this.nowFor || !to) return [];
+    if (edit) {
+      if (!edit.notes?.some(note => !this.read.has(this.noteKey(to, note))) || !same(this.packetText.value, edit.text)) return [];
+      const key = this.editKey(to, edit);
+      return this.editedLook?.key === key && this.editedLook.complete ? [] : [{ key, name: 'your edited text', from: 0, to: this.packetText.value.length }];
+    }
+    if (!seen?.notes?.length || to.provider !== seen.provider || !same(this.packetText.value, seen.text)) return [];
+    return seen.notes.filter(note => !this.read.has(this.noteKey(to, note))).map(note => ({ ...inField(note, seen.text), key: this.noteKey(to, note), name: `"${note.name}"` }));
+  }
+
+  private lookNow() {
+    // A dialog can cover it.
+    if (!this.onScreen || this.el.doc.body.querySelector('.modal-container')) return;
+    const { edit } = this.draft, to = this.recipient(), parts = this.unread();
+    // Keep only the current text, not a copy of every keystroke.
+    if (edit && to && parts.length && this.editedLook?.key !== parts[0]!.key) {
+      if (this.editedLook) this.inSight.forget(this.editedLook.key);
+      this.editedLook = { key: parts[0]!.key, complete: false };
+    }
+    const done = parts.length ? this.inSight.look(parts) : [];
+    if (edit) { if (this.editedLook && done.includes(this.editedLook.key)) this.editedLook.complete = true; }
+    else for (const key of done) this.read.add(key);
+    this.drawUnread();
+  }
+
+  private drawUnread() {
+    if (!this.unreadLine) return;
+    const parts = this.unread();
+    // Read to the end, the line keeps its room: the buttons must not move under a pointer that is about to press one.
+    this.unreadLine.toggleClass('is-read', !parts.length);
+    if (!this.previewOpen) this.unreadLine.hide(); else if (parts.length) this.unreadLine.show();
+    if (!parts.length) return;
+    const words = `Not all of ${list(parts.map(part => part.name))} has been on screen yet. Send waits for that.`;
+    const line = this.unreadLine.firstElementChild!;
+    if (line.textContent !== words) line.textContent = words;
   }
 
   /** Scrolls the text to the first note not read yet, or to what changed in it. */
@@ -569,7 +664,7 @@ export class Composer extends Component {
     const { draft: { edit, unseen }, looked } = this, to = this.recipient();
     if (edit || !same(this.packetText.value, packet.text)) return;
     const note = to && packet.notes?.find(it => !this.read.has(this.noteKey(to, it)));
-    if (note) this.inSight.show(inField(note, packet.text));
+    if (note) this.inSight.showUnseen({ ...inField(note, packet.text), key: this.noteKey(to!, note) });
     else if (unseen && unseen !== looked) this.inSight.show(inField({ from: unseen.at, to: unseen.at }, packet.text));
   }
 
@@ -598,26 +693,32 @@ export class Composer extends Component {
   private drawPacket() {
     const { packet, stale, unknown, previewOpen: open, shown: chosen, unreadable } = this, edited = !!this.draft.edit;
     this.packetBox.toggle(open);
+    this.el.toggleClass('is-reading', open);
     this.previewButton.setText(open ? 'Hide the text' : 'Show the text');
     this.previewButton.setAttr('aria-expanded', String(open));
     // There is no text to show for an unreadable note. Text that was open already can still be closed.
     const offer = open || !unreadable;
     if (!offer && this.previewButton === this.el.doc.activeElement) this.focus();
-    this.previewButton.toggle(offer);
+    // Without review the text is behind each sent message, not here.
+    const quiet = !this.reviews && !open && !edited;
+    this.previewButton.toggle(offer && !quiet);
     const parts = packet?.parts.filter(p => p.characters).map(p => p.label.toLowerCase()) ?? [];
     const unread = [packet?.missingTurns && plural(packet.missingTurns, 'missing answer'), packet?.damagedTurns && plural(packet.damagedTurns, 'damaged answer')].filter(it => typeof it === 'string');
     const left = unread.length ? `. ${list(unread)} left out` : '';
-    this.summary.setText(unreadable ? 'Nothing can be sent until the note is fixed.' : this.problem || (!edited ? parts.length ? `Sends ${parts.join(', ')}${left}` : '' : open && !stale && !unknown ? 'Sends the text as you edited it' : 'Your edited text is kept'));
+    this.summary.setText(unreadable ? 'Nothing can be sent until the note is fixed.' : this.problem || (quiet ? '' : !edited ? parts.length ? `Sends ${parts.join(', ')}${left}` : '' : open && !stale && !unknown ? 'Sends the text as you edited it' : 'Your edited text is kept'));
 
     const words = unknown ? UNKNOWN : stale ? [this.why, STALE].filter(Boolean).join(' ') : this.why || (packet?.mustShow && !edited ? this.mustShow : '');
     this.notice.toggle(!!words);
     this.above?.warn(words.includes(CAN_MISS));
+    this.above?.list.setMemory(packet?.memory ?? '');
+    this.above?.list.setEarlier(!!packet?.parts.some(part => /^last (\d+ )?turns?$/.test(part.label)));
+    this.foot.toggle(!quiet || !!this.summary.textContent);
     fill(this.notice, [words, stale, unknown], () => {
       this.noticeName.setText(words);
       this.notice.createDiv({ text: words });
       if (!stale && !unknown) return;
       const actions = this.notice.createDiv({ cls: 'crosscheck-actions' });
-      if (stale) button(actions, { text: 'Send as edited', run: () => { void this.submit(true); } }).dataset.cc = 'as-edited';
+      if (stale) button(actions, { text: 'Send as edited', once: true, began: () => this.asShown(), run: (_, then) => { void this.submit(true, then as Shown | undefined); } }).dataset.cc = 'as-edited';
       button(actions, { text: 'Start again from the chat', run: () => this.startAgain() }).dataset.cc = 'start-again';
     });
 
@@ -677,21 +778,41 @@ export class Composer extends Component {
       if (!el) continue;
       el.disabled = !this.question.value.trim() || !chosen || !usable(chosen);
       // It works again in a moment, and `disabled` would take the keyboard focus away until then.
-      el.setAttr('aria-disabled', String(this.waiting));
+      el.setAttr('aria-disabled', String(this.waiting || this.shifted));
     }
   }
 
   /** The question is not finished before its spoken words are written down. */
-  private get waiting() { return !!this.draft.sending || (this.previewOpen && this.reading) || this.mic.busy; }
+  private get waiting() { return !!this.draft.sending || (this.previewOpen && this.reading) || this.paused || this.mic.busy; }
 
-  private async submit(asEdited = false) {
-    if (this.send.disabled || this.waiting || this.view?.run) return;
+  private asShown(): Shown {
+    const { confirmed, looked, heard, openedFor } = this;
+    return { read: new Set(this.read), editedLook: this.editedLook && { ...this.editedLook }, confirmed, looked, heard, known: this.above?.known ?? '', open: this.previewOpen, openedFor, waiting: this.waiting, chips: this.above?.list.stood(CHIPS) };
+  }
+
+  private async submit(asEdited = false, then = this.asShown()) {
+    if (this.send.disabled || this.view?.run) return;
+    // The first press is on its way, and this one adds nothing to it.
+    if (this.draft.sending) return;
+    if (this.waiting || then.waiting) {
+      if (then.waiting) new Notice(REFUSED, 4000);
+      this.held();
+      return;
+    }
+    // A warning is answered by the press that follows it, and by no later one.
+    for (const composer of new Set([this, ...this.draft.shownBy ?? []])) composer.confirmed = '';
     this.error.hide();
     this.setSending(true);
     this.out = false;
-    try { await this.deliver(asEdited); }
+    try { await this.deliver(asEdited, then); }
     catch { this.refuse(this.out ? 'Your question was sent, but something went wrong on this screen. Close the chat and open it again.' : 'Your question was not sent.'); }
     finally { this.setSending(false); }
+  }
+
+  /** A press that sends nothing says so here, and it stays: a notice is soon gone. What already says why is left. */
+  private held() {
+    if (this.draft.sending || this.error.isShown()) return;
+    this.warn(this.mic.busy ? 'Nothing was sent, because your spoken words are still being written down. Press Send again.' : 'Nothing was sent, because this had only just changed. Press Send again.');
   }
 
   private setSending(sending: boolean) {
@@ -704,16 +825,18 @@ export class Composer extends Component {
    * What there is to say afterwards goes to wherever the draft is on screen by then.
    * `again`: what is there now is not what the press was for, so this only says what there is to say about it.
    */
-  private async deliver(asEdited: boolean, again = false): Promise<void> {
-    const { draft } = this, { store } = this.host, ask = this.ask(), known = this.above?.known ?? '';
-    const shown = this.previewOpen ? this.packetText.value : undefined, unseen = this.looked === draft.unseen ? undefined : draft.unseen;
+  private async deliver(asEdited: boolean, then: Shown, again = false): Promise<void> {
+    const { draft } = this, { store } = this.host, ask = this.ask(), { known } = then;
+    const shown = then.open && this.previewOpen ? this.packetText.value : undefined, unseen = then.looked === draft.unseen ? undefined : draft.unseen;
     // Nothing goes to a model the box does not name.
     if (this.modelField && this.modelField.value.trim() !== ask.model.trim()) {
       this.showModel(ask.model);
       this.refuse('The model shown was not the one that would be used, so nothing was sent. Check the model, then press Send again.');
       return;
     }
-    const to = store.recipient(ask), news = this.above ? await this.above.settle(ask) : '', { seen, edit, spoken, given } = draft;
+    const to = store.recipient(ask), news = this.above ? await this.above.settle(ask) : '';
+    if (news !== undefined && !this.reviews && !draft.edit && !this.previewOpen) await this.above?.complete(ask);
+    const { seen, edit, spoken, given } = draft;
     // The notice says so already while the text is open.
     if (edit && !edit.kept) { if (this.previewOpen && this.onScreen) this.bringIntoSight(); else this.refuse(UNKNOWN); return; }
     // The list for the question of the press was not finished, and each key would start the search again. A text he edited has its notes already.
@@ -729,31 +852,82 @@ export class Composer extends Component {
     if (!built.ok || !to || this.gone) { this.refuse(built.ok ? 'Choose an AI first.' : built.message); return; }
 
     const packet = built.value, text = edit?.text ?? packet.text, stale = !!edit && edit.from !== packet.text;
+    // A chip out of sight names nothing: then the text is opened and read through instead.
+    let cramped = !this.reviews && !!then.chips?.hidden;
+    // With review off, permission already covers what goes: one press sends. A text he opened or edited, or one
+    // that may bring back what he once took out, is still looked at first.
+    const direct = !this.reviews && !edit && !this.previewOpen && !packet.mustShow && !cramped
+      && !perplexityHoldsForReview(ask, packet.memory, text);
+    if (direct) {
+      const hidden = hiddenIn(packet), secret = looksSecret(ask.question);
+      // No notes is no reason to stop: the chips say what goes. One they named and may not go is caught below.
+      const reasons = [secret && 'Your question looks like it holds a password or key.', hidden].filter(Boolean);
+      const state = reasons.length ? JSON.stringify([this.whom(to), secret && ask.question, hidden && [packet.invisible, rest({ text, question: ask.question })]]) : '';
+      if (state && !(this.onScreen && then.confirmed === state)) {
+        const sentence = `Nothing was sent yet. ${reasons.join(' ')} Press Send again to send it.`, at = this.nowAt();
+        this.refuse(sentence);
+        at?.showAttached(packet, ask);
+        if (at?.onScreen) { at.confirmed = state; at.holdBriefly(); }
+        return;
+      }
+      // What goes is what the chips named at the press. If they did not yet, they do now, and this press sends nothing.
+      const changed = then.chips && unlike(then.chips, ask.notes ?? [], packet.memory ?? '');
+      if (changed) {
+        const at = this.nowAt();
+        at?.showAttached(packet, ask);
+        // Shown as chips, unless they do not all fit: then this press opens the text.
+        cramped = !!at?.above?.list.cramped();
+        if (!cramped) {
+          this.refuse(changed);
+          at?.holdBriefly();
+          return;
+        }
+      } else {
+        // The chips were pressed on, the text was not on screen. So Perplexity gets nothing from notes or memories this way,
+        // and a message edited since the text was built stops it.
+        const result = await store.send({ ...ask, packet: text, chips: ask.provider !== 'perplexity', memory: packet.memory ?? '' }, to);
+        done = true;
+        if (!result.ok) { this.refuse(result.message); return; }
+        this.out = true;
+        this.delivered(ask, result.value, spoken);
+        return;
+      }
+    }
     // Nothing is waited for from here until the store has the text.
-    const notes = (edit ? edit.notes : packet.notes) ?? [], unread = notes.filter(note => !this.read.has(this.noteKey(to, note)));
-    const state = confirmedState(text, ask, this.whom(to), packet, notes, !!edit), asks = !!state && !(this.onScreen && this.confirmed === state);
+    const notes = (edit ? edit.notes : packet.notes) ?? [], unread = notes.filter(note => !then.read.has(this.noteKey(to, note)));
+    const secret = looksSecret(ask.question) || !!edit && looksSecret(edit.text) && !looksSecret(edit.from);
+    const hides = confirmedState(text, ask, this.whom(to), packet, notes, !!edit);
+    const state = hides || secret ? JSON.stringify([hides, secret && [this.whom(to), text]]) : '', asks = !!state && !(this.onScreen && then.confirmed === state);
     // Both reasons at once, so that one press shows everything.
     const holds = asks && hiddenCharacters(text).length ? hiddenIn(packet, edit?.text) || 'The text holds characters that do not show.' : '';
     const missed = !unread.length ? '' : !edit
       ? `Read ${unread.length === 1 ? `"${unread[0]!.name}"` : `the ${unseenWords(unread)} you have not seen yet`} in the text below, then press Send again.`
-      : this.editedLook?.complete && this.editedLook.key === this.editKey(to, edit) ? ''
+      : then.editedLook?.complete && then.editedLook.key === this.editKey(to, edit) ? ''
       : 'Read all of your edited text below, then press Send again.';
     const lack = this.above?.lacks(known, edit?.kept);
     const other = edit && !same(shown, text) ? 'This is the text as you edited it. Check it, then send.'
       : !edit && !same(shown ?? seen?.text ?? text, text) ? changedSince(whatChanged(seen, { ...ask, text, notes }))
-      : ask.provider === 'perplexity' && (ask.notes?.length || notes.length || packet.memory || edit?.memory)
-        && (shown === undefined || this.openedFor !== this.whom(to))
+      : perplexityHoldsForReview({ provider: ask.provider, notes: [...ask.notes ?? [], ...notes] }, packet.memory || edit?.memory, text)
+        && (shown === undefined || then.openedFor !== this.whom(to))
         ? 'Review the exact text below before sending it to Perplexity. Then press Send again.'
       : unseen ? unseen.why : !edit && news && !lack ? news
-      : !edit && packet.mustShow && shown === undefined && !seen ? this.mustShow : '';
+      : !edit && packet.mustShow && shown === undefined && !seen ? this.mustShow
+      : '';
     // The line below Send can be scrolled away, so the count stands in the notice too, and first.
-    const put = notes.length && given && this.heard !== given ? 'Part of your question was spoken or put back. Check it, then send.' : '';
-    const reasons = [holds, missed, put, other || (again && !holds && !missed && !lack ? 'The text changed after you pressed Send. Check it, then send.' : ''), lack?.text].filter(Boolean);
-    const why = reasons.length ? [(notes.length || news || lack) && 'Nothing was sent yet.', ...reasons, notes.length ? CAN_MISS : holds && !other ? 'Check it, then send.' : ''].filter(Boolean).join(' ') : '';
+    const put = notes.length && given && then.heard !== given ? 'Part of your question was spoken or put back. Check it, then send.' : '';
+    const changedAgain = again && !holds && !missed && !lack ? 'The text changed after you pressed Send. Check it, then send.' : '';
+    // One line that asks him to look and press again is enough.
+    const asked = /(then send|Send again|before sending)\.$/.test(other || changedAgain);
+    // Asked for in the settings: no question goes before its text was on this screen. Said unless another line already asks him to look.
+    const look = shown !== undefined ? ''
+      : cramped ? `Not all of what goes with your question fits on screen.${asked ? '' : ' Check the text below, then send.'}`
+      : this.reviews && !asked && !(asks && secret) && !holds && !missed && !put && !lack ? 'Check the text below, then send.' : '';
+    const reasons = [asks && secret && 'Your question looks like it holds a password or key.', holds, missed, put, other || changedAgain, other === look ? '' : look, lack?.text].filter(Boolean);
+    const why = reasons.length ? [(notes.length || news || lack || this.reviews || secret || cramped) && 'Nothing was sent yet.', ...reasons, notes.length ? CAN_MISS : holds && !other ? 'Check it, then send.' : ''].filter(Boolean).join(' ') : '';
     if (why || (stale && !asEdited)) {
       const now = this.ask();
       // Words about the old text would stand above the new one.
-      if (draft.shownBy?.has(this) && (draft.edit !== edit || now.question !== ask.question || now.provider !== ask.provider || now.model !== ask.model)) return this.deliver(asEdited, true);
+      if (draft.shownBy?.has(this) && (draft.edit !== edit || now.question !== ask.question || now.provider !== ask.provider || now.model !== ask.model)) return this.deliver(asEdited, then, true);
       const at = this.nowAt();
       at?.look(packet, ask, why, again);
       if (!at?.onScreen) this.tellAway(why || STALE);
@@ -763,15 +937,36 @@ export class Composer extends Component {
     }
     // The text was built for whoever was set at the press. The store sends it to nobody else.
     // Which memory block stands in the text he saw, so the store can check it is still exactly that one (or that there was none).
-    const result = await store.send({ ...ask, ...edit && { notes: edit.kept }, packet: text, seen: !!edit || shown !== undefined || !!seen, memory: (edit ? edit.memory : packet.memory) ?? '' }, to);
+    const result = await store.send({ ...ask, ...edit && { notes: edit.kept }, packet: text, seen: !!edit || shown !== undefined || !!seen, flagged: packet.mustShow, memory: (edit ? edit.memory : packet.memory) ?? '' }, to);
     done = true;
     if (!result.ok) { this.refuse(result.message); return; }
     this.out = true;
     // Anything typed while the question was being saved stays.
     if (draft.edit === edit) draft.edit = undefined;
-    if (spoken && this.file) this.host.voice.asked.set(this.file, result.value);
+    this.delivered(edit ? { ...ask, notes: edit.kept } : ask, result.value, spoken);
+  }
+
+  private delivered(ask: Ask, turn: TurnId, spoken?: boolean) {
+    const { draft } = this;
+    if (spoken && this.file) this.host.voice.asked.set(this.file, turn);
     if (draft.question === ask.question) { draft.question = ''; draft.seen = draft.unseen = draft.given = undefined; draft.spoken = false; }
-    for (const composer of draft.shownBy ?? []) composer.sent(ask.question, edit ? edit.kept : ask.notes);
+    for (const composer of draft.shownBy ?? []) composer.sent(ask.question, ask.notes);
+  }
+
+  /** Names what was about to go, also before the list has caught up with what was typed last. */
+  private showAttached(packet: Packet, ask: Ask) {
+    this.packet = packet;
+    this.packetFor = ask;
+    this.drawPacket();
+  }
+
+  /** A second Enter right after the sentence appeared is not an answer to it. */
+  private holdBriefly() {
+    this.paused = true;
+    cancelPress(this.send);
+    window.clearTimeout(this.pause);
+    this.pause = window.setTimeout(() => { this.paused = false; this.drawSend(); }, READING);
+    this.drawSend();
   }
 
   /** This composer, or the one that has its draft now. One that is on screen comes first. */
@@ -836,6 +1031,17 @@ export class Composer extends Component {
     this.elapsed.setText(`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
   }
 }
+
+/** Why the chips at the press were not what was about to go, or nothing. */
+function unlike(chips: Chips, notes: readonly Kept[], memory: string) {
+  const paths = notes.map(note => note.path).sort(), block = inside(memory);
+  if (chips.memory === block && JSON.stringify(chips.notes) === JSON.stringify(paths)) return '';
+  const added = [paths.some(path => !chips.notes.includes(path)) && 'notes', block && block !== chips.memory && 'memories'].filter(Boolean);
+  return added.length ? `Added ${added.join(' and ')}. Press Send again.` : 'What goes with your question changed. Press Send again.';
+}
+
+/** Something in what he typed that should not leave by accident. */
+export const looksSecret = (text: string) => hideKeys(text).keys > 0 || warnings('', text).details.includes('possible password');
 
 /** For the text as the user edited it, or for the one that was built. */
 function hiddenIn(packet?: Packet, edited?: string) {

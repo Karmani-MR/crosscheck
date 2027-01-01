@@ -13,7 +13,7 @@ import { installPage } from './fixtures/fake-page.mjs';
 const root = path.resolve(import.meta.dirname, '..');
 /** Its own temporary folder, so that every sound file of this test can be seen, and no other one is touched. */
 const temp = mkdtempSync(path.join(tmpdir(), 'crosscheck-dictation-test-')), codeDir = mkdtempSync(path.join(tmpdir(), 'crosscheck-dictation-code-'));
-process.env.TMPDIR = temp;
+process.env.TMPDIR = process.env.TEMP = process.env.TMP = temp;
 test.after(() => { for (const made of [temp, codeDir]) rmSync(made, { recursive: true, force: true }); });
 const soundFiles = () => readdirSync(temp).flatMap(folder => readdirSync(path.join(temp, folder)));
 
@@ -60,7 +60,7 @@ function page() {
     answer = text => done({ text });
   }) };
   const voice = new Voice(engine), drafts = { tasks: new Map(), forms: new Map(), wishes: new Map() };
-  const agents = { get: () => ({ on: true, problem: '', historyProblems: [], adds: '', where: '', seconds: 60, agents: [], runs: [] }), subscribe: () => () => {}, folders: () => [], notes: () => [] };
+  const agents = { get: () => ({ on: true, problem: '', historyProblems: [], adds: '', where: '', seconds: 60, agents: [], runs: [], handoffs: [] }), subscribe: () => () => {}, folders: () => [], notes: () => [] };
   const help = { voice, store: { get: () => ({ providers: [], settings: { provider: 'codex' } }), subscribe: () => () => {}, checkProvider: async () => {}, models: async () => [] },
     drafter: { noDrafts: () => '', prepare: () => ({ ok: false, message: 'No AI here.' }), write: async () => ({ ok: false, message: 'No AI here.' }) } };
   const app = { workspace: { on() {}, iterateAllLeaves() {}, getActiveViewOfType: () => null, getActiveFile: () => null }, vault: { on() {} } };

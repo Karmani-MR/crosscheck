@@ -5,6 +5,7 @@ import { notesReading } from '../../app/shared-notes';
 import type { Review } from '../../agent-files';
 import { safePath } from '../../agent-files/permission';
 import { markedText } from '../../hidden';
+import { looksSecret } from '../composer';
 import { button, fill, list, named, plural } from '../dom';
 import { caughtUp } from './caught-up';
 import { ConfirmModal } from '../modals';
@@ -19,9 +20,16 @@ function noteName(row: HTMLElement, path: string) {
   const slash = path.lastIndexOf('/');
   const name = row.createSpan({ cls: 'crosscheck-path' });
   name.createSpan({ text: path.slice(slash + 1).replace(/\.md$/, '') });
-  name.createSpan({ cls: 'crosscheck-faint', text: path.slice(0, slash) });
+  // A note at the top has no slash: -1 would cut the last letter off its name and show that as a folder.
+  name.createSpan({ cls: 'crosscheck-faint', text: slash < 0 ? '' : path.slice(0, slash) });
   return name;
 }
+
+/**
+ * One draft for each agent in a tab, so the team box and the agent's thread show the same words and notes.
+ * As in draftFor, only a closed tab lends its draft to another.
+ */
+const inTab = new WeakMap<Desk, Map<string, { draft: TaskDraft; panes: number }>>();
 
 /** The draft and the exact plan are both local to this tab. */
 export class TaskPane extends Pane {
@@ -39,6 +47,9 @@ export class TaskPane extends Pane {
   private warning!: HTMLElement;
   private busy!: HTMLElement;
   private error!: HTMLElement;
+  /** In the team feed: what goes, in one line. The rest is under Details. */
+  private brief?: HTMLElement;
+  private fine = '';
   private readonly draft: TaskDraft;
   private history = '';
   /** Consent is local to this task and this open tab. Never save it with the draft. */
@@ -46,27 +57,63 @@ export class TaskPane extends Pane {
   private plan?: Plan;
   /** The text the last check came to. Another one must be read before it can be run. */
   private planned?: string;
+  /** The words and notes the last check was made of. */
+  private prepared?: string;
   private added: Review[] = [];
+  /** What the last press on Run only warned about. It covers that one pending send: used up by it, dropped when it changes. */
+  private warned = '';
   private problem = '';
   private timer = 0;
   /** Draws again, and so holds the buttons and asks for a new look at a changed text, as after typing. */
   private readonly behind = caughtUp(() => notesReading(this.desk.app), () => this.refresh());
 
-  constructor(desk: Desk, private id: string, private tools: HTMLElement, private menu: HTMLElement) {
+  /** `team`: the box at the bottom of the team feed, which stays there after a task is sent. */
+  constructor(desk: Desk, private id: string, private tools: HTMLElement, private menu: HTMLElement, private team?: { sent(): void }) {
     super(desk);
     this.el.removeClass('crosscheck-pane');
     this.el.addClass('crosscheck-next-task');
-    this.draft = this.draftFor(desk.drafts.tasks, id, { task: '', notes: [] }, () => desk.agents.get().agents.some(a => a.id === id));
+    this.draft = this.sharedDraft(desk, id);
+  }
+
+  private sharedDraft(desk: Desk, id: string) {
+    const here = inTab.get(desk) ?? new Map<string, { draft: TaskDraft; panes: number }>();
+    inTab.set(desk, here);
+    let held = here.get(id);
+    if (!held) here.set(id, held = { draft: desk.drafts.tasks.get(id)?.pop() ?? { task: '', notes: [] }, panes: 0 });
+    held.panes++;
+    this.register(() => {
+      if (--held.panes) return;
+      here.delete(id);
+      const { draft } = held;
+      if (!desk.agents.get().agents.some(a => a.id === id) || (!draft.task && !draft.notes.length && !draft.earlier && !draft.pending)) return;
+      desk.drafts.tasks.set(id, [...desk.drafts.tasks.get(id) ?? [], structuredClone(draft)]);
+    });
+    return held.draft;
+  }
+
+  private inputs() { return JSON.stringify([this.draft.task, this.draft.notes, this.draft.earlier]); }
+
+  /** Words or notes changed in the other box for this agent: show them here, and ask for a new look. */
+  private takeIn() {
+    if (this.timer || this.prepared === undefined || this.inputs() === this.prepared) return false;
+    if (this.task.value !== this.draft.task) {
+      this.task.value = this.draft.task;
+      this.added = [];
+      this.error.setText('');
+    }
+    return true;
   }
 
   onload() {
     const { el, draft } = this;
     const input = el.createDiv({ cls: 'crosscheck-task-input' });
     const field = input.createEl('label', { cls: 'crosscheck-field' });
-    field.createSpan({ text: 'Next task' });
-    this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: 'Add an owner to each open point and make a handoff note.' } });
+    field.createSpan({ text: 'Next task', cls: this.team ? 'crosscheck-unseen' : '' });
+    el.toggleClass('crosscheck-team-task', !!this.team);
+    this.task = field.createEl('textarea', { attr: { rows: '3', 'data-field': 'task', placeholder: this.team ? 'Give a task. Type @ to pick an agent.' : 'Add an owner to each open point and make a handoff note.' } });
     this.task.value = draft.task;
-    this.task.addEventListener('input', () => { draft.task = this.task.value; this.added = []; this.error.setText(''); this.later(); });
+    this.task.addEventListener('input', () => { draft.task = this.task.value; this.quiet(); this.added = []; this.error.setText(''); this.later(); });
+    this.quiet();
 
     const files = input.createDiv({ cls: 'crosscheck-task-files' });
     this.chosen = files.createDiv({ cls: 'crosscheck-chosen' });
@@ -83,19 +130,28 @@ export class TaskPane extends Pane {
     });
 
     const box = el.createDiv({ cls: 'crosscheck-plan' });
+    if (this.team) {
+      const line = box.createDiv({ cls: 'crosscheck-brief' });
+      this.brief = line.createSpan({ cls: 'crosscheck-faint' });
+      const more = button(line, { text: 'Details', cls: 'crosscheck-text', action: 'details', run: () => this.details(more.getAttribute('aria-expanded') !== 'true') });
+      more.setAttr('aria-expanded', 'false');
+    }
     this.sent = box.createDiv({ cls: 'crosscheck-sent' });
     const bar = createDiv({ cls: 'crosscheck-run-bar' });
     const info = bar.createDiv({ cls: 'crosscheck-faint' });
-    this.where = info.createDiv();
-    this.warning = info.createDiv({ text: 'Earlier replies can quote notes you did not choose this time.' });
-    this.start = button(bar, { text: 'Check the text', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
-    this.exact = new ExactText(box, info, this.start, () => this.desk.hold());
+    this.where = info.createDiv({ cls: 'crosscheck-fine' });
+    this.warning = info.createDiv({ cls: 'crosscheck-fine', text: 'Earlier replies can quote notes you did not choose this time.' });
+    this.start = button(bar, { text: 'Run', icon: 'play', cls: 'crosscheck-main', action: 'run', run: () => this.run() });
+    this.start.dataset.run = '';
+    this.exact = new ExactText(box, info, this.start, () => this.desk.hold(), () => !!this.desk.help?.store.get().settings.review);
     const size = new ResizeObserver(() => this.exact.resized());
     size.observe(el);
-    this.register(() => size.disconnect());
+    this.register(() => { size.disconnect(); this.exact.seen.stop(); });
     this.error = box.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
     this.busy = box.createDiv({ cls: 'crosscheck-notice', attr: { role: 'status' } });
     box.append(bar);
+    // In the team box the bar stays at the bottom. What a press on Run has to say goes with it, not behind it.
+    if (this.team) bar.prepend(this.error);
 
     // A note open in another tab can't be used, even if it hasn't changed.
     const { workspace, vault } = this.desk.app, again = () => this.later();
@@ -127,11 +183,14 @@ export class TaskPane extends Pane {
     });
     this.busy.toggle(!!working.length);
     const history = JSON.stringify(runs.filter(r => r.agentId === this.id).map(r => [r.id, r.state, r.version, r.leftOut]));
-    if (changed || history !== this.history) {
+    const elsewhere = this.takeIn();
+    if (changed || elsewhere || history !== this.history) {
       this.history = history;
       this.settled(runs);
       this.refresh();
     }
+    // The setting can be turned while this tab is open.
+    this.exact.label();
     this.start.disabled = !!own || full || !this.plan;
     return true;
   }
@@ -142,8 +201,25 @@ export class TaskPane extends Pane {
     return { working, own: working.find(r => r.agentId === this.id), full: working.length >= most };
   }
 
+  private details(open: boolean) {
+    this.el.toggleClass('show-details', open);
+    this.el.find('[data-action="details"]').setAttr('aria-expanded', String(open));
+    this.desk.hold();
+  }
+
   shown() { this.refresh(); }
   focus() { this.task.focus(); }
+  get text() { return this.draft.task; }
+  setText(text: string) {
+    if (text === this.draft.task && text === this.task.value) return;
+    this.task.value = this.draft.task = text;
+    this.quiet();
+    this.added = [];
+    this.error.setText('');
+    this.refresh();
+  }
+  /** In the team feed, nothing about what would be sent is shown until there is something to send. */
+  private quiet() { this.el.toggleClass('is-empty', !this.draft.task.trim()); }
 
   /** Never hide a missing-note warning on the strength of a reply, proposal or older deletion. */
   private settled(runs: AgentRun[]) {
@@ -219,7 +295,9 @@ export class TaskPane extends Pane {
     if (this.add.getAttribute('aria-expanded') !== 'true') return;
     const all = this.desk.agents.notes(this.id), query = this.search.value.trim().toLowerCase();
     const found = all.filter(path => !draft.notes.includes(path) && path.toLowerCase().includes(query)), shown = found.slice(0, LISTED);
-    fill(this.notes, [shown, found.length, all.length, query], () => {
+    // An empty list can also mean that no note may go at all. Say that, and not that there are none.
+    const off = all.length ? '' : this.desk.agents.notesOff(this.id);
+    fill(this.notes, [shown, found.length, all.length, query, off], () => {
       for (const path of shown) {
         const add = button(this.notes, { text: '', icon: 'plus', cls: 'crosscheck-quiet', run: () => {
           if (!draft.notes.includes(path)) draft.notes.push(path);
@@ -231,7 +309,7 @@ export class TaskPane extends Pane {
         add.dataset.note = path;
         noteName(add, path);
       }
-      if (!shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: !all.length ? 'There are no notes in the folders of this agent.' : query ? 'No other note has this in its name.' : 'All available notes are selected.' });
+      if (!shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: off || (!all.length ? 'There are no notes in the folders of this agent.' : query ? 'No other note has this in its name.' : 'All available notes are selected.') });
       if (found.length > shown.length) this.notes.createDiv({ cls: 'crosscheck-faint', text: plural(found.length - shown.length, 'more note') + '. Type a name to find them.' });
     });
   }
@@ -319,15 +397,32 @@ export class TaskPane extends Pane {
     window.clearTimeout(this.timer);
     this.timer = 0;
     const { task, notes } = this.draft;
+    this.prepared = this.inputs();
     const earlier = this.draft.earlier ?? (task.trim() ? this.desk.agents.latest(this.id) : []);
     const made = this.desk.agents.prepare({ agent: this.id, task, notes, earlier, addBack: this.addBack, added: this.added });
     this.plan = made.ok ? made.value : undefined;
     this.problem = made.ok ? '' : made.message;
+    if (this.warned && this.warned !== JSON.stringify([this.plan?.text, task])) this.warned = '';
     const { plan, problem } = this, { adds, runs, most } = this.desk.agents.get(), { own, full } = this.others(runs, most);
+    this.quiet();
     this.start.disabled = !!own || full || !plan;
     // An added reply may be waiting for room. Never renew consent when the note changes again.
     this.addBack = this.addBack.filter(added => plan?.earlier.some(e => e.run === added.run && (!e.changed || e.changed === added.changed)));
     this.warning.toggle(!!plan?.earlier.some(e => e.reply));
+    if (this.brief) {
+      const count = plan?.earlier.filter(e => e.included).length;
+      this.brief.setText(plan ? 'Sends ' + list(['your task', ...plan.files.length ? [plural(plan.files.length, 'note')] : [],
+        ...plan.memories.length ? [plural(plan.memories.length, 'memory', 'memories')] : [],
+        ...count ? [plural(count, 'earlier message') + (plan.earlier.some(e => e.included && e.reply) ? ' (may quote other notes)' : '')] : []]) + ' to Codex.' : '');
+      this.brief.parentElement!.toggle(!!plan);
+      this.el.toggleClass('has-plan', !!plan);
+      // Memories, marks and a note that stays behind are read before Run, so they open the rest by themselves.
+      const fine = JSON.stringify([plan?.memories, plan?.invisible, plan?.skipped.map(s => s.path)]);
+      if (plan && fine !== this.fine) {
+        this.fine = fine;
+        if (plan.memories.length || plan.invisible.length || plan.skipped.length) this.details(true);
+      }
+    }
     fill(this.sent, [plan && [plan.files, plan.folders, plan.skipped, plan.invisible, plan.earlier, plan.omitted, plan.noChanges, plan.memories], this.history, problem, adds, !task.trim()], () => {
       if (!plan) {
         const why = this.sent.createDiv({ text: task.trim() ? problem : 'Write a task. Choose the notes it needs, if any.' });
@@ -364,24 +459,28 @@ export class TaskPane extends Pane {
   }
 
   private run() {
-    if (this.timer) {
+    if (this.timer || this.inputs() !== this.prepared) {
+      this.takeIn();
       this.refresh();
       this.error.setText(this.problem || 'The text changed just now. Check it, then run it.');
       return;
     }
     const { plan } = this;
     if (!plan) { this.error.setText(this.problem); if (!this.draft.task.trim()) this.task.focus(); return; }
-    if (!this.exact.checked(plan)) return;
+    if (!this.exact.checked(plan) || this.stops(plan)) return;
     const done = this.desk.agents.run(plan);
     this.added = [];
     if (done.ok) {
       const notes = plan.files.filter(file => file.edit).map(file => file.path);
       if (notes.length) (this.draft.pending ??= []).push({ id: done.value, notes });
       delete this.draft.earlier;
+      this.prepared = this.inputs();
       this.addBack = [];
       this.exact.reset();
       this.error.setText('');
-      this.desk.go({ kind: 'run', id: done.value });
+      if (!this.team) { this.desk.go({ kind: 'run', id: done.value }); return; }
+      this.setText('');
+      this.team.sent();
       return;
     }
     // The plan may be used up or out of date, so what is on screen is made again.
@@ -389,6 +488,23 @@ export class TaskPane extends Pane {
     this.error.setText(done.message);
     if (this.plan && this.plan.text !== plan.text) this.exact.open();
     this.error.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** As in chat: with review off, one press still stops once for a likely password or characters that do not show. */
+  private stops(plan: Plan) {
+    if (this.desk.help?.store.get().settings.review) return false;
+    const reasons = [looksSecret(this.draft.task) && 'Your task looks like it holds a password or key.',
+      plan.invisible.length && 'The text holds characters that do not show.'].filter(Boolean);
+    const state = JSON.stringify([plan.text, this.draft.task]);
+    const confirmed = this.warned === state;
+    this.warned = '';
+    if (!reasons.length || confirmed) return false;
+    this.warned = state;
+    this.error.setText(`Nothing was run yet. ${reasons.join(' ')} Press Run again to run it.`);
+    // A second press right away is no answer to a sentence that just appeared.
+    this.desk.hold();
+    this.error.scrollIntoView({ block: 'nearest' });
+    return true;
   }
 
   private remove({ name }: AgentView, at: HTMLElement) {

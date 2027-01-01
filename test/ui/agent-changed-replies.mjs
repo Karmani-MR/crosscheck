@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { manifest, open, root, wait } from '../obsidian/harness.mjs';
+import { manifest, open, root, wait, readThrough } from '../obsidian/harness.mjs';
 
 const theme = process.argv.includes('light') ? 'light' : 'dark';
 const dir = mkdtempSync(path.join(tmpdir(), 'changed-replies-'));
@@ -12,13 +12,16 @@ const env = { FAKE_TOOL_SCRIPT: script, FAKE_TOOL_LOG: log, XDG_STATE_HOME: dir 
 const o = await open({ env, dark: theme === 'dark', size: '1540x1250' }), { page } = o;
 page.setDefaultTimeout(8000);
 const desk = page.locator('.crosscheck-desk:visible');
-const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
-const task = desk.locator('[data-field="task"]:visible'), preview = desk.locator('.crosscheck-exact-text');
-const start = action('run'), sent = desk.locator('.crosscheck-sent');
-const row = id => desk.locator('[data-earlier="' + id + '"]');
-const out = id => desk.locator('[data-omitted="' + id + '"]');
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible').first();
+const main = page.locator('.crosscheck-desk:visible :is(.crosscheck-desk-main, .crosscheck-team):visible');
+const task = main.locator('[data-field="task"]:visible'), preview = main.locator('.crosscheck-exact-text');
+const start = action('run'), sent = main.locator('.crosscheck-sent');
+/** The preview without its block markers, whose random letters and digits can hold the number looked for. */
+const said = async () => (await preview.inputValue()).replace(/earlier-[0-9a-f]{12}/g, 'earlier');
+const row = id => main.locator('[data-earlier="' + id + '"]');
+const out = id => main.locator('[data-omitted="' + id + '"]');
 const restore = id => out(id).locator('[data-action="restore-earlier"]');
-const chosen = name => desk.locator('[data-chosen="Harbor/' + name + '.md"]');
+const chosen = name => main.locator('[data-chosen="Harbor/' + name + '.md"]');
 const runs = () => page.evaluate(() => window.agents.get().runs);
 const calls = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
 const answer = (reply, operations = []) => writeFileSync(script, JSON.stringify({ operations, reply }));
@@ -40,7 +43,7 @@ const shot = async label => {
 };
 async function choose(...names) {
   await action('add-notes').click();
-  for (const name of names) await desk.locator('[data-note="Harbor/' + name + '.md"]').click();
+  for (const name of names) await main.locator('[data-note="Harbor/' + name + '.md"]').click();
   await action('add-notes').click();
 }
 async function done(count) {
@@ -76,7 +79,8 @@ async function reached(words) {
   assert.ok(seen.offset > 0 && seen.space > 80 && seen.visible, JSON.stringify(seen));
   assert.equal(seen.selected, words);
   assert.equal(seen.at, (await preview.inputValue()).lastIndexOf(words));
-  assert.equal((await start.innerText()).trim(), 'Run Guide');
+  // A jump to one message does not show the rest, so Run may still wait for it.
+  assert.match((await start.innerText()).trim(), /^(Run Guide|Check the text)$/);
 }
 
 async function pressRun(detail) {
@@ -112,7 +116,7 @@ try {
   await task.fill('Remove the old fleet list.');
   await choose('Fleet', 'Dock', 'Tides');
   answer('Old fleet code 482.', [{ kind: 'delete', file: 'Fleet.md' }]);
-  await start.click();
+  await readThrough(start);
   assert.equal(calls().length, 0);
   await start.click();
   const deletion = await done(1);
@@ -168,19 +172,21 @@ try {
     await snippet.evaluate(el => el.scrollIntoView({ block: 'center' }));
     await shot('snippet-' + dims[0]);
     await row(source).locator('[data-action="omit-one"]').click();
-    await row(later).getByText(warning).waitFor();
-    assert.equal(await sent.getByText(warning).count(), 1);
-    assert.ok((await preview.inputValue()).includes(indirect));
+    // The engine keeps out everything built on a message that is kept out, and the list says why.
+    await sent.getByText(/earlier messages? left out: it draws on a message you keep out/).waitFor();
+    assert.equal(await row(later).count(), 0);
+    assert.ok(!(await preview.inputValue()).includes(indirect));
     assert.ok(!(await preview.inputValue()).includes(direct));
-    await row(later).evaluate(el => el.scrollIntoView({ block: 'center' }));
     await shot('still-in-' + dims[0]);
     await sent.locator('summary').click();
     await sent.locator('[data-option="' + source + '"] button').click();
+    await row(later).waitFor();
     assert.equal(await sent.getByText(warning).count(), 0);
     assert.ok((await preview.inputValue()).includes(direct));
+    assert.ok((await preview.inputValue()).includes(indirect));
     assert.equal(calls().length, 4);
   }
-  console.log('Plain first lines and a warning only beside the reply that used a left-out message.');
+  console.log('Plain first lines; a reply that used a left-out message goes out with it.');
   await start.click();
   assert.ok((await preview.inputValue()).includes(direct));
   assert.ok((await preview.inputValue()).includes(indirect));
@@ -191,7 +197,7 @@ try {
   assert.equal(await sent.locator('details[open]').count(), 0);
   for (const id of [source, later]) assert.match(await out(id).innerText(), /Map\.md was changed since\. This reply can quote words you removed\./);
   assert.ok((await preview.inputValue()).includes(neutral));
-  assert.doesNotMatch(await preview.inputValue(), /482/);
+  assert.doesNotMatch(await said(), /482/);
   const count = calls().length;
   assert.equal(count, 4);
   for (const dims of sizes) {
@@ -200,7 +206,7 @@ try {
     await out(source).evaluate(el => el.scrollIntoView({ block: 'center' }));
     await shot('left-out-' + label);
     await start.click();
-    const heading = desk.locator('.crosscheck-exact-replies:visible');
+    const heading = main.locator('.crosscheck-exact-replies:visible');
     assert.match(await heading.innerText(), /Includes 1 earlier reply/);
     assert.ok(await heading.evaluate(el => {
       const r = el.getBoundingClientRect();
@@ -229,7 +235,7 @@ try {
     await row(source).locator('[data-action="omit-one"]').click();
     await out(source).waitFor();
     assert.equal((await runs()).find(r => r.id === source).leftOut, false);
-    assert.doesNotMatch(await preview.inputValue(), /482/);
+    assert.doesNotMatch(await said(), /482/);
     assert.equal(calls().length, count);
     console.log('Changed and dependent replies, explicit jumps, one-task choice, double-click', label);
   }
@@ -237,7 +243,7 @@ try {
   await reached(direct);
   await edit('The map was touched again.\n');
   await out(source).waitFor();
-  assert.doesNotMatch(await preview.inputValue(), /482/);
+  assert.doesNotMatch(await said(), /482/);
   assert.equal((await start.innerText()).trim(), 'Check the text');
   await restore(later).click();
   await reached(indirect);
@@ -245,13 +251,14 @@ try {
   const expected = await preview.inputValue();
   assert.ok(!expected.includes(direct) && expected.includes(indirect));
   answer('Thank you.');
+  await readThrough(start);
   await start.click();
   await done(count + 1);
   assert.equal(calls().length, count + 1);
   assert.equal(calls().at(-1).prompt, expected);
   await task.fill('A new question.');
   await out(later).waitFor();
-  assert.doesNotMatch(await preview.inputValue(), /482/);
+  assert.doesNotMatch(await said(), /482/);
   console.log('Further edits cancel consent; deliberate Run sends exactly the checked reply once.');
 
   // Changed contents and loss of the original file or folder are different. The latter has no override.
@@ -262,7 +269,7 @@ try {
     assert.match(await summary.innerText(), /earlier messages left out:/);
     assert.equal(await sent.locator('[data-action="restore-earlier"]').count(), 0);
     assert.equal(await sent.locator('details[open]').count(), 0);
-    assert.doesNotMatch(await preview.inputValue(), /482/);
+    assert.doesNotMatch(await said(), /482/);
     await summary.evaluate(el => el.scrollIntoView({ block: 'center' }));
     await shot(label);
   };

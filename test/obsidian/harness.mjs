@@ -18,6 +18,13 @@ export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const manifest = JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 export const fakeCli = path.join(root, 'test/fixtures/fake-cli.mjs');
 export const wait = ms => new Promise(r => setTimeout(r, ms));
+/** Run and Send work only after every private line was on screen. Each press moves on, and none sends. */
+export async function readThrough(button) {
+  for (let i = 0; i < 80 && /Check the text/.test(await button.innerText()); i++) {
+    await button.click();
+    await wait(850);
+  }
+}
 
 function app() {
   if (process.env.OBSIDIAN_APP) return process.env.OBSIDIAN_APP;
@@ -87,10 +94,32 @@ function keepCalls(page) {
   };
 }
 
+/** The names the plugin looks for. No window test may reach a real one: it would be started to read its status. */
+const TOOLS = ['codex', 'claude', 'perplexity', 'pplx', 'meta', 'muse', 'agy', 'antigravity', 'llm'];
+
+/**
+ * Obsidian gets a home of its own, no login shell, and a PATH on which a do-nothing stand-in comes before any real
+ * tool. The plugin takes the first one on the PATH, so this holds wherever the real ones are installed.
+ * Folders a test adds to the PATH still come first, for its own stand-ins.
+ */
+function sealed(env, box) {
+  const home = path.join(box, 'home'), decoys = path.join(box, 'decoys');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(decoys, { recursive: true });
+  for (const name of TOOLS) writeFileSync(path.join(decoys, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const outer = process.env.PATH ?? '', usual = outer.split(path.delimiter), own = env.PATH ?? '';
+  // A folder the test put in front of the usual PATH comes first, also if the usual PATH has it too.
+  const added = outer && own.endsWith(`${path.delimiter}${outer}`) ? own.slice(0, -outer.length - 1).split(path.delimiter)
+    : own.split(path.delimiter).filter(folder => folder && !usual.includes(folder));
+  const PATH = [...added, decoys, ...usual].filter(Boolean).join(path.delimiter);
+  return { ...process.env, HOME: home, SHELL: '', ...env, PATH };
+}
+
 /** The plugin is built from `entry` into the throwaway vault, so parallel runs do not share main.js.
  * `env` is added to Obsidian's own environment. `vault` reopens an earlier copy, for restart tests.
- * `args` are more switches for the app, such as a made-up microphone. */
-export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts', size = '1440x900', args = [] } = {}) {
+ * `args` are more switches for the app, such as a made-up microphone.
+ * `review` turns on "Let me review the text before each send", which most tests of sending are written for. */
+export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts', size = '1440x900', args = [], review = true } = {}) {
   const port = await freePort();
   const box = vault ? path.dirname(vault) : mkdtempSync(path.join(tmpdir(), 'obsidian-test-'));
   const folder = vault ?? path.join(box, 'Demo');
@@ -107,7 +136,7 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
 
   const child = spawn('xvfb-run', ['-a', '-s', `-screen 0 ${size}x24`, app(), '--no-sandbox', '--disable-gpu',
     '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', `--remote-debugging-port=${port}`, ...args],
-    { detached: true, stdio: 'ignore', env: { ...process.env, XDG_CONFIG_HOME: config, ...env } });
+    { detached: true, stdio: 'ignore', env: sealed({ XDG_CONFIG_HOME: config, ...env }, box) });
   if (child.pid) started.add(child.pid);
   const url = `http://127.0.0.1:${port}`;
   let browser;
@@ -139,6 +168,7 @@ export async function open({ env = {}, dark = true, vault, entry = 'src/main.ts'
   };
   // Trusting the vault opens the settings, in a window of their own from 1.16 on.
   await closeSettings();
+  if (review) await page.evaluate(async id => { await window.app.plugins.plugins[id].store?.setSettings?.({ review: true }); }, manifest.id);
   const [w, h] = size.split('x').map(Number);
   await page.evaluate(([w, h]) => { window.resizeTo(w, h); window.moveTo(0, 0); }, [w, h]);
 

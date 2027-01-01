@@ -4,7 +4,7 @@ import { button, tell } from './dom';
 /** A tool in one of these states cannot answer, so there is no point in sending. */
 export const usable = (p: ProviderView) => !['missing', 'bad-setting', 'signed-out'].includes(p.state);
 
-const works = (p: ProviderView) => p.state === 'answered' || p.state === 'signed-in';
+export const works = (p: ProviderView) => p.state === 'answered' || p.state === 'signed-in';
 /** It can answer, or may once it has been looked at. */
 export const mayAnswer = (p: ProviderView) => works(p) || ['unknown', 'checking', 'testing'].includes(p.state);
 

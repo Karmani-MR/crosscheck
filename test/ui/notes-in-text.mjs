@@ -26,7 +26,7 @@ const show = height => page.evaluate(async ([path, height]) => {
 const notes = list => fake((f, [path, list]) => { f.placed = list; f.update(path, {}); }, [path, list]);
 const openText = async () => { await cc('preview').click(); await cc('packet').waitFor(); await read(); };
 const enter = async () => { await cc('question').focus(); await keys.press('Enter'); await read(); };
-const held = async (...words) => { assert.equal((await sent()).length, 0, 'something was sent'); assert.equal(await cc('notice').innerText(), [...words.includes(PASSWORDS) ? ['Nothing was sent yet.'] : [], ...words].join(' ')); };
+const held = async (...words) => { assert.equal((await sent()).length, 0, 'something was sent'); assert.equal(await cc('notice').innerText(), ['Nothing was sent yet.', ...words].join(' ')); };
 const gone = async (count = 1) => { assert.equal((await sent()).length, count); };
 /** Whether these words are on screen. A copy of the field with only the text before them says how far down they are. */
 const lineShown = words => cc('packet').evaluate((el, words) => {
@@ -45,7 +45,7 @@ async function test(name, run, { height, list = [RAIN] } = {}) {
   path = `Crosscheck/Note ${++number}.md`;
   try {
     await fake((f, [path, list]) => {
-      f.calls = []; f.placed = list; f.settings.provider = 'codex'; f.providers.forEach(p => { p.model = p.file = ''; p.where = 'On this computer'; if (p.id === 'claude') p.state = 'answered'; });
+      f.calls = []; f.placed = list; f.settings.provider = 'codex'; f.settings.review = true; f.providers.forEach(p => { p.model = p.file = ''; p.where = 'On this computer'; if (p.id === 'claude') p.state = 'answered'; });
       return f.add(path, { title: 'Winter storage', goal: 'Dry.', sample: false, decisions: [], questions: [], next: [], turns: [] });
     }, [path, list]);
     await show(height);
@@ -59,6 +59,65 @@ async function test(name, run, { height, list = [RAIN] } = {}) {
 
 const only = process.argv[2];
 try {
+  // The press is judged by what had been read when it began. A memory stands in the text like a note.
+  const DOCK = { name: 'memory "Dock"', text: LONG.text.replace('Shed list', 'Dock') };
+  /** Every line of the text, with the wheel, which works with a button or Space held. */
+  const wheelThrough = async () => {
+    const box = await cc('packet').boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let i = 0; i < 40; i++) {
+      const before = await cc('packet').evaluate(el => el.scrollTop);
+      await page.mouse.wheel(0, Math.floor(box.height * 0.5));
+      await wait(320);
+      if (await cc('packet').evaluate(el => el.scrollTop) === before) break;
+    }
+  };
+  /** The left press comes as pointermove here, not as pointerdown. */
+  const CHORD = 'the mouse, with the right button already down,';
+  const holdOn = async (how, button, meanwhile) => {
+    await cc(button).scrollIntoViewIfNeeded();
+    const at = await cc(button).boundingBox(), x = at.x + at.width / 2, y = at.y + at.height / 2;
+    if (how === 'Space') { await cc(button).focus(); await keys.down(' '); }
+    else {
+      await page.mouse.move(x, y);
+      if (how === CHORD) await page.mouse.down({ button: 'right' });
+      await page.mouse.down();
+    }
+    await meanwhile();
+    if (how === 'Space') await keys.up(' ');
+    else {
+      await page.mouse.move(x, y);
+      await page.mouse.up();
+      if (how === CHORD) await page.mouse.up({ button: 'right' });
+    }
+    await wait(900);
+  };
+  for (const how of ['the mouse', CHORD, 'Space']) for (const soon of [true, false]) await test(`${how} holds Send from before the text was read, let go ${soon ? 'at once' : 'after all of it was read'}: nothing is sent`, async () => {
+    await openText();
+    await holdOn(how, 'send', soon ? () => wait(100) : async () => { await wheelThrough(); await wait(1800); });
+    assert.equal((await sent()).length, 0, 'the held press sent it');
+    assert.match(await cc('notice').innerText(), /Read "memory "Dock"" in the text below/);
+    // The fresh press, with all of it read, sends exactly the text on screen.
+    await wheelThrough();
+    const text = await cc('packet').inputValue();
+    await cc('send').click();
+    await wait(500);
+    assert.deepEqual(await sent(), [text]);
+  }, { list: [DOCK] });
+  for (const how of ['the mouse', CHORD, 'Space']) await test(`${how} holds "Send as edited" from before the edited text was read: nothing is sent`, async () => {
+    await openText();
+    await cc('packet').evaluate(el => { el.value = `MINE\n${el.value}`; el.dispatchEvent(new Event('input', { bubbles: true })); el.scrollTop = 0; });
+    await fake((f, path) => f.edit(path, p => { p.goal = 'Newer goal'; }), path);
+    await cc('as-edited').waitFor();
+    await read();
+    await holdOn(how, 'as-edited', async () => { await wheelThrough(); await wait(1800); });
+    assert.equal((await sent()).length, 0, 'the held press sent it');
+    assert.match(await cc('notice').innerText(), /Read all of your edited text/);
+    await cc('as-edited').click();
+    await wait(500);
+    assert.equal((await sent()).length, 1);
+    assert.ok((await sent())[0].startsWith('MINE'));
+  }, { list: [LONG] });
   for (const height of [undefined, 300]) await test(`never opened, ${height ? 'small pane' : 'large pane'}: only visible lines count`, async () => {
     await enter();
     await held(unseen('Rain cover'), PASSWORDS);
@@ -88,6 +147,10 @@ try {
     await fake((f, path) => f.update(path, { run: null }), path);
     await cc('question').fill('And in summer?');
     await read();
+    await enter();
+    // Review is on here: the new text is shown first. It asks for nothing about the note, which was on screen.
+    await gone(1);
+    assert.equal(await cc('notice').innerText(), `Nothing was sent yet. Check the text below, then send. ${PASSWORDS}`);
     await enter();
     await gone(2);
   });
@@ -140,7 +203,12 @@ try {
     await gone();
   }, { list: [tagged] });
   await test('several notes are counted', async () => { await enter(); await held('Read the 2 notes you have not seen yet in the text below, then press Send again.', PASSWORDS); }, { list: [RAIN, LONG] });
-  await test('without notes there is no word about passwords, and one press is enough', async () => { await enter(); await gone(); }, { list: [] });
+  await test('without notes there is no word about passwords, and one press is enough', async () => {
+    // As installed. The stand-in starts with review on, where every text is shown before it goes.
+    await fake(f => { f.settings.review = false; });
+    await enter();
+    await gone();
+  }, { list: [] });
   await test('hidden characters without notes: no word about passwords', async () => {
     await cc('question').fill('Where\u200b?');
     await enter();

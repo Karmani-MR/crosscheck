@@ -114,12 +114,14 @@ export class CrosscheckPageView extends ItemView {
       this.arrived ??= this.arriving;
       this.playArrival();
     }));
+    this.registerEvent(this.app.workspace.on('layout-change', () => this.clearStatusBar()));
     this.show(this.path);
   }
 
   async onClose() { this.offscreen?.disconnect(); this.grown?.disconnect(); }
 
   onResize() {
+    this.clearStatusBar();
     this.belief?.measure();
     this.checkLine();
     this.playArrival();
@@ -164,6 +166,7 @@ export class CrosscheckPageView extends ItemView {
       say: message => here(() => this.live.setText(message)),
       goTo: id => here(() => this.goTo(id)),
       settled: id => here(() => this.settled(id)),
+      holdStill: change => here(() => this.holdStill(change)),
       askAgain: question => here(() => this.composer?.putBack(question)),
       read: turn => voice.speaker.read({ file, turn: turn.id }, aloud(turn), () => this.host === host && this.contentEl.isShown()),
       isReading: turn => { const now = voice.speaker.now as { file: unknown; turn: string } | undefined; return !!now && now.file === file && (!turn || now.turn === turn); },
@@ -214,13 +217,23 @@ export class CrosscheckPageView extends ItemView {
     this.stopWatching = this.store.watch(path, view => this.update(view));
   }
 
+  /** Obsidian's status bar floats over the bottom right corner. The composer stands clear of it where the two would meet. */
+  private clearStatusBar() {
+    if (!this.composer) return;
+    const bar = this.contentEl.doc.querySelector<HTMLElement>('.status-bar')?.getBoundingClientRect();
+    // The frame and the sides of the composer stay put when the composer moves up, so this cannot swing back and forth.
+    const frame = this.frame.getBoundingClientRect(), card = this.composer.el.getBoundingClientRect();
+    const under = bar && bar.height && card.width && bar.left < card.right && bar.right > card.left ? Math.max(0, frame.bottom - bar.top) : 0;
+    this.frame.style.setProperty('--crosscheck-under', `${Math.ceil(under)}px`);
+  }
+
   /** Observers only work in the window they were made in. */
   private observe() {
     const win = this.contentEl.win as Window & typeof globalThis;
     this.offscreen?.disconnect();
     this.grown?.disconnect();
     this.offscreen = new win.IntersectionObserver(() => this.drawAway());
-    this.grown = new win.ResizeObserver(() => { this.follow(); this.drawAway(); this.checkLine(); });
+    this.grown = new win.ResizeObserver(() => { this.clearStatusBar(); this.follow(); this.drawAway(); this.checkLine(); });
     for (const el of [this.belief!.el, this.thread!.el, this.thread!.el.lastElementChild!, this.scroll]) this.grown.observe(el);
     this.watchChallenges();
   }
@@ -357,6 +370,24 @@ export class CrosscheckPageView extends ItemView {
     if (!last) return;
     const top = last.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
     scroller.scrollTop = Math.max(scroller.scrollTop, Math.min(top - 12, scroller.scrollHeight - scroller.clientHeight));
+    this.placed = { top: scroller.scrollTop, size: sizeOf(scroller) };
+  }
+
+  /** When the text gets shorter at its end, the browser would move everything down, and the second click of a double
+   * click would then land on whatever arrived under the pointer. Empty room below keeps it all where it was. */
+  private holdStill(change: () => void) {
+    const scroller = this.scroller(), turns = this.thread!.el.lastElementChild as HTMLElement, from = scroller.scrollTop;
+    this.following = false;
+    turns.style.removeProperty('padding-bottom');
+    change();
+    if (from) {
+      // Start with more than enough, then take away what is not needed.
+      const room = from + scroller.clientHeight;
+      turns.style.paddingBottom = `${room}px`;
+      const spare = scroller.scrollHeight - scroller.clientHeight - from;
+      turns.style.paddingBottom = `${Math.max(0, Math.ceil(room - spare))}px`;
+    }
+    scroller.scrollTop = from;
     this.placed = { top: scroller.scrollTop, size: sizeOf(scroller) };
   }
 

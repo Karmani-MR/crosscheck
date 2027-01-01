@@ -54,7 +54,7 @@ export class FakeStore implements Store {
   ready = true;
   tasks: TaskNote[] = [];
   orphans: OrphanRun[] = [];
-  settings: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: 'codex', mute: false };
+  settings: Settings = { folder: 'Crosscheck', answers: 'Crosscheck answers', taskFolder: '', provider: 'codex', mute: false, review: true };
   modelLists: Record<string, ModelChoice[]> = { codex: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' }, { id: 'gpt-6.2-mini', name: 'GPT-6.2 mini' }] };
   providers = [
     provider('perplexity', 'Perplexity', 'signed-in', 'Signed in. Not tested with a question yet.', { where: 'Online, at Perplexity', limits: 'It may use services connected to your account, and it has no setting to prevent that.' }),
@@ -229,11 +229,11 @@ export class FakeStore implements Store {
   }
   /** When set, `send` refuses with this sentence. */
   refuse = '';
-  async send(ask: Ask & { packet: string; seen?: boolean }, to: Recipient): Promise<Result<TurnId>> {
+  async send(ask: Ask & { packet: string; seen?: boolean; chips?: boolean; flagged?: boolean }, to: Recipient): Promise<Result<TurnId>> {
     this.calls.push(['send', ask, to]);
     if (this.refuse) return no(this.refuse);
     const built = this.build(ask), edited = built.ok && built.value.text !== ask.packet;
-    if (built.ok && built.value.mustShow && !ask.seen) return no('Look at the text of this one first.');
+    if (built.ok && built.value.mustShow && (!ask.seen || ask.flagged === false)) return no('Look at the text of this one first.');
     if (!built.ok) return built;
     const { view } = this.pages.get(ask.path)!;
     const id: TurnId = `t${(view.page?.turns.length ?? 0) + 1}`;

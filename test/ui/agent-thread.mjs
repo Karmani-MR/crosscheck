@@ -10,7 +10,7 @@ const box = mkdtempSync(path.join(tmpdir(), 'agent-thread-')), script = path.joi
 const env = { FAKE_TOOL_SCRIPT: script, XDG_STATE_HOME: box };
 const o = await open({ env, dark: theme === 'dark', size: '1540x1790' }), { page } = o;
 const desk = page.locator('.crosscheck-desk');
-const action = name => desk.locator('[data-action="' + name + '"]:visible').first();
+const action = name => desk.locator((name === 'run' ? '[data-run]' : '[data-action="' + name + '"]') + ':visible').first();
 const press = name => action(name).click();
 const status = () => page.evaluate(id => window.app.plugins.plugins[id].store.agents.get().runs[0], manifest.id);
 const until = async predicate => {

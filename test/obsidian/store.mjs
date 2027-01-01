@@ -1111,7 +1111,9 @@ tool({ mode: 'slow' });
 await ask(crashed);
 await wait(1500);
 const { pid } = JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1)), count = asked();
-assert.deepEqual(o.errors, []);
+// Obsidian may still be reading "Top task.md" for itself when the test removes it, and then logs exactly this.
+const goneNote = `Error: ENOENT: no such file or directory, open '${path.join(o.vault, 'Top task.md')}'`;
+assert.deepEqual(o.errors.filter(error => error.split('\n')[0] !== goneNote), []);
 await o.close({ kill: true, keep: true });
 o = await open({ vault: o.vault, env });
 await until('interrupted', () => state(crashed, 't1') === 'interrupted');

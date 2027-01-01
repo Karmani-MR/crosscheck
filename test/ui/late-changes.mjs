@@ -44,7 +44,9 @@ const press = async how => {
 };
 
 /** Opens a chat in a small pane of its own. */
-const show = async (file, { theme = 'theme-dark', height = 300, shown = false } = {}) => {
+const show = async (file, { theme = 'theme-dark', height = 300, shown = false, review = true } = {}) => {
+  // Review on shows every text first. A case about what one press does turns it off, as installed.
+  await call('setSettings', { review });
   await page.evaluate(async ([path, theme, height]) => {
     document.body.classList.remove('theme-dark', 'theme-light');
     document.body.classList.add(theme);
@@ -79,9 +81,9 @@ const sentOnce = async (before, text, file) => {
   assert.deepEqual(given().slice(before), [text]);
   await until('the answer is there', () => /· answered ·/.test(o.read(file)));
 };
-const test = (name, { theme, height, shown, how, paste, holds }) => attempt(name, async file => {
+const test = (name, { theme, height, shown, how, paste, holds, review }) => attempt(name, async file => {
     const before = given().length;
-    await show(file, { theme, height, shown });
+    await show(file, { theme, height, shown, review });
     await cc('question').evaluate(el => { el.closest('.crosscheck-composer').scrollTop = 0; });
     await good('pasteChat', file, { from: 'Dock', chat: paste });
     const text = await build(file);
@@ -137,14 +139,16 @@ const confirmed = async (file, words) => {
 try {
   await Promise.all(['codex', 'claude', 'perplexity'].map(id => call('setProvider', id, { file: path.join(root, 'test/fixtures/fake-tool.mjs') })));
   await call('setSettings', { provider: 'codex' });
+  // No case here is about notes. With them on, a changed program asks once before going without them.
+  await page.evaluate(id => { window.app.plugins.plugins[id].store.notes.choose({ scope: 'off' }); }, manifest.id);
   await until('Codex is ready', async () => (await call('get')).providers.some(p => p.id === 'codex' && p.state === 'signed-in'));
   const marked = { paste: `New data ${tags} ready`, holds: /The text holds 36 invisible characters in text pasted from Dock\./ };
   for (const theme of ['theme-dark', 'theme-light']) {
     for (const height of [450, 300]) for (const how of Object.keys(PRESS)) for (const shown of [true, false])
       await test(`${theme}, 300 by ${height}, ${how}, text ${shown ? 'open' : 'closed'}: characters that do not show`, { theme, height, shown, how, ...marked });
-    await test(`${theme}, 300 by 300, double click, text open: a plain change`, { theme, height: 300, shown: true, how: 'double click', paste: 'New data without marks', holds: /^The chat changed, so the text did too\. Check it, then send\.$/ });
+    await test(`${theme}, 300 by 300, double click, text open: a plain change`, { theme, height: 300, shown: true, how: 'double click', paste: 'New data without marks', holds: /^Nothing was sent yet\. The chat changed, so the text did too\. Check it, then send\.$/ });
   }
-  await test('ordinary emoji, Persian and Hindi with the text closed: one press', { theme: 'theme-dark', height: 450, shown: false, how: 'click', paste: joined });
+  await test('ordinary emoji, Persian and Hindi with the text closed: one press', { theme: 'theme-dark', height: 450, shown: false, review: false, how: 'click', paste: joined });
 
   const found = /36 invisible characters in text pasted from Dock/, before = () => given().length;
   await attempt('slow: the text is edited again after the press', async file => {
@@ -303,7 +307,7 @@ try {
   const turns = file => inStore((store, file) => new Promise(done => { const off = store.watch(file, view => { if (view.status !== 'ready') return; done(view.page.turns); setTimeout(() => off()); }); }), file);
   const own = (name, server = servers[0]) => good('saveOwn', { kind: 'server', name, url: server.url }, 'stand-in:small');
   const start = async (file, when, provider = 'codex') => {
-    await show(file);
+    await show(file, { review: false });
     if (provider !== 'codex') await cc('provider').selectOption(provider);
     await read();
     await inStore(HOLD[when]);

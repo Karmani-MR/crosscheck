@@ -29,6 +29,14 @@ export interface SavedRun {
   sent?: { path: string; print: string }[];
   /** The IDs of the earlier runs that went along. If one of them is out of date, so is this one. */
   took?: string[];
+  /** Those of `took` whose reply went along, not only the task and the record. Without it, as in runs from before, each of them that had a reply counts. */
+  quoted?: string[];
+  /**
+   * Set when the run began with another agent's reply: that run, how often the work had been passed on, and the SHA-256 of the reply that was passed.
+   * `own`: the task is the user's question. Without it the task is that reply, which is not written here: `task` is read from the file of the source run,
+   * and is empty when that file no longer holds what was passed.
+   */
+  handoff?: { run: string; step: number; own?: boolean; hash?: string };
 }
 
 export function privatePath(vault: string, env = process.env, home = homedir()): string {
@@ -49,7 +57,7 @@ const text = (value: unknown) => typeof value === 'string';
 const optional = (value: unknown, test: (value: unknown) => boolean) => value === undefined || test(value);
 const STAGES = ['working', 'changing', 'answered', 'stopped', 'failed', 'interrupted'];
 
-const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
 /**
  * Every run ever started here, in one file, and each reply in one of its own: the first is written whole several times in each run.
@@ -70,23 +78,54 @@ export class AgentLog {
     throw new Error('The place for replies on this computer is not a folder of its own, for example because it is a link. Nothing was read or written there.');
   }
 
+  private replyOf(run: SavedRun): string | undefined {
+    try {
+      this.ready();
+      const reply = readFile(this.replyFile(run.id), UNREADABLE, null);
+      return typeof reply === 'string' && digest(reply) === run.replyHash ? reply : undefined;
+    } catch { return undefined; }
+  }
+
+  /** Whether the reply with this SHA-256 is still the one this run has, read from its file now. */
+  holds(run: SavedRun, hash: string | undefined) {
+    const reply = run.replyHash === undefined ? run.reply : this.replyOf(run);
+    return !!reply && digest(reply) === hash;
+  }
+
   load(): SavedRun[] {
     const runs = readFile(this.file, UNREADABLE, []);
     if (!Array.isArray(runs) || !runs.every(r => r && [r.id, r.agentId, r.revision, r.agent, r.task, r.model, r.message].every(text)
       && typeof r.started === 'number' && STAGES.includes(r.stage) && optional(r.reply, text) && optional(r.replyHash, text) && optional(r.replyLength, n => typeof n === 'number')
       && [r.from, r.notes].every(list => optional(list, l => Array.isArray(l) && l.every(it => it && [it.path, it.identity].every(text))))
-      && optional(r.sent, l => Array.isArray(l) && l.every(it => it && [it.path, it.print].every(text))) && optional(r.took, l => Array.isArray(l) && l.every(text)))) throw new Error(UNREADABLE);
+      && optional(r.sent, l => Array.isArray(l) && l.every(it => it && [it.path, it.print].every(text))) && optional(r.took, l => Array.isArray(l) && l.every(text)) && optional(r.quoted, l => Array.isArray(l) && l.every(text))
+      && optional(r.handoff, h => !!h && text((h as SavedRun['handoff'])!.run) && typeof (h as SavedRun['handoff'])!.step === 'number' && optional((h as SavedRun['handoff'])!.own, o => typeof o === 'boolean') && optional((h as SavedRun['handoff'])!.hash, text)))) throw new Error(UNREADABLE);
     for (const run of runs as SavedRun[]) {
       if (run.replyHash === undefined) continue;
       delete run.reply;
       // One lost reply is no reason to keep agents off. The run says so.
-      try {
-        this.ready();
-        const reply = readFile(this.replyFile(run.id), UNREADABLE, null);
-        if (typeof reply === 'string' && digest(reply) === run.replyHash) run.reply = reply;
-      } catch { /* Shown without it. */ }
+      const reply = this.replyOf(run);
+      if (reply !== undefined) run.reply = reply;
     }
+    this.takeUpPassed(runs as SavedRun[]);
     return runs as SavedRun[];
+  }
+
+  /** Gives each run that began with a passed reply its task again, from the source, and only if that is still what was passed. */
+  private takeUpPassed(runs: SavedRun[]) {
+    const byId = new Map(runs.map(r => [r.id, r]));
+    let copied = false;
+    for (const run of runs) {
+      const { handoff } = run;
+      if (!handoff) continue;
+      const source = byId.get(handoff.run);
+      // An earlier build of this wrote no hash, and the passed reply itself as the task. That copy is taken out of the list.
+      if (handoff.hash === undefined) {
+        handoff.hash = handoff.own ? source?.replyHash : digest(run.task);
+        copied ||= !handoff.own;
+      }
+      if (!handoff.own) run.task = source?.reply && digest(source.reply) === handoff.hash ? source.reply : '';
+    }
+    if (copied) try { this.save(runs); } catch { /* The next save leaves it out too. */ }
   }
 
   /** Throws when it cannot be written: a run that leaves no trace must not start. */
@@ -97,7 +136,11 @@ export class AgentLog {
     if (fresh.size) { this.ready(); mkdirSync(this.replies, { recursive: true, mode: 0o700 }); }
     try {
       for (const run of fresh.keys()) saveFile(this.replyFile(run.id), run.reply);
-      saveFile(this.file, runs.map(r => r.reply ? { ...r, reply: undefined, replyHash: r.replyHash ?? fresh.get(r) } : r));
+      // A passed reply is only in the file of the run that gave it, never a second time here.
+      saveFile(this.file, runs.map(r => {
+        const kept = r.handoff && !r.handoff.own ? { ...r, task: '' } : r;
+        return r.reply ? { ...kept, reply: undefined, replyHash: r.replyHash ?? fresh.get(r) } : kept;
+      }));
     } catch (error) {
       for (const run of fresh.keys()) try { rmSync(this.replyFile(run.id), { force: true }); } catch { /* The first problem is the one to report. */ }
       throw error;

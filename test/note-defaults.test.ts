@@ -58,7 +58,8 @@ test('one setup call, both settings at once, private file only, persists through
   assert.equal(state.changes, 1);
   assert.equal(state.checks, 1);
   assert.deepEqual(readdirSync(dir), ['notes.json']);
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+  // Windows has no owner-only file modes.
+  if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
   const saved = raw();
   assert.deepEqual(Object.keys(JSON.parse(saved).ais), ['codex', 'claude']);
   for (const current of [rules, start()]) {

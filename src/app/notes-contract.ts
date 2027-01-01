@@ -28,6 +28,7 @@ export interface Notes extends Pick<Connector, 'mayRead' | 'find' | 'open' | 'op
   retryLoad(): Result<void>;
   saveAgain(shown?: readonly string[]): Result<void>;
   acknowledgeNone(): Result<void>;
+  keepExclusions(): Result<void>;
   /**
    * The three ways to end a question; nothing else does, and no change of the list. Each takes the question as it was on the screen. True once it is saved.
    * False if there is still something to answer, so the question has to be drawn again from `questions()`. An error says that it was not saved, and the question stays.
