@@ -45,6 +45,8 @@ export const SWITCH_MODEL = 'This model leaves it open which company gets the te
 export const switchLocked = (name: string) => `Crosscheck shares no memories with ${name} in this version.`;
 export const switchOff = (name: string) => `Memory is turned off for ${name}.`;
 export const switchOn = (name: string) => `${name} gets your approved memories when they match the question.`;
+/** With a switch or memory off: what the cut does not reach. */
+export const RESTATED = 'Only marked memory blocks are left out. Earlier answers are sent as written and may repeat facts from your memories in their own words.';
 /** What stands where an earlier memory block was cut out for an AI that may not get it. */
 export const SWITCH_CUT = '[An earlier memory was left out for this AI.]';
 /** Above this, the whole earlier text is cut: no slow scan of a huge paste. */

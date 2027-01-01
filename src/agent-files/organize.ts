@@ -17,8 +17,12 @@ export interface OrganizationHost {
    * Invoke committed synchronously after writing, still inside that same lock.
    * If the host can't guarantee this, don't supply a rename capability. */
   renameExclusive?(from: string, to: string, check: () => void, committed: () => void): Promise<void>;
-  process(path: string, compare: (current: string) => string, committed: () => void): Promise<void>;
+  /** A host that puts a new file in the note's place gives committed the identity of that file, made by itself. */
+  process(path: string, compare: (current: string) => string, committed: (made?: string) => void): Promise<void>;
 }
+
+/** Thrown by a host when it is sure that the note is as it was. Its words are for the user. */
+export class Untouched extends Error {}
 
 export type OrganizationAction =
   | { kind: 'move'; note: string; folder: string }
@@ -171,6 +175,18 @@ export class Organization {
     return view;
   }
 
+  /** A write that failed can still have moved the file's change time. The same file with the same words is still the one. */
+  private untouched(plan: Plan): Plan {
+    try {
+      const { source } = plan, image = this.guard.read(source.dir, source.name);
+      if (image && image.text === plan.view.before && fileOf(image.stamp) === fileOf(source.image.stamp)) return { ...plan, source: { ...source, image } };
+    } catch { /* then the next press says what is wrong */ }
+    return plan;
+  }
+
+  /** Whether this Undo can still be pressed. */
+  canUndo(receipt: OrganizationReceipt) { return this.receipts.has(receipt); }
+
   /** Only the exact object displayed locally, never a copy from a chat or disk. */
   async approve(view: OrganizationPreview): Promise<OrganizationReceipt> {
     const plan = this.current;
@@ -191,7 +207,12 @@ export class Organization {
     this.begin();
     this.receipts.delete(receipt);
     this.dismiss();
-    try { await this.commit(plan); } finally { this.end(); }
+    try { await this.commit(plan); }
+    catch (error) {
+      // Nothing was written, so the same Undo can be tried again.
+      if (!(error instanceof Error && error.message === uncertain)) this.receipts.set(receipt, this.untouched(plan));
+      throw error;
+    } finally { this.end(); }
   }
 
   private begin() {
@@ -218,11 +239,11 @@ export class Organization {
     verify();
     let stamp: string | null = null, started = false;
     const before = () => { check(!started, changed); verify(); started = true; };
-    const committed = () => {
+    const committed = (made?: string) => {
       this.active();
       check(started && !stamp && this.host.allowed(destination.path, 'edit') === true, uncertain);
       stamp = this.guard.noteStamp(destination.dir, destination.name);
-      check(stamp && fileOf(stamp) === fileOf(source.image.stamp), uncertain);
+      check(stamp && fileOf(stamp) === (made ?? fileOf(source.image.stamp)), uncertain);
     };
     let written: Note;
     try {
@@ -236,7 +257,8 @@ export class Organization {
       written = this.read(destination, 'edit', stamp);
       check(written.image.stamp === stamp && written.image.text === view.after &&
         (!move || !this.guard.exists(source.dir, source.name)), uncertain);
-    } catch {
+    } catch (error) {
+      if (error instanceof Untouched && !stamp) throw error;
       throw new Error(started ? uncertain : changed);
     }
     return {

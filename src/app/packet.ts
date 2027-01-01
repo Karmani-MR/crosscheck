@@ -106,7 +106,9 @@ function describe(page: Page) {
   let size = 0, memoriesCut = 0;
   for (const turn of usable.slice(-TURNS).reverse()) {
     // A memory block an earlier answer or question repeats is cut out before anything is shortened: forgotten and paused memories must not go again.
-    const question = cutMemories(turn.question), reply = cutMemories(turn.reply);
+    // Whether a question was in what was sent is read first: the cut can take that note away with the block, and the question would be back.
+    const omitted = turn.question.trimEnd().endsWith(LEFT_OUT);
+    const question = cutMemories(omitted ? LEFT_OUT : turn.question), reply = cutMemories(turn.reply);
     const pieces = describeTurn({ ...turn, question: question.text, reply: reply.text }), { length } = whole(pieces);
     if (recent.length && size + length > THREAD_LIMIT) break;
     recent.unshift(pieces);

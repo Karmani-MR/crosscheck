@@ -1,16 +1,18 @@
 // The Obsidian side of organizing notes: which notes may be changed, and the one write or rename.
 // Everything is local. No name, preview or result from here goes to an AI or a service.
-import { closeSync, constants, fsyncSync, ftruncateSync, linkSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseYaml, TextFileView, TFolder, type App, type FileSystemAdapter } from 'obsidian';
-import { check, Guard } from '../agent-files/guard';
+import { getLinkpath, parseYaml, TextFileView, TFolder, type App, type FileSystemAdapter } from 'obsidian';
+import { check, Guard, protectedKey, visibleFold } from '../agent-files/guard';
 import { Organization, type OrganizationHost, type OrganizationPreview, type OrganizationReceipt } from '../agent-files/organize';
 import { templateFolders } from '../agent-files/obsidian';
-import { sharedNotes } from './shared-notes';
+import { moveNote, replaceNote } from '../agent-files/safe-write';
+import { sharedFinder, sharedNotes } from './shared-notes';
 import type { OrganizeDone, Organizing, OrganizeProposal, Result, Settings } from './store';
 
 const NOT_READY = "Crosscheck can't check your exclusions yet, so it changes no note. Choose which notes AIs may use in Crosscheck's settings, then try again.";
 const FAILED = 'That did not work, and nothing more is done. Check the note before you try again.';
+const UNSURE = "Crosscheck can't check your exclusions right now, so nothing was changed. Look at Crosscheck's note settings, then try again.";
 /** Only Crosscheck's own sentences are shown: a disk error can hold a full path. */
 const why = (error: unknown) => error instanceof Error && !(error as { code?: unknown }).code && !/[\\/]/.test(error.message) ? error.message : FAILED;
 
@@ -20,13 +22,23 @@ export function organizing(app: App, settings: () => Settings): Organizing {
   /** Crosscheck's own folders and the settings and templates folders stay as they are. */
   const kept = () => [app.vault.configDir, ...templateFolders(app), settings().folder, settings().answers].filter(p => p.trim());
   const standing = (path: string) => sharedNotes(app)?.standing(path) ?? 'unreadable';
-  const inVault = (path: string) => !kept().some(folder => path === folder || path.startsWith(`${folder}/`));
+  // Compared as the disk may compare them: on many, capitals make no other folder.
+  const inVault = (path: string) => { const key = visibleFold(path); return !kept().map(protectedKey).some(folder => key === folder || key.startsWith(`${folder}/`)); };
+  /** The disk itself, right now: an excluded folder that was moved outside Obsidian counts as unknown until he has answered. */
+  const sure = () => {
+    try {
+      const notes = sharedNotes(app);
+      notes?.refresh();
+      return !!notes && notes.ensureQuestionsCurrent() && sharedFinder(app)?.safe() === true;
+    } catch { return false; }
+  };
   /** `folder` only says AIs may not read it, which changes nothing here. An exclusion or anything unknown is a no. */
-  const may = (path: string, access: 'edit' | 'destination' | 'link') => {
+  const listed = (path: string, access: 'edit' | 'destination' | 'link') => {
     if (!inVault(path)) return false;
     const now = standing(path.endsWith('.md') ? path : `${path}/x.md`);
     return now === 'yes' || now === 'folder' || (access !== 'link' && now === 'missing');
   };
+  const may = (path: string, access: 'edit' | 'destination' | 'link') => sure() && listed(path, access);
   const busy = (path: string) => {
     let open = app.workspace.activeEditor?.file?.path === path;
     app.workspace.iterateAllLeaves(leaf => {
@@ -44,34 +56,52 @@ export function organizing(app: App, settings: () => Settings): Organizing {
     parseYaml: text => parseYaml(text),
     // Check, write and report in one synchronous step, so nothing else in Obsidian runs in between.
     async process(path, compare, committed) {
-      const full = join(root(), path), next = compare(readFileSync(full, 'utf8'));
-      const file = openSync(full, constants.O_WRONLY | constants.O_NOFOLLOW);
-      try { ftruncateSync(file, 0); writeFileSync(file, next); fsyncSync(file); } finally { closeSync(file); }
-      committed();
+      const full = join(root(), path), current = readFileSync(full, 'utf8');
+      committed(replaceNote(full, current, compare(current), sure));
     },
     // A hard link refuses a name that is taken, which a plain rename would replace. Links in other notes are not rewritten.
     async renameExclusive(from, to, verify, committed) {
-      const old = join(root(), from), next = join(root(), to);
       verify();
-      linkSync(old, next);
-      try { unlinkSync(old); } catch (error) { unlinkSync(next); throw error; }
+      moveNote(join(root(), from), join(root(), to));
       committed();
     },
   };
-  const ready = () => { const now = standing('x.md'); return now === 'yes' || now === 'folder' || now === 'missing' || now === 'excluded'; };
+  const ready = () => { if (!sure()) return false; const now = standing('x.md'); return now === 'yes' || now === 'folder' || now === 'missing' || now === 'excluded'; };
+
+  const folderPart = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
+  const folderName = (path: string) => folderPart(path).slice(0, -1) || 'the top of the vault';
+  /** Links that would stop pointing at this note, from what Obsidian has read. Notes that are not listed here are only counted. */
+  function breaking(from: string, to: string) {
+    const name = (path: string) => path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+    // By name alone a link still finds a moved note, unless another note has that name too.
+    const byName = name(from) === name(to) && !app.vault.getMarkdownFiles().some(f => f.path !== from && name(f.path) === name(from));
+    const notes: { path: string; count: number }[] = [];
+    let total = 0, unlisted = 0;
+    for (const [source, targets] of Object.entries(app.metadataCache.resolvedLinks)) {
+      if (!targets[from] || source === from) continue;
+      const file = app.vault.getFileByPath(source), cache = file && app.metadataCache.getFileCache(file);
+      const links = [...cache?.links ?? [], ...cache?.embeds ?? [], ...cache?.frontmatterLinks ?? []]
+        .map(it => getLinkpath(it.link)).filter(link => app.metadataCache.getFirstLinkpathDest(link, source)?.path === from);
+      const count = !links.length ? targets[from] : links.filter(link => !byName || link.includes('/')).length;
+      if (!count) continue;
+      total += count;
+      if (listed(source, 'link')) notes.push({ path: source, count }); else unlisted += count;
+    }
+    return { total, unlisted, notes: notes.sort((a, b) => a.path.localeCompare(b.path)) };
+  }
 
   return {
     choices() {
       if (!ready()) return { ok: false, message: NOT_READY };
       try {
-        const notes = app.vault.getMarkdownFiles().map(f => f.path).filter(p => may(p, 'link')).sort((a, b) => a.localeCompare(b));
-        const folders = app.vault.getAllLoadedFiles().filter((f): f is TFolder => f instanceof TFolder && !f.isRoot()).map(f => f.path).filter(p => may(p, 'destination')).sort((a, b) => a.localeCompare(b));
+        const notes = app.vault.getMarkdownFiles().map(f => f.path).filter(p => listed(p, 'link')).sort((a, b) => a.localeCompare(b));
+        const folders = app.vault.getAllLoadedFiles().filter((f): f is TFolder => f instanceof TFolder && !f.isRoot()).map(f => f.path).filter(p => listed(p, 'destination')).sort((a, b) => a.localeCompare(b));
         return { ok: true, value: { notes, folders } };
       } catch (error) { return { ok: false, message: why(error) }; }
     },
     propose({ kind, note, value }): Result<OrganizeProposal> {
       try {
-        if (!ready()) return { ok: false, message: NOT_READY };
+        if (!ready()) return { ok: false, message: sharedNotes(app) ? UNSURE : NOT_READY };
         if (busy(note)) return { ok: false, message: 'That note is open. Close its tab first: Crosscheck does not change a note you may be typing in.' };
         const organization = new Organization(new Guard(root(), kept), host, kind === 'link' ? [note, value] : [note], kind === 'move' ? [value] : []);
         const { notes, folders } = organization.choices(), id = (path: string) => notes.find(n => n.path === path)!.id;
@@ -79,14 +109,20 @@ export function organizing(app: App, settings: () => Settings): Organizing {
           : kind === 'rename' ? { kind, note: id(note), name: /\.md$/i.test(value) ? value : `${value}.md` }
           : kind === 'tag' ? { kind, note: id(note), tag: value.replace(/^#/, '') }
           : { kind, note: id(note), target: id(value) });
+        const moves = view.from !== view.to;
+        const opens = moves && sharedNotes(app)?.readable(view.from) === false && sharedNotes(app)?.readable(view.to) === true;
         return { ok: true, value: {
           view,
+          ...moves && { links: breaking(view.from, view.to) },
+          ...moves && folderPart(view.from) !== folderPart(view.to) && { access: opens
+            ? `This changes what AIs may read. They may not read notes in ${folderName(view.from)}, but may read them in ${folderName(view.to)}: after this move, an AI you allowed to read notes can read this one.`
+            : 'What an AI or agent may read goes by folder, so this move can change which of them can read this note.' },
           dismiss: () => organization.dismiss(),
           async approve(shown: OrganizationPreview): Promise<Result<OrganizeDone>> {
             let receipt: OrganizationReceipt;
             try { receipt = await organization.approve(shown); } catch (error) { return { ok: false, message: why(error) }; }
-            return { ok: true, value: { view: receipt.change, async undo(): Promise<Result> {
-              try { await organization.undo(receipt); return { ok: true, value: undefined }; } catch (error) { return { ok: false, message: why(error) }; }
+            return { ok: true, value: { view: receipt.change, async undo(): Promise<Result & { again?: boolean }> {
+              try { await organization.undo(receipt); return { ok: true, value: undefined }; } catch (error) { return { ok: false, message: why(error), again: organization.canUndo(receipt) }; }
             } } };
           },
         } };

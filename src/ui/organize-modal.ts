@@ -3,7 +3,7 @@ import type { Organizing, OrganizeDone, OrganizeProposal } from '../app/store';
 import { button } from './dom';
 import { drawHidden } from './hidden';
 import { hiddenCharacters } from '../hidden';
-import { READING } from './reading';
+import { inView, READING } from './reading';
 
 type Kind = 'move' | 'rename' | 'tag' | 'link';
 const KINDS: [Kind, string, string][] = [
@@ -12,10 +12,18 @@ const KINDS: [Kind, string, string][] = [
 ];
 const DONE: Record<Kind, string> = { move: 'Moved', rename: 'Renamed', tag: 'Tag added to', link: 'Link added to' };
 
+/** What was done since Obsidian started, so that closing the window loses no Undo. */
+const history = new WeakMap<App, OrganizeDone[]>();
+const LINKS = 8;
+
+/** Exactly the characters that will be added, with every line break marked. */
+const marked = (text: string) => text.replace(/\r\n|\n/g, '⏎\n').replace(/\n$/, '');
+
 /** One change at a time: shown as it will be, approved by its own press, and undone by another. Nothing here goes to an AI. */
 export class OrganizeModal extends Modal {
   private proposal?: OrganizeProposal;
   private wake = 0;
+  private look?: () => void;
 
   constructor(app: App, private organizing: Organizing) { super(app); }
 
@@ -27,6 +35,7 @@ export class OrganizeModal extends Modal {
     const choices = this.organizing.choices();
     if (!choices.ok) { root.createDiv({ cls: 'crosscheck-error', text: choices.message, attr: { role: 'alert' } }); return; }
     const { notes, folders } = choices.value;
+    this.modalEl.addEventListener('scroll', () => this.look?.());
 
     const field = <K extends 'select' | 'input'>(parent: HTMLElement, label: string, tag: K, cc: string) => {
       const box = parent.createEl('label', { cls: 'crosscheck-field' });
@@ -53,7 +62,7 @@ export class OrganizeModal extends Modal {
     const done = root.createDiv({ attr: { 'data-cc': 'organize-done' } });
 
     /** Anything he changes takes the proposal away, even if he then changes it back. */
-    const drop = () => { this.proposal?.dismiss(); this.proposal = undefined; window.clearTimeout(this.wake); shown.empty(); error.empty(); };
+    const drop = () => { this.look = undefined; this.proposal?.dismiss(); this.proposal = undefined; window.clearTimeout(this.wake); shown.empty(); error.empty(); };
     const valueField = () => {
       rest.empty();
       const [id, , label] = KINDS.find(([id]) => id === kind.value)!;
@@ -77,7 +86,44 @@ export class OrganizeModal extends Modal {
       const made = this.organizing.propose({ kind: kind.value as Kind, note: note.value, value: value.value.trim() });
       if (!made.ok) { error.setText(made.message); return; }
       const proposal = this.proposal = made.value, { view } = proposal;
-      shown.createDiv({ cls: 'crosscheck-organize-paths', text: view.from === view.to ? `Note: ${view.from}` : `From: ${view.from}\nTo: ${view.to}` });
+      // What the approval is about stands right above its button. The whole note, which can be long, comes after it.
+      const change = shown.createDiv({ attr: { 'data-cc': 'organize-change' } });
+      const needed: HTMLElement[] = [change.createDiv({ cls: 'crosscheck-organize-paths', text: view.from === view.to ? `Note: ${view.from}` : `From: ${view.from}\nTo: ${view.to}` })];
+      if (view.before !== view.after) {
+        const added = view.after.slice(view.before.length);
+        needed.push(change.createDiv({ cls: 'crosscheck-faint', text: 'Exactly this is added at the end of the note. ⏎ marks a line break.' }));
+        needed.push(change.createEl('pre', { cls: 'crosscheck-verbatim crosscheck-organize-added', text: marked(added), attr: { 'data-cc': 'organize-added', tabindex: '0', 'aria-label': 'Text that will be added' } }));
+        if (hiddenCharacters(added).length) drawHidden(change.createDiv({ cls: 'crosscheck-hidden-list' }), added);
+      }
+      if (proposal.links?.total) {
+        const { total, unlisted, notes } = proposal.links, rest = notes.length - LINKS;
+        needed.push(change.createDiv({ cls: 'crosscheck-error', attr: { 'data-cc': 'organize-links' }, text: [
+          `${total === 1 ? '1 link' : `${total} links`} to this note will break, because Crosscheck does not rewrite links:`,
+          ...notes.slice(0, LINKS).map(n => `${n.path} (${n.count})`),
+          ...rest > 0 ? [`and ${rest} more notes`] : [],
+          ...unlisted ? [`${unlisted} in notes that are not listed here (excluded, templates or Crosscheck's own)`] : [],
+          'Undo makes them work again.',
+        ].join('\n') }));
+      } else if (view.warning) needed.push(change.createDiv({ cls: 'crosscheck-faint', text: 'Obsidian knows of no link that this breaks. Crosscheck does not rewrite links.' }));
+      if (proposal.access) needed.push(change.createDiv({ cls: 'crosscheck-faint', text: proposal.access, attr: { 'data-cc': 'organize-access' } }));
+      const why = change.createDiv({ cls: 'crosscheck-faint', attr: { role: 'status' } });
+      let read = false;
+      const approve = button(change, { text: 'Approve this change', cls: 'crosscheck-main', once: true, run: async () => {
+        if (this.proposal !== proposal || !inView(this.modalEl, needed)) { this.look?.(); return; }
+        this.proposal = undefined;
+        this.look = undefined;
+        // It stays where it was: a second click must land on nothing, not on whatever moves up.
+        approve.disabled = true;
+        const result = await proposal.approve(view);
+        approve.lastChild!.textContent = result.ok ? 'Approved' : 'Not done';
+        if (!result.ok) { error.setText(result.message); return; }
+        history.set(this.app, [...history.get(this.app) ?? [], result.value]);
+        this.record(done, result.value);
+        note.focus();
+      } });
+      approve.dataset.cc = 'organize-approve';
+      // A second press aimed at "Show the change" must not land on this.
+      approve.disabled = true;
       const text = (label: string, words: string) => {
         shown.createDiv({ cls: 'crosscheck-faint', text: label });
         shown.createEl('pre', { cls: 'crosscheck-verbatim', text: words, attr: { tabindex: '0', 'aria-label': label } });
@@ -85,37 +131,33 @@ export class OrganizeModal extends Modal {
       };
       if (view.before === view.after) text('The note’s text stays as it is', view.before);
       else { text('Before', view.before); text('After', view.after); }
-      if (view.warning) shown.createDiv({ cls: 'crosscheck-faint', text: view.warning });
-      const approve = button(shown, { text: 'Approve this change', cls: 'crosscheck-main', once: true, run: async () => {
-        if (this.proposal !== proposal) return;
-        this.proposal = undefined;
-        // It stays where it was: a second click must land on nothing, not on whatever moves up.
-        approve.disabled = true;
-        const result = await proposal.approve(view);
-        approve.lastChild!.textContent = result.ok ? 'Approved' : 'Not done';
-        if (!result.ok) { error.setText(result.message); return; }
-        this.record(done, result.value);
-        note.focus();
-      } });
-      approve.dataset.cc = 'organize-approve';
-      // A second press aimed at "Show the change" must not land on this.
-      approve.disabled = true;
-      this.wake = window.setTimeout(() => { approve.disabled = false; }, READING);
+      this.look = () => {
+        const seen = inView(this.modalEl, needed);
+        approve.disabled = !read || !seen;
+        why.setText(seen ? '' : 'Scroll until everything above this button is in view. Then you can approve.');
+      };
+      change.scrollIntoView({ block: 'nearest' });
+      this.wake = window.setTimeout(() => { read = true; this.look?.(); }, READING);
     };
+    for (const done_ of history.get(this.app) ?? []) this.record(done, done_);
   }
 
   private record(parent: HTMLElement, done: OrganizeDone) {
     const { view } = done, row = parent.createDiv({ cls: 'crosscheck-organize-row' });
     const words = row.createSpan({ text: `${DONE[view.kind]} ${view.from}${view.from === view.to ? '' : ` → ${view.to}`}`, attr: { role: 'status' } });
     const undo = button(row, { text: 'Undo', once: true, run: async () => {
-      undo.remove();
+      undo.disabled = true;
       const result = await done.undo();
       words.setText(result.ok ? `Undone: ${view.to} is as it was before.` : result.message);
+      // Nothing was written, so the button stays. After a moment, so that a second click lands on nothing.
+      if (!result.ok && result.again) { window.setTimeout(() => { undo.disabled = false; }, READING); return; }
+      undo.remove();
+      history.set(this.app, (history.get(this.app) ?? []).filter(it => it !== done));
     } });
     undo.dataset.cc = 'organize-undo';
     undo.disabled = true;
     window.setTimeout(() => { undo.disabled = false; }, READING + 200);
   }
 
-  onClose() { window.clearTimeout(this.wake); this.proposal?.dismiss(); this.proposal = undefined; this.contentEl.empty(); }
+  onClose() { this.look = undefined; window.clearTimeout(this.wake); this.proposal?.dismiss(); this.proposal = undefined; this.contentEl.empty(); }
 }

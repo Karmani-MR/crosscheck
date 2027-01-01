@@ -19,7 +19,7 @@ import { openSettings } from './note-modals';
 import { untouched } from '../page/title';
 import { contextNotice } from './context-notice';
 import { READING } from './reading';
-import { leftOut } from '../memory/wire';
+import { leftOut, RESTATED, switchOn } from '../memory/wire';
 
 /** `notes`: where they stand in `from`. `kept`: every note whose text is in it, and without it nobody knows. */
 interface Edit { text: string; from: string; notes?: readonly NoteAt[]; kept?: Kept[]; /** The memory block in `from`, '' for none. */ memory?: string }
@@ -744,7 +744,11 @@ export class Composer extends Component {
   private drawMemoryLine() {
     const { shown, packet } = this, last = this.view?.page?.turns.filter(t => t.state !== 'pasted').at(-1);
     const moved = !!shown && (this.switched || (!!last && last.by !== shown.name));
-    const words = !shown ? '' : [moved ? this.host.store.memoryNote?.(shown.id, this.modelOf(shown.id)) : '', packet?.memoriesCut ? leftOut(packet.memoriesCut, shown.name) : ''].filter(Boolean).join(' ');
+    const note = shown ? this.host.store.memoryNote?.(shown.id, this.modelOf(shown.id)) ?? '' : '';
+    // Earlier answers go as they are written. Only marked blocks can be found in them, not a fact said again in other words.
+    const without = !!note && note !== switchOn(shown!.name), earlier = !!packet?.parts.some(part => /^last (\d+ )?turns?$/.test(part.label));
+    const words = !shown ? '' : [moved || (without && earlier) ? note : '', packet?.memoriesCut ? leftOut(packet.memoriesCut, shown.name) : '',
+      earlier && note && (moved || without || packet?.memoriesCut) ? RESTATED : ''].filter(Boolean).join(' ');
     this.memoryLine.toggle(!!words);
     fill(this.memoryLine, words, () => { this.memoryLine.setText(words); });
   }

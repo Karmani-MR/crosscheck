@@ -430,6 +430,9 @@ export class NotesConnector implements Connector {
     return said?.replace('nothing was sent', 'nothing was saved');
   }
 
+  /** Whether a note at this place would be inside what he chose for notes, also if none is there yet. */
+  readable(path: string): boolean { return this.guarded(() => !this.closed() && !this.gate!.excluded(path) && this.gate!.allows(path), false); }
+
   standing(path: string): 'yes' | Refusal { return this.guarded(() => this.closed() ?? this.path(path) ?? 'yes', 'unreadable'); }
 
   private async show(path: string, folders?: string[], who?: Who) {

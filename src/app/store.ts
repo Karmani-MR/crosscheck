@@ -95,10 +95,15 @@ export interface Organizing {
 export interface OrganizeProposal {
   /** Show exactly this. Only this very object can be approved. */
   view: OrganizationPreview;
+  /** For a move or rename: the links that will break. `unlisted` are in notes that may not be named here. */
+  links?: { total: number; unlisted: number; notes: { path: string; count: number }[] };
+  /** For a move to another folder: what that means for who may read the note. */
+  access?: string;
   approve(view: OrganizationPreview): Promise<Result<OrganizeDone>>;
   dismiss(): void;
 }
-export interface OrganizeDone { view: OrganizationPreview; undo(): Promise<Result> }
+/** `again`: nothing was written by the Undo that failed, so it can be pressed again. */
+export interface OrganizeDone { view: OrganizationPreview; undo(): Promise<Result & { again?: boolean }> }
 
 export interface Snapshot {
   /** False until the pages have been listed. Each provider has its own "checking" state. */

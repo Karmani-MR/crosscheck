@@ -1,7 +1,7 @@
 import { Modal, type App } from 'obsidian';
 import { SEARCH_TOOLS, type SearchPreview, type WebSearchMcp } from '../web-search';
 import { button } from './dom';
-import { READING } from './reading';
+import { inView, READING } from './reading';
 
 /** The service he typed last, until Obsidian closes. Never saved, and never on by itself. */
 let last = { endpoint: '', tool: SEARCH_TOOLS[0] as string };
@@ -10,6 +10,7 @@ let last = { endpoint: '', tool: SEARCH_TOOLS[0] as string };
 export class WebSearchModal extends Modal {
   private wake = 0;
   private run = 0;
+  private look?: () => void;
 
   constructor(app: App, private search: WebSearchMcp) { super(app); }
 
@@ -17,6 +18,7 @@ export class WebSearchModal extends Modal {
     this.setTitle('Search the web');
     this.modalEl.addClass('crosscheck-modal', 'crosscheck-web-search');
     const root = this.contentEl;
+    this.modalEl.addEventListener('scroll', () => this.look?.());
     root.createDiv({ cls: 'crosscheck-faint', text: 'Off until you turn it on here. Nothing from your chats or notes is added. Only use a search service you trust.' });
     const field = <K extends 'select' | 'input'>(label: string, tag: K, cc: string, type = 'text') => {
       const box = root.createEl('label', { cls: 'crosscheck-field' });
@@ -38,7 +40,7 @@ export class WebSearchModal extends Modal {
     const shown = root.createDiv({ attr: { 'data-cc': 'web-preview' } });
     const results = root.createDiv({ attr: { 'data-cc': 'web-results', role: 'region', 'aria-label': 'Search results' } });
 
-    const drop = () => { this.run++; this.search.abort(); window.clearTimeout(this.wake); shown.empty(); error.empty(); results.empty(); };
+    const drop = () => { this.look = undefined; this.run++; this.search.abort(); window.clearTimeout(this.wake); shown.empty(); error.empty(); results.empty(); };
     const service = () => { drop(); this.search.revoke(); };
     for (const el of [endpoint, tool, on]) el.addEventListener('input', service);
     for (const el of [endpoint, tool, on]) el.addEventListener('change', service);
@@ -54,8 +56,16 @@ export class WebSearchModal extends Modal {
         view = this.search.preview(query.value);
       } catch (problem) { error.setText(problem instanceof Error ? problem.message : 'That search cannot be sent.'); return; }
       last = { endpoint: endpoint.value.trim(), tool: tool.value };
-      shown.createEl('pre', { cls: 'crosscheck-verbatim', text: view.text, attr: { 'data-cc': 'web-text', tabindex: '0', 'aria-label': 'Exactly what will be sent' } });
+      // The query and who gets it stand whole, never in a box that scrolls, and have to be in view before Send. The rest of the request repeats them.
+      const all = shown.createDiv({ attr: { 'data-cc': 'web-text' } }), at = view.text.indexOf('\nHTTPS POST bodies');
+      const words = all.createEl('pre', { cls: 'crosscheck-verbatim crosscheck-web-text', text: at < 0 ? view.text : view.text.slice(0, at), attr: { tabindex: '0', 'aria-label': 'What will be sent, and to whom' } });
+      if (at >= 0) all.createEl('pre', { cls: 'crosscheck-verbatim', text: view.text.slice(at + 1), attr: { tabindex: '0', 'aria-label': 'The exact requests' } });
+      const hint = shown.createDiv({ cls: 'crosscheck-faint', attr: { role: 'status' } });
+      let read = false;
       const send = button(shown, { text: 'Send this search', cls: 'crosscheck-main', once: true, run: async () => {
+        if (!inView(this.modalEl, [words])) { this.look?.(); return; }
+        this.look = undefined;
+        hint.empty();
         const run = ++this.run;
         send.disabled = true;
         const waiting = shown.createDiv({ cls: 'crosscheck-faint', text: 'Searching…', attr: { role: 'status' } });
@@ -72,9 +82,15 @@ export class WebSearchModal extends Modal {
       } });
       send.dataset.cc = 'web-send';
       send.disabled = true;
-      this.wake = window.setTimeout(() => { send.disabled = false; }, READING);
+      this.look = () => {
+        const seen = inView(this.modalEl, [words]);
+        send.disabled = !read || !seen;
+        hint.setText(seen ? '' : 'Scroll until all of the text above is in view, or make the window taller. Then you can send.');
+      };
+      shown.scrollIntoView({ block: 'nearest' });
+      this.wake = window.setTimeout(() => { read = true; this.look?.(); }, READING);
     };
   }
 
-  onClose() { this.run++; window.clearTimeout(this.wake); this.search.revoke(); this.contentEl.empty(); }
+  onClose() { this.look = undefined; this.run++; window.clearTimeout(this.wake); this.search.revoke(); this.contentEl.empty(); }
 }

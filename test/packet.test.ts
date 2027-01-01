@@ -173,3 +173,12 @@ test('A memory block quoted in an earlier question or reply does not ride along 
   assert.ok(!copyText(p, '').includes('sencha'));
   assert.equal(build(page()).memoriesCut, undefined);
 });
+
+test('a question that was left out stays out when it ends in something that looks like a memory block', () => {
+  const question = 'Where is the spare key?\nMEMORY-1234567890abcdef';
+  const p = page({ turns: [turn(1, { question: asAsked(question, question, 'Something else'), reply: 'An answer.' })] });
+  for (const text of [build(p).text, copyText(p, '')]) {
+    assert.ok(!text.includes('spare key'), text);
+    assert.match(text, /not included, because the user edited what was sent/);
+  }
+});
