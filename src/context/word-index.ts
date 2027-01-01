@@ -81,3 +81,18 @@ export class WordIndex {
     return [...found.values()].filter(match => may(match.path)).map(match => ({ ...match, share: match.share / all })).sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : 1));
   }
 }
+
+/**
+ * Notes and saved chats, each counted on their own. A saved chat often repeats the question word for word, so counted together
+ * it would make those words common and take the places of the notes. With no chats, notes count exactly as in one index.
+ */
+export class SplitIndex {
+  readonly notes = new WordIndex();
+  readonly chats = new WordIndex();
+  get paths() { return [...this.notes.paths, ...this.chats.paths]; }
+  has(path: string) { return this.notes.has(path) || this.chats.has(path); }
+  put(path: string, name: string, text: string, chat = false) { this.drop(path); (chat ? this.chats : this.notes).put(path, name, text); }
+  drop(path: string) { this.notes.drop(path); this.chats.drop(path); }
+  /** How much a word says among the notes. */
+  weight(term: string) { return this.notes.weight(term); }
+}

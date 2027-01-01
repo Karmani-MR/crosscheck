@@ -212,8 +212,9 @@ test('follows changes, and gives back what a note says now', async () => {
   assert.deepEqual(await paths(finder, 'maple'), []);
   finder.close();
   assert.equal((await finder.find(asking('otter'))).state, 'off');
-  const { index } = finder as unknown as { index: { size: number; terms: Map<string, unknown> } };
-  assert.deepEqual([index.size, index.terms.size], [0, 0]);
+  // Notes and saved chats are indexed apart, and neither keeps anything.
+  const { index } = finder as unknown as { index: Record<'notes' | 'chats', { size: number; terms: Map<string, unknown> }> };
+  for (const half of [index.notes, index.chats]) assert.deepEqual([half.size, half.terms.size], [0, 0]);
 });
 
 test('a choice that changes while notes are being read wins', async () => {
