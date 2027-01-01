@@ -560,6 +560,10 @@ try {
   tool({ gate, operations: [{ kind: 'append', file: 'Fleet.md', text: '- Never.' }] });
   await place(`task:${agent.id}`);
   await wait(400);
+  // The task that worked before is gone from the box.
+  assert.equal(await pane('[data-field="task"]').inputValue(), '');
+  await pane('[data-field="task"]').fill('Add one more boat.');
+  await wait(900);
   const count = asked().length;
   await launch();
   await until('it started', () => asked().length === count + 1);
