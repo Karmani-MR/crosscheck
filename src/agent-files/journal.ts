@@ -10,7 +10,7 @@ import type { Receipt } from './contract';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const LIMIT = 32 * 1024 * 1024;
 const lost = 'The private run history is missing or damaged. Undo is not available for this run.';
-const full = 'The private run history is full. Keep or clear old history before running another agent.';
+const full = 'The private run history is full. Keep or clear old history before running another teammate.';
 
 // The caller supplies a dedicated device-local location, not a vault setting.
 // Exports, synced notes and fabricated receipts never authorize restoration.

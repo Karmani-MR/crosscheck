@@ -174,8 +174,8 @@ try {
   step('make an agent, by keyboard');
   await pane('[data-action="new-agent"]').focus();
   await keys.press('Enter');
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'wish');
-  // The conversation comes first. Without it, the form is filled in as before.
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.field), 'name');
+  // Name comes first. The drafting help is closed until it is asked for.
   await pane('[data-field="name"]').focus();
   await keys.type('Editor');
   await keys.press('Tab');
@@ -560,6 +560,10 @@ try {
   tool({ gate, operations: [{ kind: 'append', file: 'Fleet.md', text: '- Never.' }] });
   await place(`task:${agent.id}`);
   await wait(400);
+  // The task that worked before is gone from the box.
+  assert.equal(await pane('[data-field="task"]').inputValue(), '');
+  await pane('[data-field="task"]').fill('Add one more boat.');
+  await wait(900);
   const count = asked().length;
   await launch();
   await until('it started', () => asked().length === count + 1);
@@ -575,7 +579,7 @@ try {
   assert.equal(asked().length, count + 1);
   await shot('cut-off');
   await overview();
-  assert.match(await page.locator('.crosscheck-desk-list').innerText(), /Keep the harbor notes up to date[\s\S]*Reader/, 'the agents are as they were left');
+  assert.match(await page.locator('.crosscheck-desk-list').innerText(), /Keep the harbor notes up to date[\s\S]*Reader/, 'the teammates are as they were left');
 
   step('Save uses only this tab’s form, including its model, folders and access');
   const otherTab = () => page.evaluate(async () => {
@@ -592,7 +596,7 @@ try {
     window.app.workspace.setActiveLeaf(window.firstAgentTab, { focus: true });
   });
   const openAgent = id => place('task:' + id);
-  const instructions = () => pane('.crosscheck-agent-form textarea');
+  const instructions = () => pane('.crosscheck-agent-form [data-field="instructions"]');
   const level = folder => pane(`[data-folder="${folder}"] select`);
   const savedReader = async () => (await engine('get')).agents.find(a => a.id === reader.id);
   const beforeTabs = await savedReader();
@@ -709,7 +713,7 @@ try {
   assert.ok((await engine('saveAgent', { ...beforeTabs, enabled: false }, reader.id)).ok);
   await press('save-anyway');
   assert.equal((await savedReader()).enabled, false);
-  assert.match(await conflict(), /turn the agent on/);
+  assert.match(await conflict(), /turn the teammate on/);
   await press('save-anyway');
   assert.deepEqual((await savedReader()).folders, full.folders);
   assert.equal((await savedReader()).instructions, 'Do not lose this wording.');
@@ -728,7 +732,7 @@ try {
   assert.equal(await stale().count(), 1);
   await press('save');
   assert.equal((await savedReader()).enabled, false);
-  assert.match(await conflict(), /turn the agent on/);
+  assert.match(await conflict(), /turn the teammate on/);
   await press('cancel');
 
   step('a model-only save warns the other tab, where listed and typed choices still work');

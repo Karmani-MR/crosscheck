@@ -31,7 +31,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
   constructor(leaf: WorkspaceLeaf, readonly agents: Agents, readonly drafts: AgentDrafts, readonly models: Desk['models'], private chats: () => void, readonly help?: Desk['help']) { super(leaf); }
   getViewType() { return AGENTS_VIEW; }
   getIcon() { return AGENTS_ICON; }
-  getDisplayText() { return 'Agents'; }
+  getDisplayText() { return 'Teammates'; }
 
   async onOpen() {
     const root = this.contentEl;
@@ -44,7 +44,7 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     this.overview = this.addChild(new Overview(this, this.chats));
     sheet.append(this.overview.el);
     this.main = sheet.createDiv({ cls: 'crosscheck-desk-main' });
-    this.back = button(this.main, { text: 'Agents', icon: 'chevron-left', action: 'back', cls: 'crosscheck-quiet crosscheck-desk-back', run: () => this.go() });
+    this.back = button(this.main, { text: 'Teammates', icon: 'chevron-left', action: 'back', cls: 'crosscheck-quiet crosscheck-desk-back', run: () => this.go() });
     this.status = root.createDiv({ cls: 'crosscheck-live', attr: { 'aria-live': 'polite' } });
     this.register(this.agents.subscribe(() => this.draw()));
     const { help } = this;
@@ -105,8 +105,8 @@ export class CrosscheckAgentsView extends ItemView implements Desk {
     fill(this.offScreen, !view.on && view.problem, () => {
       if (view.on) return;
       const box = this.offScreen.createDiv({ cls: 'crosscheck-start-box' });
-      box.createEl('h2', { text: 'Agents are a pilot, and turned off' });
-      box.createDiv({ text: 'Turn them on in the settings of Crosscheck, under "Agents (pilot)". Use a separate vault that is not synced.' });
+      box.createEl('h2', { text: 'Teammates are a pilot, and turned off' });
+      box.createDiv({ text: 'Turn them on in the settings of Crosscheck, under "Teammates (pilot)". Use a separate vault that is not synced.' });
       if (view.problem) box.createDiv({ cls: 'crosscheck-error', text: view.problem });
     });
     if (!view.on) { this.overview.pause(); return; }

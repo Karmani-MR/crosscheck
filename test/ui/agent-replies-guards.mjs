@@ -151,7 +151,8 @@ try {
     id: cutId, agentId: agent.value, revision: savedRuns[0].revision,
     agent: 'Planner', task: 'Cut off task.', model: '', started: Date.now(),
     stage: 'interrupted', message: 'Interrupted before finishing.',
-    replyHash: sha(cutReply), from: [], notes: [],
+    // No memory went with it. A run with no list at all is from an earlier version and goes to nobody.
+    replyHash: sha(cutReply), from: [], notes: [], memory: [],
   });
   writeFileSync(runsJsonPath, JSON.stringify(savedRuns, null, 2));
   await page.evaluate(id => window.app.plugins.plugins[id].store.agents.start(), manifest.id);

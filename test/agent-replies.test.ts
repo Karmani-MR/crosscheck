@@ -93,7 +93,7 @@ test('Characters nobody can see are taken out of a reply, and an empty one is no
   assert.equal(run.reply, 'One two\nthree é 👩‍🚀 \u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}');
   assert.deepEqual(hiddenCharacters(run.reply), []);
   const { run: empty } = await again(s, id, () => says(' \u2066 \n'));
-  assert.deepEqual([empty.reply, empty.message], ['', "The agent proposed no change. The agent didn't say whether it finished everything."]);
+  assert.deepEqual([empty.reply, empty.message], ['', "The teammate proposed no change. The teammate didn't say whether it finished everything."]);
 });
 
 test('Taking out one character that does not show never leaves two others that then count', async t => {
@@ -164,7 +164,7 @@ test('A part of the task the agent left out: its own words stand beside what was
   assert.deepEqual([s.last().state, s.last().message, s.last().reply], ['done', 'Changed 1 note. Created 1 note.', left]);
   // The same answer without a word. Nothing guesses which part is missing.
   const silent = setup(t, p => says('', ...two(p))), { run } = await silent.go();
-  const said = "Changed 1 note. Created 1 note. The agent didn't say whether it finished everything.";
+  const said = "Changed 1 note. Created 1 note. The teammate didn't say whether it finished everything.";
   assert.deepEqual([run.state, run.message, run.reply], ['done', said, '']);
   silent.close();
   const again = silent.reopen();
@@ -385,8 +385,8 @@ test('What does not show in an earlier message is counted for that message, with
 
 test('Only runs of the same agent can be included', async t => {
   const s = setup(t, () => says('Hello.')), { id, runId } = await s.go(), other = value(s.agents.saveAgent({ ...s.draft, name: 'Other' }));
-  refused(s.agents.prepare({ agent: other, task: 'x', notes: [monday], earlier: [runId] }), /only earlier messages of this agent/);
-  refused(s.agents.prepare({ agent: id, task: 'x', notes: [monday], earlier: ['made-up'] }), /only earlier messages of this agent/);
+  refused(s.agents.prepare({ agent: other, task: 'x', notes: [monday], earlier: [runId] }), /only earlier messages of this teammate/);
+  refused(s.agents.prepare({ agent: id, task: 'x', notes: [monday], earlier: ['made-up'] }), /only earlier messages of this teammate/);
 });
 
 test('Together they have a limit: the newest go first, and what stays out is said on screen and in the text', async t => {
@@ -644,7 +644,7 @@ test('Runs from before replies open as they are, and are never included: nobody 
   const s = setup(t, both), { id, runId } = await s.go();
   s.close();
   // As 0.3.0 wrote it.
-  const old = saved(s).map(({ reply: _, replyHash: __, from: ___, notes: ____, sent: _____, took: ______, quoted: _______, ...run }: Record<string, unknown>) => run);
+  const old = saved(s).map(({ reply: _, replyHash: __, from: ___, notes: ____, sent: _____, took: ______, quoted: _______, memory: ________, ...run }: Record<string, unknown>) => run);
   assert.deepEqual(Object.keys(old[0]).sort(), ['agent', 'agentId', 'id', 'message', 'model', 'revision', 'stage', 'started', 'task']);
   writeFileSync(runsFile(s), JSON.stringify(old));
   const next = s.reopen();

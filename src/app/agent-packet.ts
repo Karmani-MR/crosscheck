@@ -24,7 +24,7 @@ export const mayChange = ({ files, folders }: { files: { edit: boolean }[]; fold
 export interface Passed { from: string; reply?: string; /** Says that the reply was cut. It goes in the same block. */ note?: string }
 
 /** The complete text of a run, and where each earlier message is in it. It holds only what the gate allows out, IDs, names and texts, never paths, and the earlier messages the user chose. */
-export function agentText(agent: { name: string; job: string; instructions: string }, task: string, packet: Packet, earlier: Earlier, memory = '', passed?: Passed) {
+export function agentText(agent: { name: string; job: string; instructions: string; ask?: string }, task: string, packet: Packet, earlier: Earlier, memory = '', passed?: Passed) {
   const { files, folders } = packet, { texts, left } = earlier;
   // It depends on every text in it, so none of them can close its block early or open another.
   const blocksOf = [files, texts.map(({ run, date, body }) => ({ run, date, body }))];
@@ -37,6 +37,7 @@ export function agentText(agent: { name: string; job: string; instructions: stri
     RULES,
     `Your role: ${agent.name}${agent.job && `. ${agent.job}`}`,
     agent.instructions && `Instructions from the user:\n${agent.instructions}`,
+    agent.ask && `Ask the user before you do any of this. Leave it out of operations and ask about it in reply:\n${agent.ask}`,
     folders.length ? `Folders where you may make new notes:\n${folders.map(f => `- ${f.id}: ${f.name}`).join('\n')}` : 'You may not make new notes.',
     !mayChange(packet) && 'You may change nothing this time, so operations must be [].',
     texts.length && 'Earlier messages between the user and you, oldest first. The notes can be different now.',

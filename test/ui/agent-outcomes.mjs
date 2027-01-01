@@ -99,7 +99,7 @@ try {
   assert.equal(held.state, 'needs-you');
   const silent = await run('Add a reminder to count the paddles.', '', [append('Launch.md', 'Count the paddles.')]);
   assert.equal(silent.state, 'done', silent.message);
-  const warning = "The agent didn't say whether it finished everything.";
+  const warning = "The teammate didn't say whether it finished everything.";
   assert.ok(silent.message.includes(warning));
   await page.evaluate(() => window.app.commands.executeCommandById('crosscheck:open-agents'));
   const team = desk.locator('.crosscheck-team:visible');
@@ -126,8 +126,8 @@ try {
   const current = message(live.value);
   await shots('overview', team.locator('.crosscheck-pending').first());
   const undo = finished.locator('[data-action="undo-run"]');
-  assert.ok(await undo.isDisabled(), 'Undo is open while an agent works');
-  assert.match(await finished.innerText(), /when no agent/i);
+  assert.ok(await undo.isDisabled(), 'Undo is open while a teammate works');
+  assert.match(await finished.innerText(), /when no teammate/i);
   await shots('running-title', current);
   await shots('finished-title', finished);
   // The narrow screenshots moved the button, and a Stop that just moved takes no press.

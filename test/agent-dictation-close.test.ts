@@ -60,7 +60,7 @@ function page() {
     answer = text => done({ text });
   }) };
   const voice = new Voice(engine), drafts = { tasks: new Map(), forms: new Map(), wishes: new Map() };
-  const agents = { get: () => ({ on: true, problem: '', historyProblems: [], adds: '', where: '', seconds: 60, agents: [], runs: [], handoffs: [] }), subscribe: () => () => {}, folders: () => [], notes: () => [] };
+  const agents = { get: () => ({ on: true, problem: '', historyProblems: [], ais: [{ id: 'codex', name: 'Codex', adds: '', where: '' }], seconds: 60, agents: [], runs: [], handoffs: [] }), subscribe: () => () => {}, folders: () => [], notes: () => [] };
   const help = { voice, store: { get: () => ({ providers: [], settings: { provider: 'codex' } }), subscribe: () => () => {}, checkProvider: async () => {}, models: async () => [] },
     drafter: { noDrafts: () => '', prepare: () => ({ ok: false, message: 'No AI here.' }), write: async () => ({ ok: false, message: 'No AI here.' }) } };
   const app = { workspace: { on() {}, iterateAllLeaves() {}, getActiveViewOfType: () => null, getActiveFile: () => null }, vault: { on() {} } };
@@ -74,7 +74,7 @@ function page() {
     opened.push(() => view.unload());
     view.go({ kind: 'new', id: '' });
     const found = (selector: string) => view.containerEl.querySelector(selector) as HTMLElement & { value: string };
-    assert.ok(found('.crosscheck-agent-form'), 'this is the New Agent form');
+    assert.ok(found('.crosscheck-agent-form'), 'this is the New Teammate form');
     return {
       press: () => found('[data-cc="mic"]').click(),
       words: () => found('[data-field="wish"]').value,

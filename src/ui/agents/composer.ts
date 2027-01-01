@@ -22,7 +22,7 @@ function mention(text: string, agents: AgentView[]) {
 export class Composer extends Component {
   readonly el = createDiv({ cls: 'crosscheck-composer-box' });
   private to = this.el.createDiv({ cls: 'crosscheck-chips', attr: { role: 'group', 'aria-label': 'Send to' } });
-  private suggest = this.el.createDiv({ cls: 'crosscheck-suggest', attr: { role: 'group', 'aria-label': 'Agents' } });
+  private suggest = this.el.createDiv({ cls: 'crosscheck-suggest', attr: { role: 'group', 'aria-label': 'Teammates' } });
   private box = this.el.createDiv();
   private panes = new Map<string, TaskPane>();
   private current = '';

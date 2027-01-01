@@ -34,7 +34,7 @@ export class CrosscheckListView extends ItemView {
     button(bar, { text: 'New chat', icon: 'plus', run: event => { void this.actions.newChat(event.currentTarget as HTMLElement); } });
     const { agents } = this;
     if (agents) {
-      const open = button(bar, { text: 'Agents', icon: AGENTS_ICON, action: 'agents', run: () => { void this.actions.openAgents(); } });
+      const open = button(bar, { text: 'Teammates', icon: AGENTS_ICON, action: 'agents', run: () => { void this.actions.openAgents(); } });
       const draw = () => open.toggle(agents.get().on);
       this.register(agents.subscribe(draw));
       draw();

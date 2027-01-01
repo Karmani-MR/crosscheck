@@ -87,12 +87,12 @@ export class Freshness {
     for (const [path, print] of said) {
       const look = sent.has(path) ? this.look : this.own, now = look(path);
       state.push(other(look, path, print));
-      if (!now.identity) add(`${safePath(path)}${sent.has(path) ? '' : ', which this run wrote,'} was moved or deleted since, or the agent can no longer read it.`, 'words from it');
+      if (!now.identity) add(`${safePath(path)}${sent.has(path) ? '' : ', which this run wrote,'} was moved or deleted since, or the teammate can no longer read it.`, 'words from it');
       // The file and every open editor have to hold what it said. One that is behind says nothing about the others.
       for (const text of now.prints) {
         if (!this.leads(path, print, text, run)) add(text === EMPTY ? `${safePath(path)} is empty now.` : `${safePath(path)} was changed since.`);
         // Every text on the way is in the record, so both of these are.
-        else if (print !== text && losesLines(this.texts.get(print)!, this.texts.get(text)!)) add(`The agent removed or replaced lines in ${safePath(path)}.`, 'them');
+        else if (print !== text && losesLines(this.texts.get(print)!, this.texts.get(text)!)) add(`The teammate removed or replaced lines in ${safePath(path)}.`, 'them');
       }
     }
     for (const id of [...run.took ?? [], ...run.handoff ? [run.handoff.run] : []]) {

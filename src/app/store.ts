@@ -90,6 +90,8 @@ export interface Organizing {
   readonly ai?: OrganizeSuggest;
   /** The notes and folders that may be changed, for his own picker. */
   choices(): Result<{ notes: string[]; folders: string[] }>;
+  /** Whether a move into this folder would make it: nothing on the disk has its name now. */
+  isNew(folder: string): boolean;
   /** Builds the change and shows nothing to anyone else. `value`: the folder, new name, tag or other note. */
   propose(change: { kind: OrganizationAction['kind']; note: string; value: string }): Result<OrganizeProposal>;
 }
@@ -127,7 +129,8 @@ export interface OrganizeProposal {
 export interface OrganizeDone { view: OrganizationPreview; shows(): boolean; /** `copies`: the folder outside the vault where Undo of a tag or link keeps the note from before it, empty if it can't be used. The value says where it went, if one was kept. `said`: what is still listed after an Undo. */
   copies: string;
   said?: string;
-    undo(): Promise<Result<{ at: string; outside: boolean } | undefined> & { again?: boolean }> }
+    /** `folder`: the one the move had made, and whether it was empty and is gone again. */
+    undo(): Promise<Result<{ at: string; outside: boolean } | undefined> & { again?: boolean; folder?: { folder: string; removed: boolean } }> }
 
 export interface Snapshot {
   /** False until the pages have been listed. Each provider has its own "checking" state. */

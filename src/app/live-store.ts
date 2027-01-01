@@ -162,7 +162,7 @@ export class LiveStore implements Store {
     this.answers = new Answers(this.app.vault, answers);
     this.agents = new AgentRuns({
       folder: make => {
-        const problem = !(adapter instanceof FileSystemAdapter) ? 'Agents need a vault on this computer.' : process.platform === 'win32' ? 'Agents do not work on Windows yet.' : '';
+        const problem = !(adapter instanceof FileSystemAdapter) ? 'Teammates need a vault on this computer.' : process.platform === 'win32' ? 'Teammates do not work on Windows yet.' : '';
         if (problem && make) throw new Error(problem);
         return problem ? '' : privateFolder((adapter as FileSystemAdapter).getBasePath(), make);
       },
@@ -171,7 +171,7 @@ export class LiveStore implements Store {
         templateFolders(this.app);
         return obsidianFiles(this.app, history, true, () => [answers()]);
       },
-      tool: () => this.local<Prefs>('provider-codex')?.file ?? '',
+      tool: ai => this.local<Prefs>(`provider-${ai}`)?.file ?? '',
       ask: input => this.ask(input),
       tree: () => {
         const folders: string[] = [], notes: string[] = [];

@@ -243,6 +243,8 @@ try {
       await wait(900);
       assert.equal(await sent(), before, name + ': it sent');
       await page.locator('.notice', { hasText: 'That press did nothing' }).first().waitFor({ timeout: 2000 });
+      // It also stays beside the button, for a task and for a handoff.
+      await page.locator('.crosscheck-error:visible', { hasText: 'because this had only just changed' }).first().waitFor({ timeout: 2000 });
       console.log(name, '- nothing sent');
     }
   }

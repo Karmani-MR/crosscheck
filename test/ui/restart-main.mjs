@@ -61,7 +61,7 @@ try {
     window.kept = [{path,print:note.print,text:note.text}];
     return (await notes.pack(who,window.kept)).ok;
   },path.join(root,'test/fixtures/fake-tool.mjs'));
-  assert.equal(ready,true,'two-note agent preview and chat note initially permitted');
+  assert.equal(ready,true,'two-note teammate preview and chat note initially permitted');
   writeFileSync(path.join(o.vault,'.obsidian/plugins/crosscheck/note-questions-late.json'), JSON.stringify({open:['Private'],missing:[]}), {flag:'wx'});
   if (process.argv.includes('answer')) {
     const answer = await page.evaluate(() => app.plugins.plugins.crosscheck.store.notes.confirm({entry:'Private', print:'stale'}));

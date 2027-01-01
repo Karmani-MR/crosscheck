@@ -12,6 +12,6 @@ const typed = (header: HTMLElement) => header.closest('.workspace-leaf-content')
 
 /** The two buttons in a chat's header. */
 export function toolButtons(parent: HTMLElement, app: App, store: Store) {
-  if (store.organizing) button(parent, { text: '', icon: 'folder-tree', cls: 'crosscheck-quiet', label: 'Organize notes', run: () => organizeNotes(app, store, typed(parent)) }).dataset.cc = 'organize';
-  if (store.webSearch) button(parent, { text: '', icon: 'globe', cls: 'crosscheck-quiet', label: 'Search the web', run: () => searchWeb(app, store) }).dataset.cc = 'web-search';
+  if (store.organizing) button(parent, { text: 'Organize', icon: 'folder-tree', cls: 'crosscheck-quiet', label: 'Organize notes', run: () => organizeNotes(app, store, typed(parent)) }).dataset.cc = 'organize';
+  if (store.webSearch) button(parent, { text: 'Web search', icon: 'globe', cls: 'crosscheck-quiet', run: () => searchWeb(app, store) }).dataset.cc = 'web-search';
 }

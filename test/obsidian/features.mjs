@@ -65,14 +65,16 @@ try {
   await until('the tag is written', () => read('Shop/Kayaks.md').includes('#summer'));
   await wait(1200);
   assert.equal(read('Shop/Kayaks.md'), NOTES['Shop/Kayaks.md'] + '#summer\n');
-  assert.equal(await modal('organize-approve').isDisabled(), true);
+  assert.equal(await modal('organize-state').isDisabled(), true);
+  assert.equal(await modal('organize-approve').count(), 0, 'nothing left to approve');
 
   step('organize: Undo is its own press');
   assert.match(await modal('organize-copy').innerText(), /Undo keeps a full copy .*outside the vault.*undo-copies.*until you delete it/s);
   assert.equal(await modal('organize-label').innerText(), 'Tag #summer added to Shop/Kayaks.md');
   // Only as far as the button's place, or not at all: nothing to press until what is kept has been on screen.
   const warned = () => modal('organize-copy').evaluate(el => { const a = el.getBoundingClientRect(), b = el.closest('.modal').getBoundingClientRect(); return a.top >= b.top - 1 && a.bottom <= Math.min(b.bottom, innerHeight) + 1; });
-  await page.locator('.modal').evaluate(el => { el.scrollTop = 0; });
+  // A short window, so that the top of it does not hold what is kept.
+  await page.locator('.modal').evaluate(el => { el.style.maxHeight = '260px'; el.scrollTop = 0; });
   await wait(1100);
   assert.equal(await warned(), false, 'below the fold at this size');
   assert.equal(await modal('organize-undo').isDisabled(), true, 'not while it is out of view');
@@ -81,9 +83,14 @@ try {
   assert.equal(await warned(), true, 'the wheel brought it into view');
   await page.mouse.wheel(0, -2000);
   await until('disabled again', () => modal('organize-undo').isDisabled());
+  // The wheel has to have come to rest, or it scrolls away again what the focus brings into view.
+  await wait(600);
+  // The second click of the double click on Approve landed on these words and left the focus on them.
+  await modal('organize-copy').evaluate(el => el.blur());
   await modal('organize-copy').focus();
   await until('the keyboard brings it into view', async () => await warned() && await modal('organize-undo').isEnabled());
   await o.shot(`features-organize-warned-${light ? 'light' : 'dark'}`);
+  await page.locator('.modal').evaluate(el => { el.style.maxHeight = ''; });
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-cc')), 'organize-undo');
   await page.keyboard.press('Enter');
@@ -231,9 +238,10 @@ try {
   await wait(1500);
   assert.equal(read('Shop/Kayaks.md'), before[1], 'the second waits for its own approval');
   assert.match(await modal('ask-row').first().innerText(), /^Done:/);
-  await modal('organize-copy').last().focus();
-  await until('Undo is ready', () => modal('organize-undo').last().isEnabled());
-  await modal('organize-undo').last().click();
+  // The change just approved keeps its Undo where it was approved, above the older ones.
+  await modal('organize-copy').first().focus();
+  await until('Undo is ready', () => modal('organize-undo').first().isEnabled());
+  await modal('organize-undo').first().click();
   await until('undone', () => read('Shop/Tours.md') === before[0]);
   await page.keyboard.press('Escape');
   await page.locator('.modal').waitFor({ state: 'detached' });
@@ -271,6 +279,122 @@ try {
   await page.locator('.modal').waitFor({ state: 'detached' });
   rmSync(path.join(o.vault, 'Items'), { recursive: true });
   await until('they are gone', () => page.evaluate(() => !window.app.vault.getMarkdownFiles().some(f => f.path.startsWith('Items/'))));
+  const closeModal = async () => { await page.keyboard.press('Escape'); await page.locator('.modal').waitFor({ state: 'detached' }); };
+  const box_ = locator => locator.evaluate(el => el.getBoundingClientRect().toJSON());
+  const inWindow = locator => locator.evaluate(el => { const a = el.getBoundingClientRect(), b = el.closest('.modal').getBoundingClientRect(); return a.height > 0 && a.top >= b.top - 1 && a.bottom <= Math.min(b.bottom, innerHeight) + 1; });
+
+  step('first use: asking the chat to organize offers it there, and nothing is sent');
+  writeFileSync(log, '');
+  assert.equal(await cc('organize').innerText(), 'Organize');
+  assert.equal(await cc('web-search').innerText(), 'Web search');
+  await cc('question').fill('What do my notes say about kayaks?');
+  assert.equal(await cc('organize-offer').isVisible(), false);
+  await cc('question').fill('organize my notes');
+  assert.ok((await box_(cc('organize-offer'))).bottom <= (await box_(cc('question'))).top + 1, 'above the box, so Send stays put');
+  await o.shot(`features-first-offer-${light ? 'light' : 'dark'}`);
+  await cc('organize-offer-open').click();
+  assert.equal(await modal('ask-wish').inputValue(), 'organize my notes');
+  assert.equal(await cc('question').inputValue(), 'organize my notes', 'the chat keeps it');
+  assert.equal(await modal('ask-text').count(), 0);
+  await wait(900);
+  assert.equal(got().length, 0, 'nothing goes without Send');
+
+  step('first use: a rejected answer is said below Send, in view');
+  const askFor = async (raw, wish, beforeSend) => {
+    writeFileSync(script, JSON.stringify({ mode: 'none', raw }));
+    await modal('ask-ai').selectOption('codex');
+    await modal('ask-wish').fill(wish);
+    await until('the names', async () => { await modal('ask-show').click(); return await modal('ask-text').count() === 1; });
+    for (let i = 0; i < 12; i++) { await scroll(0.5); await wait(60); }
+    await until('Send is ready', () => modal('ask-send').isEnabled());
+    const colour = await modal('ask-send').evaluate(el => [getComputedStyle(el).backgroundColor, getComputedStyle(el.closest('.modal').querySelector('[data-cc="ask-show"]')).backgroundColor]);
+    assert.notEqual(colour[0], colour[1], 'Send is the primary button');
+    await beforeSend?.();
+    await modal('ask-send').click();
+  };
+  await askFor('I would move the tours somewhere.', 'Put my trips together');
+  await until('rejected', async () => /answer was rejected/.test(await modal('ask-error').innerText()));
+  assert.ok((await box_(modal('ask-error'))).top >= (await box_(modal('ask-send'))).bottom, 'below Send');
+  await until('in view', () => inWindow(modal('ask-error')));
+  await o.shot(`features-first-rejected-${light ? 'light' : 'dark'}`);
+
+  step('first use: a fenced answer in chat words can move into a new folder, with Undo beside Approved');
+  const tours = read('Shop/Tours.md');
+  await askFor(`Sure, here is one idea:\n\n\`\`\`json\n${JSON.stringify({ changes: [{ kind: 'move', note: 'Shop/Tours.md', value: 'Trips' }] })}\n\`\`\`\nAnything else?`, 'Put my trips together again');
+  await until('one suggestion', async () => await modal('ask-row').count() === 1);
+  assert.match(await modal('ask-row').innerText(), /Move Shop\/Tours\.md → Trips \(new folder\)/);
+  assert.ok((await box_(modal('ask-results'))).top >= (await box_(modal('ask-send'))).bottom, 'results below Send');
+  await modal('ask-row').locator('button').click();
+  assert.match(await modal('organize-makes').innerText(), /New folder: Trips\n.*only if it is empty/s);
+  assert.equal(existsSync(path.join(o.vault, 'Trips')), false, 'not before approval');
+  await until('Approve is ready', () => modal('organize-approve').isEnabled());
+  await o.shot(`features-first-new-folder-${light ? 'light' : 'dark'}`);
+  await modal('organize-approve').dblclick();
+  await until('moved', () => existsSync(path.join(o.vault, 'Trips/Tours.md')));
+  const newest = modal('organize-preview').locator('.crosscheck-organize-state');
+  const approveAt = await box_(newest.locator('[data-cc="organize-state"]')), undoAt = await box_(newest.locator('[data-cc="organize-undo"]'));
+  assert.ok(Math.abs(approveAt.top - undoAt.top) < 4 && undoAt.left >= approveAt.right, 'Undo is beside Approved');
+  assert.ok(undoAt.bottom <= (await box_(modal('organize-preview').locator('pre').first())).top, 'above the preview');
+  assert.equal(await newest.locator('[data-cc="organize-state"]').innerText(), 'Approved');
+  await until('Undo is ready', () => newest.locator('[data-cc="organize-undo"]').isEnabled());
+  assert.ok(await inWindow(newest.locator('[data-cc="organize-undo"]')));
+  await o.shot(`features-first-approved-${light ? 'light' : 'dark'}`);
+  await newest.locator('[data-cc="organize-undo"]').click();
+  await until('back', () => existsSync(path.join(o.vault, 'Shop/Tours.md')) && !existsSync(path.join(o.vault, 'Trips')));
+  assert.equal(read('Shop/Tours.md'), tours);
+  await until('Obsidian drops the folder from its list too', () => page.evaluate(() => !window.app.vault.getAbstractFileByPath('Trips')));
+  await until('says where', async () => /Undone: moved back to Shop\/Tours\.md\. The new folder Trips was empty and is removed\./.test(await modal('organize-preview').innerText()));
+  assert.equal(await newest.locator('[data-cc="organize-state"]').innerText(), 'Undone');
+  assert.doesNotMatch(await modal('ask-row').innerText(), /^Done/);
+  assert.ok(await inWindow(modal('organize-preview').locator('.crosscheck-organize-said')), 'where it went back to is in view');
+  await o.shot(`features-first-undone-${light ? 'light' : 'dark'}`);
+  assert.equal(await modal('organize-value').locator('option[value="Trips"]').count(), 0, 'the removed folder is not offered');
+  assert.equal(await modal('ask-folder').locator('option[value="Trips"]').count(), 0);
+  // Its name is free again: typed, it is shown as a new folder and not refused as there already.
+  await modal('organize-value').selectOption('/new');
+  await modal('organize-folder-name').fill('Trips');
+  await modal('organize-show').click();
+  assert.match(await modal('organize-makes').innerText(), /^New folder: Trips\n/);
+  await closeModal();
+
+  step('first use: a folder that was made after the names were shown is not called new');
+  await cc('organize').click();
+  await modal('organize-ask').evaluate(el => { el.open = true; });
+  await askFor(JSON.stringify({ changes: [{ kind: 'move', note: 'Shop/Tours.md', value: 'Later' }] }), 'Put my trips away', async () => {
+    mkdirSync(path.join(o.vault, 'Later'));
+    await until('Obsidian sees it', () => page.evaluate(() => !!window.app.vault.getAbstractFileByPath('Later')));
+    await until('Send is still ready', () => modal('ask-send').isEnabled());
+  });
+  await until('one suggestion', async () => await modal('ask-row').count() === 1);
+  assert.doesNotMatch(await modal('ask-row').innerText(), /new folder/);
+  await modal('ask-row').locator('button').click();
+  assert.equal(await modal('organize-makes').count(), 0);
+  assert.match(await modal('organize-change').innerText(), /To: Later\/Tours\.md/);
+  await closeModal();
+  rmSync(path.join(o.vault, 'Later'), { recursive: true });
+
+  step('first use: a new folder typed by him is kept on Undo if something is in it');
+  await cc('question').fill('');
+  await cc('organize').click();
+  await modal('organize-note').selectOption('Shop/Tours.md');
+  await modal('organize-kind').selectOption('move');
+  await modal('organize-value').selectOption({ label: 'A new folder…' });
+  await modal('organize-folder-name').fill('Archive/Trips');
+  await modal('organize-show').click();
+  await until('Approve is ready', () => modal('organize-approve').isEnabled());
+  await modal('organize-approve').click();
+  await until('moved', () => existsSync(path.join(o.vault, 'Archive/Trips/Tours.md')));
+  writeFileSync(path.join(o.vault, 'Archive/Trips/Mine.md'), 'Mine.\n');
+  const undo = modal('organize-preview').locator('[data-cc="organize-undo"]');
+  await until('Undo is ready', () => undo.isEnabled());
+  await undo.click();
+  await until('back', () => existsSync(path.join(o.vault, 'Shop/Tours.md')));
+  assert.equal(read('Archive/Trips/Mine.md'), 'Mine.\n');
+  await until('says it stays', async () => /folder Archive\/Trips is kept/.test(await modal('organize-preview').innerText()));
+  await closeModal();
+  rmSync(path.join(o.vault, 'Archive/Trips'), { recursive: true });
+  await wait(1700);
+
   writeFileSync(script, JSON.stringify({ mode: 'none' }));
   writeFileSync(log, '');
   await cc('organize').click();
@@ -312,6 +436,9 @@ try {
   }, manifest.id);
   const posts = () => page.evaluate(() => window.webPosts.length);
   await cc('web-search').click();
+  assert.match(await modal('web-what').innerText(), /MCP search server.*example/);
+  assert.equal(await modal('web-endpoint').inputValue(), '', 'no address is filled in for him');
+  await o.shot(`features-web-first-${light ? 'light' : 'dark'}`);
   await modal('web-endpoint').fill('https://search.example.com/mcp');
   await modal('web-query').fill('kayak tours');
   await modal('web-show').click();

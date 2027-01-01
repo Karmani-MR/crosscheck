@@ -1,13 +1,19 @@
 import { FuzzySuggestModal, type App, type FuzzyMatch } from 'obsidian';
 import { WHOLE_VAULT, type AgentDraft, type AgentView } from '../../app/agents-contract';
-import type { ModelChoice } from '../../app/store';
 import { button, named } from '../dom';
-import { modelOptions, OTHER, showModel, typedModel } from '../model-menu';
+import { modelField } from '../model-menu';
 import { Describe, type DraftForm } from './describe';
 import { Pane, type Desk, type FormDraft, type Place } from './desk';
 import { disclosure, icon } from './progress';
 
-const EMPTY: AgentDraft = { name: '', job: '', instructions: '', model: '', folders: [], enabled: true };
+const EMPTY: AgentDraft = { name: '', job: '', instructions: '', ask: '', ai: 'codex', model: '', folders: [], enabled: true };
+/** Words to start from. Each is only text in the form, to change before Save. */
+const STARTERS = [
+  { name: 'Editor', job: 'Keep notes clear and up to date', instructions: 'Keep lines short. Change only what the task needs.', ask: 'A date, a price or a name would change.' },
+  { name: 'Reviewer', job: 'Check notes for mistakes and gaps', instructions: 'Say what is wrong and where. Change nothing unless the task says to.', ask: 'Any note would change.' },
+  { name: 'Planner', job: 'Turn notes into next steps', instructions: 'List each step with who does it and by when. Say what is not known.', ask: 'A step needs a person or a date that no note names.' },
+  { name: 'Summarizer', job: 'Write short summaries of notes', instructions: 'Keep a summary under ten lines. Put it in a new note where you may make one.', ask: 'Notes disagree with each other.' },
+];
 const ACCESS = [['read', 'Read only'], ['edit', 'Read and edit'], ['create', 'Read, edit and make new notes']] as const;
 
 function accessChanges(saved: AgentDraft, draft: AgentDraft) {
@@ -27,6 +33,8 @@ export class AgentForm extends Pane {
   private start!: string;
   private waiting: FormDraft[];
   private older?: FormDraft;
+  /** The AI and model this form started from. */
+  private base?: { ai?: string; model: string };
   private own?: object;
   private stale!: HTMLElement;
   private finished = false;
@@ -40,6 +48,8 @@ export class AgentForm extends Pane {
   private error!: HTMLElement;
   private summary!: HTMLElement;
   private talk?: Describe;
+  /** Holds the drafting help, closed until it is asked for. */
+  private help?: HTMLDetailsElement;
 
   constructor(desk: Desk, private place: Place) {
     super(desk);
@@ -49,12 +59,19 @@ export class AgentForm extends Pane {
     this.loadSaved(this.current());
     const closed = this.waiting.pop();
     this.own = closed?.own;
-    if (closed?.version === this.version) this.draft = closed.fields;
+    if (closed?.version === this.version) [this.draft, this.base] = [closed.fields, closed.base];
     else this.older = closed;
     if (kind === 'new' && desk.help) {
-      const inUse = () => !!this.el.doc.activeElement?.closest('.modal-container') || !!this.el.find('.crosscheck-agent-form')?.contains(this.el.doc.activeElement);
+      const inUse = () => !!this.el.doc.activeElement?.closest('.modal-container') || this.el.findAll('.crosscheck-form-top, .crosscheck-agent-form').some(part => part.contains(this.el.doc.activeElement));
       this.talk = this.addChild(new Describe(desk, desk.help, { key, own: this.own, draft: () => this.draft, fill: change => this.fill(change), inUse, over: () => this.finished }));
-      this.el.append(this.talk.el);
+      const { details } = disclosure(this.el, 'Or describe it and let an AI write the draft');
+      details.addClass('crosscheck-help');
+      details.setAttribute('data-help', '');
+      details.append(this.talk.el);
+      this.help = details as HTMLDetailsElement;
+      this.help.toggleAttribute('open', this.talk.started);
+      // What it sends counts as shown only once it can be seen.
+      this.help.addEventListener('toggle', () => this.talk?.changed());
     }
     this.register(() => {
       if (this.older) this.waiting.push(this.older);
@@ -63,23 +80,24 @@ export class AgentForm extends Pane {
   }
 
   private keepEdits() {
-    if (JSON.stringify(this.draft) !== this.start) this.waiting.push({ version: this.version, fields: structuredClone(this.draft), own: this.talk?.own ?? this.own });
+    if (JSON.stringify(this.draft) !== this.start) this.waiting.push({ version: this.version, fields: structuredClone(this.draft), base: this.base, own: this.talk?.own ?? this.own });
   }
 
   private current() { return this.desk.agents.get().agents.find(a => a.id === this.place.id); }
 
   private loadSaved(from?: AgentView) {
-    const { name, job, instructions, model, folders, enabled } = from ?? EMPTY;
+    const { name, job, instructions, ask = '', ai, model, folders, enabled } = from ?? EMPTY;
     this.version = from?.version ?? 0;
-    this.draft = { name: this.place.kind === 'copy' ? `${name} copy` : name, job, instructions, model, folders: folders.map(f => ({ ...f })), enabled };
+    this.draft = { name: this.place.kind === 'copy' ? `${name} copy` : name, job, instructions, ask, ai, model, folders: folders.map(f => ({ ...f })), enabled };
     this.start = JSON.stringify(this.draft);
+    this.base = { ai: this.draft.ai, model: this.draft.model };
   }
 
   onload() { this.render(); }
 
   /** Puts in what the conversation wrote, or one folder the user pressed there. */
   private fill(change: Parameters<DraftForm['fill']>[0]) {
-    const more = () => this.el.find('.crosscheck-agent-form details[data-more]'), open = more().hasAttribute('open') || change.instructions !== undefined;
+    const more = () => this.el.find('.crosscheck-agent-form details[data-more]'), open = more().hasAttribute('open') || !!change.instructions || !!change.ask;
     this.draft = structuredClone({ ...this.draft, ...change });
     this.render();
     more().toggleAttribute('open', open);
@@ -88,25 +106,29 @@ export class AgentForm extends Pane {
   private render() {
     const { el, draft, place: { kind } } = this;
     // The conversation stays where it is, or the user would lose his place in it.
-    for (const child of [...el.children]) if (child !== this.talk?.el) child.remove();
-    el.prepend(createEl('h1', { text: kind === 'edit' ? `Change ${draft.name}` : 'New agent' }));
+    for (const child of [...el.children]) if (child !== this.help) child.remove();
+    // Name and role come first, then the drafting help, then the rest.
+    const top = createDiv({ cls: 'crosscheck-form-top' });
+    el.prepend(createEl('h1', { text: kind === 'edit' ? `Change ${draft.name}` : 'New teammate' }), top);
     const form = el.createDiv({ cls: 'crosscheck-agent-form' });
-    for (const event of ['input', 'change']) form.addEventListener(event, () => this.talk?.changed());
+    for (const part of [top, form]) for (const event of ['input', 'change']) part.addEventListener(event, () => this.talk?.changed());
     if (this.older) {
       const older = this.older;
-      const offer = form.createDiv({ cls: 'crosscheck-notice', text: 'An older draft was left in a closed tab. The saved version was loaded instead.' });
+      const offer = top.createDiv({ cls: 'crosscheck-notice', text: 'An older draft was left in a closed tab. The saved version was loaded instead.' });
       button(offer, { text: 'Open older draft', action: 'open-older', run: () => {
         this.keepEdits();
         this.older = undefined;
         this.version = older.version;
         this.draft = older.fields;
         this.start = '';
+        this.base = older.base;
         this.render();
         this.focus();
       } });
     }
-    this.name = this.text(form, 'Name', 'Editor', 'name');
-    this.text(form, 'Job', 'Keep the plans up to date', 'job');
+    if (kind === 'new') this.starters(top);
+    this.name = this.text(top, 'Name', 'Editor', 'name');
+    this.text(top, 'Role', 'Keep the plans up to date', 'job');
     form.createEl('h2', { cls: 'crosscheck-section', text: 'Folders' });
     form.createDiv({ cls: 'crosscheck-faint', text: 'It can use only these folders and what is inside them. For each task you still choose the notes it gets.' });
     const all = form.createEl('label', { cls: 'crosscheck-tick' });
@@ -127,21 +149,25 @@ export class AgentForm extends Pane {
     details.setAttribute('data-more', '');
     this.summary = summary.createSpan({ cls: 'crosscheck-faint' });
     const more = details.createDiv();
-    const what = this.field(more, 'Instructions').createEl('textarea', { attr: { rows: '3', placeholder: 'How it should work, for every task. Keep lines short. Never change a date.' } });
+    const what = this.field(more, 'Instructions').createEl('textarea', { attr: { rows: '3', 'data-field': 'instructions', placeholder: 'How it should work, for every task. Keep lines short. Never change a date.' } });
     what.value = draft.instructions;
     what.addEventListener('input', () => { draft.instructions = what.value; this.describe(); this.error.hide(); });
+    const when = this.field(more, 'Ask me first when').createEl('textarea', { attr: { rows: '2', 'data-field': 'ask', placeholder: 'A date or a price would change.' } });
+    when.value = draft.ask ?? '';
+    when.addEventListener('input', () => { draft.ask = when.value; this.describe(); this.error.hide(); });
+    more.createDiv({ cls: 'crosscheck-faint', text: 'The AI is asked to, and may not always do it. Moves, deletions and removed lines wait for you whatever is written here.' });
     this.model(more);
     if (kind !== 'new') {
       const box = more.createEl('label', { cls: 'crosscheck-tick' }), on = box.createEl('input', { type: 'checkbox' });
       on.checked = draft.enabled;
       on.addEventListener('change', () => { draft.enabled = on.checked; this.describe(); this.error.hide(); });
-      box.createSpan({ text: 'This agent may be run' });
+      box.createSpan({ text: 'This teammate may be run' });
       if (kind === 'edit') form.createDiv({ cls: 'crosscheck-faint', text: 'If you save a change, what still waits in its earlier runs can only be left out.' });
     }
-    more.createDiv({ cls: 'crosscheck-faint', text: 'Agents run with Codex. Web search, commands and cloud are not available yet.' });
+    more.createDiv({ cls: 'crosscheck-faint', text: 'Teammates run with Codex or Claude, with their tools off. Web search, commands and cloud are not available yet.' });
     this.describe();
     this.stale = form.createDiv({ cls: 'crosscheck-notice', attr: { 'data-stale': '', role: 'status' },
-      text: 'This agent was changed in another tab. Choose Save to review folder access before replacing the saved version.' });
+      text: 'This teammate was changed in another tab. Choose Save to review folder access before replacing the saved version.' });
     this.draw();
     this.error = form.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert', tabindex: '-1' } });
     this.error.hide();
@@ -150,16 +176,34 @@ export class AgentForm extends Pane {
     button(actions, { text: 'Cancel', action: 'cancel', run: () => this.leave(kind === 'new' ? undefined : { kind: 'task', id: this.place.id }) });
   }
 
+  /** Fills in only what is empty or still as another starter left it, so nothing typed is lost. No folder, AI or right is touched. */
+  private starters(form: HTMLElement) {
+    const row = form.createDiv({ cls: 'crosscheck-roles' });
+    named(row, 'Start from a role');
+    row.setAttr('role', 'group');
+    row.createSpan({ cls: 'crosscheck-faint', text: 'Start from a role:' });
+    for (const role of STARTERS) button(row, { text: role.name, cls: 'crosscheck-quiet', action: 'starter', run: () => {
+      const change: Partial<AgentDraft> = {};
+      for (const part of ['name', 'job', 'instructions', 'ask'] as const) {
+        const now = this.draft[part]?.trim() ?? '';
+        if (!now || STARTERS.some(it => it[part] === now)) change[part] = role[part];
+      }
+      this.fill(change);
+      this.talk?.changed();
+      this.el.findAll('[data-action="starter"]').find(el => el.textContent === role.name)?.focus();
+    } });
+  }
+
   draw() {
     const saved = this.current();
     this.stale?.toggle(this.place.kind === 'edit' && !!saved && this.version !== saved.version);
     return !this.finished && (this.place.kind === 'new' || !!saved);
   }
-  focus() { (this.talk ?? this.name).focus(); }
+  focus() { (this.help?.open ? this.talk! : this.name).focus(); }
 
   private describe() {
-    const { enabled, instructions, model } = this.draft;
-    this.summary.setText([!enabled && 'Turned off', instructions.trim() ? 'Has instructions' : 'No instructions', model || 'default model'].filter(Boolean).join(' · '));
+    const { enabled, instructions, ask, model } = this.draft;
+    this.summary.setText([!enabled && 'Turned off', instructions.trim() ? 'Has instructions' : 'No instructions', ask?.trim() && 'Asks first', model || 'default model'].filter(Boolean).join(' · '));
   }
 
   private field(form: HTMLElement, label: string) {
@@ -176,37 +220,26 @@ export class AgentForm extends Pane {
   }
 
   private model(form: HTMLElement) {
-    const box = this.field(form, 'Model'), attr = { 'data-field': 'model' };
-    const menu = box.createEl('select', { cls: 'dropdown', attr });
-    const choose = (value: string) => { this.draft.model = value; this.describe(); this.error.hide(); };
-    // Keep the draft usable even if Codex never answers. Refresh only the menu, not a field being typed in.
-    let found: ModelChoice[] = [];
+    const ais = this.desk.agents.get().ais, ai = this.field(form, 'AI').createEl('select', { cls: 'dropdown', attr: { 'data-field': 'ai' } });
+    for (const { id, name } of ais) ai.createEl('option', { value: id, text: name });
+    ai.value = this.draft.ai ?? 'codex';
+    const box = this.field(form, 'Model');
     const draw = () => {
-      modelOptions(menu, found, 'The default of Codex');
-      showModel(menu, this.draft.model);
+      box.find('select, input')?.remove();
+      const id = this.draft.ai ?? 'codex';
+      modelField(box, { 'data-field': 'model' }, () => this.draft.model, value => { this.draft.model = value; this.describe(); this.error.hide(); },
+        () => this.desk.models(id), 'The default of ' + (ais.find(it => it.id === id)?.name ?? 'the AI'));
     };
     draw();
-    void this.desk.models().then(models => { found = models; if (menu.isConnected) draw(); }, () => {});
-    menu.addEventListener('change', () => {
-      if (menu.value !== OTHER) { choose(menu.value); return; }
-      const previous = this.draft.model;
-      const input = createEl('input', { type: 'text', placeholder: 'Model name', attr: { ...attr, spellcheck: 'false' } });
-      menu.replaceWith(input);
-      input.addEventListener('input', () => choose(input.value.trim() || previous));
-      typedModel(input, choose, focus => {
-        draw();
-        input.replaceWith(menu);
-        if (focus) menu.focus();
-      });
-      input.focus();
-    });
+    // A model belongs to its AI, so another AI starts with its own default.
+    ai.addEventListener('change', () => { this.draft.ai = ai.value; this.draft.model = ''; draw(); this.describe(); this.error.hide(); });
   }
 
   private addFolder() {
     const { folders } = this.draft;
     const refused = new Map<string, string>();
     const free = this.desk.agents.folders((path, reason) => refused.set(path, reason)).filter(path => !folders.some(f => f.path === path));
-    if (!free.length && !refused.size) { this.wrong('There is no other folder an agent may use.'); return; }
+    if (!free.length && !refused.size) { this.wrong('There is no other folder a teammate may use.'); return; }
     new FolderPicker(this.desk.app, free, refused, path => {
       const reason = refused.get(path);
       if (reason) { this.wrong('Cannot add ' + path + '. ' + reason); return; }
@@ -266,6 +299,16 @@ export class AgentForm extends Pane {
   private save(confirmed?: string) {
     const { kind, id } = this.place, saved = this.current();
     if (kind === 'edit' && saved && saved.version !== this.version) {
+      // A switch in the thread stays, unless the AI or model was also changed here. Saving must not undo it unseen.
+      const { base, draft } = this;
+      if (base && draft.ai === base.ai && draft.model === base.model && (saved.ai !== base.ai || saved.model !== base.model)) {
+        draft.ai = saved.ai;
+        draft.model = saved.model;
+        this.base = { ai: saved.ai, model: saved.model };
+        const more = () => this.el.find('.crosscheck-agent-form details[data-more]'), open = more().hasAttribute('open');
+        this.render();
+        more().toggleAttribute('open', open);
+      }
       // Another save or a change in this form invalidates the confirmation.
       const shown = JSON.stringify([saved.version, this.draft]);
       if (confirmed !== shown) { this.confirmSave(saved, shown); return; }
@@ -283,7 +326,9 @@ export class AgentForm extends Pane {
       const list = box.createEl('ul');
       for (const text of changes) list.createEl('li', { text });
     }
-    if (saved.enabled !== this.draft.enabled) box.createDiv({ text: this.draft.enabled ? 'This would turn the agent on.' : 'This would turn the agent off.' });
+    const ai = (a: { ai?: string; model: string }) => `${this.desk.agents.get().ais.find(it => it.id === (a.ai ?? 'codex'))?.name ?? a.ai}, ${a.model || 'default model'}`;
+    box.createDiv({ text: ai(saved) === ai(this.draft) ? `It would run on ${ai(saved)}, as saved now.` : `The AI would change: from ${ai(saved)} to ${ai(this.draft)}.` });
+    if (saved.enabled !== this.draft.enabled) box.createDiv({ text: this.draft.enabled ? 'This would turn the teammate on.' : 'This would turn the teammate off.' });
     box.createDiv({ text: 'Loading the saved version replaces your edits in this tab.' });
     const actions = box.createDiv({ cls: 'crosscheck-actions' });
     button(actions, { text: 'Load the saved version', action: 'load-saved', run: () => {

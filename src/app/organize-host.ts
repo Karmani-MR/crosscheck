@@ -1,6 +1,6 @@
 // The Obsidian side of organizing notes: which notes may be changed, and the one write or rename.
 // Everything here is local. Only organize-suggest.ts can send names, after they were shown and he pressed Send.
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { getLinkpath, parseYaml, TextFileView, TFolder, type App, type FileSystemAdapter } from 'obsidian';
 import { check, Guard, protectedKey, visibleFold } from '../agent-files/guard';
@@ -121,7 +121,10 @@ export function organizing(app: App, settings: () => Settings, ai?: Omit<Suggest
     return { total, unlisted, notes: notes.sort((a, b) => a.path.localeCompare(b.path)) };
   }
 
+  /** The one test of it, so that what is said beside a suggestion and what the preview shows agree. */
+  const isNew = (folder: string) => { try { return !existsSync(join(root(), folder)); } catch { return false; } };
   const local: Organizing = {
+    isNew,
     choices() {
       if (!ready()) return { ok: false, message: NOT_READY };
       try {
@@ -134,7 +137,9 @@ export function organizing(app: App, settings: () => Settings, ai?: Omit<Suggest
       try {
         if (!ready()) return { ok: false, message: sharedNotes(app) ? UNSURE : NOT_READY };
         if (busy(note)) return { ok: false, message: 'That note is open. Close its tab first: Crosscheck does not change a note you may be typing in.' };
-        const organization = new Organization(new Guard(root(), kept), host, kind === 'link' ? [note, value] : [note], kind === 'move' ? [value] : []);
+        // A folder that is not there yet is made when the move is approved.
+        const creating = kind === 'move' && isNew(value) ? value : undefined;
+        const organization = new Organization(new Guard(root(), kept), host, kind === 'link' ? [note, value] : [note], kind === 'move' && !creating ? [value] : [], creating);
         const { notes, folders } = organization.choices(), id = (path: string) => notes.find(n => n.path === path)!.id;
         const view = organization.preview(kind === 'move' ? { kind, note: id(note), folder: folders[0]!.id }
           : kind === 'rename' ? { kind, note: id(note), name: /\.md$/i.test(value) ? value : `${value}.md` }
@@ -147,13 +152,13 @@ export function organizing(app: App, settings: () => Settings, ai?: Omit<Suggest
           ...moves && { links: breaking(view.from, view.to) },
           ...moves && folderPart(view.from) !== folderPart(view.to) && { access: opens
             ? `This changes what AIs may read. They may not read notes in ${folderName(view.from)}, but may read them in ${folderName(view.to)}: after this move, an AI you allowed to read notes can read this one.`
-            : 'What an AI or agent may read goes by folder, so this move can change which of them can read this note.' },
+            : 'What an AI or teammate may read goes by folder, so this move can change which of them can read this note.' },
           dismiss: () => organization.dismiss(),
           async approve(shown: OrganizationPreview): Promise<Result<OrganizeDone>> {
             let receipt: OrganizationReceipt;
             try { receipt = await organization.approve(shown); } catch (error) { return { ok: false, message: why(error) }; }
-            return { ok: true, value: { view: receipt.change, copies: keepIn() && join(privatePath(root()), COPIES), shows: () => sure() && nameable(view.from) && nameable(view.to), async undo(): Promise<Result<typeof copied> & { again?: boolean }> {
-              try { copied = undefined; await organization.undo(receipt); return { ok: true, value: copied }; } catch (error) { return { ok: false, message: why(error), again: organization.canUndo(receipt) }; }
+            return { ok: true, value: { view: receipt.change, copies: keepIn() && join(privatePath(root()), COPIES), shows: () => sure() && nameable(view.from) && nameable(view.to), async undo(): Promise<Result<typeof copied> & { again?: boolean; folder?: { folder: string; removed: boolean } }> {
+              try { copied = undefined; const folder = await organization.undo(receipt); return { ok: true, value: copied, ...folder && { folder } }; } catch (error) { return { ok: false, message: why(error), again: organization.canUndo(receipt) }; }
             } } };
           },
         } };

@@ -114,6 +114,20 @@ test('A draft taken out again frees a chat whose AI cannot answer', async () => 
   it.to('own-00000001');
 });
 
+test('The Organize offer after Send never brings back a question he edited out of the text, or an unreadable one', async () => {
+  const asked = 'organize my notes', offered = async (turn: Record<string, unknown>) => {
+    const it = await chat(NONE, { turns: [turn] });
+    (it.store as any).organizing = {};
+    (it.composer as any).changed();
+    return it.el.querySelector<HTMLElement>('[data-cc="organize-offer"]')!.style.display !== 'none' && !!it.el.querySelector('[data-cc="organize-offer-open"]');
+  };
+  assert.equal(await offered({ question: asked }), true);
+  assert.equal(await offered({ question: `${asked}\n\n(The text was edited before it was sent.)` }), true);
+  assert.equal(await offered({ question: `${asked}\n\n(The text was edited before it was sent, and this question was not in it.)` }), false);
+  assert.equal(await offered({ question: asked, damaged: true }), false);
+  assert.equal(await offered({ question: asked, missing: true }), false);
+});
+
 test('A chat with history is not switched', async () => {
   const it = await chat(NONE, { turns: [{}] });
   await it.add();

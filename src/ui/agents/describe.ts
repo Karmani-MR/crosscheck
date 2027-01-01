@@ -19,7 +19,7 @@ export interface DraftForm {
   /** What Save would use now. */
   draft(): Readonly<AgentDraft>;
   /** The only way into the form. `folders` comes only from a press on one folder. */
-  fill(change: Partial<Pick<AgentDraft, DraftPart | 'folders'>>): void;
+  fill(change: Partial<Pick<AgentDraft, DraftPart | 'folders' | 'ask'>>): void;
   /** The user is in one of its fields, so it must not change under him. */
   inUse(): boolean;
   /** Saved or cancelled. */
@@ -33,7 +33,7 @@ const EXAMPLES = [
   ['Prepare booking replies', 'Write a short, friendly reply under each customer question about bookings, using only what is in the notes I give you. If the answer is not there, write "ask the shop".'],
 ] as const;
 
-const WORDS: Record<DraftPart, string> = { name: 'the name', job: 'the job', instructions: 'the instructions' };
+const WORDS: Record<DraftPart, string> = { name: 'the name', job: 'the role', instructions: 'the instructions' };
 const listed = (parts: DraftPart[]) => list(parts.map(p => WORDS[p]));
 const RIGHTS: Record<Access, string> = { read: 'read only', edit: 'read and edit', create: 'read, edit and make new notes' };
 const rightOf = ({ edit, create }: { edit: boolean; create: boolean }): Access => create ? 'create' : edit ? 'edit' : 'read';
@@ -253,7 +253,7 @@ export class Describe extends Component {
       about: this, began: () => this.wrong(''), visible: () => this.mic.visible(), words: text => this.said(text),
     }));
     actions.before(this.mic.line);
-    el.createDiv({ cls: 'crosscheck-faint', attr: { 'data-nocopy': '' }, text: 'No copying needed. The button sends exactly the text below, and the answer fills in the form. Nothing is saved until you press Save, and nothing is run. The agent itself runs on Codex.' });
+    el.createDiv({ cls: 'crosscheck-faint', attr: { 'data-nocopy': '' }, text: 'No copying needed. The button sends exactly the text below, and the answer fills in the form. Nothing is saved until you press Save, and nothing is run. The teammate itself runs on the AI chosen in the form.' });
     this.sent = el.createDiv({ cls: 'crosscheck-describe-sent' });
     this.showText = button(el, { text: 'Show the exact text', cls: 'crosscheck-text', action: 'show-draft-text', run: () => {
       this.openText(this.showText.getAttribute('aria-expanded') !== 'true');
@@ -271,7 +271,7 @@ export class Describe extends Component {
     this.register(() => stop());
     this.register(this.help.store.subscribe(() => this.draw()));
     // What the first press changes can put something else under the pointer: here, or in the form below.
-    const pane = this.el.parentElement!, second = (event: MouseEvent) => {
+    const pane = this.el.closest<HTMLElement>('.crosscheck-pane') ?? this.el.parentElement!, second = (event: MouseEvent) => {
       const on = control(event.target as Element);
       if (event.detail > 1 && on !== this.first) { event.preventDefault(); event.stopPropagation(); }
       if (event.detail === 1 && event.type === 'mousedown') this.first = on;
@@ -340,6 +340,9 @@ export class Describe extends Component {
 
   focus() { this.text.focus(); }
 
+  /** Whether this tab, or one closed before, already began here. */
+  get started() { return !!(this.wish.text || this.wish.provider || this.seen.size); }
+
   get own() { return this.wish.own; }
 
   /** For the form to call when anything in its draft changed: typed, a folder added by hand, or another draft loaded. */
@@ -361,7 +364,7 @@ export class Describe extends Component {
   private said(words: string) {
     const add = (text: string) => [text.trimEnd(), words].filter(Boolean).join(' '), { text } = this, was = text.value;
     if (this.closed) {
-      if (keepWords(this.waiting, this.wish, this.hear, words)) new Notice('What you said is kept, and will be there when you open this agent form again.');
+      if (keepWords(this.waiting, this.wish, this.hear, words)) new Notice('What you said is kept, and will be there when you open this teammate form again.');
       return;
     }
     if (was && text.doc.activeElement === text) {
@@ -452,7 +455,7 @@ export class Describe extends Component {
     // Messages without an answer in the form come back to the box if the tab closes.
     this.wish.text = [...this.open.map(e => e.said), text.value].filter(Boolean).join('\n');
     const blank = !text.value.trim();
-    this.asked.setText(filled ? 'What should change?' : 'What should this agent do?');
+    this.asked.setText(filled ? 'What should change?' : 'What should this teammate do?');
     text.placeholder = filled ? 'Make it shorter. It should also check the dates.' : 'Say it in your own words: what it should do with your notes, how the result should look, and what it must leave alone.';
     this.examples.toggle(!filled && blank && !this.log.hasChildNodes());
     fill(this.ai, [!chosen, offered.map(p => [p.id, label(p)])], () => {
@@ -488,12 +491,12 @@ export class Describe extends Component {
     fill(this.sent, [missing, notAll, plan && { ...plan, text: '' }, problem, filled, blank, folders?.length, !!last, plan?.note, hidden], () => {
       if (missing) return;
       if (!plan) { this.sent.createDiv({ cls: blank ? 'crosscheck-faint' : '', text: blank ? 'What is sent, and to whom, shows here once you write something.' : problem }); return; }
-      const parts = ['what you wrote here', filled && 'the name, job and instructions now in the form', last && `your last message${plan.note ? ' with the note it got' : ''}`, folders && `the ${plural(plan.folders?.length ?? 0, 'folder name')} in this vault that an agent may use`, 'fixed directions from Crosscheck'];
+      const parts = ['what you wrote here', filled && 'the name, role and instructions now in the form', last && `your last message${plan.note ? ' with the note it got' : ''}`, folders && `the ${plural(plan.folders?.length ?? 0, 'folder name')} in this vault that a teammate may use`, 'fixed directions from Crosscheck'];
       const { provider: chat } = this.help.store.get().settings, used = providers.find(p => p.id === chat);
       if (used && !this.wish.provider && used.id !== id) this.sent.createDiv({ text: `${used.name}, which you use in chats, ${this.help.drafter.noDrafts(used.id) ? 'cannot write drafts' : 'is not ready'}. ${plan.name} is chosen here instead.` });
       this.sent.createDiv({ text: `${plan.name} gets ${list(parts.filter(p => typeof p === 'string'))}.` });
       if (folders && !plan.folders?.length) this.sent.createDiv({ text: `${plan.name} gets no folder names, so it cannot suggest any. You choose the folders in the form.` });
-      this.sent.createDiv({ cls: 'crosscheck-faint', text: `Not sent: ${list(['your notes', ...folders ? [] : ['the list of your folders'], ...last && !plan.note ? ['the note you got for your last message'] : [], 'older messages', 'other agents'])}.` });
+      this.sent.createDiv({ cls: 'crosscheck-faint', text: `Not sent: ${list(['your notes', ...folders ? [] : ['the list of your folders'], ...last && !plan.note ? ['the note you got for your last message'] : [], 'older messages', 'other teammates'])}.` });
       if (hidden.length) this.sent.createDiv({ text: `The text has ${plural(hidden.length, 'character')} that ${hidden.length === 1 ? 'does' : 'do'} not show: ${codes(hidden)}. The exact text marks ${hidden.length === 1 ? 'it' : 'them'}.` });
       this.sent.createDiv({ cls: 'crosscheck-faint', text: `${plan.adds} ${plan.where}.${plan.limits && ` ${plan.limits}`}${plan.model && ` Model: ${plan.model}.`}`.trim() });
       if (notAll) this.sent.createDiv({ text: `An AI that saw your folder names may have written some into the form. Crosscheck asks before ${plan.name} gets one, but it misses other spellings, very short names, and names written only in part. Check the exact text.` });
@@ -824,7 +827,7 @@ export class Describe extends Component {
         // The other rows are drawn again as well, but they did not move, and the next folder can be pressed at once.
         if (before && old.size === rows.length && before.textContent === text) this.since.set(made, this.since.get(before) ?? -SETTLE); else this.hold(made);
       }
-      if (dropped) offers.createDiv({ text: `${plural(dropped, 'suggested folder')} left out, because an agent cannot use ${dropped === 1 ? 'it or it does' : 'them or they do'} not exist.` });
+      if (dropped) offers.createDiv({ text: `${plural(dropped, 'suggested folder')} left out, because a teammate cannot use ${dropped === 1 ? 'it or it does' : 'them or they do'} not exist.` });
       if (!rows.length && !has.length) offers.createDiv({ text: 'It still needs a folder. Choose the whole vault or some folders in the form.' });
     });
     if (held && !offers.contains(offers.doc.activeElement)) (offers.findAll('[data-idea]').find(row => row.dataset.idea === held)?.find('button') ?? this.text).focus({ preventScroll: true });
@@ -840,7 +843,7 @@ export class Describe extends Component {
     // It may have been moved or protected since.
     } else if (!this.desk.agents.folders().includes(path)) {
       this.ideas = this.ideas.filter(i => i.path !== path);
-      new Notice(`${path} is no longer a folder an agent may use.`);
+      new Notice(`${path} is no longer a folder a teammate may use.`);
     } else {
       this.form.fill({ folders: old ? folders.map(f => f === old ? { path, ...right } : f) : [...folders, { path, ...right }] });
       this.desk.say(`${path}: ${RIGHTS[access]}. It counts once you save.`);

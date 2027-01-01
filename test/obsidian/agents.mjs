@@ -47,7 +47,7 @@ try {
   const settings = await o.openSettings();
   const toggle = settings.locator('[data-agents="switch"] .checkbox-container'), problem = settings.locator('[data-agents="switch"] [role="alert"]');
   const label = await toggle.getAttribute('aria-labelledby') ?? await toggle.locator('input').getAttribute('aria-labelledby');
-  assert.equal(await settings.locator(`#${label}`).textContent(), 'Let agents change notes in this vault');
+  assert.equal(await settings.locator(`#${label}`).textContent(), 'Let teammates change notes in this vault');
   await toggle.scrollIntoViewIfNeeded();
   await o.shot('agents-switch', settings);
   // The private folder cannot be made: it stays off and says why.

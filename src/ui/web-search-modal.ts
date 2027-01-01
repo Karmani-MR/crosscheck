@@ -20,6 +20,7 @@ export class WebSearchModal extends Modal {
     const root = this.contentEl;
     this.modalEl.addEventListener('scroll', () => this.look?.());
     root.createDiv({ cls: 'crosscheck-faint', text: 'Off until you turn it on here. Nothing from your chats or notes is added. Only use a search service you trust.' });
+    root.createDiv({ cls: 'crosscheck-faint', attr: { 'data-cc': 'web-what' }, text: 'You need an MCP search server: a web service that lets apps search through it. Your search provider gives you its address, which looks like https://search.example.com/mcp (a made-up example).' });
     const field = <K extends 'select' | 'input'>(label: string, tag: K, cc: string, type = 'text') => {
       const box = root.createEl('label', { cls: 'crosscheck-field' });
       box.createSpan({ text: label });

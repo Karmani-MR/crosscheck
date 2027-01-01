@@ -13,21 +13,22 @@ export interface TaskDraft {
   task: string;
   notes: string[];
   earlier?: string[];
-  /** Runs started from this draft can still be waiting for approval to delete a chosen note. */
-  pending?: { id: string; notes: string[] }[];
+  /** Runs started from this draft that are not over, or can still be waiting for approval to delete a chosen note. */
+  pending?: { id: string; notes: string[]; task?: string }[];
 }
 export interface AgentDrafts { tasks: Map<string, TaskDraft[]>; forms: Map<string, FormDraft[]>; wishes: Map<string, Wish[]> }
 /** What the user was about to tell an AI about an agent, and which AI he picked for it. `asked` is the last one that answered. */
 export interface Wish extends Owned { provider: string; asked?: string; names?: NamesKept }
 /** Which folder names in the form are not the user's own, and who has seen which. `form` is the words they belong to. */
 export interface NamesKept { notHis: Set<string>; seen: Map<string, Set<string>>; form: string }
-export interface FormDraft { version: number; fields: AgentDraft; own?: object }
+/** `base` is the AI and model the form started from, so that a switch made meanwhile is not taken back unseen. */
+export interface FormDraft { version: number; fields: AgentDraft; base?: { ai?: string; model: string }; own?: object }
 
 /** What the parts of the tab may ask of it. */
 export interface Desk {
   app: App;
   agents: Agents;
-  models(): Promise<ModelChoice[]>;
+  models(ai: string): Promise<ModelChoice[]>;
   drafts: AgentDrafts;
   /** What it takes to let an AI write a draft of an agent. */
   help?: { store: Store; voice: Voice; drafter: Drafter };
