@@ -291,7 +291,7 @@ export class AgentRuns implements Agents {
    * Who a "yes" was given for: this teammate, on this AI and model, as it is saved now. A left-out note that the user added,
    * or an out-of-date reply that he added back, goes to nobody else. Switching back gives a new one too.
    */
-  private toOf(agent: Agent) { return JSON.stringify([agent.id, aiOf(agent).id, agent.model, agent.revision, this.saves.get(agent.id) ?? 0]); }
+  private toOf(agent: Agent) { return JSON.stringify([agent.id, aiOf(agent).id, agent.model, agent.revision]); }
   private offered = new WeakMap<Review, string>();
 
   private build(ask: Parameters<Agents['prepare']>[0], passed?: Job['passed']): Result<Plan> {

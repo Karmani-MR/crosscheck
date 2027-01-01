@@ -436,6 +436,21 @@ test('Explicit add after seeing a left-out note is tied to that note and its exa
   assert.equal(add(shown).files.length, 0);
 });
 
+test('A left-out note added for the teammate as it was is asked again after a switch, also one that switched back', async t => {
+  const s = setup(t);
+  s.now.use = personal;
+  s.write(monday, marker);
+  const review = s.prepare().skipped[0]!.review!;
+  assert.equal(await s.gate.openReview(review), true);
+  const add = () => value(s.agents.prepare({ ...s.ask, added: [review] }));
+  assert.equal(add().files.length, 1);
+  value(s.agents.switchAi(s.ask.agent, { ai: 'codex', model: 'other' }));
+  value(s.agents.switchAi(s.ask.agent, { ai: 'codex', model: '' }));
+  const after = add();
+  assert.equal(after.files.length, 0);
+  assert.notEqual(after.skipped[0]!.review, review);
+});
+
 test('Two open previews cannot reuse the same addition for two runs', async t => {
   const s = setup(t);
   s.now.use = personal;
