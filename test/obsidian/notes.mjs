@@ -51,17 +51,38 @@ const row = key => list.locator(`li[data-key="${key}"]`);
 const reached = () => { const all = JSON.stringify(got()); return MARKS.filter(mark => all.includes(mark)); };
 
 const files = folder => readdirSync(folder, { recursive: true }).map(name => path.join(folder, name)).filter(file => statSync(file).isFile());
+/** Send pauses for a moment after its text changes, also a change that comes by itself. */
+const calm = async () => {
+  let was, since;
+  await until('Send is still', async () => {
+    const now = `${await cc('send').getAttribute('aria-disabled')} ${await cc('packet').inputValue()}`;
+    if (now !== was) [was, since] = [now, Date.now()];
+    return now.startsWith('false') && Date.now() - since >= 800;
+  });
+};
+// The line keeps its words when it is hidden, so only a line on screen counts.
+const turnedAway = () => o.page.evaluate(() => [...window.app.workspace.activeLeaf.view.containerEl.querySelectorAll('.crosscheck-error')].some(line => line.offsetParent && /had only just changed/.test(line.textContent)));
+/** One press that the chat takes up. The pause can begin between looking at the button and pressing it, and such a press does not count. */
+const pressSend = async () => {
+  for (let i = 0; i < 5; i++) {
+    await calm();
+    await cc('send').click();
+    await wait(100);
+    if (!await turnedAway()) return;
+  }
+  throw new Error('Send turned every press away');
+};
 /** Sends, also if the first press only shows the text. */
 const send = async () => {
   const before = got().length, draft = await question.inputValue();
-  await cc('send').click();
+  await pressSend();
   await wait(1000);
   // A successful send can clear the question before the tool logs it.
   // Only press again for a review of this same draft, never for a slow receipt.
   await until('a receipt or a review', async () => got().length > before ||
     (await cc('packet').isVisible() && await cc('notice').isVisible() &&
       await cc('send').isVisible() && await cc('send').isEnabled() && await question.inputValue() === draft));
-  if (got().length === before) await cc('send').click();
+  if (got().length === before) await pressSend();
   await until('it is sent', () => got().length > before);
   const calls = got();
   assert.equal(calls.length, before + 1, 'one question was sent');
@@ -240,7 +261,7 @@ await type(ASK);
 await ready(RAIN);
 await send();
 await wait(1500);
-const presses = async () => { const had = got().length; await cc('send').click(); await wait(1500); return got().length - had; };
+const presses = async () => { const had = got().length; await pressSend(); await wait(1500); return got().length - had; };
 await type(`${ASK} Once more.`);
 await ready(RAIN);
 await cc('provider').selectOption('claude');
@@ -512,8 +533,22 @@ await until('notes are there', async () => (await shown()).rows.some(it => it.st
 await wait(800);
 if (!await cc('packet').isVisible()) await cc('preview').click();
 await until('they are in the text', async () => (await cc('packet').inputValue()).includes('<notes-'));
+// A press made the moment the text without them appears: it is turned away and says so, and the next one still asks him to look.
+await o.page.evaluate(() => {
+  const el = window.app.workspace.activeLeaf.view.containerEl, send = el.querySelector('[data-cc="send"]'), box = el.querySelector('[data-cc="packet"]');
+  window.early = false;
+  const seen = new MutationObserver(() => { if (send.getAttribute('aria-disabled') !== 'true' || box.value.includes('<notes-')) return; seen.disconnect(); window.early = true; send.click(); });
+  seen.observe(send, { attributes: true });
+});
+const untouched = got().length;
 await o.page.evaluate(([id, chat]) => { const { notes } = window.app.plugins.plugins[id].store; notes.setRemoved(chat, notes.tree().notes); }, [manifest.id, chat]);
+await until('pressed during the pause', () => o.page.evaluate(() => window.early));
+await until('it says to press again', turnedAway);
 while ((await shown()).rows.some(it => it.state === 'included')) await list.locator('[data-cc="context-remove"]').first().click();
+await pressSend();
+await wait(1500);
+assert.equal(got().length, untouched, 'the first press the chat takes up still shows the change');
+assert.match(await cc('notice').innerText(), /^Nothing was sent yet\. The notes changed, so the text did too\./);
 assert.ok(!(await send()).includes('<notes-'));
 await wait(1500);
 await o.page.evaluate(([id, chat]) => window.app.plugins.plugins[id].store.notes.setRemoved(chat, []), [manifest.id, chat]);
