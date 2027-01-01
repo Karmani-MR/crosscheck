@@ -107,8 +107,10 @@ function sealed(env, box) {
   mkdirSync(home, { recursive: true });
   mkdirSync(decoys, { recursive: true });
   for (const name of TOOLS) writeFileSync(path.join(decoys, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-  const usual = (process.env.PATH ?? '').split(path.delimiter);
-  const added = (env.PATH ?? '').split(path.delimiter).filter(folder => folder && !usual.includes(folder));
+  const outer = process.env.PATH ?? '', usual = outer.split(path.delimiter), own = env.PATH ?? '';
+  // A folder the test put in front of the usual PATH comes first, also if the usual PATH has it too.
+  const added = outer && own.endsWith(`${path.delimiter}${outer}`) ? own.slice(0, -outer.length - 1).split(path.delimiter)
+    : own.split(path.delimiter).filter(folder => folder && !usual.includes(folder));
   const PATH = [...added, decoys, ...usual].filter(Boolean).join(path.delimiter);
   return { ...process.env, HOME: home, SHELL: '', ...env, PATH };
 }
