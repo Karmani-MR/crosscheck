@@ -6,7 +6,7 @@ import { cardOf, isBroadAboutMe, OTHER, whose, type Card, type Whose } from './b
 import { originOf } from './origin';
 import { hideKeys, unseen, warnings, type Detail, type Warnings } from './private';
 import { SplitIndex } from './word-index';
-import { asked, stopped, words } from './words';
+import { asked, numeric, stopped, words } from './words';
 
 export type { Bounds, Question } from './gate';
 export type { Saved } from './named';
@@ -625,7 +625,7 @@ export class Finder {
             if (from !== 'words' && from !== 'self') return true;
             if (from === 'self' && (!whose(cardOf(path, text), ask.me)?.mine || originOf(text) !== 'unknown')) return false;
             const now = asked(from === 'self' ? text : `${name}\n${text}`);
-            return found.some(term => now.has(term));
+            return found.some(term => !numeric(term) && now.has(term));
           };
           if (await take(path, from, reason, undefined, holds)) taken++;
         }
@@ -685,7 +685,7 @@ export class Finder {
     const spoken = ` ${words(ask.question).join(' ')} `, linked = new Set([...ask.question.matchAll(/\[\[([^\]|#\n]+)/g)].map(m => words(nameOf(m[1]!)).join(' ')));
     for (const path of this.index.paths) {
       const name = words(nameOf(path)), title = name.join(' ');
-      if (name.length && (linked.has(title) || (name.length > 1 && !name.every(stopped) && spoken.includes(` ${title} `)))) add(path, 2, 'named', 'named in your question');
+      if (name.length && (linked.has(title) || (name.length > 1 && !name.every(word => stopped(word) || numeric(word)) && spoken.includes(` ${title} `)))) add(path, 2, 'named', 'named in your question');
     }
 
     const near = await this.linked(ask, usable, gate);
@@ -714,7 +714,7 @@ export class Finder {
           const card = topics.size && !found.has(match.path) && this.cards.get(match.path);
           if (card && whose(card, ask.me)?.mine) {
             const matched = match.terms.filter(term => topics.has(term));
-            if (matched.length) add(match.path, match.score / best, 'self', `your profile mentions ${matched.map(term => terms.get(term)).join(', ')}`, matched);
+            if (matched.some(term => !numeric(term))) add(match.path, match.score / best, 'self', `your profile mentions ${matched.map(term => terms.get(term)).join(', ')}`, matched);
           }
           continue;
         }

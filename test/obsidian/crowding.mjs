@@ -36,6 +36,8 @@ try {
     const view = page.locator('.workspace-leaf.mod-active .crosscheck-composer');
     await view.locator('[data-cc="question"]').fill(question);
     await wait(1500);
+    // The first search also reads the vault, which can take longer on a busy machine.
+    for (let i = 0; i < 85 && !(await view.innerText()).includes('Weather policy'); i++) await wait(100);
     seen.push((await view.innerText()).includes('Weather policy'));
     await view.locator('[data-cc="send"]').click();
     await wait(800);

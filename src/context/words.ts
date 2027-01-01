@@ -32,6 +32,9 @@ export function words(text: string): string[] {
 // Short words in hiragana are nearly always grammar.
 export const stopped = (word: string) => STOP.has(word) || (word.length === 1 && !RUN.test(word)) || /^\p{Script=Hiragana}{1,3}$/u.test(word);
 
+/** A count or a year names no subject. It may support a match on words, and never makes one by itself. */
+export const numeric = (word: string) => /^\p{N}+$/u.test(word);
+
 /** Only an English plural is taken off. Other forms of a word, such as "paid" for "pay", are not found. */
 export function stem(word: string) {
   if (!/^[a-z]{4,}$/.test(word)) return word;

@@ -76,17 +76,46 @@ test('a file that may not be used any more does not set the bar, even before it 
 // "harbor" and "Saturdays" are in no note here, so the note has a little over a third of the question. A number must not tip that.
 test('a number that no note holds does not drop the note', async () => {
   for (const chats of [false, true]) {
-    for (const extra of ['', ' (1)', ' (10)', ' (17)', ' 2027']) {
+    for (const extra of ['', ' (1)', ' (10)', ' (12)', ' (17)', ' 2027']) {
       const paths = await found(`What time does the harbor open on Saturdays?${extra}`, 0, chats, HARBOR);
       assert.deepEqual(paths, ['Notes/Weather policy.md'], `${extra} with other chats ${chats ? 'on' : 'off'}`);
     }
   }
 });
 
-test('a number that a note holds still counts, and numbers alone find nothing', async () => {
-  // "12" is in other notes of that vault.
-  assert.deepEqual(await found('What time does the harbor open on Saturdays? (12)', 0, false, HARBOR), ['Notes/Weather policy.md']);
-  const files = { ...HARBOR, 'Notes/Locker.md': '# Locker\n\nLocker 4417 is by the door.\n' };
-  assert.equal((await found('Where is 4417?', 0, false, files))[0], 'Notes/Locker.md');
-  assert.deepEqual(await found('12345 67890', 0, false, files), []);
+const SUMS = ['What is 12 + 13 + 14 + 15?', 'What is 12 plus 13?', 'Compare 2025 to 2026 and 2027', 'What is 12 plus 2027?', 'Where is 4417?'];
+/** Notes and titles full of the numbers asked about, and passing mentions of the words beside them. */
+const NUMBERS: Record<string, string> = {
+  'Notes/Calls.md': '# Calls\n\nCall back by 12. Room 13, desk 14, shelf 15.\n',
+  'Notes/Totals.md': '# Totals\n\n12 13 14 15 2025 2026 2027 4417 12 13\n',
+  'Notes/12 13.md': '# 12 13\n\n12 13\n',
+  'Notes/2025 to 2026.md': '# 2025 to 2026\n\n2025 2026\n',
+};
+
+for (const chats of [false, true]) {
+  test(`numbers alone select nothing, with other chats ${chats ? 'on' : 'off'}`, async () => {
+    for (const question of SUMS) {
+      assert.deepEqual(await found(question, 0, chats, HARBOR), [], question);
+      // Also with chats titled by numbers alone, which hold nothing else.
+      const titled = { ...NUMBERS, 'Crosscheck/12 13.md': '---\ncrosscheck: 2\n---\n# 12 13\n', 'Crosscheck/2025 2026 2027.md': '---\ncrosscheck: 2\n---\n# 2025 2026 2027\n' };
+      const paths = await found(question, 0, chats, { ...HARBOR, ...titled });
+      assert.deepEqual(paths, [], question);
+    }
+  });
+}
+
+test('a number no note holds does not let a single passing word in', async () => {
+  const files = { ...HARBOR, 'Notes/Picnic.md': '# Picnic\n\nBread, and plus a blanket. Compare nothing.\n' };
+  for (const question of SUMS) assert.deepEqual(await found(question, 0, false, files), [], question);
+});
+
+test('a number helps a note that matches on words, and tells two of them apart', async () => {
+  const files = {
+    ...HARBOR,
+    'Notes/Locker A.md': '# Locker A\n\nThe locker 2210 is upstairs.\n',
+    'Notes/Locker B.md': '# Locker B\n\nThe locker 4417 is by the door.\n',
+  };
+  assert.equal((await found('Where is locker 4417?', 0, false, files))[0], 'Notes/Locker B.md');
+  assert.equal((await found('Where is locker 2210?', 0, false, files))[0], 'Notes/Locker A.md');
+  assert.deepEqual(await found('Where is 4417?', 0, false, files), []);
 });
