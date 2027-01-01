@@ -172,6 +172,7 @@ try {
   await page.keyboard.press('Escape');
   await page.locator('.modal').waitFor({ state: 'detached' });
   await cc('organize').click();
+  await modal('organize-copy').first().focus();
   await until('Undo is ready', () => modal('organize-undo').first().isEnabled());
   assert.equal(await modal('organize-undo').count(), 2);
 
@@ -195,6 +196,10 @@ try {
   writeFileSync(script, JSON.stringify({ mode: 'none', raw: JSON.stringify({ changes: [{ kind: 'tag', note: 'Shop/Tours.md', value: 'trips' }, { kind: 'tag', note: 'Shop/Kayaks.md', value: 'boats' }] }) }));
   await page.keyboard.press('Escape');
   await page.locator('.modal').waitFor({ state: 'detached' });
+  mkdirSync(path.join(o.vault, 'Shop/212-555-0143/Subfolder'), { recursive: true });
+  writeFileSync(path.join(o.vault, 'Shop/212-555-0143/Subfolder/Visible.md'), 'One.\n');
+  await until('Obsidian sees the nested note', () => page.evaluate(() => !!window.app.vault.getAbstractFileByPath('Shop/212-555-0143/Subfolder/Visible.md')));
+  await wait(1700);
   await cc('question').fill('Tidy up my shop notes');
   await cc('organize').click();
   assert.equal(await modal('ask-wish').inputValue(), 'Tidy up my shop notes');
@@ -204,6 +209,7 @@ try {
   const names = await modal('ask-text').innerText();
   assert.match(names, /Shop\/Tours\.md/); assert.match(names, /Tidy up my shop notes/);
   assert.doesNotMatch(names, /Private|Diary|Secret|MARK-|A blue one|Take a/);
+  assert.doesNotMatch(names, /212-555|Visible|Subfolder/, 'nor anything under a folder named with a phone number');
   assert.ok(await modal('ask-text').evaluate(el => el.scrollHeight <= el.clientHeight + 1), 'no name is behind a scroll box of its own');
   await wait(900);
   assert.equal(got().length, 0, 'nothing before Send');
@@ -225,12 +231,15 @@ try {
   await wait(1500);
   assert.equal(read('Shop/Kayaks.md'), before[1], 'the second waits for its own approval');
   assert.match(await modal('ask-row').first().innerText(), /^Done:/);
+  await modal('organize-copy').last().focus();
+  await until('Undo is ready', () => modal('organize-undo').last().isEnabled());
   await modal('organize-undo').last().click();
   await until('undone', () => read('Shop/Tours.md') === before[0]);
   await page.keyboard.press('Escape');
   await page.locator('.modal').waitFor({ state: 'detached' });
   await cc('question').fill('');
 
+  rmSync(path.join(o.vault, 'Shop/212-555-0143'), { recursive: true });
   step('suggestions: Send waits until every part of a long list was on screen, and a jump to the end is not that');
   mkdirSync(path.join(o.vault, 'Items'), { recursive: true });
   for (let i = 0; i < 95; i++) writeFileSync(path.join(o.vault, `Items/Item${String(i).padStart(3, '0')}.md`), 'One.\n');

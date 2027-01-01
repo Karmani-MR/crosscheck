@@ -2,7 +2,7 @@
 // it changes nothing: each suggestion goes through the same preview, approval and Undo as one he makes himself.
 import type { App } from 'obsidian';
 import { isLockedOff } from '../context/locked';
-import { hideKeys, looksSecret, warnings } from '../context/private';
+import { looksSecret, namedDetail } from '../context/private';
 import type { Who } from '../context/contract';
 import type { Outcome } from '../providers/types';
 import { modelProblem, type RunInput } from '../runtime/run';
@@ -92,7 +92,7 @@ export function suggester(around: SuggestAround): OrganizeSuggest {
         if (!notes.length) return no(`${provider.name} may be told none of these names. What AIs may read is set in Crosscheck's settings.`);
         if (notes.length > MOST_NAMES.count || notes.join('').length > MOST_NAMES.characters) return no(`That is too many names to send (${notes.length.toLocaleString('en')}). Choose one folder.`);
         const folders = offered.value.folders.filter(f => (!folder || f === folder || under(f)) && shared!.mayName(f, who).use === 'yes'
-          && !hideKeys(f).keys && !warnings(f, '').details.length);
+          && !namedDetail(f));
         const watch = shared!.watch(who);
         const { name, where, adds, limits } = provider;
         const plan: SuggestPlan = Object.freeze({ name, where, adds, limits, model, text: suggestText(wish, notes, folders), notes: Object.freeze(notes), folders: Object.freeze(folders), left: offered.value.notes.filter(under).length - notes.length,

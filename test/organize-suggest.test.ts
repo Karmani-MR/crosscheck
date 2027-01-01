@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readSuggestions, suggestText } from '../src/app/organize-suggest';
-import { looksSecret } from '../src/context/private';
+import { looksSecret, namedDetail } from '../src/context/private';
 import { hiddenCharacters } from '../src/hidden';
 
 const NOTES = ['Shop/Kayaks.md', 'Shop/Tours.md'], FOLDERS = ['Archive'];
@@ -35,4 +35,9 @@ test('a password shape is one, and hidden characters in a name or the words are 
   assert.deepEqual(hiddenCharacters(suggestText('Tidy\u200bup', NOTES, FOLDERS)).map(it => it.code), ['U+200B']);
   assert.deepEqual(hiddenCharacters(suggestText('Tidy up', ['Tag\u{E0041}\u{E0042}\u202e.md'], FOLDERS)).map(it => it.code), ['U+E0041', 'U+E0042', 'U+202E']);
   assert.deepEqual(hiddenCharacters(suggestText('Tidy up', NOTES, FOLDERS)), []);
+});
+
+test('a personal detail in a folder above a note or folder withholds it, not only one in the last part', () => {
+  for (const path of ['Shop/212-555-0143/Subfolder/Visible.md', 'Shop/212-555-0143/Subfolder', 'Shop/212-555-0143', 'ana@example.com/Notes/Visible.md']) assert.ok(namedDetail(path), path);
+  for (const path of ['Shop/Subfolder/Visible.md', 'Archive', 'Shop/Kayaks.md']) assert.ok(!namedDetail(path), path);
 });

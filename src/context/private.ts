@@ -406,6 +406,8 @@ export function warnings(path: string, text: string): Warnings {
 }
 
 /** The same reasons for a text without a path, such as a name and a note together. */
+/** Whether any part of a path, a folder above it too, holds a key or a personal detail. Such a name is not sent or shown to an AI. */
+export const namedDetail = (path: string) => path.split('/').some(part => hideKeys(part).keys > 0 || warnings(part, '').details.length > 0);
 export const personalDetails = (text: string): Detail[] => warnings('', text).details;
 
 function details(text: string): Set<Detail> {

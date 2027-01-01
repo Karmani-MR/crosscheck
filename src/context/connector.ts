@@ -2,7 +2,7 @@ import { digest } from '../agent-files/guard';
 import type { Checked, Connector, Kept, Packed, Refusal, Verdict, Watched, Who } from './contract';
 import { Gate, judge, opening, type Bounds } from './gate';
 import { LIMITS, asBlock, originOf, type Ask, type Finder, type Findings, type Found, type Shelf } from './index';
-import { hideKeys, warnings } from './private';
+import { hideKeys, namedDetail, warnings } from './private';
 import type { Paths, Raw } from './raw';
 import { isContextLockedOff, setupModel, type AiInfo } from './locked';
 import { wholeLines } from './whole-lines';
@@ -306,7 +306,7 @@ export class NotesConnector implements Connector {
   mayNameNote(path: string, who: Who): boolean {
     if (this.stale()) return false;
     return this.guarded(() => !this.closed(who) && !this.path(path, only(who)) && this.followed === this.used && this.finder.holds(path, only(who))
-      && this.shelf.unchanged(path) && !hideKeys(path).keys && !warnings(path, '').details.length && this.finder.safe(), false);
+      && this.shelf.unchanged(path) && !hideKeys(path).keys && !namedDetail(path) && this.finder.safe(), false);
   }
 
   mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal } {
