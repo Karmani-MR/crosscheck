@@ -1,5 +1,5 @@
 import { Modal, type App } from 'obsidian';
-import type { Organizing, OrganizeDone, OrganizeProposal } from '../app/store';
+import type { Organizing, OrganizeDone, OrganizeProposal, Suggestion } from '../app/store';
 import { button } from './dom';
 import { drawHidden } from './hidden';
 import { hiddenCharacters } from '../hidden';
@@ -11,6 +11,8 @@ const KINDS: [Kind, string, string][] = [
   ['tag', 'Add a tag', 'Tag'], ['link', 'Add a link to a note', 'Note to link to'],
 ];
 const DONE: Record<Kind, string> = { move: 'Moved', rename: 'Renamed', tag: 'Tag added to', link: 'Link added to' };
+
+const SUGGEST: Record<Kind, string> = { move: 'Move', rename: 'Rename', tag: 'Tag', link: 'Link' };
 
 /** What was done since Obsidian started, so that closing the window loses no Undo. */
 const history = new WeakMap<App, OrganizeDone[]>();
@@ -26,14 +28,16 @@ export class OrganizeModal extends Modal {
   private proposal?: OrganizeProposal;
   private wake = 0;
   private look?: () => void;
+  private sending?: AbortController;
 
-  constructor(app: App, private organizing: Organizing) { super(app); }
+  /** `wish`: what he had typed in the chat, as a start. It is copied, so the chat keeps it. */
+  constructor(app: App, private organizing: Organizing, private wish = '') { super(app); }
 
   onOpen() {
     this.setTitle('Organize notes');
     this.modalEl.addClass('crosscheck-modal', 'crosscheck-organize');
     const root = this.contentEl;
-    root.createDiv({ cls: 'crosscheck-faint', text: 'You pick each change. Nothing is sent to an AI. Crosscheck chats, templates and excluded notes are not listed.' });
+    root.createDiv({ cls: 'crosscheck-faint', text: 'You approve each change. Nothing is sent to an AI unless you ask one below and press Send. Crosscheck chats, templates and excluded notes are not listed.' });
     const choices = this.organizing.choices();
     if (!choices.ok) { root.createDiv({ cls: 'crosscheck-error', text: choices.message, attr: { role: 'alert' } }); return; }
     const { notes, folders } = choices.value;
@@ -51,12 +55,15 @@ export class OrganizeModal extends Modal {
       for (const value of values) select.createEl('option', { text: value, value });
       select.value = values.includes(chosen) ? chosen : '';
     };
+    const ai = this.organizing.ai, asking = ai && ai.ais().length ? root.createEl('details', { attr: { 'data-cc': 'organize-ask' } }) : undefined;
     const find = field(root, 'Find a note', 'input', 'organize-find');
     const note = field(root, 'Note', 'select', 'organize-note');
     const kind = field(root, 'Change', 'select', 'organize-kind');
     for (const [value, text] of KINDS) kind.createEl('option', { text, value });
     const rest = root.createDiv();
     let value: HTMLInputElement | HTMLSelectElement;
+    /** Told when the change that is shown now was made. */
+    let approved: (() => void) | undefined;
     const show = button(root, { text: 'Show the change', run: () => preview() });
     show.dataset.cc = 'organize-show';
     const error = root.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
@@ -64,7 +71,7 @@ export class OrganizeModal extends Modal {
     const done = root.createDiv({ attr: { 'data-cc': 'organize-done' } });
 
     /** Anything he changes takes the proposal away, even if he then changes it back. */
-    const drop = () => { this.look = undefined; this.proposal?.dismiss(); this.proposal = undefined; window.clearTimeout(this.wake); shown.empty(); error.empty(); };
+    const drop = () => { approved = undefined; this.look = undefined; this.proposal?.dismiss(); this.proposal = undefined; window.clearTimeout(this.wake); shown.empty(); error.empty(); };
     const valueField = () => {
       rest.empty();
       const [id, , label] = KINDS.find(([id]) => id === kind.value)!;
@@ -116,11 +123,13 @@ export class OrganizeModal extends Modal {
         this.look = undefined;
         // It stays where it was: a second click must land on nothing, not on whatever moves up.
         approve.disabled = true;
+        const told = approved;
         const result = await proposal.approve(view);
         approve.lastChild!.textContent = result.ok ? 'Approved' : 'Not done';
         if (!result.ok) { error.setText(result.message); return; }
         history.set(this.app, [...history.get(this.app) ?? [], result.value]);
         this.record(done, result.value);
+        told?.();
         note.focus();
       } });
       approve.dataset.cc = 'organize-approve';
@@ -141,8 +150,77 @@ export class OrganizeModal extends Modal {
       change.scrollIntoView({ block: 'nearest' });
       this.wake = window.setTimeout(() => { read = true; this.look?.(); }, READING);
     };
+    if (asking) this.asking(asking, folders, (suggestion, chosen) => {
+      find.value = '';
+      list();
+      note.value = suggestion.note;
+      kind.value = suggestion.kind;
+      valueField();
+      value.value = suggestion.value;
+      preview();
+      approved = chosen;
+    });
     // What he has left out since is not named again. It stays, in case he puts it back.
     for (const done_ of history.get(this.app) ?? []) if (done_.shows()) this.record(done, done_);
+  }
+
+  /** Ask, look, send, then one suggestion at a time into the preview above. */
+  private asking(box: HTMLDetailsElement, folders: string[], review: (suggestion: Suggestion, approved: () => void) => void) {
+    const ai = this.organizing.ai!;
+    box.createEl('summary', { text: 'Ask an AI to suggest changes' });
+    box.open = !!this.wish;
+    const field = <K extends 'select' | 'textarea'>(label: string, tag: K, cc: string) => {
+      const row = box.createEl('label', { cls: 'crosscheck-field' });
+      row.createSpan({ text: label });
+      return row.createEl(tag, { attr: { 'data-cc': cc, 'aria-label': label } });
+    };
+    const who = field('AI', 'select', 'ask-ai');
+    for (const { id, name } of ai.ais()) who.createEl('option', { text: name, value: id });
+    const where = field('Which notes', 'select', 'ask-folder');
+    where.createEl('option', { text: 'All the notes it may read', value: '' });
+    for (const folder of folders) where.createEl('option', { text: folder, value: folder });
+    const wish = field('What should it do?', 'textarea', 'ask-wish');
+    wish.value = this.wish;
+    const show = button(box, { text: 'Show what will be sent', run: () => prepare() });
+    show.dataset.cc = 'ask-show';
+    const error = box.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
+    const shown = box.createDiv();
+    const results = box.createDiv({ attr: { 'data-cc': 'ask-results' } });
+    let wake = 0;
+    /** Any edit takes the shown text away, and stops a send on its way. */
+    const drop = () => { window.clearTimeout(wake); this.sending?.abort(); this.sending = undefined; shown.empty(); results.empty(); error.empty(); };
+    for (const el of [who, where]) el.addEventListener('change', drop);
+    wish.addEventListener('input', drop);
+    const prepare = () => {
+      drop();
+      const made = ai.prepare({ provider: who.value, wish: wish.value, folder: where.value });
+      if (!made.ok) { error.setText(made.message); return; }
+      const plan = made.value;
+      shown.createDiv({ cls: 'crosscheck-faint', text: `To ${plan.name}${plan.model ? `, model ${plan.model}` : ''}. ${plan.where}. ${plan.adds} ${plan.limits}` });
+      shown.createDiv({ cls: 'crosscheck-faint', text: `The names of ${plan.notes.length} notes and ${plan.folders.length} folders and your words. No note's text. ${plan.left ? `${plan.left} notes are left out, as ${plan.name} may not read them.` : ''}` });
+      shown.createEl('pre', { cls: 'crosscheck-verbatim', text: plan.text, attr: { 'data-cc': 'ask-text', tabindex: '0', 'aria-label': 'Exactly what will be sent' } });
+      const send = button(shown, { text: `Send to ${plan.name}`, cls: 'crosscheck-main', once: true, run: async () => {
+        const control = this.sending = new AbortController();
+        send.disabled = true;
+        const waiting = shown.createDiv({ cls: 'crosscheck-faint', text: 'Waiting for the answer…', attr: { role: 'status' } });
+        const stop = button(shown, { text: 'Stop', run: () => { drop(); error.setText('Stopped. The names may already have been sent.'); } });
+        const found = await ai.send(plan, control);
+        if (this.sending !== control) return;
+        this.sending = undefined;
+        waiting.remove();
+        stop.remove();
+        if (!found.ok) { error.setText(found.message); return; }
+        results.createDiv({ cls: 'crosscheck-faint', attr: { role: 'status' }, text: found.value.length ? `${plan.name} suggests these. Nothing is changed yet: look at each one, then approve it or not.` : `${plan.name} suggests no change.` });
+        for (const suggestion of found.value) {
+          const row = results.createDiv({ cls: 'crosscheck-organize-row', attr: { 'data-cc': 'ask-row' } });
+          const words = row.createSpan({ text: `${SUGGEST[suggestion.kind]} ${suggestion.note} → ${suggestion.value}` });
+          const look = button(row, { text: 'Look', label: `Look at: ${words.textContent}`, run: () => review(suggestion, () => { look.remove(); words.setText(`Done: ${words.textContent}`); }) });
+        }
+      } });
+      send.dataset.cc = 'ask-send';
+      send.disabled = true;
+      wake = window.setTimeout(() => { send.disabled = false; }, READING);
+    };
   }
 
   private record(parent: HTMLElement, done: OrganizeDone) {
@@ -168,5 +246,5 @@ export class OrganizeModal extends Modal {
     window.setTimeout(() => { undo.disabled = false; }, AGAIN);
   }
 
-  onClose() { this.look = undefined; window.clearTimeout(this.wake); this.proposal?.dismiss(); this.proposal = undefined; this.contentEl.empty(); }
+  onClose() { this.sending?.abort(); this.sending = undefined; this.look = undefined; window.clearTimeout(this.wake); this.proposal?.dismiss(); this.proposal = undefined; this.contentEl.empty(); }
 }

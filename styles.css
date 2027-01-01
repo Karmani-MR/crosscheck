@@ -1206,6 +1206,9 @@
 .crosscheck-organize-row { display: flex; gap: var(--size-4-2); align-items: center; justify-content: space-between; margin-top: var(--size-4-2); overflow-wrap: anywhere; }
 .crosscheck-organize select, .crosscheck-web-search select { max-width: 100%; }
 .crosscheck-organize-added, .crosscheck-web-text { max-height: none; }
+.crosscheck-organize details { margin-bottom: var(--size-4-3); }
+.crosscheck-organize summary { cursor: pointer; }
+.crosscheck-organize textarea { width: 100%; min-height: 4em; resize: vertical; }
 .crosscheck-organize [data-cc="organize-links"] { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Pinned at the top, so that what appears below never moves a button out from under a press. */
 .modal.crosscheck-organize, .modal.crosscheck-web-search { align-self: flex-start; margin-top: 6vh; max-height: 88vh; overflow-y: auto; }
@@ -1214,3 +1217,6 @@
 .crosscheck-organize .modal-content > .crosscheck-faint:first-child, .crosscheck-web-search .modal-content > .crosscheck-faint:first-child { margin-bottom: var(--size-4-3); }
 .crosscheck-memory-line { color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .crosscheck-organize [data-cc="organize-change"] .crosscheck-button { margin: var(--size-4-3) 0; }
+
+/* Every name that is sent stands above Send, none behind a scroll box of its own. */
+.crosscheck-organize pre[data-cc='ask-text'] { max-height: none; }
