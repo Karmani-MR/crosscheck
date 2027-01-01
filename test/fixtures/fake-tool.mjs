@@ -8,6 +8,7 @@
 //   target   the decision or question ID that next, challenge and close name
 //   operations         answers as an agent, with `reply` beside them. In each one, `file` and `folder` are names, and get the IDs from the prompt
 //   reply, proposals   replace the built-in wording
+//   raw                answers with exactly this text
 //   delayMs, gate      wait this long, or until the gate file exists, before answering
 //   pieces, grows      answers with this many short lines, one every 25 ms, each in a block of its own or in one that grows (only as Perplexity)
 //   activity           names this many things it is doing, one after another (only as Codex)
@@ -162,6 +163,8 @@ if (script.pieces) {
     print({ type: 'item.updated', item: { id: script.grows ? 'answer' : `b${i}`, kind: 'answer_markdown', markdown: script.grows ? lines.slice(0, i + 1).join(' ') : lines[i] } });
     await new Promise(r => setTimeout(r, 25));
   }
+} else if (script.raw) {
+  say(script.raw);
 } else if (mode === 'broken') {
   say('This answer ignored the format. { "reply": "cut off');
 } else if (flavor === 'codex') {

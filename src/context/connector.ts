@@ -2,7 +2,7 @@ import { digest } from '../agent-files/guard';
 import type { Checked, Connector, Kept, Packed, Refusal, Verdict, Watched, Who } from './contract';
 import { Gate, judge, opening, type Bounds } from './gate';
 import { LIMITS, asBlock, originOf, type Ask, type Finder, type Findings, type Found, type Shelf } from './index';
-import { hideKeys, warnings } from './private';
+import { hideKeys, namedDetail, warnings } from './private';
 import type { Paths, Raw } from './raw';
 import { isContextLockedOff, setupModel, type AiInfo } from './locked';
 import { wholeLines } from './whole-lines';
@@ -297,6 +297,16 @@ export class NotesConnector implements Connector {
     if (this.stale()) return { use: 'no', why: 'restart' };
     const why = this.guarded(() => this.closed(who) ?? this.folder(folder, who), 'unreadable');
     return why ? { use: 'no', why } : { use: 'yes' };
+  }
+
+  /**
+   * Whether the name of this note, and nothing of its text, may go to this AI. The note must be one the finder has read and holds for it,
+   * so one that opted out keeps its name too, and be on the disk as it was read. Nothing is read here.
+   */
+  mayNameNote(path: string, who: Who): boolean {
+    if (this.stale()) return false;
+    return this.guarded(() => !this.closed(who) && !this.path(path, only(who)) && this.followed === this.used && this.finder.holds(path, only(who))
+      && this.shelf.unchanged(path) && !hideKeys(path).keys && !namedDetail(path) && this.finder.safe(), false);
   }
 
   mayRead(path: string, who: Who): { use: 'yes' } | { use: 'no'; why: Refusal } {

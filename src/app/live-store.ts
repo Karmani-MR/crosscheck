@@ -380,7 +380,13 @@ export class LiveStore implements Store {
   /** Loaded only when asked for. Tests set `webTransport` to a stand-in, so no real service is asked. */
   webTransport?: Transport;
   webSearch() { return new WebSearchMcp({ transport: this.webTransport }); }
-  get organizing(): Organizing { return organizing(this.app, () => this.settings); }
+  get organizing(): Organizing {
+    return organizing(this.app, () => this.settings, {
+      list: () => this.get().providers.filter(p => !['missing', 'bad-setting', 'signed-out', 'broken'].includes(p.state)).map(({ id, name }) => ({ id, name })),
+      ai: id => { const provider = this.provider(id); return provider && { provider, file: this.prefs(provider).file, model: this.prefs(provider).model ?? '' }; },
+      ask: input => this.ask(input), explain,
+    });
+  }
 
   memoryNote(ai: string, model: string): string {
     try {

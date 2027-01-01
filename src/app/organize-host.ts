@@ -1,5 +1,5 @@
 // The Obsidian side of organizing notes: which notes may be changed, and the one write or rename.
-// Everything is local. No name, preview or result from here goes to an AI or a service.
+// Everything here is local. Only organize-suggest.ts can send names, after they were shown and he pressed Send.
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { getLinkpath, parseYaml, TextFileView, TFolder, type App, type FileSystemAdapter } from 'obsidian';
@@ -8,6 +8,7 @@ import { Kept, Organization, type OrganizationHost, type OrganizationPreview, ty
 import { templateFolders } from '../agent-files/obsidian';
 import { moveNote, replaceNote, restoreNotes } from '../agent-files/safe-write';
 import { privateFolder, privatePath } from './agent-log';
+import { suggester, type SuggestAround } from './organize-suggest';
 import { sharedFinder, sharedNotes } from './shared-notes';
 import type { OrganizeDone, Organizing, OrganizeProposal, Result, Settings } from './store';
 
@@ -30,7 +31,7 @@ export function recoverOrganizing(app: App): string[] {
   return [...restored.map(name => `Crosscheck gave the note ${name} its name back after an Undo was interrupted. Check it: the tag or link is still on it.`), ...failed];
 }
 
-export function organizing(app: App, settings: () => Settings): Organizing {
+export function organizing(app: App, settings: () => Settings, ai?: Omit<SuggestAround, 'app' | 'listed'>): Organizing {
   const adapter = app.vault.adapter as FileSystemAdapter;
   const root = () => { check(typeof adapter.getBasePath === 'function', 'Organizing needs a vault on this computer.'); return adapter.getBasePath(); };
   /** Crosscheck's own folders and the settings and templates folders stay as they are. */
@@ -120,7 +121,7 @@ export function organizing(app: App, settings: () => Settings): Organizing {
     return { total, unlisted, notes: notes.sort((a, b) => a.path.localeCompare(b.path)) };
   }
 
-  return {
+  const local: Organizing = {
     choices() {
       if (!ready()) return { ok: false, message: NOT_READY };
       try {
@@ -159,4 +160,5 @@ export function organizing(app: App, settings: () => Settings): Organizing {
       } catch (error) { return { ok: false, message: why(error) }; }
     },
   };
+  return ai ? { ...local, ai: suggester({ ...ai, app, listed: () => local.choices() }) } : local;
 }
