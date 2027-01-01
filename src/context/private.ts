@@ -432,3 +432,6 @@ function details(text: string): Set<Detail> {
 export function unseen(text: string) {
   return invisible(text.replace(/[\t\r\n\u00a0\u2002-\u200a\u202f\u3000]/g, ' ').replace(/(?<=[\p{Script=Arabic}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Script=Gujarati}\p{M}])[\u200c\u200d]/gu, ''));
 }
+
+/** Something in what he typed that should not leave by accident. */
+export const looksSecret = (text: string) => hideKeys(text).keys > 0 || warnings('', text).details.includes('possible password');

@@ -2,7 +2,7 @@
 // it changes nothing: each suggestion goes through the same preview, approval and Undo as one he makes himself.
 import type { App } from 'obsidian';
 import { isLockedOff } from '../context/locked';
-import { hideKeys } from '../context/private';
+import { hideKeys, looksSecret, warnings } from '../context/private';
 import type { Who } from '../context/contract';
 import type { Outcome } from '../providers/types';
 import { modelProblem, type RunInput } from '../runtime/run';
@@ -91,10 +91,12 @@ export function suggester(around: SuggestAround): OrganizeSuggest {
         const notes = offered.value.notes.filter(path => under(path) && shared?.mayNameNote(path, who));
         if (!notes.length) return no(`${provider.name} may be told none of these names. What AIs may read is set in Crosscheck's settings.`);
         if (notes.length > MOST_NAMES.count || notes.join('').length > MOST_NAMES.characters) return no(`That is too many names to send (${notes.length.toLocaleString('en')}). Choose one folder.`);
-        const folders = offered.value.folders.filter(f => (!folder || f === folder || under(f)) && shared!.mayName(f, who).use === 'yes' && !hideKeys(f).keys);
+        const folders = offered.value.folders.filter(f => (!folder || f === folder || under(f)) && shared!.mayName(f, who).use === 'yes'
+          && !hideKeys(f).keys && !warnings(f, '').details.length);
         const watch = shared!.watch(who);
         const { name, where, adds, limits } = provider;
-        const plan: SuggestPlan = Object.freeze({ name, where, adds, limits, model, text: suggestText(wish, notes, folders), notes: Object.freeze(notes), folders: Object.freeze(folders), left: offered.value.notes.filter(under).length - notes.length });
+        const plan: SuggestPlan = Object.freeze({ name, where, adds, limits, model, text: suggestText(wish, notes, folders), notes: Object.freeze(notes), folders: Object.freeze(folders), left: offered.value.notes.filter(under).length - notes.length,
+          secret: [wish, ...notes, ...folders].some(looksSecret) });
         plans.set(plan, { id, ai: JSON.stringify(ai), still: () => {
           if (sharedNotes(around.app) !== shared || !sharedFinder(around.app)?.safe() || !notes.every(path => shared!.mayNameNote(path, who))) return false;
           const [first, ...rest] = folders.map(f => ({ folder: f }));
@@ -108,7 +110,8 @@ export function suggester(around: SuggestAround): OrganizeSuggest {
       // One press, one send.
       plans.delete(plan);
       const ai = made && around.ai(made.id);
-      if (!made || !ai || JSON.stringify(ai) !== made.ai) return no('This AI was changed in the settings. Nothing was sent. Look at the text again.');
+      if (!made) return no('This text was already used for one send. Nothing more was sent. Press "Show what will be sent" to send again.');
+      if (!ai || JSON.stringify(ai) !== made.ai) return no('This AI was changed in the settings. Nothing was sent. Look at the text again.');
       const outcome = await around.ask({
         provider: ai.provider, prompt: plan.text, schema: suggestSchema, model: plan.model || undefined, memory: false, file: ai.file,
         timeoutSeconds: SECONDS, signal: control.signal,

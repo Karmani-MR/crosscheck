@@ -2,7 +2,7 @@
 // Stand-in AI, stand-in search service and made-up notes only. Nothing leaves this computer.
 // Run with: node test/obsidian/features.mjs [light]   (Linux and xvfb, see harness.mjs)
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { manifest, open, root, wait } from './harness.mjs';
@@ -149,6 +149,7 @@ try {
   await leaveOut(['Private', 'Secret']);
   assert.equal(await modal('organize-undo').count(), 2, 'back when it is no longer left out');
 
+  const scroll = to => page.locator('.modal').evaluate((el, to) => { el.scrollTop = to === 'end' ? el.scrollHeight : el.scrollTop + el.clientHeight * to; }, to);
   step('suggestions: only names are shown and sent, and only on Send');
   writeFileSync(script, JSON.stringify({ mode: 'none', raw: JSON.stringify({ changes: [{ kind: 'tag', note: 'Shop/Tours.md', value: 'trips' }, { kind: 'tag', note: 'Shop/Kayaks.md', value: 'boats' }] }) }));
   await page.keyboard.press('Escape');
@@ -166,6 +167,7 @@ try {
   await wait(900);
   assert.equal(got().length, 0, 'nothing before Send');
   await o.shot(`features-suggest-${light ? 'light' : 'dark'}`);
+  for (let i = 0; i < 6; i++) { await scroll(0.5); await wait(60); }
   await until('Send is ready', () => modal('ask-send').isEnabled());
   await modal('ask-send').dblclick();
   await until('two suggestions', async () => await modal('ask-row').count() === 2);
@@ -187,6 +189,38 @@ try {
   await page.keyboard.press('Escape');
   await page.locator('.modal').waitFor({ state: 'detached' });
   await cc('question').fill('');
+
+  step('suggestions: Send waits until every part of a long list was on screen, and a jump to the end is not that');
+  mkdirSync(path.join(o.vault, 'Items'), { recursive: true });
+  for (let i = 0; i < 95; i++) writeFileSync(path.join(o.vault, `Items/Item${String(i).padStart(3, '0')}.md`), 'One.\n');
+  await until('Obsidian sees them', () => page.evaluate(() => window.app.vault.getMarkdownFiles().filter(f => f.path.startsWith('Items/')).length === 95));
+  writeFileSync(script, JSON.stringify({ mode: 'none', raw: JSON.stringify({ changes: [] }) }));
+  writeFileSync(log, '');
+  await cc('organize').click();
+  await modal('organize-ask').locator('summary').click();
+  await modal('ask-ai').selectOption('codex');
+  await modal('ask-wish').fill('Tidy\u200bup, the password is otter77Q');
+  await until('the names', async () => { await modal('ask-show').click(); return await modal('ask-text').count() === 1; });
+  await wait(900);
+  assert.equal(await modal('ask-send').isDisabled(), true, 'not all of it has been on screen');
+  await scroll('end');
+  await wait(900);
+  assert.equal(await modal('ask-send').isDisabled(), true, 'the middle was jumped over');
+  await modal('ask-text').evaluate(el => el.closest('.modal').scrollBy(0, el.getBoundingClientRect().top - 150));
+  for (let i = 0; i < 12; i++) { await scroll(0.5); await wait(60); }
+  await until('Send is ready', () => modal('ask-send').isEnabled());
+  assert.match(await page.locator('.modal').innerText(), /U\+200B/);
+  await modal('ask-send').dblclick();
+  await until('it stops first', async () => /Nothing was sent yet\..*password.*invisible/s.test(await modal('ask-why').innerText()));
+  await wait(900);
+  assert.equal(got().length, 0, 'one press does not send this');
+  await o.shot(`features-suggest-stop-${light ? 'light' : 'dark'}`);
+  await modal('ask-send').click();
+  await until('sent', () => got().length === 1);
+  await page.keyboard.press('Escape');
+  await page.locator('.modal').waitFor({ state: 'detached' });
+  rmSync(path.join(o.vault, 'Items'), { recursive: true });
+  await until('they are gone', () => page.evaluate(() => !window.app.vault.getMarkdownFiles().some(f => f.path.startsWith('Items/'))));
   writeFileSync(script, JSON.stringify({ mode: 'none' }));
   writeFileSync(log, '');
   await cc('organize').click();

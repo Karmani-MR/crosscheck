@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readSuggestions, suggestText } from '../src/app/organize-suggest';
+import { looksSecret } from '../src/context/private';
+import { hiddenCharacters } from '../src/hidden';
 
 const NOTES = ['Shop/Kayaks.md', 'Shop/Tours.md'], FOLDERS = ['Archive'];
 const answer = (...changes: unknown[]) => JSON.stringify({ changes });
@@ -25,4 +27,12 @@ test('anything else refuses the whole answer', () => {
 test('the text holds the names and his words', () => {
   const text = suggestText(' Tidy up ', NOTES, FOLDERS);
   for (const part of [...NOTES, ...FOLDERS, 'Tidy up']) assert.ok(text.includes(part));
+});
+
+test('a password shape is one, and hidden characters in a name or the words are found in the text that would go', () => {
+  for (const wish of ['password: otter77Q', 'Sort these, the wifi password is heronlake7']) assert.ok(looksSecret(wish), wish);
+  assert.ok(!looksSecret('Tidy up my notes'));
+  assert.deepEqual(hiddenCharacters(suggestText('Tidy\u200bup', NOTES, FOLDERS)).map(it => it.code), ['U+200B']);
+  assert.deepEqual(hiddenCharacters(suggestText('Tidy up', ['Tag\u{E0041}\u{E0042}\u202e.md'], FOLDERS)).map(it => it.code), ['U+E0041', 'U+E0042', 'U+202E']);
+  assert.deepEqual(hiddenCharacters(suggestText('Tidy up', NOTES, FOLDERS)), []);
 });

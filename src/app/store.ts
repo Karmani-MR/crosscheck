@@ -101,6 +101,8 @@ export interface SuggestPlan {
   notes: readonly string[]; folders: readonly string[];
   /** Notes of the chosen place whose names stay here. */
   left: number;
+  /** His words or a name look like a password or key: one press does not send. */
+  secret: boolean;
 }
 /** Asking an AI for suggestions. It only gets names, and only gives back suggestions. */
 export interface OrganizeSuggest {

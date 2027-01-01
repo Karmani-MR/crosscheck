@@ -1,9 +1,9 @@
-import { Modal, type App } from 'obsidian';
+import { Modal, Notice, type App } from 'obsidian';
 import type { Organizing, OrganizeDone, OrganizeProposal, Suggestion } from '../app/store';
-import { button } from './dom';
-import { drawHidden } from './hidden';
+import { button, cancelPress } from './dom';
+import { drawHidden, hiddenWords } from './hidden';
 import { hiddenCharacters } from '../hidden';
-import { inView, READING } from './reading';
+import { coverage, inView, READING } from './reading';
 
 type Kind = 'move' | 'rename' | 'tag' | 'link';
 const KINDS: [Kind, string, string][] = [
@@ -29,6 +29,8 @@ export class OrganizeModal extends Modal {
   private wake = 0;
   private look?: () => void;
   private sending?: AbortController;
+  private lookSend?: () => void;
+  private resized?: () => void;
 
   /** `wish`: what he had typed in the chat, as a start. It is copied, so the chat keeps it. */
   constructor(app: App, private organizing: Organizing, private wish = '') { super(app); }
@@ -41,7 +43,10 @@ export class OrganizeModal extends Modal {
     const choices = this.organizing.choices();
     if (!choices.ok) { root.createDiv({ cls: 'crosscheck-error', text: choices.message, attr: { role: 'alert' } }); return; }
     const { notes, folders } = choices.value;
-    this.modalEl.addEventListener('scroll', () => this.look?.());
+    // Also a box inside the window that scrolls, and a window that changes size.
+    this.modalEl.addEventListener('scroll', () => { this.look?.(); this.lookSend?.(); }, true);
+    this.resized = () => { this.look?.(); this.lookSend?.(); };
+    this.modalEl.win.addEventListener('resize', this.resized);
 
     const field = <K extends 'select' | 'input'>(parent: HTMLElement, label: string, tag: K, cc: string) => {
       const box = parent.createEl('label', { cls: 'crosscheck-field' });
@@ -184,11 +189,16 @@ export class OrganizeModal extends Modal {
     const show = button(box, { text: 'Show what will be sent', run: () => prepare() });
     show.dataset.cc = 'ask-show';
     const error = box.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert' } });
+    /** Stays when the shown text goes, so that a send which was on its way is not forgotten. */
+    const gone = box.createDiv({ cls: 'crosscheck-error', attr: { role: 'alert', 'data-cc': 'ask-gone' } });
     const shown = box.createDiv();
     const results = box.createDiv({ attr: { 'data-cc': 'ask-results' } });
     let wake = 0;
     /** Any edit takes the shown text away, and stops a send on its way. */
-    const drop = () => { window.clearTimeout(wake); this.sending?.abort(); this.sending = undefined; shown.empty(); results.empty(); error.empty(); };
+    const drop = () => {
+      if (this.sending) gone.setText('The send was stopped and its answer will not be used. The names may already have been sent.');
+      window.clearTimeout(wake); this.lookSend = undefined; this.sending?.abort(); this.sending = undefined; shown.empty(); results.empty(); error.empty();
+    };
     for (const el of [who, where]) el.addEventListener('change', drop);
     wish.addEventListener('input', drop);
     const prepare = () => {
@@ -196,10 +206,38 @@ export class OrganizeModal extends Modal {
       const made = ai.prepare({ provider: who.value, wish: wish.value, folder: where.value });
       if (!made.ok) { error.setText(made.message); return; }
       const plan = made.value;
-      shown.createDiv({ cls: 'crosscheck-faint', text: `To ${plan.name}${plan.model ? `, model ${plan.model}` : ''}. ${plan.where}. ${plan.adds} ${plan.limits}` });
-      shown.createDiv({ cls: 'crosscheck-faint', text: `The names of ${plan.notes.length} notes and ${plan.folders.length} folders and your words. No note's text. ${plan.left ? `${plan.left} notes are left out, as ${plan.name} may not read them.` : ''}` });
-      shown.createEl('pre', { cls: 'crosscheck-verbatim', text: plan.text, attr: { 'data-cc': 'ask-text', tabindex: '0', 'aria-label': 'Exactly what will be sent' } });
+      // Recipient, names and words: all of it has to have been on screen before Send works.
+      const whole = shown.createDiv();
+      whole.createDiv({ cls: 'crosscheck-faint', text: `To ${plan.name}${plan.model ? `, model ${plan.model}` : ''}. ${plan.where}. ${plan.adds} ${plan.limits}` });
+      whole.createDiv({ cls: 'crosscheck-faint', text: `The names of ${plan.notes.length} notes and ${plan.folders.length} folders and your words. No note's text. ${plan.left ? `${plan.left} notes are left out, as ${plan.name} may not read them.` : ''}` });
+      whole.createEl('pre', { cls: 'crosscheck-verbatim', text: plan.text, attr: { 'data-cc': 'ask-text', tabindex: '0', 'aria-label': 'Exactly what will be sent' } });
+      const hidden = hiddenWords(hiddenCharacters(plan.text).map(({ kind }) => ({ kind, count: 1 })));
+      const reasons = [plan.secret && 'Your words or a name look like they hold a password or key.', hidden && `The text holds ${hidden}.`].filter(Boolean);
+      if (hidden) drawHidden(shown.createDiv({ cls: 'crosscheck-hidden-list' }), plan.text);
+      const why = shown.createDiv({ cls: 'crosscheck-faint', attr: { role: 'status', 'data-cc': 'ask-why' } });
+      const covered = coverage([this.modalEl, this.contentEl], whole);
+      let read = false, confirmed = false, sent = false, stopped = '';
+      const look = () => {
+        const all = covered();
+        if (sent) return false;
+        send.disabled = !read || !all;
+        why.setText(all ? stopped : 'Scroll through all of the text above. Send works once every part of it has been on screen.');
+        return all && read;
+      };
+      const hold = () => { read = false; cancelPress(send); window.clearTimeout(wake); wake = window.setTimeout(() => { read = true; look(); }, READING); look(); };
       const send = button(shown, { text: `Send to ${plan.name}`, cls: 'crosscheck-main', once: true, run: async () => {
+        if (sent || !look()) return;
+        // The same stop as in the chat: said first, and sent on the next press.
+        if (reasons.length && !confirmed) {
+          confirmed = true;
+          stopped = `Nothing was sent yet. ${reasons.join(' ')} Press Send again to send it.`;
+          hold();
+          return;
+        }
+        sent = true;
+        this.lookSend = undefined;
+        why.empty();
+        gone.empty();
         const control = this.sending = new AbortController();
         send.disabled = true;
         const waiting = shown.createDiv({ cls: 'crosscheck-faint', text: 'Waiting for the answer…', attr: { role: 'status' } });
@@ -218,8 +256,9 @@ export class OrganizeModal extends Modal {
         }
       } });
       send.dataset.cc = 'ask-send';
-      send.disabled = true;
-      wake = window.setTimeout(() => { send.disabled = false; }, READING);
+      this.lookSend = look;
+      shown.scrollIntoView({ block: 'start' });
+      hold();
     };
   }
 
@@ -246,5 +285,8 @@ export class OrganizeModal extends Modal {
     window.setTimeout(() => { undo.disabled = false; }, AGAIN);
   }
 
-  onClose() { this.sending?.abort(); this.sending = undefined; this.look = undefined; window.clearTimeout(this.wake); this.proposal?.dismiss(); this.proposal = undefined; this.contentEl.empty(); }
+  onClose() {
+    if (this.sending) new Notice('The send was stopped and its answer will not be used. The names may already have been sent.');
+    if (this.resized) this.modalEl.win.removeEventListener('resize', this.resized);
+    this.lookSend = undefined; this.sending?.abort(); this.sending = undefined; this.look = undefined; window.clearTimeout(this.wake); this.proposal?.dismiss(); this.proposal = undefined; this.contentEl.empty(); }
 }
